@@ -522,6 +522,14 @@ pub(super) fn observe_section_theme_and_locale<V: 'static>(
     [theme_sub, locale_sub]
 }
 
+/// Subscribes an always-visible view to `Theme` and `UiLocale` updates.
+pub(crate) fn observe_theme_locale<V: 'static>(cx: &mut Context<V>) -> [Subscription; 2] {
+    [
+        cx.observe_global::<Theme>(|_this, cx| cx.notify()),
+        cx.observe_global::<UiLocale>(|_this, cx| cx.notify()),
+    ]
+}
+
 /// Subscribes a view with an explicit `active` flag to `Theme` and `UiLocale` changes.
 pub(crate) fn observe_active_theme_locale<V: 'static>(
     cx: &mut Context<V>,

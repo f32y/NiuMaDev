@@ -25,7 +25,10 @@ use nmd_ui::{
 
 use super::super::ShellOverlayState;
 use super::super::chat_draft::{ChatDraftController, insert_quote_into_input};
-use super::super::chat_stream::{ChatStreamAttachment, StreamAttachmentEvent};
+use super::super::chat_stream::{
+    ChatStreamAttachment, ChatViewHostConfig, StreamAttachmentEvent, spawn_bound_chat_view,
+    spawn_prompt_cards_panel,
+};
 use super::super::composer_view::map_submit_shortcut;
 use super::super::settings_helpers::OverlayToastExt;
 use crate::app_state::{AppState, SideChatEntry};
@@ -108,23 +111,23 @@ impl SideChatPane {
         let image_loader = bridge.image_byte_loader(cx);
         let html_loader = bridge.html_document_loader();
         let chat_id = init.entry.chat_id.clone();
-        let chat_host = ChatTranscriptHost::new(cx);
 
-        let chat_view = cx.new(|cx| {
-            let mut view = ChatView::new(chat_id.clone(), init.workspace_name, chat_width, cx);
-            view.set_workspace_root(init.workspace_root);
-            view.set_image_loader(image_loader.clone());
-            view.set_html_loader(html_loader);
-            view.set_render_window(Some(init.window_handle));
-            view.set_display_refresh_interval(init.display_refresh_interval);
-            view.set_frame_rate_limit(init.frame_rate_limit, cx);
-            view.set_auto_load_external_images(auto_load_external_images, cx);
-            view.set_window_visible(init.window_visible, cx);
-            view.set_suppress_empty_hint(true);
+        let view_config = ChatViewHostConfig {
+            workspace_root: init.workspace_root,
+            image_loader: Some(image_loader.clone()),
+            html_loader: Some(html_loader),
+            render_window: Some(init.window_handle),
+            display_refresh_interval: init.display_refresh_interval,
+            frame_rate_limit: init.frame_rate_limit,
+            auto_load_external_images,
+            window_visible: init.window_visible,
+            side_chat_action_enabled: false,
+            compact_subagent_mode: false,
+            suppress_empty_hint: true,
+        };
 
-            view
-        });
-        chat_host.bind_chat(&chat_view, cx);
+        let (chat_host, chat_view) =
+            spawn_bound_chat_view(chat_id, init.workspace_name, chat_width, &view_config, cx);
 
         let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| match event {
             ChatViewEvent::FocusComposer => {
@@ -162,11 +165,8 @@ impl SideChatPane {
             }
         });
 
-        let prompt_cards = cx.new(|cx| {
-            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
-            panel.set_image_loader(image_loader);
-            panel
-        });
+        let prompt_cards =
+            spawn_prompt_cards_panel(PromptCardsPanelStyle::SubagentSheet, Some(image_loader), cx);
 
         let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| {
             this.handle_prompt_cards_event(event, cx);

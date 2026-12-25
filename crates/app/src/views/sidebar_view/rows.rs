@@ -1,8 +1,8 @@
 //! Workspace group headers, chat/terminal tab rows, drag-and-drop reordering, and status badges.
 
 use gpui::{
-    AnyElement, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    AnyElement, AppContext, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, point, px,
     svg,
 };
@@ -31,6 +31,56 @@ use crate::app_state::{
 use crate::utils::resolve_provider_logo;
 
 impl SidebarView {
+    fn render_inline_rename_row(
+        &self,
+        id: SharedString,
+        dbg: String,
+        pl_px: f32,
+        leading_icon: Option<(IconName, Hsla)>,
+        palette: &SidebarRowPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut row = div()
+            .id(id)
+            .debug_selector(move || dbg.clone())
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(32.0))
+            .pl(px(pl_px))
+            .pr(px(8.0))
+            .rounded(px(8.0))
+            .bg(palette.selected_surface)
+            .border_1()
+            .border_color(palette.selected_border)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
+                this.cancel_rename(window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.cancel_rename(window, cx);
+                }
+            }));
+
+        if let Some((icon, color)) = leading_icon {
+            row = row
+                .child(
+                    svg()
+                        .path(icon.path())
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .text_color(color),
+                )
+                .child(div().flex_1().min_w_0().child(self.rename_input.clone()));
+        } else {
+            row = row.child(self.rename_input.clone());
+        }
+
+        row.into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_workspace_group(
         &self,
@@ -77,45 +127,14 @@ impl SidebarView {
         };
 
         let ws_header = if is_editing_ws {
-            div()
-                .id(SharedString::from(format!(
-                    "ws-header-edit-{}",
-                    workspace.id.as_str()
-                )))
-                .debug_selector({
-                    let ws_id = workspace.id.clone();
-                    move || format!("ws-header-edit:{}", ws_id.as_str())
-                })
-                .flex()
-                .items_center()
-                .w_full()
-                .h(px(32.0))
-                .pl(px(7.0))
-                .pr(px(8.0))
-                .rounded(px(8.0))
-                .bg(palette.selected_surface)
-                .border_1()
-                .border_color(palette.selected_border)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
-                    this.cancel_rename(window, cx);
-                }))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-
-                        this.cancel_rename(window, cx);
-                    }
-                }))
-                .child(
-                    svg()
-                        .path(folder_icon.path())
-                        .size(px(16.0))
-                        .flex_shrink_0()
-                        .text_color(hover_fg),
-                )
-                .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
-                .into_any_element()
+            self.render_inline_rename_row(
+                SharedString::from(format!("ws-header-edit-{}", workspace.id.as_str())),
+                format!("ws-header-edit:{}", workspace.id.as_str()),
+                7.0,
+                Some((folder_icon, hover_fg)),
+                palette,
+                cx,
+            )
         } else {
             // Keep row highlight active while a workspace menu is open so the fade mask
             // underneath the action strip blends seamlessly into the row background.
@@ -125,46 +144,19 @@ impl SidebarView {
                 Hsla::transparent_black()
             };
 
-            let actions_fade = linear_gradient(
-                90.0,
-                linear_color_stop(hover_surface.opacity(0.0), 0.0),
-                linear_color_stop(hover_surface, 0.34),
-            );
-
-            let more_btn_group =
-                SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str()));
-            let add_btn_group = SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str()));
-
             let this_ws_more = cx.entity().clone();
             let this_ws_new_tab = cx.entity().clone();
 
-            let ws_more_btn = MenuTrigger::new(
-                div()
-                    .id(SharedString::from(format!(
-                        "ws-more-{}",
-                        workspace.id.as_str()
-                    )))
-                    .debug_selector({
-                        let ws_id = workspace.id.clone();
-                        move || format!("ws-more:{}", ws_id.as_str())
-                    })
-                    .group(more_btn_group.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(action_hover_bg))
-                    .child(
-                        svg()
-                            .path(IconName::EllipsisVertical.path())
-                            .size(px(13.0))
-                            .flex_shrink_0()
-                            .text_color(base_fg)
-                            .group_hover(more_btn_group, move |style| style.text_color(primary_fg)),
-                    ),
-            )
+            let ws_more_btn = MenuTrigger::new(render_sidebar_action_icon_button(
+                SharedString::from(format!("ws-more-{}", workspace.id.as_str())),
+                format!("ws-more:{}", workspace.id.as_str()),
+                SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str())),
+                IconName::EllipsisVertical,
+                px(13.0),
+                action_hover_bg,
+                base_fg,
+                primary_fg,
+            ))
             .open(is_ws_more_open)
             .on_open(move |bounds, _window, cx| {
                 let ws_id = ws_id_more.clone();
@@ -185,32 +177,17 @@ impl SidebarView {
             });
 
             let ws_add_btn = MenuTrigger::new(
-                div()
-                    .id(SharedString::from(format!(
-                        "ws-add-chat-{}",
-                        workspace.id.as_str()
-                    )))
-                    .debug_selector({
-                        let ws_id = workspace.id.clone();
-                        move || format!("ws-add-chat:{}", ws_id.as_str())
-                    })
-                    .group(add_btn_group.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(action_hover_bg))
-                    .tooltip(tooltip_text(tr!(cx, "nav.new_chat")))
-                    .child(
-                        svg()
-                            .path(IconName::Plus.path())
-                            .size(px(14.0))
-                            .flex_shrink_0()
-                            .text_color(base_fg)
-                            .group_hover(add_btn_group, move |style| style.text_color(primary_fg)),
-                    ),
+                render_sidebar_action_icon_button(
+                    SharedString::from(format!("ws-add-chat-{}", workspace.id.as_str())),
+                    format!("ws-add-chat:{}", workspace.id.as_str()),
+                    SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str())),
+                    IconName::Plus,
+                    px(14.0),
+                    action_hover_bg,
+                    base_fg,
+                    primary_fg,
+                )
+                .tooltip(tooltip_text(tr!(cx, "nav.new_chat"))),
             )
             .open(is_new_tab_open)
             .on_open(move |bounds, _window, cx| {
@@ -423,31 +400,22 @@ impl SidebarView {
                 .child(
                     // Stop left mouse-down and click propagation on the hover action strip
                     // instead of occluding hitboxes so the parent row keeps `group_hover` active.
-                    div()
-                        .id(SharedString::from(format!(
-                            "ws-actions-{}",
-                            workspace.id.as_str()
-                        )))
-                        .debug_selector({
-                            let ws_id = workspace.id.clone();
-                            move || format!("ws-actions:{}", ws_id.as_str())
-                        })
-                        .absolute()
-                        .right(px(4.0))
-                        .top_0()
-                        .bottom_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .pl(px(16.0))
-                        .rounded_r(px(8.0))
-                        .bg(actions_fade)
-                        .opacity(if is_ws_menu_open { 1.0 } else { 0.0 })
-                        .group_hover(ws_group, |style| style.opacity(1.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(ws_more_btn)
-                        .child(ws_add_btn),
+                    render_hover_actions_strip(
+                        format!("ws-actions:{}", workspace.id.as_str()),
+                        hover_surface,
+                        16.0,
+                        8.0,
+                        is_ws_menu_open,
+                        ws_group,
+                    )
+                    .id(SharedString::from(format!(
+                        "ws-actions-{}",
+                        workspace.id.as_str()
+                    )))
+                    .gap(px(2.0))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(ws_more_btn)
+                    .child(ws_add_btn),
                 );
 
             if is_temporary {
@@ -561,34 +529,14 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> AnyElement {
         if is_editing {
-            let edit_id = SharedString::from(format!("{kind_prefix}-row-edit-{raw_id}"));
-            let edit_dbg = format!("{kind_prefix}-row-edit:{raw_id}");
-
-            return div()
-                .id(edit_id)
-                .debug_selector(move || edit_dbg.clone())
-                .flex()
-                .items_center()
-                .w_full()
-                .h(px(32.0))
-                .pl(px(3.0))
-                .pr(px(8.0))
-                .rounded(px(8.0))
-                .bg(palette.selected_surface)
-                .border_1()
-                .border_color(palette.selected_border)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
-                    this.cancel_rename(window, cx);
-                }))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.cancel_rename(window, cx);
-                    }
-                }))
-                .child(self.rename_input.clone())
-                .into_any_element();
+            return self.render_inline_rename_row(
+                SharedString::from(format!("{kind_prefix}-row-edit-{raw_id}")),
+                format!("{kind_prefix}-row-edit:{raw_id}"),
+                3.0,
+                None,
+                palette,
+                cx,
+            );
         }
 
         let theme = cx.theme();
@@ -613,13 +561,6 @@ impl SidebarView {
 
         let base_action_fg = theme.fg_muted;
         let hover_action_fg = theme.fg_primary;
-
-        let actions_fade = linear_gradient(
-            90.0,
-            linear_color_stop(action_surface.opacity(0.0), 0.0),
-            linear_color_stop(action_surface, 0.34),
-        );
-
         let action_btn_group =
             SharedString::from(format!("{kind_prefix}-{action_slug}-btn-{raw_id}"));
         let ws_can_drop = workspace_id.clone();
@@ -729,46 +670,20 @@ impl SidebarView {
         }
 
         row.child(
-            div()
-                .debug_selector(move || actions_dbg.clone())
-                .absolute()
-                .right(px(4.0))
-                .top_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .pl(px(18.0))
-                .rounded_r(px(7.0))
-                .bg(actions_fade)
-                .opacity(0.0)
-                .group_hover(row_group, |style| style.opacity(1.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            render_hover_actions_strip(actions_dbg, action_surface, 18.0, 7.0, false, row_group)
                 .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "{kind_prefix}-row-{action_slug}-{raw_id}"
-                        )))
-                        .debug_selector(move || action_btn_dbg.clone())
-                        .group(action_btn_group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(22.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(action_hover_bg))
-                        .tooltip(tooltip_text(action_tooltip))
-                        .on_mouse_down(MouseButton::Left, cx.listener(on_action))
-                        .child(
-                            svg()
-                                .path(action_icon.path())
-                                .size(px(13.0))
-                                .flex_shrink_0()
-                                .text_color(base_action_fg)
-                                .group_hover(action_btn_group, move |style| {
-                                    style.text_color(hover_action_fg)
-                                }),
-                        ),
+                    render_sidebar_action_icon_button(
+                        SharedString::from(format!("{kind_prefix}-row-{action_slug}-{raw_id}")),
+                        action_btn_dbg,
+                        action_btn_group,
+                        action_icon,
+                        px(13.0),
+                        action_hover_bg,
+                        base_action_fg,
+                        hover_action_fg,
+                    )
+                    .tooltip(tooltip_text(action_tooltip))
+                    .on_mouse_down(MouseButton::Left, cx.listener(on_action)),
                 ),
         )
         .into_any_element()
@@ -790,14 +705,7 @@ impl SidebarView {
         let is_menu_open = self.open_chat_menu_id() == Some(&chat.chat_id);
         let row_group = SharedString::from(format!("chat-row-{}", chat.chat_id.as_str()));
 
-        let title_fg = if is_selected || is_menu_open {
-            theme.fg_primary
-        } else if chat.hibernated {
-            theme.fg_muted
-        } else {
-            theme.fg_secondary
-        };
-
+        let title_fg = sidebar_tab_title_color(is_selected, is_menu_open, chat.hibernated, theme);
         let hover_title_fg = theme.fg_primary;
 
         let provider_meta = self.provider_meta(&chat.provider_id);
@@ -865,21 +773,13 @@ impl SidebarView {
             );
         }
 
-        let title_dbg_id = chat.chat_id.clone();
-
-        title_cluster = title_cluster.child(
-            div()
-                .debug_selector(move || format!("chat-row-title:{}", title_dbg_id.as_str()))
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(title_fg)
-                .group_hover(row_group, move |style| style.text_color(hover_title_fg))
-                .child(display_title),
-        );
+        title_cluster = title_cluster.child(render_sidebar_tab_title(
+            format!("chat-row-title:{}", chat.chat_id.as_str()),
+            title_fg,
+            hover_title_fg,
+            row_group,
+            display_title,
+        ));
 
         if chat.has_external_update {
             let ext_id = chat.chat_id.clone();
@@ -984,14 +884,7 @@ impl SidebarView {
         let is_menu_open = self.open_terminal_menu_id() == Some(&term.id);
         let row_group = SharedString::from(format!("terminal-row-{}", term.id.as_str()));
 
-        let title_fg = if is_selected || is_menu_open {
-            theme.fg_primary
-        } else if term.hibernated {
-            theme.fg_muted
-        } else {
-            theme.fg_secondary
-        };
-
+        let title_fg = sidebar_tab_title_color(is_selected, is_menu_open, term.hibernated, theme);
         let hover_title_fg = theme.fg_primary;
 
         let profile_icon_key = find_terminal_profile(
@@ -1019,8 +912,6 @@ impl SidebarView {
             pinned: false,
         };
 
-        let title_dbg_id = term.id.clone();
-
         let title_cluster = div()
             .flex()
             .items_center()
@@ -1036,19 +927,13 @@ impl SidebarView {
                         theme.fg_muted
                     }),
             )
-            .child(
-                div()
-                    .debug_selector(move || format!("terminal-row-title:{}", title_dbg_id.as_str()))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.0))
-                    .line_height(px(18.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(title_fg)
-                    .group_hover(row_group, move |style| style.text_color(hover_title_fg))
-                    .child(display_title.clone()),
-            );
+            .child(render_sidebar_tab_title(
+                format!("terminal-row-title:{}", term.id.as_str()),
+                title_fg,
+                hover_title_fg,
+                row_group,
+                display_title.clone(),
+            ));
 
         let term_id_left = term.id.clone();
         let term_id_right = term.id.clone();
@@ -1104,6 +989,103 @@ impl SidebarView {
             cx,
         )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sidebar_action_icon_button(
+    id: SharedString,
+    dbg: String,
+    btn_group: SharedString,
+    icon: IconName,
+    icon_size: Pixels,
+    hover_bg: Hsla,
+    base_fg: Hsla,
+    hover_fg: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || dbg.clone())
+        .group(btn_group.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(icon_size)
+                .flex_shrink_0()
+                .text_color(base_fg)
+                .group_hover(btn_group, move |style| style.text_color(hover_fg)),
+        )
+}
+
+fn render_hover_actions_strip(
+    dbg: String,
+    fade_surface: Hsla,
+    pl_px: f32,
+    rounded_r_px: f32,
+    always_visible: bool,
+    row_group: SharedString,
+) -> Div {
+    let actions_fade = linear_gradient(
+        90.0,
+        linear_color_stop(fade_surface.opacity(0.0), 0.0),
+        linear_color_stop(fade_surface, 0.34),
+    );
+
+    div()
+        .debug_selector(move || dbg.clone())
+        .absolute()
+        .right(px(4.0))
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .pl(px(pl_px))
+        .rounded_r(px(rounded_r_px))
+        .bg(actions_fade)
+        .opacity(if always_visible { 1.0 } else { 0.0 })
+        .group_hover(row_group, |style| style.opacity(1.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+fn sidebar_tab_title_color(
+    is_selected: bool,
+    is_menu_open: bool,
+    hibernated: bool,
+    theme: &nmd_ui::Theme,
+) -> Hsla {
+    if is_selected || is_menu_open {
+        theme.fg_primary
+    } else if hibernated {
+        theme.fg_muted
+    } else {
+        theme.fg_secondary
+    }
+}
+
+fn render_sidebar_tab_title(
+    dbg: String,
+    title_fg: Hsla,
+    hover_title_fg: Hsla,
+    row_group: SharedString,
+    title: impl IntoElement,
+) -> Div {
+    div()
+        .debug_selector(move || dbg.clone())
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(px(13.0))
+        .line_height(px(18.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(title_fg)
+        .group_hover(row_group, move |style| style.text_color(hover_title_fg))
+        .child(title)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

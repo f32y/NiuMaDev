@@ -5,16 +5,180 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use anyhow::Error;
-use gpui::{Context, Entity, Task};
+use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, SharedString, Task, Window};
 use nmd_base::id::ChatId;
-use nmd_chat_ui::ChatView;
+use nmd_chat_ui::{
+    ChatTranscriptHost, ChatView, HtmlDocumentLoader, ImageByteLoader, PromptCardsPanel,
+    PromptCardsPanelStyle,
+};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 
 use crate::app_runtime::{
-    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, RecoveredChatStream,
+    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, PreparedHistoryPage, RecoveredChatStream,
 };
 use crate::utils::{BroadcastBatch, recv_broadcast_batch};
+
+pub(crate) struct ChatViewHostConfig {
+    pub workspace_root: Option<SharedString>,
+    pub image_loader: Option<ImageByteLoader>,
+    pub html_loader: Option<HtmlDocumentLoader>,
+    pub render_window: Option<AnyWindowHandle>,
+    pub display_refresh_interval: Option<Duration>,
+    pub frame_rate_limit: FrameRateLimit,
+    pub auto_load_external_images: bool,
+    pub window_visible: bool,
+    pub side_chat_action_enabled: bool,
+    pub compact_subagent_mode: bool,
+    pub suppress_empty_hint: bool,
+}
+
+impl ChatViewHostConfig {
+    pub(crate) fn apply(&self, view: &mut ChatView, cx: &mut Context<ChatView>) {
+        if self.compact_subagent_mode {
+            view.set_compact_subagent_mode(true, cx);
+        }
+        if self.side_chat_action_enabled {
+            view.set_side_chat_action_enabled(true);
+        }
+        if self.suppress_empty_hint {
+            view.set_suppress_empty_hint(true);
+        }
+
+        view.set_workspace_root(self.workspace_root.clone());
+
+        if let Some(loader) = self.image_loader.clone() {
+            view.set_image_loader(loader);
+        }
+        if let Some(loader) = self.html_loader.clone() {
+            view.set_html_loader(loader);
+        }
+        if let Some(window) = self.render_window {
+            view.set_render_window(Some(window));
+        }
+        if self.display_refresh_interval.is_some() {
+            view.set_display_refresh_interval(self.display_refresh_interval);
+        }
+
+        view.set_frame_rate_limit(self.frame_rate_limit, cx);
+        view.set_auto_load_external_images(self.auto_load_external_images, cx);
+        view.set_window_visible(self.window_visible, cx);
+    }
+}
+
+pub(crate) fn spawn_chat_view<V>(
+    chat_id: ChatId,
+    workspace_name: impl Into<SharedString>,
+    chat_width: ChatWidthPreference,
+    config: &ChatViewHostConfig,
+    cx: &mut Context<V>,
+) -> Entity<ChatView> {
+    let workspace_name = workspace_name.into();
+    cx.new(|cx| {
+        let mut view = ChatView::new(chat_id, workspace_name, chat_width, cx);
+        config.apply(&mut view, cx);
+        view
+    })
+}
+
+pub(crate) fn spawn_bound_chat_view<V>(
+    chat_id: ChatId,
+    workspace_name: impl Into<SharedString>,
+    chat_width: ChatWidthPreference,
+    config: &ChatViewHostConfig,
+    cx: &mut Context<V>,
+) -> (ChatTranscriptHost, Entity<ChatView>) {
+    let host = ChatTranscriptHost::new(cx);
+    let view = spawn_chat_view(chat_id, workspace_name, chat_width, config, cx);
+    host.bind_chat(&view, cx);
+    (host, view)
+}
+
+pub(crate) fn spawn_prompt_cards_panel<V>(
+    style: PromptCardsPanelStyle,
+    image_loader: Option<ImageByteLoader>,
+    cx: &mut Context<V>,
+) -> Entity<PromptCardsPanel> {
+    cx.new(|cx| {
+        let mut panel = PromptCardsPanel::new(style, cx);
+        if let Some(loader) = image_loader {
+            panel.set_image_loader(loader);
+        }
+        panel
+    })
+}
+
+pub(crate) fn prepend_history_page(
+    pane: &mut ChatView,
+    prepared: PreparedHistoryPage,
+    cx: &mut Context<ChatView>,
+) {
+    pane.prepend_preparsed_history_page(
+        prepared.prepared_items,
+        prepared.start_index,
+        prepared.total_items,
+        cx,
+    );
+}
+
+/// Extracts non-whitespace selection text from `pane` (off-thread when needed) and runs `on_ready`
+/// on `V` with the active `Window` handle when still alive. Returns `true` when extraction ran.
+pub(crate) fn extract_chat_selection_with_window<V: 'static>(
+    host: &mut V,
+    pane: &Entity<ChatView>,
+    clear_selection: bool,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_ready: impl Fn(&mut V, SharedString, Option<&mut Window>, &mut Context<V>) + 'static,
+) -> bool {
+    if !pane.read(cx).has_non_whitespace_selection() {
+        return false;
+    }
+
+    if pane.read(cx).selection_needs_async_extract() {
+        let weak_host = cx.weak_entity();
+        let window_handle = window.window_handle();
+
+        pane.update(cx, |pane, cx| {
+            pane.extract_selected_text_for_action(cx, move |selected, pane, cx| {
+                if clear_selection {
+                    pane.clear_selection(cx);
+                }
+
+                let run = |cx: &mut App, window: Option<&mut Window>| {
+                    let _ = weak_host.update(cx, |host, cx| {
+                        on_ready(host, selected.clone(), window, cx);
+                    });
+                };
+
+                if window_handle
+                    .update(cx, |_, window, cx| run(cx, Some(window)))
+                    .is_err()
+                {
+                    run(cx, None);
+                }
+            });
+        });
+
+        return true;
+    }
+
+    let selected = pane.read(cx).selected_text();
+
+    if selected.trim().is_empty() {
+        return false;
+    }
+
+    if clear_selection {
+        pane.update(cx, |pane, cx| pane.clear_selection(cx));
+    }
+
+    on_ready(host, SharedString::from(selected), Some(window), cx);
+
+    true
+}
 
 pub(crate) struct AttachedSnapshotMeta {
     pub has_unloaded_history: bool,

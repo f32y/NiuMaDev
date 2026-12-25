@@ -23,7 +23,7 @@ use gpui::{
     WindowControlArea, canvas, div, hsla, px, svg,
 };
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
@@ -36,6 +36,7 @@ use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use self::token_usage_button::SidebarTokenUsageButton;
 use super::ShellOverlayState;
+use super::settings_helpers::observe_theme_locale;
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, ResolvedTabSlot, SidebarSlice, TerminalSummary,
@@ -287,8 +288,7 @@ impl SidebarView {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         let rename_sub = cx.subscribe_in(
             &rename_input,

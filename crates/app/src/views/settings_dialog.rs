@@ -16,7 +16,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use nmd_base::format::format_iec_bytes;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_platform::memory::MemorySnapshot;
 #[cfg(windows)]
 use nmd_platform::shell_integration::{
@@ -26,8 +26,8 @@ use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, ScrollArea, SelectOption, SettingGroup, SettingRow, Theme, UiSize,
-    UiTone, dismiss_active_select, ensure_system_fonts_loaded,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, SelectOption, SettingGroup, SettingRow, UiSize, UiTone,
+    dismiss_active_select, ensure_system_fonts_loaded,
 };
 #[cfg(windows)]
 use nmd_ui::{Disableable, ToggleSwitch};
@@ -38,7 +38,7 @@ use super::ShellOverlayState;
 use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_chat_recap::ChatRecapSettingsPanel;
-use super::settings_helpers::{OverlayToastExt, PrefsBinder};
+use super::settings_helpers::{OverlayToastExt, PrefsBinder, observe_active_theme_locale};
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_memory_panel::MemoryDiagnosticsPanel;
 use super::settings_notifications::{NotificationsPanelEvent, NotificationsSettingsPanel};
@@ -440,17 +440,7 @@ impl SettingsDialog {
             this.sync_from_overlays(cx);
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.was_open {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.was_open {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.was_open);
 
         Self {
             store,

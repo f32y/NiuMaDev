@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, SharedString};
+use gpui::{
+    App, AppContext, AsyncApp, ClipboardItem, Context, FocusHandle, Focusable, SharedString,
+};
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat_ui::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatViewEvent,
@@ -19,12 +21,19 @@ use super::super::composer_view::ComposerView;
 use super::super::settings_helpers::OverlayToastExt;
 use super::super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::WorkspaceView;
+use crate::app_runtime::AppRuntime;
 use crate::utils::fetch_background_task_output_into_pane;
 
 pub(super) enum PromptResponseOutcome {
     Submitted,
     NoActiveChat,
     Failed(String),
+}
+
+struct PromptResponseSpec {
+    err_title: &'static str,
+    clear_composer: fn(&mut ComposerView, &str, &mut Context<ComposerView>),
+    clear_sheet: fn(&mut SubagentSheet, &str, &mut Context<SubagentSheet>),
 }
 
 impl WorkspaceView {
@@ -45,7 +54,7 @@ impl WorkspaceView {
             sheet.update(cx, |sheet, cx| {
                 sheet.switch_subagent(subagent_id, cx);
             });
-            self.schedule_focus_subagent_sheet(&sheet, cx);
+            self.schedule_focus_handle(sheet.focus_handle(cx), cx);
             cx.notify();
 
             return;
@@ -114,7 +123,7 @@ impl WorkspaceView {
         let sub = cx.subscribe(&sheet, move |this, _sheet, event, cx| {
             this.handle_subagent_sheet_event(event_chat_id.clone(), event, cx);
         });
-        self.schedule_focus_subagent_sheet(&sheet, cx);
+        self.schedule_focus_handle(sheet.focus_handle(cx), cx);
         self.subagent_sheet = Some((chat_id, sheet, sub));
         cx.notify();
     }
@@ -179,12 +188,7 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn schedule_focus_subagent_sheet(
-        &self,
-        sheet: &Entity<SubagentSheet>,
-        cx: &mut Context<Self>,
-    ) {
-        let focus_handle = sheet.focus_handle(cx);
+    pub(super) fn schedule_focus_handle(&self, focus_handle: FocusHandle, cx: &mut Context<Self>) {
         let window_handle = self.window_handle;
 
         cx.defer(move |cx| {
@@ -227,21 +231,28 @@ impl WorkspaceView {
         });
     }
 
-    pub(super) fn dispatch_permission_response(
+    fn dispatch_prompt_response(
         &self,
         chat_id: Option<ChatId>,
         request_id: &str,
-        decision: &PermissionDecision,
         from_composer: bool,
+        spec: PromptResponseSpec,
+        dispatch: impl FnOnce(
+            &AppRuntime,
+            ChatId,
+            String,
+            &mut Context<Self>,
+            Box<dyn FnOnce(Result<(), String>, &mut AsyncApp)>,
+        ),
         cx: &mut Context<Self>,
     ) {
         let Some(id) = chat_id else {
             self.finish_prompt_response(
                 PromptResponseOutcome::NoActiveChat,
-                "Failed to submit approval",
+                spec.err_title,
                 from_composer,
-                |composer, cx| composer.clear_permission_submitting(request_id, cx),
-                |sheet, cx| sheet.clear_permission_submitting(request_id, cx),
+                |composer, cx| (spec.clear_composer)(composer, request_id, cx),
+                |sheet, cx| (spec.clear_sheet)(sheet, request_id, cx),
                 cx,
             );
 
@@ -250,14 +261,15 @@ impl WorkspaceView {
 
         let bridge = self.store.read(cx).runtime().clone();
         let req_id = request_id.to_string();
+        let req_id_done = req_id.clone();
         let weak_self = cx.weak_entity();
 
-        bridge.respond_permission(
+        dispatch(
+            &bridge,
             id,
-            req_id.clone(),
-            decision.clone(),
+            req_id,
             cx,
-            move |result, async_cx| {
+            Box::new(move |result, async_cx| {
                 let outcome = match result {
                     Ok(()) => PromptResponseOutcome::Submitted,
                     Err(err) => PromptResponseOutcome::Failed(err),
@@ -266,14 +278,40 @@ impl WorkspaceView {
                 let _ = weak_self.update(async_cx, |this, cx| {
                     this.finish_prompt_response(
                         outcome,
-                        "Failed to submit approval",
+                        spec.err_title,
                         from_composer,
-                        |composer, cx| composer.clear_permission_submitting(&req_id, cx),
-                        |sheet, cx| sheet.clear_permission_submitting(&req_id, cx),
+                        |composer, cx| (spec.clear_composer)(composer, &req_id_done, cx),
+                        |sheet, cx| (spec.clear_sheet)(sheet, &req_id_done, cx),
                         cx,
                     );
                 });
+            }),
+        );
+    }
+
+    pub(super) fn dispatch_permission_response(
+        &self,
+        chat_id: Option<ChatId>,
+        request_id: &str,
+        decision: &PermissionDecision,
+        from_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let decision = decision.clone();
+
+        self.dispatch_prompt_response(
+            chat_id,
+            request_id,
+            from_composer,
+            PromptResponseSpec {
+                err_title: "Failed to submit approval",
+                clear_composer: ComposerView::clear_permission_submitting,
+                clear_sheet: SubagentSheet::clear_permission_submitting,
             },
+            move |bridge, id, req_id, cx, on_done| {
+                bridge.respond_permission(id, req_id, decision, cx, on_done);
+            },
+            cx,
         );
     }
 
@@ -285,45 +323,21 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = chat_id else {
-            self.finish_prompt_response(
-                PromptResponseOutcome::NoActiveChat,
-                "Failed to submit response",
-                from_composer,
-                |composer, cx| composer.clear_question_submitting(request_id, cx),
-                |sheet, cx| sheet.clear_question_submitting(request_id, cx),
-                cx,
-            );
+        let decision = decision.clone();
 
-            return;
-        };
-
-        let bridge = self.store.read(cx).runtime().clone();
-        let req_id = request_id.to_string();
-        let weak_self = cx.weak_entity();
-
-        bridge.respond_question(
-            id,
-            req_id.clone(),
-            decision.clone(),
-            cx,
-            move |result, async_cx| {
-                let outcome = match result {
-                    Ok(()) => PromptResponseOutcome::Submitted,
-                    Err(err) => PromptResponseOutcome::Failed(err),
-                };
-
-                let _ = weak_self.update(async_cx, |this, cx| {
-                    this.finish_prompt_response(
-                        outcome,
-                        "Failed to submit response",
-                        from_composer,
-                        |composer, cx| composer.clear_question_submitting(&req_id, cx),
-                        |sheet, cx| sheet.clear_question_submitting(&req_id, cx),
-                        cx,
-                    );
-                });
+        self.dispatch_prompt_response(
+            chat_id,
+            request_id,
+            from_composer,
+            PromptResponseSpec {
+                err_title: "Failed to submit response",
+                clear_composer: ComposerView::clear_question_submitting,
+                clear_sheet: SubagentSheet::clear_question_submitting,
             },
+            move |bridge, id, req_id, cx, on_done| {
+                bridge.respond_question(id, req_id, decision, cx, on_done);
+            },
+            cx,
         );
     }
 
@@ -335,40 +349,20 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = chat_id else {
-            self.finish_prompt_response(
-                PromptResponseOutcome::NoActiveChat,
-                "Failed to respond to link request",
-                from_composer,
-                |composer, cx| composer.clear_url_submitting(request_id, cx),
-                |sheet, cx| sheet.clear_url_submitting(request_id, cx),
-                cx,
-            );
-
-            return;
-        };
-
-        let bridge = self.store.read(cx).runtime().clone();
-        let req_id = request_id.to_string();
-        let weak_self = cx.weak_entity();
-
-        bridge.respond_url(id, req_id.clone(), decision, cx, move |result, async_cx| {
-            let outcome = match result {
-                Ok(()) => PromptResponseOutcome::Submitted,
-                Err(err) => PromptResponseOutcome::Failed(err),
-            };
-
-            let _ = weak_self.update(async_cx, |this, cx| {
-                this.finish_prompt_response(
-                    outcome,
-                    "Failed to respond to link request",
-                    from_composer,
-                    |composer, cx| composer.clear_url_submitting(&req_id, cx),
-                    |sheet, cx| sheet.clear_url_submitting(&req_id, cx),
-                    cx,
-                );
-            });
-        });
+        self.dispatch_prompt_response(
+            chat_id,
+            request_id,
+            from_composer,
+            PromptResponseSpec {
+                err_title: "Failed to respond to link request",
+                clear_composer: ComposerView::clear_url_submitting,
+                clear_sheet: SubagentSheet::clear_url_submitting,
+            },
+            move |bridge, id, req_id, cx, on_done| {
+                bridge.respond_url(id, req_id, decision, cx, on_done);
+            },
+            cx,
+        );
     }
 
     pub(super) fn finish_prompt_response(
@@ -408,8 +402,8 @@ impl WorkspaceView {
             }
             SubagentSheetEvent::FocusSheet => {
                 if let Some((_, sheet, _)) = &self.subagent_sheet {
-                    let sheet = sheet.clone();
-                    self.schedule_focus_subagent_sheet(&sheet, cx);
+                    let handle = sheet.focus_handle(cx);
+                    self.schedule_focus_handle(handle, cx);
                 }
             }
             SubagentSheetEvent::SubagentChanged(next_id) => {
@@ -484,12 +478,7 @@ impl WorkspaceView {
             {
                 return Some(task);
             }
-            if let Some(task) = pane.items().iter().rev().find_map(|item| match item {
-                TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
-                    Some(bt.to_background_task())
-                }
-                _ => None,
-            }) {
+            if let Some(task) = find_background_task_in_items(pane.items(), task_id) {
                 return Some(task);
             }
         }
@@ -499,12 +488,7 @@ impl WorkspaceView {
         {
             let sub_pane = sheet.read(cx).chat_view().read(cx);
 
-            if let Some(task) = sub_pane.items().iter().rev().find_map(|item| match item {
-                TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
-                    Some(bt.to_background_task())
-                }
-                _ => None,
-            }) {
+            if let Some(task) = find_background_task_in_items(sub_pane.items(), task_id) {
                 return Some(task);
             }
         }
@@ -536,21 +520,6 @@ impl WorkspaceView {
         fetch_background_task_output_into_pane(&bridge, chat_id, task, pane_weak, task_id, cx);
     }
 
-    pub(super) fn schedule_focus_background_task_sheet(
-        &self,
-        sheet: &Entity<BackgroundTaskSheet>,
-        cx: &mut Context<Self>,
-    ) {
-        let focus_handle = sheet.focus_handle(cx);
-        let window_handle = self.window_handle;
-
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_root, window, cx| {
-                window.focus(&focus_handle, cx);
-            });
-        });
-    }
-
     pub(super) fn open_background_task_sheet(
         &mut self,
         chat_id: ChatId,
@@ -570,7 +539,7 @@ impl WorkspaceView {
             sheet.update(cx, |sheet, cx| {
                 sheet.switch_task(task, cx);
             });
-            self.schedule_focus_background_task_sheet(&sheet, cx);
+            self.schedule_focus_handle(sheet.focus_handle(cx), cx);
             cx.notify();
 
             return;
@@ -591,7 +560,7 @@ impl WorkspaceView {
             this.handle_background_task_sheet_event(event_chat_id.clone(), event, cx);
         });
 
-        self.schedule_focus_background_task_sheet(&sheet, cx);
+        self.schedule_focus_handle(sheet.focus_handle(cx), cx);
         self.background_task_sheet = Some((chat_id, sheet, sub));
         cx.notify();
     }
@@ -674,4 +643,16 @@ impl WorkspaceView {
             }
         }
     }
+}
+
+fn find_background_task_in_items(
+    items: &[TranscriptItem],
+    task_id: &BackgroundTaskId,
+) -> Option<BackgroundTask> {
+    items.iter().rev().find_map(|item| match item {
+        TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
+            Some(bt.to_background_task())
+        }
+        _ => None,
+    })
 }

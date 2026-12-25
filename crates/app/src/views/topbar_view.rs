@@ -18,18 +18,18 @@ use gpui::{
 use gpui::{Hsla, Rgba, svg};
 use nmd_base::id::{ChatId, TerminalId};
 use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_platform::path::resolve_home_dir;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
     IconName, PopoverMenu, PromptCaretIndicator, ResizableSplit, TextInputEvent, TextInputView,
-    Theme, ToastTone, UiSize, UiTone, tooltip_text,
+    ToastTone, UiSize, UiTone, tooltip_text,
 };
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
 
-use super::settings_helpers::OverlayToastExt;
+use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
@@ -242,8 +242,7 @@ impl TopbarView {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         let rename_sub = cx.subscribe_in(
             &rename_input,
@@ -1100,8 +1099,7 @@ impl TopbarLeftCluster {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
         #[cfg(not(target_os = "macos"))]
@@ -1321,8 +1319,7 @@ impl TopbarRightCluster {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
         #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
         #[cfg(not(target_os = "windows"))]

@@ -21,17 +21,17 @@ use gpui::{
 };
 use nmd_base::id::{BotId, ChatId};
 use nmd_chat_ui::ChatViewEvent;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
     DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
-    Theme, UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
+    UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
 use super::bot_panel::BotPanelView;
-use super::settings_helpers::OverlayToastExt;
+use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
 use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
@@ -119,8 +119,7 @@ impl RightSidebarPane {
         let store_sub = cx.observe(&store, |this, _store, cx| {
             this.sync_from_store_if_needed(cx);
         });
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         #[cfg_attr(
             not(any(target_os = "windows", target_os = "macos")),

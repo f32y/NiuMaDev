@@ -15,15 +15,15 @@ use nmd_chat_ui::{
     StatusBarItemDisplayModel, format_cache_hit_rate_display, format_git_branch_display,
     format_tokens_per_sec_display, format_ttft_display,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
-    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, Theme,
-    tooltip_text,
+    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, tooltip_text,
 };
 
+use super::settings_helpers::observe_theme_locale;
 use crate::app_state::{AppState, StatusBarPrefsSlice};
 
 const TTFT_PULSE_PERIOD_MS: u64 = 1_400;
@@ -67,8 +67,7 @@ impl StatusBar {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         Self {
             store,

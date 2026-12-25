@@ -11,15 +11,15 @@ use gpui::{
     div, point, px,
 };
 use nmd_base::id::{BotId, ChatId};
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::bot::{BotCatalogSnapshot, BotRecordPatch, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, CollapsibleReveal, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
-    IconName, PopoverMenu, Theme, ToastTone, UiSize, UiTone, render_rotating_chevron, tooltip_text,
+    IconName, PopoverMenu, ToastTone, UiSize, UiTone, render_rotating_chevron, tooltip_text,
 };
 
 use super::super::ShellOverlayState;
-use super::super::settings_helpers::OverlayToastExt;
+use super::super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
 use crate::app_state::{ActiveSurface, AppState, display_chat_title};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,17 +170,7 @@ impl SidebarBotsSection {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.window_visible {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.window_visible {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.window_visible);
 
         Self {
             store,

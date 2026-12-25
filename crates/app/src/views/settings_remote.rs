@@ -12,7 +12,7 @@ use gpui::{
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_remote_core::format_grouped_device_id;
 use nmd_remote_core::protocol::{
     RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch, RemoteHostStatus,
@@ -20,12 +20,13 @@ use nmd_remote_core::protocol::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
 use qrcode::{Color, QrCode};
 
 use super::ShellOverlayState;
-use super::settings_helpers::OverlayToastExt;
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{OverlayToastExt, observe_section_theme_and_locale};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 
@@ -142,8 +143,8 @@ impl RemoteSettingsPanel {
             this.refresh_status(cx);
         });
 
-        let theme_sub = cx.observe_global::<Theme>(Self::notify_if_active);
-        let locale_sub = cx.observe_global::<UiLocale>(Self::notify_if_active);
+        let [theme_sub, locale_sub] =
+            observe_section_theme_and_locale(&overlays, SettingsSection::Remote, cx);
 
         Self {
             store,

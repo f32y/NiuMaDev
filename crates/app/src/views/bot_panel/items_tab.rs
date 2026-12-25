@@ -13,15 +13,18 @@ use gpui::{
 use nmd_base::FieldPatch;
 use nmd_base::id::{BotId, BotItemId};
 use nmd_bot::{BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequest};
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotItemEventType, BotItemRecord, BotItemStatus};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, EmptyState, Icon, IconButton, IconName, TextInputView,
-    Theme, UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, TextInputView, UiSize,
+    UiTone, tooltip_text,
 };
 use serde_json::Value;
 
-use super::spawn_bot_mutation;
+use super::{
+    bot_card, bot_card_section, bot_empty_state, bot_new_toggle_button, bot_open_chat_button,
+    observe_active_bot_store, spawn_bot_mutation,
+};
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, BotItemsStore, format_relative_time};
 use crate::views::ShellOverlayState;
@@ -77,26 +80,12 @@ impl BotItemsTab {
         let answer_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_answer_placeholder")));
 
-        let items_sub = cx.observe(&bot_items_store, |this, _items, cx| {
-            if !this.active {
-                return;
-            }
-            if this.sync_from_store(cx) {
-                cx.notify();
-            }
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let subscriptions = observe_active_bot_store(
+            &bot_items_store,
+            |this: &Self| this.active,
+            Self::sync_from_store,
+            cx,
+        );
 
         let mut tab = Self {
             bot_id,
@@ -118,7 +107,7 @@ impl BotItemsTab {
             item_details: HashMap::new(),
             loading_item_details: HashSet::new(),
             busy: false,
-            _subscriptions: vec![items_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         };
         tab.ensure_cache(cx);
 
@@ -245,24 +234,12 @@ impl BotItemsTab {
                             ))),
                     )
                     .when_some(item.origin_chat_id.clone(), |el, chat_id| {
-                        let store_open = self.store.clone();
-
-                        el.child(
-                            Button::new(
-                                SharedString::from(format!(
-                                    "bot-item-open-chat-{}",
-                                    item.id.as_str()
-                                )),
-                                tr!(cx, "bot.item_open_chat"),
-                            )
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .on_click(move |_ev, _window, cx| {
-                                store_open.update(cx, |store, cx| {
-                                    store.select_chat(&chat_id, cx);
-                                });
-                            }),
-                        )
+                        el.child(bot_open_chat_button(
+                            SharedString::from(format!("bot-item-open-chat-{}", item.id.as_str())),
+                            chat_id,
+                            self.store.clone(),
+                            cx,
+                        ))
                     }),
             )
             .child(
@@ -360,17 +337,7 @@ impl BotItemsTab {
     }
 
     fn render_new_item_form(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border_subtle)
+        bot_card(8.0, cx)
             .child(self.new_item_title.clone())
             .child(self.new_item_desc.clone())
             .child(
@@ -402,99 +369,92 @@ impl BotItemsTab {
         let version = item.version;
         let current_ms = now_ms();
 
-        let mut card =
+        let mut card = bot_card(6.0, cx).child(
             div()
                 .flex()
-                .flex_col()
+                .items_center()
+                .justify_between()
                 .gap(px(6.0))
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(theme.bg_panel)
-                .border_1()
-                .border_color(theme.border_subtle)
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "bot-item-header-{}",
+                            item.id.as_str()
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _ev, _window, cx| {
+                            this.toggle_item_expanded(item_id_expand.clone(), cx);
+                        }))
+                        .child(
+                            Badge::new(item_status_label(item.status, cx))
+                                .tone(item_status_tone(item.status)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.fg_muted)
+                                .child(SharedString::from(format!("#{}", item.number))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg_primary)
+                                .truncate()
+                                .child(SharedString::from(item.title.clone())),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
+                        .gap(px(4.0))
+                        .flex_shrink_0()
                         .child(
                             div()
-                                .id(SharedString::from(format!(
-                                    "bot-item-header-{}",
-                                    item.id.as_str()
-                                )))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .flex_1()
-                                .min_w_0()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    this.toggle_item_expanded(item_id_expand.clone(), cx);
-                                }))
-                                .child(
-                                    Badge::new(item_status_label(item.status, cx))
-                                        .tone(item_status_tone(item.status)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.fg_muted)
-                                        .child(SharedString::from(format!("#{}", item.number))),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_primary)
-                                        .truncate()
-                                        .child(SharedString::from(item.title.clone())),
-                                ),
+                                .text_size(px(10.5))
+                                .text_color(theme.fg_muted)
+                                .child(format_relative_time(item.last_activity_at_ms, current_ms)),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .flex_shrink_0()
-                                .child(div().text_size(px(10.5)).text_color(theme.fg_muted).child(
-                                    format_relative_time(item.last_activity_at_ms, current_ms),
-                                ))
-                                .child(
-                                    IconButton::new(
-                                        SharedString::from(format!(
-                                            "bot-item-status-toggle-{}",
-                                            item.id.as_str()
-                                        )),
-                                        if item.status.is_open() {
-                                            IconName::CircleCheck
-                                        } else {
-                                            IconName::RotateCcw
-                                        },
-                                    )
-                                    .size(UiSize::Xs)
-                                    .ghost()
-                                    .tooltip(tooltip_text(if item.status.is_open() {
-                                        tr!(cx, "bot.item_mark_done")
-                                    } else {
-                                        tr!(cx, "bot.item_reopen")
-                                    }))
-                                    .on_click(cx.listener(
-                                        move |this, _ev, _window, cx| {
-                                            this.update_item_status(
-                                                item_id_toggle.clone(),
-                                                next_status,
-                                                version,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                ),
+                            IconButton::new(
+                                SharedString::from(format!(
+                                    "bot-item-status-toggle-{}",
+                                    item.id.as_str()
+                                )),
+                                if item.status.is_open() {
+                                    IconName::CircleCheck
+                                } else {
+                                    IconName::RotateCcw
+                                },
+                            )
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .tooltip(tooltip_text(if item.status.is_open() {
+                                tr!(cx, "bot.item_mark_done")
+                            } else {
+                                tr!(cx, "bot.item_reopen")
+                            }))
+                            .on_click(cx.listener(
+                                move |this, _ev, _window, cx| {
+                                    this.update_item_status(
+                                        item_id_toggle.clone(),
+                                        next_status,
+                                        version,
+                                        cx,
+                                    );
+                                },
+                            )),
                         ),
-                );
+                ),
+        );
 
         if !item.description.trim().is_empty() {
             card = card.child(
@@ -521,21 +481,7 @@ impl BotItemsTab {
         }
 
         if is_expanded {
-            let mut timeline = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .mt(px(4.0))
-                .pt(px(6.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.item_timeline")),
-                );
+            let mut timeline = bot_card_section(tr!(cx, "bot.item_timeline"), cx);
 
             if let Some(detail) = self.item_details.get(&item.id) {
                 for ev in detail.events.iter().rev().take(8) {
@@ -832,18 +778,15 @@ impl Render for BotItemsTab {
         }
 
         filter_bar = filter_bar.child(chips).child(
-            Button::new("bot-item-toggle-new", tr!(cx, "bot.item_new"))
-                .size(UiSize::Xs)
-                .secondary()
-                .icon(if self.show_new_item_form {
-                    IconName::X
-                } else {
-                    IconName::Plus
-                })
-                .on_click(cx.listener(|this, _ev, _window, cx| {
-                    this.show_new_item_form = !this.show_new_item_form;
-                    cx.notify();
-                })),
+            bot_new_toggle_button(
+                "bot-item-toggle-new",
+                tr!(cx, "bot.item_new"),
+                self.show_new_item_form,
+            )
+            .on_click(cx.listener(|this, _ev, _window, cx| {
+                this.show_new_item_form = !this.show_new_item_form;
+                cx.notify();
+            })),
         );
 
         container = container.child(filter_bar);
@@ -855,10 +798,10 @@ impl Render for BotItemsTab {
         let items = Rc::clone(&self.cached_filtered_items);
 
         if items.is_empty() {
-            container = container.child(div().py(px(24.0)).child(EmptyState::new(
+            container = container.child(bot_empty_state(
                 IconName::Kanban,
                 tr!(cx, "bot.items_empty"),
-            )));
+            ));
         } else {
             let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
             for item in items.iter() {

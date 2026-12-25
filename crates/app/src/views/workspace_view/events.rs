@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
-use gpui::{ClipboardItem, Context, SharedString, Window};
+use gpui::{AsyncApp, ClipboardItem, Context, SharedString, Window};
 use nmd_base::FieldPatch;
+use nmd_base::id::ChatId;
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
 
+use super::super::chat_stream::prepend_history_page;
 use super::super::composer_view::ComposerEvent;
 use super::super::settings_helpers::OverlayToastExt;
 use super::WorkspaceView;
@@ -15,6 +17,18 @@ use super::chat_activity::{derive_chat_activity, first_pending_subagent_label};
 use crate::app_runtime::HISTORY_PAGE_SIZE;
 
 impl WorkspaceView {
+    fn runtime_err_toast<T>(
+        &self,
+        title: &'static str,
+    ) -> impl FnOnce(Result<T, String>, &mut AsyncApp) + 'static + use<T> {
+        let overlays = self.overlays.downgrade();
+        move |result, async_cx| {
+            if let Err(err) = result {
+                overlays.toast_err_async(title, Some(SharedString::from(err)), async_cx);
+            }
+        }
+    }
+
     pub(super) fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
         match event {
             ChatViewEvent::CopyText(text) => {
@@ -260,12 +274,12 @@ impl WorkspaceView {
                 let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let before = *before_index;
-                let pane_weak = self
+
+                let Some(pane_weak) = self
                     .cached_views
                     .get(&target_chat)
-                    .map(|entry| entry.pane.downgrade());
-
-                let Some(pane_weak) = pane_weak else {
+                    .map(|entry| entry.pane.downgrade())
+                else {
                     return;
                 };
 
@@ -275,12 +289,7 @@ impl WorkspaceView {
                 cx.spawn(async move |_this, cx| match load_fut.await {
                     Ok(prepared) => {
                         let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_preparsed_history_page(
-                                prepared.prepared_items,
-                                prepared.start_index,
-                                prepared.total_items,
-                                cx,
-                            );
+                            prepend_history_page(pane, prepared, cx);
                         });
                     }
                     Err(_) => {
@@ -412,13 +421,7 @@ impl WorkspaceView {
                     match result {
                         Ok(Some(prepared)) => {
                             let _ = pane_weak.update(cx, |pane, cx| {
-                                pane.prepend_preparsed_history_page(
-                                    prepared.prepared_items,
-                                    prepared.start_index,
-                                    prepared.total_items,
-                                    cx,
-                                );
-
+                                prepend_history_page(pane, prepared, cx);
                                 pane.finish_earlier_find_load(true, cx);
                             });
                         }
@@ -448,166 +451,14 @@ impl WorkspaceView {
                 composer_slots_changed,
                 activity_cleared,
             } => {
-                let Some(entry) = self.cached_views.get(chat_id) else {
-                    return;
-                };
-
-                let (slots, plan_docked, latest_preview, changed_files, latest_activity_at_ms) = {
-                    let pane_ref = entry.pane.read(cx);
-
-                    (
-                        pane_ref.slots().clone(),
-                        pane_ref.is_plan_docked(),
-                        pane_ref.latest_assistant_preview(),
-                        pane_ref.changed_file_count(),
-                        pane_ref.latest_activity_at_ms(),
-                    )
-                };
-
-                let activity = derive_chat_activity(&slots, latest_preview, changed_files);
-
-                let phase_update = if *phase_changed {
-                    let phase = slots.phase;
-
-                    if matches!(
-                        phase,
-                        ChatPhase::Ready
-                            | ChatPhase::Prompting
-                            | ChatPhase::AwaitingPermission
-                            | ChatPhase::Idle
-                    ) && !self
-                        .chat_states
-                        .get(chat_id)
-                        .is_some_and(|s| s.reconnecting_auth)
-                    {
-                        if let Some(state) = self.chat_states.get_mut(chat_id) {
-                            state.auth_override = None;
-                        }
-                        self.prune_chat_state_if_empty(chat_id);
-                    }
-
-                    Some((phase, first_pending_subagent_label(&slots)))
-                } else {
-                    None
-                };
-
-                let title_update = title_changed.then_some(slots.title.as_str());
-
-                let last_activity_patch = if *activity_cleared && latest_activity_at_ms.is_none() {
-                    FieldPatch::Clear
-                } else if let Some(ts) = latest_activity_at_ms {
-                    FieldPatch::Set(ts)
-                } else {
-                    FieldPatch::Unchanged
-                };
-
-                self.store.update(cx, |store, cx| {
-                    store.sync_chat_slots_batch(
-                        chat_id,
-                        activity,
-                        last_activity_patch,
-                        phase_update,
-                        title_update,
-                        cx,
-                    );
-                });
-
-                if *phase_changed {
-                    let phase = slots.phase;
-
-                    if self.active_chat_id.as_ref() == Some(chat_id) {
-                        self.status_bar.update(cx, |bar, cx| {
-                            bar.set_phase(phase, cx);
-                        });
-                        self.sync_git_branch_polling(cx);
-                    }
-
-                    if phase == ChatPhase::Ready
-                        && self.active_chat_id.as_ref() == Some(chat_id)
-                        && let Some(chat) = self.last_slice.active_chat.clone()
-                    {
-                        if self.window_visible {
-                            self.fetch_git_branch(chat.cwd, cx);
-                        }
-
-                        let bridge = self.store.read(cx).runtime().clone();
-                        let provider_id = chat.provider_id.clone();
-                        let store_weak = self.store.downgrade();
-
-                        cx.spawn(async move |_this, cx| {
-                            let discovered = bridge.provider_discovered_models(&provider_id).await;
-
-                            if !discovered.is_empty() {
-                                let _ = store_weak.update(cx, |store, cx| {
-                                    store.set_provider_discovered_models(
-                                        provider_id,
-                                        discovered,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                        .detach();
-                    }
-                }
-
-                if self.window_visible
-                    && (*composer_slots_changed || *phase_changed)
-                    && self.active_chat_id.as_ref() == Some(chat_id)
-                    && let Some(chat) = self.last_slice.active_chat.as_ref()
-                {
-                    let is_live = self.store.read(cx).runtime().is_chat_live(chat_id);
-                    let next_state =
-                        self.build_composer_session_state(chat, is_live, &slots, plan_docked, cx);
-                    self.composer.update(cx, |composer, cx| {
-                        composer.sync_session(next_state, cx);
-                    });
-                }
-
-                if let Some((sheet_chat_id, sheet, _)) = &self.subagent_sheet
-                    && sheet_chat_id == chat_id
-                {
-                    let sheet = sheet.clone();
-
-                    sheet.update(cx, |sheet, cx| {
-                        sheet.sync_parent_slots(
-                            slots.subagents.clone().unwrap_or_default(),
-                            slots.pending_permissions.clone(),
-                            slots.pending_questions.clone().unwrap_or_default(),
-                            slots.pending_url_elicitations.clone().unwrap_or_default(),
-                            cx,
-                        );
-                    });
-                }
-
-                if let Some((sheet_chat_id, sheet, _)) = &self.background_task_sheet
-                    && sheet_chat_id == chat_id
-                {
-                    let task_id = sheet.read(cx).task_id().clone();
-
-                    if let Some(updated_task) = slots
-                        .background_tasks
-                        .as_deref()
-                        .unwrap_or(&[])
-                        .iter()
-                        .find(|t| t.task_id == task_id)
-                        .cloned()
-                    {
-                        let sheet = sheet.clone();
-                        sheet.update(cx, |sheet, cx| {
-                            sheet.sync_task(updated_task, cx);
-                        });
-                    }
-                }
-
-                if self.active_chat_id.as_ref() == Some(chat_id) {
-                    let subagents_docked = self
-                        .cached_views
-                        .get(chat_id)
-                        .is_some_and(|entry| entry.pane.read(cx).is_subagents_docked());
-                    let chat_width = self.last_slice.chat_width;
-                    self.sync_running_items_tray(chat_id, &slots, subagents_docked, chat_width, cx);
-                }
+                self.handle_slots_changed(
+                    chat_id,
+                    *phase_changed,
+                    *title_changed,
+                    *composer_slots_changed,
+                    *activity_cleared,
+                    cx,
+                );
             }
             ChatViewEvent::MetricsChanged { chat_id, metrics } => {
                 if self.window_visible && self.active_chat_id.as_ref() == Some(chat_id) {
@@ -680,6 +531,166 @@ impl WorkspaceView {
         }
     }
 
+    fn handle_slots_changed(
+        &mut self,
+        chat_id: &ChatId,
+        phase_changed: bool,
+        title_changed: bool,
+        composer_slots_changed: bool,
+        activity_cleared: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.cached_views.get(chat_id) else {
+            return;
+        };
+
+        let (slots, plan_docked, latest_preview, changed_files, latest_activity_at_ms) = {
+            let pane_ref = entry.pane.read(cx);
+
+            (
+                pane_ref.slots().clone(),
+                pane_ref.is_plan_docked(),
+                pane_ref.latest_assistant_preview(),
+                pane_ref.changed_file_count(),
+                pane_ref.latest_activity_at_ms(),
+            )
+        };
+
+        let activity = derive_chat_activity(&slots, latest_preview, changed_files);
+
+        let phase_update = if phase_changed {
+            let phase = slots.phase;
+
+            if matches!(
+                phase,
+                ChatPhase::Ready
+                    | ChatPhase::Prompting
+                    | ChatPhase::AwaitingPermission
+                    | ChatPhase::Idle
+            ) && !self
+                .chat_states
+                .get(chat_id)
+                .is_some_and(|s| s.reconnecting_auth)
+            {
+                if let Some(state) = self.chat_states.get_mut(chat_id) {
+                    state.auth_override = None;
+                }
+                self.prune_chat_state_if_empty(chat_id);
+            }
+
+            Some((phase, first_pending_subagent_label(&slots)))
+        } else {
+            None
+        };
+
+        let title_update = title_changed.then_some(slots.title.as_str());
+
+        let last_activity_patch = if activity_cleared && latest_activity_at_ms.is_none() {
+            FieldPatch::Clear
+        } else if let Some(ts) = latest_activity_at_ms {
+            FieldPatch::Set(ts)
+        } else {
+            FieldPatch::Unchanged
+        };
+
+        self.store.update(cx, |store, cx| {
+            store.sync_chat_slots_batch(
+                chat_id,
+                activity,
+                last_activity_patch,
+                phase_update,
+                title_update,
+                cx,
+            );
+        });
+
+        let is_active_chat = self.active_chat_id.as_ref() == Some(chat_id);
+
+        if phase_changed && is_active_chat {
+            let phase = slots.phase;
+            self.status_bar
+                .update(cx, |bar, cx| bar.set_phase(phase, cx));
+            self.sync_git_branch_polling(cx);
+
+            if phase == ChatPhase::Ready
+                && let Some(chat) = self.last_slice.active_chat.clone()
+            {
+                if self.window_visible {
+                    self.fetch_git_branch(chat.cwd, cx);
+                }
+
+                let bridge = self.store.read(cx).runtime().clone();
+                let provider_id = chat.provider_id.clone();
+                let store_weak = self.store.downgrade();
+
+                cx.spawn(async move |_this, cx| {
+                    let discovered = bridge.provider_discovered_models(&provider_id).await;
+
+                    if !discovered.is_empty() {
+                        let _ = store_weak.update(cx, |store, cx| {
+                            store.set_provider_discovered_models(provider_id, discovered, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+
+        if self.window_visible
+            && (composer_slots_changed || phase_changed)
+            && is_active_chat
+            && let Some(chat) = self.last_slice.active_chat.as_ref()
+        {
+            let is_live = self.store.read(cx).runtime().is_chat_live(chat_id);
+            let next_state =
+                self.build_composer_session_state(chat, is_live, &slots, plan_docked, cx);
+            self.composer
+                .update(cx, |composer, cx| composer.sync_session(next_state, cx));
+        }
+
+        if let Some((sheet_chat_id, sheet, _)) = &self.subagent_sheet
+            && sheet_chat_id == chat_id
+        {
+            sheet.clone().update(cx, |sheet, cx| {
+                sheet.sync_parent_slots(
+                    slots.subagents.clone().unwrap_or_default(),
+                    slots.pending_permissions.clone(),
+                    slots.pending_questions.clone().unwrap_or_default(),
+                    slots.pending_url_elicitations.clone().unwrap_or_default(),
+                    cx,
+                );
+            });
+        }
+
+        if let Some((sheet_chat_id, sheet, _)) = &self.background_task_sheet
+            && sheet_chat_id == chat_id
+        {
+            let task_id = sheet.read(cx).task_id().clone();
+
+            if let Some(updated_task) = slots
+                .background_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|t| t.task_id == task_id)
+                .cloned()
+            {
+                sheet.clone().update(cx, |sheet, cx| {
+                    sheet.sync_task(updated_task, cx);
+                });
+            }
+        }
+
+        if is_active_chat {
+            let subagents_docked = self
+                .cached_views
+                .get(chat_id)
+                .is_some_and(|entry| entry.pane.read(cx).is_subagents_docked());
+            let chat_width = self.last_slice.chat_width;
+            self.sync_running_items_tray(chat_id, &slots, subagents_docked, chat_width, cx);
+        }
+    }
+
     pub(super) fn handle_minimap_event(&mut self, event: &MinimapEvent, cx: &mut Context<Self>) {
         let Some(active_chat_id) = self.active_chat_id.clone() else {
             return;
@@ -738,13 +749,7 @@ impl WorkspaceView {
 
                     if let Ok(prepared) = result {
                         let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_preparsed_history_page(
-                                prepared.prepared_items,
-                                prepared.start_index,
-                                prepared.total_items,
-                                cx,
-                            );
-
+                            prepend_history_page(pane, prepared, cx);
                             pane.jump_to_item_id(&target_item_id, cx);
                         });
                     }
@@ -913,22 +918,12 @@ impl WorkspaceView {
                     return;
                 }
 
-                let overlays = self.overlays.downgrade();
-
                 bridge.set_config_option(
                     chat.chat_id,
                     config_id.clone(),
                     value.clone(),
                     cx,
-                    move |result, async_cx| {
-                        if let Err(err) = result {
-                            overlays.toast_err_async(
-                                "Failed to update option",
-                                Some(SharedString::from(err)),
-                                async_cx,
-                            );
-                        }
-                    },
+                    self.runtime_err_toast("Failed to update option"),
                 );
             }
             ComposerEvent::SetMode(mode_id) => {
@@ -949,21 +944,11 @@ impl WorkspaceView {
                     return;
                 }
 
-                let overlays = self.overlays.downgrade();
-
                 bridge.set_mode(
                     chat.chat_id,
                     mode_id.clone(),
                     cx,
-                    move |result, async_cx| {
-                        if let Err(err) = result {
-                            overlays.toast_err_async(
-                                "Failed to switch mode",
-                                Some(SharedString::from(err)),
-                                async_cx,
-                            );
-                        }
-                    },
+                    self.runtime_err_toast("Failed to switch mode"),
                 );
             }
             ComposerEvent::RemoveQueuedPrompt(item_id) => {
@@ -993,22 +978,13 @@ impl WorkspaceView {
 
                 if let Some(target_chat_id) = target_chat_id {
                     let bridge = self.store.read(cx).runtime().clone();
-                    let overlays = self.overlays.downgrade();
 
                     bridge.set_queued_prompt_editing(
                         target_chat_id,
                         item_id.clone(),
                         *editing,
                         cx,
-                        move |result, async_cx| {
-                            if let Err(err) = result {
-                                overlays.toast_err_async(
-                                    "Failed to update queued message state",
-                                    Some(SharedString::from(err)),
-                                    async_cx,
-                                );
-                            }
-                        },
+                        self.runtime_err_toast("Failed to update queued message state"),
                     );
                 }
             }
@@ -1020,7 +996,6 @@ impl WorkspaceView {
             } => {
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     let bridge = self.store.read(cx).runtime().clone();
-                    let overlays = self.overlays.downgrade();
 
                     bridge.update_queued_prompt(
                         chat_id,
@@ -1029,15 +1004,7 @@ impl WorkspaceView {
                         attachments.clone(),
                         references.clone(),
                         cx,
-                        move |result, async_cx| {
-                            if let Err(err) = result {
-                                overlays.toast_err_async(
-                                    "Failed to save queued message",
-                                    Some(SharedString::from(err)),
-                                    async_cx,
-                                );
-                            }
-                        },
+                        self.runtime_err_toast("Failed to save queued message"),
                     );
                 }
             }
@@ -1055,37 +1022,22 @@ impl WorkspaceView {
                 };
 
                 let bridge = self.store.read(cx).runtime().clone();
-                let overlays = self.overlays.downgrade();
 
                 bridge.steer_queued_prompt(
                     chat_id,
                     item_id.clone(),
                     cx,
-                    move |result, async_cx| {
-                        if let Err(err) = result {
-                            overlays.toast_err_async(
-                                "Failed to send queued message",
-                                Some(SharedString::from(err)),
-                                async_cx,
-                            );
-                        }
-                    },
+                    self.runtime_err_toast("Failed to send queued message"),
                 );
             }
             ComposerEvent::ResumeQueue => {
                 if let Some(chat_id) = self.active_chat_id.clone() {
                     let bridge = self.store.read(cx).runtime().clone();
-                    let overlays = self.overlays.downgrade();
-
-                    bridge.resume_queue(chat_id, cx, move |result, async_cx| {
-                        if let Err(err) = result {
-                            overlays.toast_err_async(
-                                "Failed to resume queue",
-                                Some(SharedString::from(err)),
-                                async_cx,
-                            );
-                        }
-                    });
+                    bridge.resume_queue(
+                        chat_id,
+                        cx,
+                        self.runtime_err_toast("Failed to resume queue"),
+                    );
                 }
             }
             ComposerEvent::RespondPermission {

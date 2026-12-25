@@ -6,7 +6,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Window,
     div, px,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::remote::{
     DEFAULT_QUIET_HOURS_END_MINUTE, DEFAULT_QUIET_HOURS_START_MINUTE, MINUTES_PER_DAY,
@@ -18,12 +18,12 @@ use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Selectable, SettingGroup, SettingRow, TextInputEvent,
-    TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
+    TextInputView, ToggleSwitch, UiSize, UiTone,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::PrefsBinder;
+use super::settings_helpers::{PrefsBinder, observe_section_theme_and_locale};
 use crate::app_state::AppState;
 
 pub(super) enum NotificationsPanelEvent {
@@ -211,8 +211,11 @@ impl NotificationsSettingsPanel {
             ));
         }
 
-        subscriptions.push(cx.observe_global::<Theme>(Self::notify_if_active));
-        subscriptions.push(cx.observe_global::<UiLocale>(Self::notify_if_active));
+        subscriptions.extend(observe_section_theme_and_locale(
+            &overlays,
+            SettingsSection::Notifications,
+            cx,
+        ));
 
         Self {
             store,

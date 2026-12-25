@@ -16,18 +16,20 @@ use nmd_bot::{
     CreateBotAutomationRequest, UpdateBotAutomationRequest, describe_schedule, validate_schedule,
 };
 use nmd_chat_ui::format_exact_timestamp;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::bot::{
     BotAutomationPrecheck, BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus,
     BotAutomationSchedule, BotAutomationTargetMode, DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, EmptyState, Icon, IconButton, IconName, Select,
-    SelectAlign, SelectOption, TextAreaView, TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
-    tooltip_text,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Select, SelectAlign,
+    SelectOption, TextAreaView, TextInputView, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
-use super::spawn_bot_mutation;
+use super::{
+    bot_card, bot_card_section, bot_empty_state, bot_labeled_field, bot_new_toggle_button,
+    bot_open_chat_button, observe_active_bot_store, spawn_bot_mutation,
+};
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, BotAutomationsStore};
 use crate::views::ShellOverlayState;
@@ -135,26 +137,12 @@ impl BotAutomationsTab {
             TextInputView::new(cx).placeholder(tr!(cx, "bot.automation_precheck_placeholder"))
         });
 
-        let automations_sub = cx.observe(&bot_automations_store, |this, _autos, cx| {
-            if !this.active {
-                return;
-            }
-            if this.sync_from_store(cx) {
-                cx.notify();
-            }
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let subscriptions = observe_active_bot_store(
+            &bot_automations_store,
+            |this: &Self| this.active,
+            Self::sync_from_store,
+            cx,
+        );
 
         let mut tab = Self {
             bot_id,
@@ -179,7 +167,7 @@ impl BotAutomationsTab {
             new_auto_precheck,
             new_auto_use_home_chat: false,
             busy: false,
-            _subscriptions: vec![automations_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         };
         tab.ensure_cache(cx);
 
@@ -260,15 +248,7 @@ impl BotAutomationsTab {
             .map(|preset| SelectOption::new(preset_label(*preset, cx)))
             .collect();
 
-        let mut form = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border_subtle)
+        let mut form = bot_card(8.0, cx)
             .child(self.new_auto_name.clone())
             .child(self.new_auto_prompt.clone())
             .child(
@@ -304,107 +284,57 @@ impl BotAutomationsTab {
             );
 
         let schedule_inputs = match self.new_auto_preset {
-            AutomationPresetChoice::Hourly => div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.automation_minute_label")),
-                )
-                .child(self.new_auto_minute.clone()),
+            AutomationPresetChoice::Hourly => bot_labeled_field(
+                tr!(cx, "bot.automation_minute_label"),
+                self.new_auto_minute.clone(),
+                false,
+                cx,
+            ),
             AutomationPresetChoice::Daily | AutomationPresetChoice::Weekdays => div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "bot.automation_hour_label")),
-                        )
-                        .child(self.new_auto_hour.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "bot.automation_minute_label")),
-                        )
-                        .child(self.new_auto_minute.clone()),
-                ),
+                .child(bot_labeled_field(
+                    tr!(cx, "bot.automation_hour_label"),
+                    self.new_auto_hour.clone(),
+                    true,
+                    cx,
+                ))
+                .child(bot_labeled_field(
+                    tr!(cx, "bot.automation_minute_label"),
+                    self.new_auto_minute.clone(),
+                    true,
+                    cx,
+                )),
             AutomationPresetChoice::Weekly => div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "bot.automation_weekday_label")),
-                        )
-                        .child(self.new_auto_weekday.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "bot.automation_hour_label")),
-                        )
-                        .child(self.new_auto_hour.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "bot.automation_minute_label")),
-                        )
-                        .child(self.new_auto_minute.clone()),
-                ),
+                .child(bot_labeled_field(
+                    tr!(cx, "bot.automation_weekday_label"),
+                    self.new_auto_weekday.clone(),
+                    true,
+                    cx,
+                ))
+                .child(bot_labeled_field(
+                    tr!(cx, "bot.automation_hour_label"),
+                    self.new_auto_hour.clone(),
+                    true,
+                    cx,
+                ))
+                .child(bot_labeled_field(
+                    tr!(cx, "bot.automation_minute_label"),
+                    self.new_auto_minute.clone(),
+                    true,
+                    cx,
+                )),
             AutomationPresetChoice::Cron => div().child(self.new_auto_cron.clone()),
-            AutomationPresetChoice::Once => div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.automation_once_minutes_label")),
-                )
-                .child(self.new_auto_once_mins.clone()),
+            AutomationPresetChoice::Once => bot_labeled_field(
+                tr!(cx, "bot.automation_once_minutes_label"),
+                self.new_auto_once_mins.clone(),
+                false,
+                cx,
+            ),
         };
 
         let target_label = if self.new_auto_use_home_chat {
@@ -486,15 +416,7 @@ impl BotAutomationsTab {
             .and_then(|ts| format_exact_timestamp(ts, current_ms))
             .map(|time| tr!(cx, "bot.automation_last_run", time = time));
 
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border_subtle)
+        let mut card = bot_card(6.0, cx)
             .child(
                 div()
                     .flex()
@@ -625,22 +547,7 @@ impl BotAutomationsTab {
 
         if is_expanded {
             let runs = self.cached_runs_by_auto.get(&auto.id).cloned();
-
-            let mut run_section = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .mt(px(4.0))
-                .pt(px(6.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.automation_runs_title")),
-                );
+            let mut run_section = bot_card_section(tr!(cx, "bot.automation_runs_title"), cx);
 
             let run_slice = runs.as_deref().unwrap_or(&[]);
 
@@ -711,21 +618,12 @@ impl BotAutomationsTab {
                             ),
                     )
                     .when_some(run.chat_id.clone(), |el, chat_id| {
-                        let store_open = self.store.clone();
-
-                        el.child(
-                            Button::new(
-                                SharedString::from(format!("bot-run-chat-{}", run.id.as_str())),
-                                tr!(cx, "bot.item_open_chat"),
-                            )
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .on_click(move |_ev, _window, cx| {
-                                store_open.update(cx, |store, cx| {
-                                    store.select_chat(&chat_id, cx);
-                                });
-                            }),
-                        )
+                        el.child(bot_open_chat_button(
+                            SharedString::from(format!("bot-run-chat-{}", run.id.as_str())),
+                            chat_id,
+                            self.store.clone(),
+                            cx,
+                        ))
                     }),
             )
             .when_some(detail_text, |el, detail| {
@@ -915,18 +813,15 @@ impl Render for BotAutomationsTab {
 
         container = container.child(
             div().flex().items_center().justify_end().child(
-                Button::new("bot-auto-toggle-new", tr!(cx, "bot.automation_new"))
-                    .size(UiSize::Xs)
-                    .secondary()
-                    .icon(if self.show_new_automation_form {
-                        IconName::X
-                    } else {
-                        IconName::Plus
-                    })
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.show_new_automation_form = !this.show_new_automation_form;
-                        cx.notify();
-                    })),
+                bot_new_toggle_button(
+                    "bot-auto-toggle-new",
+                    tr!(cx, "bot.automation_new"),
+                    self.show_new_automation_form,
+                )
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.show_new_automation_form = !this.show_new_automation_form;
+                    cx.notify();
+                })),
             ),
         );
 
@@ -937,10 +832,10 @@ impl Render for BotAutomationsTab {
         let automations = Rc::clone(&self.cached_automations);
 
         if automations.is_empty() {
-            container = container.child(div().py(px(24.0)).child(EmptyState::new(
+            container = container.child(bot_empty_state(
                 IconName::Clock,
                 tr!(cx, "bot.automations_empty"),
-            )));
+            ));
         } else {
             let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
             for auto in automations.iter() {

@@ -16,15 +16,14 @@ use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::chat::{
     ChatFeedBucket, ChatPhase, PermissionDecision, classify_chat_feed_bucket,
 };
-use nmd_ui::{
-    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, Theme, UiTone,
-};
+use nmd_ui::{ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone};
 
 use super::INSET_MARGIN;
+use super::settings_helpers::observe_theme_locale;
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
@@ -116,8 +115,7 @@ impl FeedView {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
         let window_visible = store.read(cx).is_window_visible();
 
         let mut view = Self {

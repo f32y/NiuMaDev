@@ -13,15 +13,15 @@ use gpui::{
     Subscription, Window, px,
 };
 use nmd_chat_ui::{ImageActionNotice, ImageLightboxEvent, ImageLightboxView};
-use nmd_i18n::{UiLocale, tr};
-use nmd_ui::{OverlayHost, OverlayLayer, Theme, ToastViewport};
+use nmd_i18n::tr;
+use nmd_ui::{OverlayHost, OverlayLayer, ToastViewport};
 
 use super::add_workspace_dialog::AddWorkspaceDialog;
 use super::bot_create_dialog::BotFormDialog;
 use super::onboarding_dialog::OnboardingDialog;
 use super::quick_search_dialog::QuickSearchDialog;
 use super::settings_dialog::SettingsDialog;
-use super::settings_helpers::OverlayToastExt;
+use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
 use super::shell_overlays::{ActiveDialog, ActiveDialogType, ShellOverlayState};
 use super::update_card::render_update_notification_card;
 use super::workspace_history_dialog::{HistoryDialogMode, WorkspaceHistoryDialog};
@@ -183,8 +183,7 @@ impl ShellOverlayHostView {
 
         let toast_queue = overlays.read(cx).toasts.clone();
         let toast_sub = cx.observe(&toast_queue, |_this, _toasts, cx| cx.notify());
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         let (initial_dialog, initial_lightbox_mounted, initial_confirm_open) = {
             let state = overlays.read(cx);

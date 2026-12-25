@@ -12,63 +12,36 @@ use crate::app_state::{ChatSummary, SidebarProviderSummary};
 use crate::utils::local_path_to_native_path_buf;
 
 impl SidebarView {
-    pub(super) fn open_workspace_menu_id(&self) -> Option<&WorkspaceId> {
+    fn open_menu(&self) -> Option<&SidebarContextMenu> {
         let (menu, is_open) = self.context_menu.current()?;
+        is_open.then_some(menu)
+    }
 
-        if !is_open {
-            return None;
-        }
-
-        match menu {
+    pub(super) fn open_workspace_menu_id(&self) -> Option<&WorkspaceId> {
+        match self.open_menu()? {
             SidebarContextMenu::Workspace { workspace_id, .. } => Some(workspace_id),
-            SidebarContextMenu::Chat { .. }
-            | SidebarContextMenu::Terminal { .. }
-            | SidebarContextMenu::NewTab { .. } => None,
+            _ => None,
         }
     }
 
     pub(super) fn open_new_tab_menu_id(&self) -> Option<&WorkspaceId> {
-        let (menu, is_open) = self.context_menu.current()?;
-
-        if !is_open {
-            return None;
-        }
-
-        match menu {
+        match self.open_menu()? {
             SidebarContextMenu::NewTab { workspace_id, .. } => Some(workspace_id),
-            SidebarContextMenu::Chat { .. }
-            | SidebarContextMenu::Terminal { .. }
-            | SidebarContextMenu::Workspace { .. } => None,
+            _ => None,
         }
     }
 
     pub(super) fn open_chat_menu_id(&self) -> Option<&ChatId> {
-        let (menu, is_open) = self.context_menu.current()?;
-
-        if !is_open {
-            return None;
-        }
-
-        match menu {
+        match self.open_menu()? {
             SidebarContextMenu::Chat { chat_id, .. } => Some(chat_id),
-            SidebarContextMenu::Terminal { .. }
-            | SidebarContextMenu::Workspace { .. }
-            | SidebarContextMenu::NewTab { .. } => None,
+            _ => None,
         }
     }
 
     pub(super) fn open_terminal_menu_id(&self) -> Option<&TerminalId> {
-        let (menu, is_open) = self.context_menu.current()?;
-
-        if !is_open {
-            return None;
-        }
-
-        match menu {
+        match self.open_menu()? {
             SidebarContextMenu::Terminal { terminal_id, .. } => Some(terminal_id),
-            SidebarContextMenu::Chat { .. }
-            | SidebarContextMenu::Workspace { .. }
-            | SidebarContextMenu::NewTab { .. } => None,
+            _ => None,
         }
     }
 

@@ -14,18 +14,18 @@ use nmd_base::id::ProviderId;
 use nmd_chat::provider_ops::{
     OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::preferences::{LocalePreference, ThemePreference};
 use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ProviderIcon, ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner,
-    Theme, ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
-use super::settings_helpers::refresh_provider_models_silently;
+use super::settings_helpers::{observe_active_theme_locale, refresh_provider_models_silently};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_state::AppState;
 use crate::utils::resolve_provider_logo;
@@ -196,17 +196,7 @@ impl OnboardingDialog {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.was_open {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.was_open {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.was_open);
 
         Self {
             store,

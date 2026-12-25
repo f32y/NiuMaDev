@@ -2,20 +2,19 @@
 //! one-click Undo over memory audit history, and Home folder shortcut.
 
 use gpui::{
-    AnyWindowHandle, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, px,
+    AnyWindowHandle, AppContext, Context, Div, Entity, FontWeight, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::BotId;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
-use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, IconName, TextAreaView, Theme, UiSize, UiTone,
-};
+use nmd_ui::{ActiveTheme, Badge, Button, Disableable, IconName, TextAreaView, UiSize, UiTone};
 
-use super::{push_bot_mutation_toast, spawn_bot_mutation};
+use super::{bot_card, push_bot_mutation_toast, spawn_bot_mutation};
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, format_relative_time};
 use crate::views::ShellOverlayState;
+use crate::views::settings_helpers::observe_active_theme_locale;
 
 pub(super) struct BotMemoryTab {
     bot_id: BotId,
@@ -45,17 +44,7 @@ impl BotMemoryTab {
         let soul_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(5).max_lines(14));
         let memory_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(6).max_lines(16));
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this: &Self| this.active);
 
         let mut tab = Self {
             bot_id,
@@ -243,6 +232,54 @@ impl BotMemoryTab {
         })
         .detach();
     }
+
+    fn render_markdown_file_card(
+        &self,
+        spec: MarkdownFileCardSpec,
+        editor: Entity<TextAreaView>,
+        on_save: fn(&mut Self, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+
+        bot_card(6.0, cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_primary)
+                            .child(spec.title),
+                    )
+                    .child(
+                        Button::new(spec.save_id, spec.save_label)
+                            .size(UiSize::Xs)
+                            .primary()
+                            .disabled(self.saving)
+                            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                on_save(this, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(spec.desc),
+            )
+            .child(editor)
+    }
+}
+
+struct MarkdownFileCardSpec {
+    title: SharedString,
+    desc: SharedString,
+    save_id: &'static str,
+    save_label: SharedString,
 }
 
 impl Render for BotMemoryTab {
@@ -304,107 +341,39 @@ impl Render for BotMemoryTab {
             );
         }
 
-        // SOUL.md section.
-        container = container.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(theme.bg_panel)
-                .border_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "bot.soul_title")),
-                        )
-                        .child(
-                            Button::new("bot-soul-save", tr!(cx, "bot.soul_save"))
-                                .size(UiSize::Xs)
-                                .primary()
-                                .disabled(self.saving)
-                                .on_click(cx.listener(|this, _ev, _window, cx| {
-                                    this.save_soul(cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.soul_desc")),
-                )
-                .child(self.soul_editor.clone()),
-        );
-
-        // MEMORY.md section.
-        container = container.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(theme.bg_panel)
-                .border_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "bot.memory_title")),
-                        )
-                        .child(
-                            Button::new("bot-memory-save", tr!(cx, "bot.memory_save"))
-                                .size(UiSize::Xs)
-                                .primary()
-                                .disabled(self.saving)
-                                .on_click(cx.listener(|this, _ev, _window, cx| {
-                                    this.save_memory(cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.memory_desc")),
-                )
-                .child(self.memory_editor.clone()),
-        );
+        // SOUL.md and MEMORY.md editors.
+        container = container
+            .child(self.render_markdown_file_card(
+                MarkdownFileCardSpec {
+                    title: tr!(cx, "bot.soul_title"),
+                    desc: tr!(cx, "bot.soul_desc"),
+                    save_id: "bot-soul-save",
+                    save_label: tr!(cx, "bot.soul_save"),
+                },
+                self.soul_editor.clone(),
+                Self::save_soul,
+                cx,
+            ))
+            .child(self.render_markdown_file_card(
+                MarkdownFileCardSpec {
+                    title: tr!(cx, "bot.memory_title"),
+                    desc: tr!(cx, "bot.memory_desc"),
+                    save_id: "bot-memory-save",
+                    save_label: tr!(cx, "bot.memory_save"),
+                },
+                self.memory_editor.clone(),
+                Self::save_memory,
+                cx,
+            ));
 
         // Audit history with one-click Undo.
-        let mut history_box = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "bot.memory_history_title")),
-            );
+        let mut history_box = bot_card(6.0, cx).child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary)
+                .child(tr!(cx, "bot.memory_history_title")),
+        );
 
         if self.history.is_empty() {
             history_box = history_box.child(

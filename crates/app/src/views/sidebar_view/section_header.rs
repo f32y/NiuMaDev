@@ -9,12 +9,11 @@ use gpui::{
     ParentElement, Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement,
     Styled, Subscription, Window, canvas, div, px,
 };
-use nmd_i18n::{UiLocale, tr};
-use nmd_ui::{
-    ActiveTheme, IconButton, IconName, Theme, UiSize, render_rotating_chevron, tooltip_text,
-};
+use nmd_i18n::tr;
+use nmd_ui::{ActiveTheme, IconButton, IconName, UiSize, render_rotating_chevron, tooltip_text};
 
 use super::super::ShellOverlayState;
+use super::super::settings_helpers::observe_theme_locale;
 
 /// Critically damped spring curve for the Workspaces header `+` button hover fade-in/fade-out.
 const WORKSPACES_ADD_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
@@ -40,8 +39,7 @@ impl WorkspacesSectionHeader {
         section_open: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         Self {
             overlays,

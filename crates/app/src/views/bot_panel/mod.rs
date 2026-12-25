@@ -10,23 +10,23 @@ use std::future::Future;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyWindowHandle, AppContext, AsyncApp, Context, Div, Entity, FontWeight,
+    AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Context, Div, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
-use nmd_base::id::BotId;
-use nmd_i18n::{UiLocale, tr};
+use nmd_base::id::{BotId, ChatId};
+use nmd_i18n::tr;
 use nmd_protocol::bot::{BotRecordPatch, BotSummary};
 use nmd_ui::{
-    ActiveTheme, Badge, EmptyState, Icon, IconButton, IconName, SegmentOption, SegmentedControl,
-    Theme, ToastTone, UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Button, EmptyState, Icon, IconButton, IconName, SegmentOption,
+    SegmentedControl, TextInputView, ToastTone, UiSize, UiTone, tooltip_text,
 };
 
 use self::automations_tab::BotAutomationsTab;
 use self::items_tab::BotItemsTab;
 use self::memory_tab::BotMemoryTab;
 use super::ShellOverlayState;
-use super::settings_helpers::OverlayToastExt;
+use super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
 use crate::app_state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +102,111 @@ pub(super) fn spawn_bot_mutation<V, T, E, Fut>(
     .detach();
 }
 
+pub(super) fn bot_card(gap_px: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(gap_px))
+        .p(px(10.0))
+        .rounded(px(8.0))
+        .bg(theme.bg_panel)
+        .border_1()
+        .border_color(theme.border_subtle)
+}
+
+pub(super) fn bot_card_section(title: SharedString, cx: &App) -> Div {
+    let theme = cx.theme();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .mt(px(4.0))
+        .pt(px(6.0))
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .child(title),
+        )
+}
+
+pub(super) fn bot_labeled_field(
+    label: SharedString,
+    input: Entity<TextInputView>,
+    flex_grow: bool,
+    cx: &App,
+) -> Div {
+    let field = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(cx.theme().fg_muted)
+                .child(label),
+        )
+        .child(input);
+
+    if flex_grow { field.flex_1() } else { field }
+}
+
+pub(super) fn bot_new_toggle_button(
+    id: &'static str,
+    label: SharedString,
+    is_open: bool,
+) -> Button {
+    Button::new(id, label)
+        .size(UiSize::Xs)
+        .secondary()
+        .icon(if is_open { IconName::X } else { IconName::Plus })
+}
+
+pub(super) fn bot_open_chat_button(
+    id: SharedString,
+    chat_id: ChatId,
+    store: Entity<AppState>,
+    cx: &App,
+) -> Button {
+    Button::new(id, tr!(cx, "bot.item_open_chat"))
+        .size(UiSize::Xs)
+        .ghost()
+        .on_click(move |_ev, _window, cx| {
+            store.update(cx, |store, cx| {
+                store.select_chat(&chat_id, cx);
+            });
+        })
+}
+
+pub(super) fn bot_empty_state(icon: IconName, label: SharedString) -> Div {
+    div().py(px(24.0)).child(EmptyState::new(icon, label))
+}
+
+pub(super) fn observe_active_bot_store<V: 'static, S: 'static>(
+    store: &Entity<S>,
+    is_active: fn(&V) -> bool,
+    sync: fn(&mut V, &Context<V>) -> bool,
+    cx: &mut Context<V>,
+) -> Vec<Subscription> {
+    let store_sub = cx.observe(store, move |this, _store, cx| {
+        if !is_active(this) {
+            return;
+        }
+        if sync(this, cx) {
+            cx.notify();
+        }
+    });
+
+    let [theme_sub, locale_sub] = observe_active_theme_locale(cx, is_active);
+    vec![store_sub, theme_sub, locale_sub]
+}
+
 pub(crate) struct BotPanelView {
     bot_id: BotId,
     store: Entity<AppState>,
@@ -130,26 +235,12 @@ impl BotPanelView {
             (s.bot_summary(&bot_id).cloned(), s.bots_revision())
         };
 
-        let store_sub = cx.observe(&store, |this, _store, cx| {
-            if !this.active {
-                return;
-            }
-            if this.sync_summary_from_store(cx) {
-                cx.notify();
-            }
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
+        let subscriptions = observe_active_bot_store(
+            &store,
+            |this: &Self| this.active,
+            Self::sync_summary_from_store,
+            cx,
+        );
 
         Self {
             bot_id,
@@ -163,7 +254,7 @@ impl BotPanelView {
             items_tab: None,
             automations_tab: None,
             memory_tab: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 

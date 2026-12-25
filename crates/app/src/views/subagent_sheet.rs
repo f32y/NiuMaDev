@@ -17,15 +17,17 @@ use nmd_chat_ui::{
     SubagentTreeGroupSet, display_subagent_label, render_cross_agent_needs_you_banner,
     render_subagent_sheet_header, render_subagent_tree_switcher,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, SubagentStatus,
     SubagentStreamEvent, SubagentSummary, TranscriptItem, UrlDecision, UrlPrompt,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
-use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, Theme};
+use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner};
 use tokio::sync::broadcast;
 
+use super::chat_stream::{ChatViewHostConfig, spawn_bound_chat_view, spawn_prompt_cards_panel};
+use super::settings_helpers::observe_theme_locale;
 use crate::app_runtime::{
     AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
 };
@@ -130,38 +132,29 @@ impl SubagentSheet {
             .cloned()
             .unwrap_or_else(|| placeholder_summary(init.subagent_id.clone()));
 
-        let chat_id = init.chat_id.clone();
-        let workspace_name = init.workspace_name.clone();
-        let workspace_root = init.workspace_root.clone();
-        let image_loader = init.image_loader.clone();
-        let html_loader = init.html_loader.clone();
-        let chat_width = init.chat_width;
-        let frame_rate_limit = init.frame_rate_limit;
-        let auto_load_external_images = init.auto_load_external_images;
         let window_visible = init.window_visible;
 
-        let chat_host = ChatTranscriptHost::new(cx);
+        let view_config = ChatViewHostConfig {
+            workspace_root: init.workspace_root,
+            image_loader: init.image_loader.clone(),
+            html_loader: init.html_loader,
+            render_window: None,
+            display_refresh_interval: None,
+            frame_rate_limit: init.frame_rate_limit,
+            auto_load_external_images: init.auto_load_external_images,
+            window_visible,
+            side_chat_action_enabled: true,
+            compact_subagent_mode: true,
+            suppress_empty_hint: false,
+        };
 
-        let chat_view = cx.new(|cx| {
-            let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
-            view.set_compact_subagent_mode(true, cx);
-            view.set_side_chat_action_enabled(true);
-            view.set_workspace_root(workspace_root);
-
-            if let Some(loader) = image_loader {
-                view.set_image_loader(loader);
-            }
-            if let Some(loader) = html_loader {
-                view.set_html_loader(loader);
-            }
-
-            view.set_frame_rate_limit(frame_rate_limit, cx);
-            view.set_auto_load_external_images(auto_load_external_images, cx);
-            view.set_window_visible(window_visible, cx);
-
-            view
-        });
-        chat_host.bind_chat(&chat_view, cx);
+        let (chat_host, chat_view) = spawn_bound_chat_view(
+            init.chat_id.clone(),
+            init.workspace_name,
+            init.chat_width,
+            &view_config,
+            cx,
+        );
 
         let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| {
             this.handle_chat_view_event(event, cx);
@@ -169,13 +162,8 @@ impl SubagentSheet {
         let metadata_bar =
             cx.new(|cx| SubagentMetadataBar::new(initial_summary.clone(), window_visible, cx));
 
-        let prompt_cards = cx.new(|cx| {
-            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
-            if let Some(loader) = init.image_loader {
-                panel.set_image_loader(loader);
-            }
-            panel
-        });
+        let prompt_cards =
+            spawn_prompt_cards_panel(PromptCardsPanelStyle::SubagentSheet, init.image_loader, cx);
 
         let prompt_cards_sub =
             cx.subscribe(&prompt_cards, |_this, _panel, event, cx| match event {
@@ -210,8 +198,7 @@ impl SubagentSheet {
                 | PromptCardsPanelEvent::HeightChanged => {}
             });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let [theme_sub, locale_sub] = observe_theme_locale(cx);
         let focus_handle = cx.focus_handle();
 
         let mut sheet = Self {
@@ -272,37 +259,6 @@ impl SubagentSheet {
         });
 
         true
-    }
-
-    pub(crate) fn has_non_whitespace_selection(&self, cx: &App) -> bool {
-        self.chat_view.read(cx).has_non_whitespace_selection()
-    }
-
-    pub(crate) fn selection_needs_async_extract(&self, cx: &App) -> bool {
-        self.chat_view.read(cx).selection_needs_async_extract()
-    }
-
-    pub(crate) fn selected_text(&self, cx: &App) -> String {
-        self.chat_view.read(cx).selected_text()
-    }
-
-    pub(crate) fn extract_selected_text_for_action(
-        &mut self,
-        cx: &mut Context<Self>,
-        on_ready: impl FnOnce(SharedString, &mut App) + 'static,
-    ) -> bool {
-        self.chat_view.update(cx, |view, cx| {
-            view.extract_selected_text_for_action(cx, move |text, view, cx| {
-                view.clear_selection(cx);
-                on_ready(text, cx);
-            })
-        })
-    }
-
-    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.chat_view.update(cx, |view, cx| {
-            view.clear_selection(cx);
-        });
     }
 
     pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
