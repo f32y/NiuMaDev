@@ -166,6 +166,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 rustc-hash = "2"
 rust-i18n = "4"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+schemars = "1"
 security-framework = "3.7.0"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }

@@ -1,18 +1,21 @@
-//! Built-in MCP tool provider exposing Bot tools (`bot_memory_forget` and `bot_item_*`, plus
-//! upcoming automation tools) exclusively to grants with a `BotMcpContext`.
+//! Built-in MCP tool provider exposing Bot tools (`bot_memory_forget`, `bot_item_*`, and
+//! `bot_automation_*`) exclusively to grants with a `BotMcpContext`.
 
 use std::sync::Arc;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{BotAutomationId, ChatId};
 use nmd_chat::agent_client::BoxFuture;
-use nmd_chat::mcp::{BuiltinMcpGrant, BuiltinToolProvider};
+use nmd_chat::mcp::{BotMcpContext, BuiltinMcpGrant, BuiltinToolProvider};
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPrecheck, BotAutomationSchedule, BotAutomationTargetMode,
     BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
     DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
+use schemars::{JsonSchema, schema_for};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use crate::items::{BotItemRef, CreateBotItemRequest, UpdateBotItemRequest};
@@ -42,391 +45,303 @@ impl BotMcpToolProvider {
     }
 }
 
-fn schema_from_value(value: Value) -> Arc<JsonObject> {
-    let map = match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ItemStatusArg {
+    Planned,
+    Working,
+    Waiting,
+    NeedsYou,
+    Done,
+    Canceled,
+}
+
+impl From<ItemStatusArg> for BotItemStatus {
+    fn from(value: ItemStatusArg) -> Self {
+        match value {
+            ItemStatusArg::Planned => Self::Planned,
+            ItemStatusArg::Working => Self::Working,
+            ItemStatusArg::Waiting => Self::Waiting,
+            ItemStatusArg::NeedsYou => Self::NeedsYou,
+            ItemStatusArg::Done => Self::Done,
+            ItemStatusArg::Canceled => Self::Canceled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ItemLinkTypeArg {
+    Chat,
+    Worktree,
+    Pr,
+    Url,
+    File,
+    Automation,
+}
+
+impl From<ItemLinkTypeArg> for BotItemLinkType {
+    fn from(value: ItemLinkTypeArg) -> Self {
+        match value {
+            ItemLinkTypeArg::Chat => Self::Chat,
+            ItemLinkTypeArg::Worktree => Self::Worktree,
+            ItemLinkTypeArg::Pr => Self::Pr,
+            ItemLinkTypeArg::Url => Self::Url,
+            ItemLinkTypeArg::File => Self::File,
+            ItemLinkTypeArg::Automation => Self::Automation,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ItemLinkArg {
+    #[serde(alias = "linkType")]
+    link_type: ItemLinkTypeArg,
+    #[schemars(length(min = 1))]
+    target: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+impl ItemLinkArg {
+    fn into_link(self) -> Result<BotItemLink, String> {
+        let target = require_non_empty(&self.target, "Each link requires a non-empty `target`.")?;
+        let label = trim_non_empty(self.label);
+
+        Ok(BotItemLink {
+            link_type: self.link_type.into(),
+            target,
+            label,
+        })
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ForgetMemoryArgs {
+    /// Exact entry or distinguishing substring to remove from MEMORY.md.
+    #[schemars(length(min = 1))]
+    entry: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ItemAddArgs {
+    /// Short task summary.
+    #[schemars(length(min = 1))]
+    title: String,
+    /// Detailed context or background.
+    #[serde(default)]
+    description: Option<String>,
+    /// Concrete completion criteria.
+    #[serde(default)]
+    done_means: Option<String>,
+    /// Initial status (`planned`, `working`, `waiting`, or `needs_you`).
+    #[serde(default)]
+    status: Option<ItemStatusArg>,
+    /// Short note describing what this item is waiting on.
+    #[serde(default)]
+    wait_note: Option<String>,
+    /// Question for the owner (required when status is `needs_you`).
+    #[serde(default)]
+    ask: Option<String>,
+    /// Optional quick-reply options for a `needs_you` question.
+    #[serde(default)]
+    options: Vec<String>,
+    /// Optional related links (chats, PRs, URLs, files, worktrees, automations).
+    #[serde(default)]
+    links: Vec<ItemLinkArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ItemUpdateArgs {
+    /// Bot-scoped sequential item number.
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// Optional optimistic-lock version check.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    expected_version: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    done_means: Option<String>,
+    #[serde(default)]
+    status: Option<ItemStatusArg>,
+    /// Set a wait note, or pass null to clear it.
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    wait_note: Option<Option<String>>,
+    /// Append a progress comment to the item timeline.
+    #[serde(default)]
+    comment: Option<String>,
+    /// Question prompt for the owner when moving to `needs_you`.
+    #[serde(default)]
+    ask: Option<String>,
+    /// Quick-reply choices accompanying `ask`.
+    #[serde(default)]
+    options: Vec<String>,
+    /// Set true to clear an attached question.
+    #[serde(default)]
+    clear_question: bool,
+    /// Optional related links (chats, PRs, URLs, files, worktrees, automations).
+    #[serde(default)]
+    links: Vec<ItemLinkArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ItemListArgs {
+    #[serde(default)]
+    status: Option<ItemStatusArg>,
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
+    limit: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ItemShowArgs {
+    /// Bot-scoped sequential item number.
+    #[schemars(range(min = 1))]
+    number: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AutomationCreateArgs {
+    /// Short automation label.
+    #[schemars(length(min = 1))]
+    name: String,
+    /// Instructions executed when the schedule triggers.
+    #[schemars(length(min = 1))]
+    prompt: String,
+    /// Schedule object tagged by `type`: `hourly` ({minute}), `daily` ({hour, minute}), `weekdays` ({hour, minute}), `weekly` ({day_of_week, hour, minute}), `cron` ({expression}), or `once` ({runAtMs}).
+    schedule: Value,
+    /// Optional timezone (`local`, `UTC`, or `±HH:MM`). Defaults to host local timezone.
+    #[serde(default)]
+    timezone: Option<String>,
+    /// Where runs execute: `new_chat`, `home_chat`, or `{ type: "specificChat", chatId: "..." }`.
+    #[serde(default)]
+    target_mode: Option<Value>,
+    /// Optional shell command checked before scheduled runs ({ command, timeout_secs? }). Exit 0 runs the prompt; non-zero skips.
+    #[serde(default)]
+    precheck: Option<Value>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    missed_run_grace_ms: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AutomationListArgs {
+    #[serde(default)]
+    include_disabled: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AutomationUpdateArgs {
+    #[schemars(length(min = 1))]
+    automation_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    /// Schedule object tagged by `type`: `hourly`, `daily`, `weekdays`, `weekly`, `cron`, or `once`.
+    #[serde(default)]
+    schedule: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    timezone: Option<Option<String>>,
+    #[serde(default)]
+    target_mode: Option<Value>,
+    /// Optional shell command checked before scheduled runs ({ command, timeout_secs? }) or null to clear.
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    precheck: Option<Value>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    missed_run_grace_ms: Option<u64>,
+    #[serde(default)]
+    delete: bool,
+}
+
+fn deserialize_present_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
+fn build_tool<A: JsonSchema>(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    read_only: bool,
+    idempotent: bool,
+) -> Tool {
+    let schema = match serde_json::to_value(schema_for!(A)) {
+        Ok(Value::Object(map)) => Arc::new(map),
+        _ => Arc::new(JsonObject::new()),
     };
 
-    Arc::new(map)
+    let mut tool = Tool::new(name, description, schema);
+    tool.title = Some(title.to_string());
+
+    tool.annotations = Some(
+        ToolAnnotations::with_title(title)
+            .read_only(read_only)
+            .destructive(false)
+            .idempotent(idempotent)
+            .open_world(false),
+    );
+
+    tool
 }
 
-fn links_schema() -> Value {
-    json!({
-        "type": "array",
-        "description": "Optional related links (chats, PRs, URLs, files, worktrees, automations).",
-        "items": {
-            "type": "object",
-            "properties": {
-                "link_type": {
-                    "type": "string",
-                    "enum": ["chat", "worktree", "pr", "url", "file", "automation"]
-                },
-                "target": {
-                    "type": "string",
-                    "minLength": 1
-                },
-                "label": {
-                    "type": "string"
-                }
-            },
-            "required": ["link_type", "target"],
-            "additionalProperties": false
-        }
+fn tool_err(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
+}
+
+fn parse_tool_args<A: DeserializeOwned>(args: Map<String, Value>) -> Result<A, String> {
+    serde_json::from_value(Value::Object(args)).map_err(|err| format!("Invalid arguments: {err}"))
+}
+
+fn require_writes(ctx: &BotMcpContext, tool_name: &str) -> Result<(), String> {
+    if ctx.mode.allows_writes() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{tool_name} is not allowed in read-only or reply-only mode."
+        ))
+    }
+}
+
+fn require_non_empty(raw: &str, err_msg: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        Err(err_msg.to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn trim_non_empty(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     })
 }
 
-fn bot_memory_forget_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_MEMORY_FORGET_TOOL_NAME,
-        "Remove or retire a matching entry from this Bot's MEMORY.md and record an undoable history entry. Use this instead of deleting lines directly from MEMORY.md.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "entry": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Exact entry or distinguishing substring to remove from MEMORY.md."
-                }
-            },
-            "required": ["entry"],
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("Forget Bot Memory Entry".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("Forget Bot Memory Entry")
-            .read_only(false)
-            .destructive(false)
-            .idempotent(true)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn bot_item_add_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_ITEM_ADD_TOOL_NAME,
-        "Create a tracked work item on this Bot's board. Returns its sequential `#number` and optimistic-lock `version`.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Short task summary."
-                },
-                "description": {
-                    "type": "string",
-                    "description": "Detailed context or background."
-                },
-                "done_means": {
-                    "type": "string",
-                    "description": "Concrete completion criteria."
-                },
-                "status": {
-                    "type": "string",
-                    "enum": ["planned", "working", "waiting", "needs_you"],
-                    "default": "planned"
-                },
-                "wait_note": {
-                    "type": "string",
-                    "description": "Short note describing what this item is waiting on."
-                },
-                "ask": {
-                    "type": "string",
-                    "description": "Question for the owner (required when status is `needs_you`)."
-                },
-                "options": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional quick-reply options for a `needs_you` question."
-                },
-                "links": links_schema()
-            },
-            "required": ["title"],
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("Create Bot Work Item".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("Create Bot Work Item")
-            .read_only(false)
-            .destructive(false)
-            .idempotent(false)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn bot_item_update_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_ITEM_UPDATE_TOOL_NAME,
-        "Update an existing Bot work item by `#number`. Pass `status: \"needs_you\"` with `ask` (and optional `options`) to notify the owner for a decision.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "number": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Bot-scoped sequential item number."
-                },
-                "expected_version": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Optional optimistic-lock version check."
-                },
-                "title": { "type": "string" },
-                "description": { "type": "string" },
-                "done_means": { "type": "string" },
-                "status": {
-                    "type": "string",
-                    "enum": ["planned", "working", "waiting", "needs_you", "done", "canceled"]
-                },
-                "wait_note": {
-                    "type": ["string", "null"],
-                    "description": "Set a wait note, or pass null to clear it."
-                },
-                "comment": {
-                    "type": "string",
-                    "description": "Append a progress comment to the item timeline."
-                },
-                "ask": {
-                    "type": "string",
-                    "description": "Question prompt for the owner when moving to `needs_you`."
-                },
-                "options": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Quick-reply choices accompanying `ask`."
-                },
-                "clear_question": {
-                    "type": "boolean",
-                    "description": "Set true to clear an attached question."
-                },
-                "links": links_schema()
-            },
-            "required": ["number"],
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("Update Bot Work Item".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("Update Bot Work Item")
-            .read_only(false)
-            .destructive(false)
-            .idempotent(false)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn bot_item_list_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_ITEM_LIST_TOOL_NAME,
-        "List work items on this Bot's board, optionally filtered by status.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "status": {
-                    "type": "string",
-                    "enum": ["planned", "working", "waiting", "needs_you", "done", "canceled"]
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_ITEM_LIST_LIMIT,
-                    "default": DEFAULT_ITEM_LIST_LIMIT
-                }
-            },
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("List Bot Work Items".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("List Bot Work Items")
-            .read_only(true)
-            .destructive(false)
-            .idempotent(true)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn bot_item_show_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_ITEM_SHOW_TOOL_NAME,
-        "Inspect one Bot work item by `#number` together with its full timeline events.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "number": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Bot-scoped sequential item number."
-                }
-            },
-            "required": ["number"],
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("Show Bot Work Item".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("Show Bot Work Item")
-            .read_only(true)
-            .destructive(false)
-            .idempotent(true)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn schedule_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Schedule object tagged by `type`: `hourly` ({minute}), `daily` ({hour, minute}), `weekdays` ({hour, minute}), `weekly` ({day_of_week, hour, minute}), `cron` ({expression}), or `once` ({runAtMs})."
-    })
-}
-
-fn precheck_schema() -> Value {
-    json!({
-        "type": ["object", "null"],
-        "description": "Optional shell command checked before scheduled runs ({ command, timeout_secs? }). Exit 0 runs the prompt; non-zero skips."
-    })
-}
-
-fn bot_automation_create_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_AUTOMATION_CREATE_TOOL_NAME,
-        "Create a recurring scheduled automation or one-shot reminder owned by this Bot.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Short automation label."
-                },
-                "prompt": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Instructions executed when the schedule triggers."
-                },
-                "schedule": schedule_schema(),
-                "timezone": {
-                    "type": "string",
-                    "description": "Optional timezone (`local`, `UTC`, or `±HH:MM`). Defaults to host local timezone."
-                },
-                "target_mode": {
-                    "description": "Where runs execute: `new_chat`, `home_chat`, or `{ type: \"specificChat\", chatId: \"...\" }`."
-                },
-                "precheck": precheck_schema(),
-                "enabled": {
-                    "type": "boolean",
-                    "default": true
-                },
-                "missed_run_grace_ms": {
-                    "type": "integer",
-                    "minimum": 0
-                }
-            },
-            "required": ["name", "prompt", "schedule"],
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("Create Bot Automation".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("Create Bot Automation")
-            .read_only(false)
-            .destructive(false)
-            .idempotent(false)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn bot_automation_list_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_AUTOMATION_LIST_TOOL_NAME,
-        "List scheduled automations and one-shot reminders configured for this Bot.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "include_disabled": {
-                    "type": "boolean",
-                    "default": true
-                }
-            },
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("List Bot Automations".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("List Bot Automations")
-            .read_only(true)
-            .destructive(false)
-            .idempotent(true)
-            .open_world(false),
-    );
-
-    tool
-}
-
-fn bot_automation_update_tool_definition() -> Tool {
-    let mut tool = Tool::new(
-        BOT_AUTOMATION_UPDATE_TOOL_NAME,
-        "Pause, resume, edit, or delete an existing Bot automation by `automation_id`.",
-        schema_from_value(json!({
-            "type": "object",
-            "properties": {
-                "automation_id": {
-                    "type": "string",
-                    "minLength": 1
-                },
-                "name": { "type": "string" },
-                "prompt": { "type": "string" },
-                "schedule": schedule_schema(),
-                "timezone": { "type": ["string", "null"] },
-                "target_mode": {},
-                "precheck": precheck_schema(),
-                "enabled": { "type": "boolean" },
-                "missed_run_grace_ms": {
-                    "type": "integer",
-                    "minimum": 0
-                },
-                "delete": {
-                    "type": "boolean",
-                    "default": false
-                }
-            },
-            "required": ["automation_id"],
-            "additionalProperties": false
-        })),
-    );
-    tool.title = Some("Update Bot Automation".to_string());
-
-    tool.annotations = Some(
-        ToolAnnotations::with_title("Update Bot Automation")
-            .read_only(false)
-            .destructive(false)
-            .idempotent(false)
-            .open_world(false),
-    );
-
-    tool
+fn require_positive(value: u64, key: &str) -> Result<u64, String> {
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err(format!("`{key}` must be a positive integer."))
+    }
 }
 
 fn parse_target_mode_arg(raw: &Value) -> Result<BotAutomationTargetMode, String> {
@@ -461,6 +376,7 @@ fn parse_precheck_value(raw: &Value) -> Result<Option<BotAutomationPrecheck>, St
     if raw.is_null() {
         return Ok(None);
     }
+
     let Some(obj) = raw.as_object() else {
         return Err("`precheck` must be an object or null.".to_string());
     };
@@ -486,100 +402,383 @@ fn parse_precheck_value(raw: &Value) -> Result<Option<BotAutomationPrecheck>, St
     }))
 }
 
-fn parse_status_arg(args: &Map<String, Value>, key: &str) -> Result<Option<BotItemStatus>, String> {
-    let Some(raw) = args.get(key) else {
-        return Ok(None);
-    };
-    let Some(text) = raw.as_str() else {
-        return Err(format!("`{key}` must be a string."));
-    };
+impl BotMcpToolProvider {
+    async fn handle_memory_forget(
+        &self,
+        args: Map<String, Value>,
+        grant: &BuiltinMcpGrant,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        require_writes(ctx, BOT_MEMORY_FORGET_TOOL_NAME)?;
+        let parsed: ForgetMemoryArgs = parse_tool_args(args)?;
+        let entry = require_non_empty(&parsed.entry, "`entry` must be a non-empty string.")?;
 
-    BotItemStatus::parse(text.trim())
-        .map(Some)
-        .ok_or_else(|| format!("Invalid item status `{text}`."))
-}
+        let result = self
+            .service
+            .forget_memory(ctx.bot_id.clone(), entry, Some(grant.chat_id.clone()))
+            .await
+            .map_err(|err| err.to_string())?;
 
-fn parse_links_arg(args: &Map<String, Value>) -> Result<Vec<BotItemLink>, String> {
-    let Some(raw) = args.get("links") else {
-        return Ok(Vec::new());
-    };
-    let Some(array) = raw.as_array() else {
-        return Err("`links` must be an array.".to_string());
-    };
-
-    let mut links = Vec::with_capacity(array.len());
-
-    for entry in array {
-        let Some(obj) = entry.as_object() else {
-            return Err("Each link entry must be an object.".to_string());
+        let message = if result.removed_lines.is_empty() {
+            "No matching entry found in MEMORY.md.".to_string()
+        } else {
+            format!(
+                "Removed {} matching entry(s) from MEMORY.md.",
+                result.removed_lines.len()
+            )
         };
 
-        let link_type_raw = obj
-            .get("link_type")
-            .or_else(|| obj.get("linkType"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Each link requires `link_type`.".to_string())?;
-        let link_type = BotItemLinkType::parse(link_type_raw.trim())
-            .ok_or_else(|| format!("Invalid link_type `{link_type_raw}`."))?;
+        Ok(json!({
+            "removed": !result.removed_lines.is_empty(),
+            "removedCount": result.removed_lines.len(),
+            "removedLines": result.removed_lines,
+            "historyEntryId": result.history_entry.as_ref().map(|entry| entry.id),
+            "message": message,
+        }))
+    }
 
-        let target = obj
-            .get("target")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .ok_or_else(|| "Each link requires a non-empty `target`.".to_string())?
-            .to_string();
+    async fn handle_item_add(
+        &self,
+        args: Map<String, Value>,
+        grant: &BuiltinMcpGrant,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        require_writes(ctx, BOT_ITEM_ADD_TOOL_NAME)?;
+        let parsed: ItemAddArgs = parse_tool_args(args)?;
+        let title = require_non_empty(&parsed.title, "`title` must be a non-empty string.")?;
 
-        let label = obj
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
+        let status = match parsed.status.map(BotItemStatus::from) {
+            Some(BotItemStatus::Done | BotItemStatus::Canceled) => {
+                return Err(
+                    "New items must start in planned, working, waiting, or needs_you.".to_string(),
+                );
+            }
+            Some(status) => status,
+            None => BotItemStatus::Planned,
+        };
 
-        links.push(BotItemLink {
-            link_type,
-            target,
-            label,
+        let links = parsed
+            .links
+            .into_iter()
+            .map(ItemLinkArg::into_link)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let options = parsed.options;
+
+        let question = trim_non_empty(parsed.ask).map(|ask| BotItemQuestion {
+            ask,
+            options,
+            answered_text: None,
+            answered_at_ms: None,
         });
+
+        let item = self
+            .service
+            .create_item(CreateBotItemRequest {
+                bot_id: ctx.bot_id.clone(),
+                origin_chat_id: Some(grant.chat_id.clone()),
+                title,
+                description: parsed.description.unwrap_or_default(),
+                done_means: parsed.done_means.unwrap_or_default(),
+                status,
+                wait_note: trim_non_empty(parsed.wait_note),
+                question,
+                links,
+                actor_type: BotActorType::Bot,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+
+        Ok(json!({
+            "number": item.number,
+            "version": item.version,
+            "item": item,
+            "message": format!("Created Bot item #{} ({}).", item.number, item.status.as_str()),
+        }))
     }
 
-    Ok(links)
-}
+    async fn handle_item_update(
+        &self,
+        args: Map<String, Value>,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        require_writes(ctx, BOT_ITEM_UPDATE_TOOL_NAME)?;
+        let parsed: ItemUpdateArgs = parse_tool_args(args)?;
+        let number = require_positive(parsed.number, "number")?;
 
-fn parse_options_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let Some(raw) = args.get("options") else {
-        return Ok(Vec::new());
-    };
-    let Some(array) = raw.as_array() else {
-        return Err("`options` must be an array of strings.".to_string());
-    };
+        let expected_version = parsed
+            .expected_version
+            .map(|val| require_positive(val, "expected_version"))
+            .transpose()?;
 
-    let mut out = Vec::with_capacity(array.len());
+        let append_links = parsed
+            .links
+            .into_iter()
+            .map(ItemLinkArg::into_link)
+            .collect::<Result<Vec<_>, _>>()?;
 
-    for value in array {
-        let Some(text) = value.as_str() else {
-            return Err("Every option in `options` must be a string.".to_string());
+        let wait_note = match parsed.wait_note {
+            None => FieldPatch::Unchanged,
+            Some(None) => FieldPatch::Clear,
+            Some(Some(text)) => match trim_non_empty(Some(text)) {
+                Some(clean) => FieldPatch::Set(clean),
+                None => FieldPatch::Clear,
+            },
         };
-        out.push(text.to_string());
+
+        let question = if parsed.clear_question {
+            FieldPatch::Clear
+        } else if let Some(ask) = parsed.ask {
+            FieldPatch::Set(BotItemQuestion {
+                ask,
+                options: parsed.options,
+                answered_text: None,
+                answered_at_ms: None,
+            })
+        } else {
+            FieldPatch::Unchanged
+        };
+
+        let item = self
+            .service
+            .update_item(UpdateBotItemRequest {
+                item_ref: BotItemRef::Number {
+                    bot_id: ctx.bot_id.clone(),
+                    number,
+                },
+                expected_version,
+                title: parsed.title,
+                description: parsed.description,
+                done_means: parsed.done_means,
+                status: parsed.status.map(BotItemStatus::from),
+                wait_note,
+                question,
+                append_links,
+                comment: parsed.comment,
+                actor_type: BotActorType::Bot,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+
+        Ok(json!({
+            "number": item.number,
+            "version": item.version,
+            "item": item,
+            "message": format!("Updated Bot item #{} (status={}, version={}).", item.number, item.status.as_str(), item.version),
+        }))
     }
 
-    Ok(out)
-}
+    async fn handle_item_list(
+        &self,
+        args: Map<String, Value>,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        let parsed: ItemListArgs = parse_tool_args(args)?;
 
-fn parse_positive_u64(args: &Map<String, Value>, key: &str) -> Result<Option<u64>, String> {
-    let Some(raw) = args.get(key) else {
-        return Ok(None);
-    };
-    let Some(num) = raw.as_u64().filter(|value| *value > 0) else {
-        return Err(format!("`{key}` must be a positive integer."));
-    };
+        let limit = match parsed.limit {
+            Some(val) => (require_positive(val, "limit")? as usize).min(MAX_ITEM_LIST_LIMIT),
+            None => DEFAULT_ITEM_LIST_LIMIT,
+        };
 
-    Ok(Some(num))
-}
+        let items = self
+            .service
+            .list_items(
+                Some(ctx.bot_id.clone()),
+                parsed.status.map(BotItemStatus::from),
+                Some(limit),
+            )
+            .await
+            .map_err(|err| err.to_string())?;
 
-fn tool_err(message: impl Into<String>) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(message.into())])
+        Ok(json!({
+            "count": items.len(),
+            "items": items,
+        }))
+    }
+
+    async fn handle_item_show(
+        &self,
+        args: Map<String, Value>,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        let parsed: ItemShowArgs = parse_tool_args(args)?;
+        let number = require_positive(parsed.number, "number")?;
+
+        let detail = self
+            .service
+            .get_item_detail(BotItemRef::Number {
+                bot_id: ctx.bot_id.clone(),
+                number,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+
+        Ok(json!({
+            "item": detail.item,
+            "events": detail.events,
+        }))
+    }
+
+    async fn handle_automation_create(
+        &self,
+        args: Map<String, Value>,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        require_writes(ctx, BOT_AUTOMATION_CREATE_TOOL_NAME)?;
+        let parsed: AutomationCreateArgs = parse_tool_args(args)?;
+        let name = require_non_empty(&parsed.name, "`name` must be a non-empty string.")?;
+        let prompt = require_non_empty(&parsed.prompt, "`prompt` must be a non-empty string.")?;
+
+        let schedule: BotAutomationSchedule = serde_json::from_value(parsed.schedule)
+            .map_err(|err| format!("Invalid `schedule`: {err}"))?;
+
+        let target_mode = match parsed.target_mode {
+            Some(raw) => parse_target_mode_arg(&raw)?,
+            None => BotAutomationTargetMode::NewChat,
+        };
+
+        let precheck = match parsed.precheck {
+            Some(raw) => parse_precheck_value(&raw)?,
+            None => None,
+        };
+
+        let automation = self
+            .service
+            .create_automation(CreateBotAutomationRequest {
+                bot_id: ctx.bot_id.clone(),
+                name,
+                prompt,
+                schedule,
+                timezone: parsed.timezone,
+                target_mode,
+                precheck,
+                enabled: parsed.enabled.unwrap_or(true),
+                missed_run_grace_ms: parsed.missed_run_grace_ms,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+
+        let desc = describe_schedule(&automation.schedule);
+
+        Ok(json!({
+            "id": automation.id.as_str(),
+            "nextRunAtMs": automation.next_run_at_ms,
+            "scheduleDescription": desc,
+            "automation": automation,
+            "message": format!("Created automation `{}` ({desc}).", automation.name),
+        }))
+    }
+
+    async fn handle_automation_list(
+        &self,
+        args: Map<String, Value>,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        let parsed: AutomationListArgs = parse_tool_args(args)?;
+        let include_disabled = parsed.include_disabled.unwrap_or(true);
+
+        let automations = self
+            .service
+            .list_automations(Some(ctx.bot_id.clone()), include_disabled)
+            .await
+            .map_err(|err| err.to_string())?;
+
+        Ok(json!({
+            "count": automations.len(),
+            "automations": automations,
+        }))
+    }
+
+    async fn handle_automation_update(
+        &self,
+        args: Map<String, Value>,
+        ctx: &BotMcpContext,
+    ) -> Result<Value, String> {
+        require_writes(ctx, BOT_AUTOMATION_UPDATE_TOOL_NAME)?;
+        let parsed: AutomationUpdateArgs = parse_tool_args(args)?;
+        let auto_id_raw = require_non_empty(
+            &parsed.automation_id,
+            "`automation_id` must be a non-empty string.",
+        )?;
+        let automation_id = BotAutomationId::from(auto_id_raw.clone());
+
+        // Ensure the target automation belongs to the caller's Bot before mutating.
+        let owned_by_bot = self
+            .service
+            .list_automations(Some(ctx.bot_id.clone()), true)
+            .await
+            .ok()
+            .is_some_and(|list| list.iter().any(|entry| entry.id == automation_id));
+
+        if !owned_by_bot {
+            return Err(format!(
+                "Automation `{auto_id_raw}` not found for this Bot."
+            ));
+        }
+        if parsed.delete {
+            let deleted = self
+                .service
+                .delete_automation(automation_id)
+                .await
+                .map_err(|err| err.to_string())?;
+
+            return Ok(json!({
+                "deleted": deleted,
+                "automationId": auto_id_raw,
+            }));
+        }
+
+        let schedule = parsed
+            .schedule
+            .map(|val| {
+                serde_json::from_value::<BotAutomationSchedule>(val)
+                    .map_err(|err| format!("Invalid `schedule`: {err}"))
+            })
+            .transpose()?;
+
+        let timezone = match parsed.timezone {
+            None => FieldPatch::Unchanged,
+            Some(None) => FieldPatch::Clear,
+            Some(Some(text)) => FieldPatch::Set(text),
+        };
+
+        let target_mode = parsed
+            .target_mode
+            .as_ref()
+            .map(parse_target_mode_arg)
+            .transpose()?;
+
+        let precheck = match parsed.precheck {
+            None => FieldPatch::Unchanged,
+            Some(raw) => match parse_precheck_value(&raw)? {
+                Some(val) => FieldPatch::Set(val),
+                None => FieldPatch::Clear,
+            },
+        };
+
+        let automation = self
+            .service
+            .update_automation(UpdateBotAutomationRequest {
+                automation_id,
+                name: parsed.name,
+                prompt: parsed.prompt,
+                schedule,
+                timezone,
+                target_mode,
+                precheck,
+                enabled: parsed.enabled,
+                missed_run_grace_ms: parsed.missed_run_grace_ms,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+
+        Ok(json!({
+            "id": automation.id.as_str(),
+            "nextRunAtMs": automation.next_run_at_ms,
+            "automation": automation,
+            "message": format!("Updated automation `{}`.", automation.name),
+        }))
+    }
 }
 
 impl BuiltinToolProvider for BotMcpToolProvider {
@@ -592,17 +791,69 @@ impl BuiltinToolProvider for BotMcpToolProvider {
         }
 
         let mut tools = vec![
-            bot_item_list_tool_definition(),
-            bot_item_show_tool_definition(),
-            bot_automation_list_tool_definition(),
+            build_tool::<ItemListArgs>(
+                BOT_ITEM_LIST_TOOL_NAME,
+                "List Bot Work Items",
+                "List work items on this Bot's board, optionally filtered by status.",
+                true,
+                true,
+            ),
+            build_tool::<ItemShowArgs>(
+                BOT_ITEM_SHOW_TOOL_NAME,
+                "Show Bot Work Item",
+                "Inspect one Bot work item by `#number` together with its full timeline events.",
+                true,
+                true,
+            ),
+            build_tool::<AutomationListArgs>(
+                BOT_AUTOMATION_LIST_TOOL_NAME,
+                "List Bot Automations",
+                "List scheduled automations and one-shot reminders configured for this Bot.",
+                true,
+                true,
+            ),
         ];
 
         if ctx.mode.allows_writes() {
-            tools.push(bot_memory_forget_tool_definition());
-            tools.push(bot_item_add_tool_definition());
-            tools.push(bot_item_update_tool_definition());
-            tools.push(bot_automation_create_tool_definition());
-            tools.push(bot_automation_update_tool_definition());
+            tools.push(build_tool::<ForgetMemoryArgs>(
+                BOT_MEMORY_FORGET_TOOL_NAME,
+                "Forget Bot Memory Entry",
+                "Remove or retire a matching entry from this Bot's MEMORY.md and record an undoable history entry. Use this instead of deleting lines directly from MEMORY.md.",
+                false,
+                true,
+            ));
+
+            tools.push(build_tool::<ItemAddArgs>(
+                BOT_ITEM_ADD_TOOL_NAME,
+                "Create Bot Work Item",
+                "Create a tracked work item on this Bot's board. Returns its sequential `#number` and optimistic-lock `version`.",
+                false,
+                false,
+            ));
+
+            tools.push(build_tool::<ItemUpdateArgs>(
+                BOT_ITEM_UPDATE_TOOL_NAME,
+                "Update Bot Work Item",
+                "Update an existing Bot work item by `#number`. Pass `status: \"needs_you\"` with `ask` (and optional `options`) to notify the owner for a decision.",
+                false,
+                false,
+            ));
+
+            tools.push(build_tool::<AutomationCreateArgs>(
+                BOT_AUTOMATION_CREATE_TOOL_NAME,
+                "Create Bot Automation",
+                "Create a recurring scheduled automation or one-shot reminder owned by this Bot.",
+                false,
+                false,
+            ));
+
+            tools.push(build_tool::<AutomationUpdateArgs>(
+                BOT_AUTOMATION_UPDATE_TOOL_NAME,
+                "Update Bot Automation",
+                "Pause, resume, edit, or delete an existing Bot automation by `automation_id`.",
+                false,
+                false,
+            ));
         }
 
         tools
@@ -621,498 +872,22 @@ impl BuiltinToolProvider for BotMcpToolProvider {
                 return None;
             }
 
-            match name {
-                BOT_MEMORY_FORGET_TOOL_NAME => {
-                    if !ctx.mode.allows_writes() {
-                        return Some(tool_err(
-                            "bot_memory_forget is not allowed in read-only or reply-only mode.",
-                        ));
-                    }
-                    let Some(entry) = args
-                        .get("entry")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    else {
-                        return Some(tool_err("`entry` must be a non-empty string."));
-                    };
+            let outcome = match name {
+                BOT_MEMORY_FORGET_TOOL_NAME => self.handle_memory_forget(args, grant, ctx).await,
+                BOT_ITEM_ADD_TOOL_NAME => self.handle_item_add(args, grant, ctx).await,
+                BOT_ITEM_UPDATE_TOOL_NAME => self.handle_item_update(args, ctx).await,
+                BOT_ITEM_LIST_TOOL_NAME => self.handle_item_list(args, ctx).await,
+                BOT_ITEM_SHOW_TOOL_NAME => self.handle_item_show(args, ctx).await,
+                BOT_AUTOMATION_CREATE_TOOL_NAME => self.handle_automation_create(args, ctx).await,
+                BOT_AUTOMATION_LIST_TOOL_NAME => self.handle_automation_list(args, ctx).await,
+                BOT_AUTOMATION_UPDATE_TOOL_NAME => self.handle_automation_update(args, ctx).await,
+                _ => return None,
+            };
 
-                    match self
-                        .service
-                        .forget_memory(
-                            ctx.bot_id.clone(),
-                            entry.to_string(),
-                            Some(grant.chat_id.clone()),
-                        )
-                        .await
-                    {
-                        Ok(result) => {
-                            let message = if result.removed_lines.is_empty() {
-                                "No matching entry found in MEMORY.md.".to_string()
-                            } else {
-                                format!(
-                                    "Removed {} matching entry(s) from MEMORY.md.",
-                                    result.removed_lines.len()
-                                )
-                            };
-
-                            Some(CallToolResult::structured(json!({
-                                "removed": !result.removed_lines.is_empty(),
-                                "removedCount": result.removed_lines.len(),
-                                "removedLines": result.removed_lines,
-                                "historyEntryId": result.history_entry.as_ref().map(|entry| entry.id),
-                                "message": message,
-                            })))
-                        }
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_ITEM_ADD_TOOL_NAME => {
-                    if !ctx.mode.allows_writes() {
-                        return Some(tool_err(
-                            "bot_item_add is not allowed in read-only or reply-only mode.",
-                        ));
-                    }
-                    let Some(title) = args
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    else {
-                        return Some(tool_err("`title` must be a non-empty string."));
-                    };
-
-                    let status = match parse_status_arg(&args, "status") {
-                        Ok(Some(BotItemStatus::Done | BotItemStatus::Canceled)) => {
-                            return Some(tool_err(
-                                "New items must start in planned, working, waiting, or needs_you.",
-                            ));
-                        }
-                        Ok(Some(status)) => status,
-                        Ok(None) => BotItemStatus::Planned,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let links = match parse_links_arg(&args) {
-                        Ok(links) => links,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let options = match parse_options_arg(&args) {
-                        Ok(options) => options,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let question = args
-                        .get("ask")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(|ask| BotItemQuestion {
-                            ask: ask.to_string(),
-                            options,
-                            answered_text: None,
-                            answered_at_ms: None,
-                        });
-
-                    let request = CreateBotItemRequest {
-                        bot_id: ctx.bot_id.clone(),
-                        origin_chat_id: Some(grant.chat_id.clone()),
-                        title: title.to_string(),
-                        description: args
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        done_means: args
-                            .get("done_means")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        status,
-                        wait_note: args
-                            .get("wait_note")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|val| !val.is_empty())
-                            .map(str::to_string),
-                        question,
-                        links,
-                        actor_type: BotActorType::Bot,
-                    };
-
-                    match self.service.create_item(request).await {
-                        Ok(item) => Some(CallToolResult::structured(json!({
-                            "number": item.number,
-                            "version": item.version,
-                            "item": item,
-                            "message": format!("Created Bot item #{} ({}).", item.number, item.status.as_str()),
-                        }))),
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_ITEM_UPDATE_TOOL_NAME => {
-                    if !ctx.mode.allows_writes() {
-                        return Some(tool_err(
-                            "bot_item_update is not allowed in read-only or reply-only mode.",
-                        ));
-                    }
-
-                    let number = match parse_positive_u64(&args, "number") {
-                        Ok(Some(num)) => num,
-                        Ok(None) => return Some(tool_err("`number` is required.")),
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let expected_version = match parse_positive_u64(&args, "expected_version") {
-                        Ok(val) => val,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let status = match parse_status_arg(&args, "status") {
-                        Ok(val) => val,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let append_links = match parse_links_arg(&args) {
-                        Ok(links) => links,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let options = match parse_options_arg(&args) {
-                        Ok(options) => options,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let wait_note = match args.get("wait_note") {
-                        None => FieldPatch::Unchanged,
-                        Some(Value::Null) => FieldPatch::Clear,
-                        Some(Value::String(text)) => {
-                            let trimmed = text.trim();
-
-                            if trimmed.is_empty() {
-                                FieldPatch::Clear
-                            } else {
-                                FieldPatch::Set(trimmed.to_string())
-                            }
-                        }
-                        Some(_) => {
-                            return Some(tool_err("`wait_note` must be a string or null."));
-                        }
-                    };
-
-                    let clear_question = args
-                        .get("clear_question")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-
-                    let question = if clear_question {
-                        FieldPatch::Clear
-                    } else if let Some(ask) = args.get("ask").and_then(Value::as_str) {
-                        FieldPatch::Set(BotItemQuestion {
-                            ask: ask.to_string(),
-                            options,
-                            answered_text: None,
-                            answered_at_ms: None,
-                        })
-                    } else {
-                        FieldPatch::Unchanged
-                    };
-
-                    let request = UpdateBotItemRequest {
-                        item_ref: BotItemRef::Number {
-                            bot_id: ctx.bot_id.clone(),
-                            number,
-                        },
-                        expected_version,
-                        title: args
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        description: args
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        done_means: args
-                            .get("done_means")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        status,
-                        wait_note,
-                        question,
-                        append_links,
-                        comment: args
-                            .get("comment")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        actor_type: BotActorType::Bot,
-                    };
-
-                    match self.service.update_item(request).await {
-                        Ok(item) => Some(CallToolResult::structured(json!({
-                            "number": item.number,
-                            "version": item.version,
-                            "item": item,
-                            "message": format!("Updated Bot item #{} (status={}, version={}).", item.number, item.status.as_str(), item.version),
-                        }))),
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_ITEM_LIST_TOOL_NAME => {
-                    let status = match parse_status_arg(&args, "status") {
-                        Ok(val) => val,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    let limit = match parse_positive_u64(&args, "limit") {
-                        Ok(Some(val)) => (val as usize).min(MAX_ITEM_LIST_LIMIT),
-                        Ok(None) => DEFAULT_ITEM_LIST_LIMIT,
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    match self
-                        .service
-                        .list_items(Some(ctx.bot_id.clone()), status, Some(limit))
-                        .await
-                    {
-                        Ok(items) => Some(CallToolResult::structured(json!({
-                            "count": items.len(),
-                            "items": items,
-                        }))),
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_ITEM_SHOW_TOOL_NAME => {
-                    let number = match parse_positive_u64(&args, "number") {
-                        Ok(Some(num)) => num,
-                        Ok(None) => return Some(tool_err("`number` is required.")),
-                        Err(msg) => return Some(tool_err(msg)),
-                    };
-
-                    match self
-                        .service
-                        .get_item_detail(BotItemRef::Number {
-                            bot_id: ctx.bot_id.clone(),
-                            number,
-                        })
-                        .await
-                    {
-                        Ok(detail) => Some(CallToolResult::structured(json!({
-                            "item": detail.item,
-                            "events": detail.events,
-                        }))),
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_AUTOMATION_CREATE_TOOL_NAME => {
-                    if !ctx.mode.allows_writes() {
-                        return Some(tool_err(
-                            "bot_automation_create is not allowed in read-only or reply-only mode.",
-                        ));
-                    }
-                    let Some(name) = args
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                    else {
-                        return Some(tool_err("`name` must be a non-empty string."));
-                    };
-                    let Some(prompt) = args
-                        .get("prompt")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                    else {
-                        return Some(tool_err("`prompt` must be a non-empty string."));
-                    };
-                    let Some(schedule_val) = args.get("schedule") else {
-                        return Some(tool_err("`schedule` is required."));
-                    };
-
-                    let schedule: BotAutomationSchedule =
-                        match serde_json::from_value(schedule_val.clone()) {
-                            Ok(sched) => sched,
-                            Err(err) => {
-                                return Some(tool_err(format!("Invalid `schedule`: {err}")));
-                            }
-                        };
-
-                    let target_mode = match args.get("target_mode") {
-                        Some(raw) => match parse_target_mode_arg(raw) {
-                            Ok(mode) => mode,
-                            Err(msg) => return Some(tool_err(msg)),
-                        },
-                        None => BotAutomationTargetMode::NewChat,
-                    };
-
-                    let precheck = match args.get("precheck") {
-                        Some(raw) => match parse_precheck_value(raw) {
-                            Ok(val) => val,
-                            Err(msg) => return Some(tool_err(msg)),
-                        },
-                        None => None,
-                    };
-
-                    let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-
-                    let request = CreateBotAutomationRequest {
-                        bot_id: ctx.bot_id.clone(),
-                        name: name.to_string(),
-                        prompt: prompt.to_string(),
-                        schedule,
-                        timezone: args
-                            .get("timezone")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        target_mode,
-                        precheck,
-                        enabled,
-                        missed_run_grace_ms: args
-                            .get("missed_run_grace_ms")
-                            .and_then(Value::as_u64),
-                    };
-
-                    match self.service.create_automation(request).await {
-                        Ok(automation) => {
-                            let desc = describe_schedule(&automation.schedule);
-
-                            Some(CallToolResult::structured(json!({
-                                "id": automation.id.as_str(),
-                                "nextRunAtMs": automation.next_run_at_ms,
-                                "scheduleDescription": desc,
-                                "automation": automation,
-                                "message": format!("Created automation `{}` ({desc}).", automation.name),
-                            })))
-                        }
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_AUTOMATION_LIST_TOOL_NAME => {
-                    let include_disabled = args
-                        .get("include_disabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true);
-
-                    match self
-                        .service
-                        .list_automations(Some(ctx.bot_id.clone()), include_disabled)
-                        .await
-                    {
-                        Ok(automations) => Some(CallToolResult::structured(json!({
-                            "count": automations.len(),
-                            "automations": automations,
-                        }))),
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                BOT_AUTOMATION_UPDATE_TOOL_NAME => {
-                    if !ctx.mode.allows_writes() {
-                        return Some(tool_err(
-                            "bot_automation_update is not allowed in read-only or reply-only mode.",
-                        ));
-                    }
-                    let Some(auto_id_raw) = args
-                        .get("automation_id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                    else {
-                        return Some(tool_err("`automation_id` must be a non-empty string."));
-                    };
-
-                    let automation_id = BotAutomationId::from(auto_id_raw.to_string());
-
-                    // Ensure the target automation belongs to the caller's Bot before mutating.
-                    let owned_by_bot = self
-                        .service
-                        .list_automations(Some(ctx.bot_id.clone()), true)
-                        .await
-                        .ok()
-                        .is_some_and(|list| list.iter().any(|entry| entry.id == automation_id));
-
-                    if !owned_by_bot {
-                        return Some(tool_err(format!(
-                            "Automation `{auto_id_raw}` not found for this Bot."
-                        )));
-                    }
-                    if args.get("delete").and_then(Value::as_bool).unwrap_or(false) {
-                        return match self.service.delete_automation(automation_id).await {
-                            Ok(deleted) => Some(CallToolResult::structured(json!({
-                                "deleted": deleted,
-                                "automationId": auto_id_raw,
-                            }))),
-                            Err(error) => Some(tool_err(error.to_string())),
-                        };
-                    }
-
-                    let schedule = match args.get("schedule") {
-                        Some(val) => {
-                            match serde_json::from_value::<BotAutomationSchedule>(val.clone()) {
-                                Ok(sched) => Some(sched),
-                                Err(err) => {
-                                    return Some(tool_err(format!("Invalid `schedule`: {err}")));
-                                }
-                            }
-                        }
-                        None => None,
-                    };
-
-                    let timezone = match args.get("timezone") {
-                        None => FieldPatch::Unchanged,
-                        Some(Value::Null) => FieldPatch::Clear,
-                        Some(Value::String(text)) => FieldPatch::Set(text.clone()),
-                        Some(_) => {
-                            return Some(tool_err("`timezone` must be a string or null."));
-                        }
-                    };
-
-                    let target_mode = match args.get("target_mode") {
-                        Some(raw) => match parse_target_mode_arg(raw) {
-                            Ok(mode) => Some(mode),
-                            Err(msg) => return Some(tool_err(msg)),
-                        },
-                        None => None,
-                    };
-
-                    let precheck = match args.get("precheck") {
-                        None => FieldPatch::Unchanged,
-                        Some(raw) => match parse_precheck_value(raw) {
-                            Ok(Some(val)) => FieldPatch::Set(val),
-                            Ok(None) => FieldPatch::Clear,
-                            Err(msg) => return Some(tool_err(msg)),
-                        },
-                    };
-
-                    let request = UpdateBotAutomationRequest {
-                        automation_id,
-                        name: args.get("name").and_then(Value::as_str).map(str::to_string),
-                        prompt: args
-                            .get("prompt")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        schedule,
-                        timezone,
-                        target_mode,
-                        precheck,
-                        enabled: args.get("enabled").and_then(Value::as_bool),
-                        missed_run_grace_ms: args
-                            .get("missed_run_grace_ms")
-                            .and_then(Value::as_u64),
-                    };
-
-                    match self.service.update_automation(request).await {
-                        Ok(automation) => Some(CallToolResult::structured(json!({
-                            "id": automation.id.as_str(),
-                            "nextRunAtMs": automation.next_run_at_ms,
-                            "automation": automation,
-                            "message": format!("Updated automation `{}`.", automation.name),
-                        }))),
-                        Err(error) => Some(tool_err(error.to_string())),
-                    }
-                }
-                _ => None,
-            }
+            Some(match outcome {
+                Ok(payload) => CallToolResult::structured(payload),
+                Err(message) => tool_err(message),
+            })
         })
     }
 }
