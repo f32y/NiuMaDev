@@ -257,7 +257,8 @@ def main() -> int:
         die(f"target {target} must be packaged on macOS")
 
     root_dir = Path(__file__).resolve().parent.parent
-    prebuilt_dir = root_dir / "third_party" / "libghostty-vt-sys" / "prebuilt" / target
+    prebuilt_root = root_dir / "third_party" / "libghostty-vt-sys" / "prebuilt"
+    prebuilt_dir = prebuilt_root / target
     if is_windows and not prebuilt_dir.is_dir():
         die(f"no prebuilt package for target {target!r} at {prebuilt_dir}")
 
@@ -321,7 +322,7 @@ def main() -> int:
 
     print(f"==> Updating prebuilt package at {prebuilt_dir}")
     dest_lib_dir = prebuilt_dir / "lib"
-    dest_inc_dir = prebuilt_dir / "include"
+    dest_inc_dir = prebuilt_root / "include"
     dest_lib_dir.mkdir(parents=True, exist_ok=True)
     dest_inc_dir.mkdir(parents=True, exist_ok=True)
     dest_archive = dest_lib_dir / archive_name
@@ -353,6 +354,11 @@ def main() -> int:
         shutil.rmtree(dest_ghostty_inc)
     shutil.copytree(headers_src / "ghostty", dest_ghostty_inc)
 
+    # Clean up legacy per-target header copies so headers stay deduplicated under prebuilt/include.
+    legacy_target_inc = prebuilt_dir / "include"
+    if legacy_target_inc.exists():
+        shutil.rmtree(legacy_target_inc)
+
     if not args.skip_verify:
         print("==> Verifying prebuilt link path (NMD_USE_PREBUILT_LIBGHOSTTY=1)")
         verify_env = dict(env)
@@ -378,8 +384,8 @@ def main() -> int:
 
     print("")
     print("Prebuilt updated. Review and commit:")
-    print(f"  git add third_party/libghostty-vt-sys/prebuilt/{target}")
-    print(f"  git status --short -- third_party/libghostty-vt-sys/prebuilt/{target}")
+    print(f"  git add third_party/libghostty-vt-sys/prebuilt/include third_party/libghostty-vt-sys/prebuilt/{target}")
+    print(f"  git status --short -- third_party/libghostty-vt-sys/prebuilt/include third_party/libghostty-vt-sys/prebuilt/{target}")
     return 0
 
 

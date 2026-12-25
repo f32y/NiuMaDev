@@ -96,7 +96,9 @@ fn main() {
             "LIBGHOSTTY_VT_INSTALL_DIR must not be empty when set"
         );
 
-        link_install_prefix_impl(link_mode, PathBuf::from(dir), &[]);
+        let install_prefix = PathBuf::from(dir);
+        let include_dir = install_prefix.join("include");
+        link_install_prefix_impl(link_mode, install_prefix, include_dir, &[]);
 
         return;
     }
@@ -270,11 +272,12 @@ fn link_prebuilt(link_mode: LinkMode) {
 
     let target_path = env::var("TARGET").expect("TARGET must be set");
     let target = target_path.as_str();
-    let install_prefix = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("prebuilt")
-        .join(target);
+    let prebuilt_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("prebuilt");
+    let install_prefix = prebuilt_root.join(target);
+    let shared_include_dir = prebuilt_root.join("include");
 
     println!("cargo:rerun-if-changed={}", install_prefix.display());
+    println!("cargo:rerun-if-changed={}", shared_include_dir.display());
 
     assert!(
         install_prefix.exists(),
@@ -282,18 +285,26 @@ fn link_prebuilt(link_mode: LinkMode) {
         install_prefix.display()
     );
 
+    // Prefer a target-local include override when present, otherwise use the shared prebuilt headers.
+    let target_include_dir = install_prefix.join("include");
+    let include_dir = if target_include_dir.join("ghostty").join("vt.h").exists() {
+        target_include_dir
+    } else {
+        shared_include_dir
+    };
+
     let static_deps_dir = install_prefix.join("lib");
 
-    link_install_prefix_impl(link_mode, install_prefix, &[static_deps_dir]);
+    link_install_prefix_impl(link_mode, install_prefix, include_dir, &[static_deps_dir]);
 }
 
 fn link_install_prefix_impl(
     link_mode: LinkMode,
     install_prefix: PathBuf,
+    include_dir: PathBuf,
     extra_dependency_roots: &[PathBuf],
 ) {
     let target = env::var("TARGET").expect("TARGET must be set");
-    let include_dir = install_prefix.join("include");
     let search_dirs = library_search_dirs(&target, &install_prefix);
 
     assert!(
