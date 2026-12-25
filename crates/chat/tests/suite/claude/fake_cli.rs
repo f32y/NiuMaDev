@@ -110,6 +110,53 @@ impl AgentClientFactory for InMemoryClaudeFactory {
     }
 }
 
+fn send_control_ok(out_tx: &mpsc::UnboundedSender<Value>, req_id: &str, response: Value) {
+    let _ = out_tx.send(json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": req_id, "response": response }
+    }));
+}
+
+fn send_control_err(out_tx: &mpsc::UnboundedSender<Value>, req_id: &str, error: &str) {
+    let _ = out_tx.send(json!({
+        "type": "control_response",
+        "response": { "subtype": "error", "request_id": req_id, "error": error }
+    }));
+}
+
+fn send_stream_event(out_tx: &mpsc::UnboundedSender<Value>, event: Value) {
+    let _ = out_tx.send(json!({
+        "type": "stream_event",
+        "parent_tool_use_id": Value::Null,
+        "event": event,
+    }));
+}
+
+async fn send_control_request_and_wait(
+    out_tx: &mpsc::UnboundedSender<Value>,
+    state: &Arc<Mutex<FakeClaudeState>>,
+    req_id: &str,
+    request: Value,
+) -> Value {
+    let (tx, rx) = oneshot::channel();
+    state
+        .lock()
+        .permission_waiters
+        .insert(req_id.to_string(), tx);
+
+    let _ = out_tx.send(json!({
+        "type": "control_request",
+        "request_id": req_id,
+        "request": request,
+    }));
+
+    timeout(Duration::from_secs(5), rx)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(Value::Null)
+}
+
 fn spawn_fake_claude_cli<R, W>(
     incoming: R,
     outgoing: W,
@@ -219,31 +266,28 @@ fn spawn_fake_claude_cli<R, W>(
                             )
                         };
 
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "success",
-                                "request_id": req_id,
-                                "response": {
-                                    "session_id": active_session_id,
-                                    "commands": init_commands,
-                                    "models": [
-                                        {
-                                            "value": "claude-sonnet-4-6",
-                                            "displayName": "Claude Sonnet 4.6",
-                                            "supportedEffortLevels": ["low", "medium", "high"],
-                                            "supportsAdaptiveThinking": true
-                                        },
-                                        {
-                                            "value": "claude-opus-4-6",
-                                            "displayName": "Claude Opus 4.6",
-                                            "supportedEffortLevels": ["medium", "high", "max"],
-                                            "supportsAdaptiveThinking": true
-                                        }
-                                    ]
-                                }
-                            }
-                        }));
+                        send_control_ok(
+                            &out_tx,
+                            &req_id,
+                            json!({
+                                "session_id": active_session_id,
+                                "commands": init_commands,
+                                "models": [
+                                    {
+                                        "value": "claude-sonnet-4-6",
+                                        "displayName": "Claude Sonnet 4.6",
+                                        "supportedEffortLevels": ["low", "medium", "high"],
+                                        "supportsAdaptiveThinking": true
+                                    },
+                                    {
+                                        "value": "claude-opus-4-6",
+                                        "displayName": "Claude Opus 4.6",
+                                        "supportedEffortLevels": ["medium", "high", "max"],
+                                        "supportsAdaptiveThinking": true
+                                    }
+                                ]
+                            }),
+                        );
 
                         let mut init_msg = json!({
                             "type": "system",
@@ -268,39 +312,15 @@ fn spawn_fake_claude_cli<R, W>(
                     }
                     "set_permission_mode" => {
                         let mode = msg["request"]["mode"].as_str().unwrap_or("auto");
-
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "success",
-                                "request_id": req_id,
-                                "response": { "mode": mode }
-                            }
-                        }));
+                        send_control_ok(&out_tx, &req_id, json!({ "mode": mode }));
                     }
                     "set_model" => {
                         let model = msg["request"]["model"].as_str().unwrap_or("");
-                        let should_reject =
-                            state.lock().reject_next_model.as_deref() == Some(model);
 
-                        if should_reject {
-                            let _ = out_tx.send(json!({
-                                "type": "control_response",
-                                "response": {
-                                    "subtype": "error",
-                                    "request_id": req_id,
-                                    "error": "Model unavailable"
-                                }
-                            }));
+                        if state.lock().reject_next_model.as_deref() == Some(model) {
+                            send_control_err(&out_tx, &req_id, "Model unavailable");
                         } else {
-                            let _ = out_tx.send(json!({
-                                "type": "control_response",
-                                "response": {
-                                    "subtype": "success",
-                                    "request_id": req_id,
-                                    "response": {}
-                                }
-                            }));
+                            send_control_ok(&out_tx, &req_id, json!({}));
                         }
                     }
                     "apply_flag_settings" => {
@@ -311,14 +331,7 @@ fn spawn_fake_claude_cli<R, W>(
                             state.lock().applied_effort_levels.push(effort);
                         }
 
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "success",
-                                "request_id": req_id,
-                                "response": {}
-                            }
-                        }));
+                        send_control_ok(&out_tx, &req_id, json!({}));
                     }
                     "interrupt" => {
                         let tx = {
@@ -331,14 +344,7 @@ fn spawn_fake_claude_cli<R, W>(
                             let _ = tx.send(());
                         }
 
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "success",
-                                "request_id": req_id,
-                                "response": {}
-                            }
-                        }));
+                        send_control_ok(&out_tx, &req_id, json!({}));
                     }
                     "generate_session_title" => {
                         let description = msg["request"]["description"]
@@ -356,46 +362,21 @@ fn spawn_fake_claude_cli<R, W>(
                         };
 
                         if !enabled {
-                            let _ = out_tx.send(json!({
-                                "type": "control_response",
-                                "response": {
-                                    "subtype": "error",
-                                    "request_id": req_id,
-                                    "error": "Unknown subtype"
-                                }
-                            }));
+                            send_control_err(&out_tx, &req_id, "Unknown subtype");
                         } else if description.chars().count() < 10 {
-                            let _ = out_tx.send(json!({
-                                "type": "control_response",
-                                "response": {
-                                    "subtype": "success",
-                                    "request_id": req_id,
-                                    "response": { "title": Value::Null }
-                                }
-                            }));
+                            send_control_ok(&out_tx, &req_id, json!({ "title": Value::Null }));
                         } else {
-                            let _ = out_tx.send(json!({
-                                "type": "control_response",
-                                "response": {
-                                    "subtype": "success",
-                                    "request_id": req_id,
-                                    "response": { "title": "Debug Rust borrow checker" }
-                                }
-                            }));
+                            send_control_ok(
+                                &out_tx,
+                                &req_id,
+                                json!({ "title": "Debug Rust borrow checker" }),
+                            );
                         }
                     }
                     "rename_session" => {
                         let title = msg["request"]["title"].as_str().unwrap_or("").to_string();
                         state.lock().rename_session_requests.push(title);
-
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "success",
-                                "request_id": req_id,
-                                "response": {}
-                            }
-                        }));
+                        send_control_ok(&out_tx, &req_id, json!({}));
                     }
                     "rewind_files" => {
                         let user_msg_id = msg["request"]["user_message_id"]
@@ -404,30 +385,18 @@ fn spawn_fake_claude_cli<R, W>(
                             .to_string();
                         state.lock().rewind_file_requests.push(user_msg_id);
 
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "success",
-                                "request_id": req_id,
-                                "response": {
-                                    "canRewind": true,
-                                    "filesChanged": ["src/main.rs"],
-                                    "insertions": 4,
-                                    "deletions": 1
-                                }
-                            }
-                        }));
+                        send_control_ok(
+                            &out_tx,
+                            &req_id,
+                            json!({
+                                "canRewind": true,
+                                "filesChanged": ["src/main.rs"],
+                                "insertions": 4,
+                                "deletions": 1
+                            }),
+                        );
                     }
-                    _ => {
-                        let _ = out_tx.send(json!({
-                            "type": "control_response",
-                            "response": {
-                                "subtype": "error",
-                                "request_id": req_id,
-                                "error": "Unknown subtype"
-                            }
-                        }));
-                    }
+                    _ => send_control_err(&out_tx, &req_id, "Unknown subtype"),
                 }
 
                 continue;
@@ -501,60 +470,36 @@ async fn handle_fake_claude_turn(
             "data": 123
         }));
 
-        let _ = out_tx.send(json!({
-            "type": "stream_event",
-            "parent_tool_use_id": Value::Null,
-            "event": {
+        send_stream_event(
+            &out_tx,
+            json!({
                 "type": "message_start",
-                "message": {
-                    "id": "msg_01",
-                    "usage": { "input_tokens": 500, "output_tokens": 1 }
-                }
-            }
-        }));
+                "message": { "id": "msg_01", "usage": { "input_tokens": 500, "output_tokens": 1 } }
+            }),
+        );
 
-        let _ = out_tx.send(json!({
-            "type": "stream_event",
-            "parent_tool_use_id": Value::Null,
-            "event": {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": { "type": "thinking", "thinking": "" }
-            }
-        }));
+        send_stream_event(
+            &out_tx,
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
+        );
 
         for chunk in ["Analyzing ", "codebase..."] {
-            let _ = out_tx.send(json!({
-                "type": "stream_event",
-                "parent_tool_use_id": Value::Null,
-                "event": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": { "type": "thinking_delta", "thinking": chunk }
-                }
-            }));
+            send_stream_event(
+                &out_tx,
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": chunk } }),
+            );
         }
 
-        let _ = out_tx.send(json!({
-            "type": "stream_event",
-            "parent_tool_use_id": Value::Null,
-            "event": {
-                "type": "content_block_start",
-                "index": 1,
-                "content_block": { "type": "text", "text": "" }
-            }
-        }));
+        send_stream_event(
+            &out_tx,
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }),
+        );
 
         for chunk in ["Hello ", "from ", "Claude!"] {
-            let _ = out_tx.send(json!({
-                "type": "stream_event",
-                "parent_tool_use_id": Value::Null,
-                "event": {
-                    "type": "content_block_delta",
-                    "index": 1,
-                    "delta": { "type": "text_delta", "text": chunk }
-                }
-            }));
+            send_stream_event(
+                &out_tx,
+                json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": chunk } }),
+            );
         }
 
         // Final assistant message repeats the same text/thinking plus Edit and TodoWrite tools.
@@ -631,42 +576,27 @@ async fn handle_fake_claude_turn(
 
     if scenario == "interactions" {
         // 1. Permission control_request with suggestions.
-        let (perm_tx, perm_rx) = oneshot::channel();
-        state
-            .lock()
-            .permission_waiters
-            .insert("req_perm_1".to_string(), perm_tx);
-
-        let _ = out_tx.send(json!({
-            "type": "control_request",
-            "request_id": "req_perm_1",
-            "request": {
+        let perm_reply = send_control_request_and_wait(
+            &out_tx,
+            &state,
+            "req_perm_1",
+            json!({
                 "subtype": "can_use_tool",
                 "tool_name": "Bash",
                 "tool_use_id": "tu_bash_1",
                 "input": { "command": "cargo test" },
                 "permission_suggestions": [{ "type": "addRules", "behavior": "allow" }]
-            }
-        }));
-
-        let perm_reply = timeout(Duration::from_secs(5), perm_rx)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(Value::Null);
+            }),
+        )
+        .await;
         state.lock().last_permission_reply = Some(perm_reply);
 
         // 2. AskUserQuestion control_request.
-        let (ask_tx, ask_rx) = oneshot::channel();
-        state
-            .lock()
-            .permission_waiters
-            .insert("req_ask_1".to_string(), ask_tx);
-
-        let _ = out_tx.send(json!({
-            "type": "control_request",
-            "request_id": "req_ask_1",
-            "request": {
+        let ask_reply = send_control_request_and_wait(
+            &out_tx,
+            &state,
+            "req_ask_1",
+            json!({
                 "subtype": "can_use_tool",
                 "tool_name": "AskUserQuestion",
                 "tool_use_id": "tu_ask_1",
@@ -681,40 +611,25 @@ async fn handle_fake_claude_turn(
                         ]
                     }]
                 }
-            }
-        }));
-
-        let ask_reply = timeout(Duration::from_secs(5), ask_rx)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(Value::Null);
+            }),
+        )
+        .await;
         state.lock().last_ask_reply = Some(ask_reply);
 
         // 3. URL elicitation control_request.
-        let (url_tx, url_rx) = oneshot::channel();
-        state
-            .lock()
-            .permission_waiters
-            .insert("req_url_1".to_string(), url_tx);
-
-        let _ = out_tx.send(json!({
-            "type": "control_request",
-            "request_id": "req_url_1",
-            "request": {
+        let url_reply = send_control_request_and_wait(
+            &out_tx,
+            &state,
+            "req_url_1",
+            json!({
                 "subtype": "elicitation",
                 "mode": "url",
                 "elicitationId": "elicit-oauth-1",
                 "message": "Authorize GitHub connector",
                 "url": "https://github.com/login/oauth/authorize"
-            }
-        }));
-
-        let url_reply = timeout(Duration::from_secs(5), url_rx)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(Value::Null);
+            }),
+        )
+        .await;
         state.lock().last_elicitation_reply = Some(url_reply);
 
         // 4. Cancelled control_request that must NOT produce a response.

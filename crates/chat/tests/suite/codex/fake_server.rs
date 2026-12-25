@@ -331,14 +331,18 @@ fn spawn_fake_codex_server<R, W>(
                         send_rpc_ok(
                             &out_tx,
                             req_id,
-                            json!({
-                                "thread": { "id": thread_id },
-                                "model": model,
-                                "reasoningEffort": "medium",
-                                "approvalPolicy": params.get("approvalPolicy").cloned().unwrap_or(json!("on-request")),
-                                "approvalsReviewer": params.get("approvalsReviewer").cloned().unwrap_or(json!("auto_review")),
-                                "sandbox": { "type": "workspaceWrite" }
-                            }),
+                            thread_open_reply(
+                                json!({ "id": thread_id }),
+                                &model,
+                                params
+                                    .get("approvalPolicy")
+                                    .cloned()
+                                    .unwrap_or(json!("on-request")),
+                                params
+                                    .get("approvalsReviewer")
+                                    .cloned()
+                                    .unwrap_or(json!("auto_review")),
+                            ),
                         );
                     }
                 }
@@ -367,14 +371,12 @@ fn spawn_fake_codex_server<R, W>(
                         send_rpc_ok(
                             &out_tx,
                             req_id,
-                            json!({
-                                "thread": thread_obj,
-                                "model": "gpt-5.4-codex",
-                                "reasoningEffort": "medium",
-                                "approvalPolicy": "on-request",
-                                "approvalsReviewer": "auto_review",
-                                "sandbox": { "type": "workspaceWrite" }
-                            }),
+                            thread_open_reply(
+                                thread_obj,
+                                "gpt-5.4-codex",
+                                json!("on-request"),
+                                json!("auto_review"),
+                            ),
                         );
                     }
                 }
@@ -387,14 +389,12 @@ fn spawn_fake_codex_server<R, W>(
                         send_rpc_ok(
                             &out_tx,
                             req_id,
-                            json!({
-                                "thread": { "id": thread_id },
-                                "model": "gpt-5.4-codex",
-                                "reasoningEffort": "medium",
-                                "approvalPolicy": "on-request",
-                                "approvalsReviewer": "auto_review",
-                                "sandbox": { "type": "workspaceWrite" }
-                            }),
+                            thread_open_reply(
+                                json!({ "id": thread_id }),
+                                "gpt-5.4-codex",
+                                json!("on-request"),
+                                json!("auto_review"),
+                            ),
                         );
                     }
                 }
@@ -636,32 +636,22 @@ fn spawn_fake_codex_server<R, W>(
                         let generated = state.generated_title_output.lock().clone();
 
                         tokio::spawn(async move {
-                            send_rpc_notification(
+                            send_turn_status(
                                 &out_clone,
                                 "turn/started",
-                                json!({
-                                    "threadId": thread_id,
-                                    "turn": { "id": turn_id, "status": "inProgress" }
-                                }),
+                                &thread_id,
+                                &turn_id,
+                                "inProgress",
                             );
 
-                            send_rpc_notification(
-                                &out_clone,
-                                "item/agentMessage/delta",
-                                json!({
-                                    "threadId": thread_id,
-                                    "itemId": "title-msg-1",
-                                    "delta": generated
-                                }),
-                            );
+                            send_agent_delta(&out_clone, &thread_id, "title-msg-1", &generated);
 
-                            send_rpc_notification(
+                            send_turn_status(
                                 &out_clone,
                                 "turn/completed",
-                                json!({
-                                    "threadId": thread_id,
-                                    "turn": { "id": turn_id, "status": "completed" }
-                                }),
+                                &thread_id,
+                                &turn_id,
+                                "completed",
                             );
                         });
                     } else {
@@ -1032,50 +1022,37 @@ async fn run_fake_turn(
                 }),
             );
 
-            send_rpc_notification(
+            send_agent_delta(
                 out_tx,
-                "item/agentMessage/delta",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "msg-interactive",
-                    "delta": "Interactive checks complete."
-                }),
+                thread_id,
+                "msg-interactive",
+                "Interactive checks complete.",
             );
 
-            send_rpc_notification(
-                out_tx,
-                "turn/completed",
-                json!({
-                    "threadId": thread_id,
-                    "turn": { "id": turn_id, "status": "completed" }
-                }),
-            );
+            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
         }
         "slow_turn" => {
-            send_rpc_notification(
+            send_agent_delta(
                 out_tx,
-                "item/agentMessage/delta",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "msg-slow",
-                    "delta": "Working on long calculation..."
-                }),
+                thread_id,
+                "msg-slow",
+                "Working on long calculation...",
             );
 
             let interrupted = timeout(Duration::from_secs(5), &mut interrupt_rx)
                 .await
                 .is_ok();
 
-            send_rpc_notification(
+            send_turn_status(
                 out_tx,
                 "turn/completed",
-                json!({
-                    "threadId": thread_id,
-                    "turn": {
-                        "id": turn_id,
-                        "status": if interrupted { "interrupted" } else { "completed" }
-                    }
-                }),
+                thread_id,
+                turn_id,
+                if interrupted {
+                    "interrupted"
+                } else {
+                    "completed"
+                },
             );
         }
         "auth_fail" => {
@@ -1111,13 +1088,8 @@ async fn run_fake_turn(
                         "phase": "final_answer",
                         "delivery": "async",
                         "questions": [
-                            {
-                                "title": "Which environment should I deploy to?",
-                                "options": ["Staging", "Production"]
-                            },
-                            {
-                                "title": "What deadline should I target?"
-                            }
+                            { "title": "Which environment should I deploy to?", "options": ["Staging", "Production"] },
+                            { "title": "What deadline should I target?" }
                         ]
                     }
                 }),
@@ -1127,35 +1099,12 @@ async fn run_fake_turn(
             // the user answers asynchronously.
             tokio::select! {
                 _ = steer_rx => {
-                    send_rpc_notification(
-                        out_tx,
-                        "item/agentMessage/delta",
-                        json!({
-                            "threadId": thread_id,
-                            "itemId": "msg-after-steer",
-                            "delta": "Got your async answers mid-turn."
-                        }),
-                    );
-
-                    send_rpc_notification(
-                        out_tx,
-                        "turn/completed",
-                        json!({
-                            "threadId": thread_id,
-                            "turn": { "id": turn_id, "status": "completed" }
-                        }),
-                    );
+                    send_agent_delta(out_tx, thread_id, "msg-after-steer", "Got your async answers mid-turn.");
+                    send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
                 }
 
                 _ = &mut interrupt_rx => {
-                    send_rpc_notification(
-                        out_tx,
-                        "turn/completed",
-                        json!({
-                            "threadId": thread_id,
-                            "turn": { "id": turn_id, "status": "interrupted" }
-                        }),
-                    );
+                    send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "interrupted");
                 }
             }
         }
@@ -1171,24 +1120,12 @@ async fn run_fake_turn(
                         "text": "Should I also update the changelog?\n- Yes\n- No",
                         "phase": "final_answer",
                         "delivery": "async",
-                        "questions": [
-                            {
-                                "title": "Should I also update the changelog?",
-                                "options": ["Yes", "No"]
-                            }
-                        ]
+                        "questions": [{ "title": "Should I also update the changelog?", "options": ["Yes", "No"] }]
                     }
                 }),
             );
 
-            send_rpc_notification(
-                out_tx,
-                "turn/completed",
-                json!({
-                    "threadId": thread_id,
-                    "turn": { "id": turn_id, "status": "completed" }
-                }),
-            );
+            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
         }
         "optional_question_turn" => {
             let reply = request_from_client(
@@ -1215,24 +1152,14 @@ async fn run_fake_turn(
             .await;
             assert_eq!(reply, json!({ "answers": {} }));
 
-            send_rpc_notification(
+            send_agent_delta(
                 out_tx,
-                "item/agentMessage/delta",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "msg-opt-done",
-                    "delta": "Continued after skipping optional question."
-                }),
+                thread_id,
+                "msg-opt-done",
+                "Continued after skipping optional question.",
             );
 
-            send_rpc_notification(
-                out_tx,
-                "turn/completed",
-                json!({
-                    "threadId": thread_id,
-                    "turn": { "id": turn_id, "status": "completed" }
-                }),
-            );
+            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
         }
         "steerable_turn" => {
             let (steer_tx, steer_rx) = oneshot::channel();
@@ -1241,71 +1168,35 @@ async fn run_fake_turn(
                 .lock()
                 .insert(turn_id.to_string(), steer_tx);
 
-            send_rpc_notification(
+            send_agent_delta(
                 out_tx,
-                "item/agentMessage/delta",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "msg-steerable-1",
-                    "delta": "Running steerable work..."
-                }),
+                thread_id,
+                "msg-steerable-1",
+                "Running steerable work...",
             );
 
             tokio::select! {
                 _ = steer_rx => {
-                    send_rpc_notification(
-                        out_tx,
-                        "item/agentMessage/delta",
-                        json!({
-                            "threadId": thread_id,
-                            "itemId": "msg-steerable-2",
-                            "delta": "Steer applied cleanly."
-                        }),
-                    );
-
-                    send_rpc_notification(
-                        out_tx,
-                        "turn/completed",
-                        json!({
-                            "threadId": thread_id,
-                            "turn": { "id": turn_id, "status": "completed" }
-                        }),
-                    );
+                    send_agent_delta(out_tx, thread_id, "msg-steerable-2", "Steer applied cleanly.");
+                    send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
                 }
 
                 _ = &mut interrupt_rx => {
-                    send_rpc_notification(
-                        out_tx,
-                        "turn/completed",
-                        json!({
-                            "threadId": thread_id,
-                            "turn": { "id": turn_id, "status": "interrupted" }
-                        }),
-                    );
+                    send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "interrupted");
                 }
             }
         }
         other => {
             sleep(Duration::from_millis(10)).await;
 
-            send_rpc_notification(
+            send_agent_delta(
                 out_tx,
-                "item/agentMessage/delta",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": format!("msg-{turn_id}"),
-                    "delta": format!("Echo({thread_id}): {other}")
-                }),
+                thread_id,
+                &format!("msg-{turn_id}"),
+                &format!("Echo({thread_id}): {other}"),
             );
 
-            send_rpc_notification(
-                out_tx,
-                "turn/completed",
-                json!({
-                    "threadId": thread_id,
-                    "turn": { "id": turn_id, "status": "completed" }
-                }),
-            );
+            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
         }
     }
 }
@@ -1326,6 +1217,49 @@ async fn request_from_client(
         .await
         .expect("timed out waiting for client reply")
         .expect("reply channel closed")
+}
+
+fn thread_open_reply(
+    thread: Value,
+    model: &str,
+    approval_policy: Value,
+    approvals_reviewer: Value,
+) -> Value {
+    json!({
+        "thread": thread,
+        "model": model,
+        "reasoningEffort": "medium",
+        "approvalPolicy": approval_policy,
+        "approvalsReviewer": approvals_reviewer,
+        "sandbox": { "type": "workspaceWrite" }
+    })
+}
+
+fn send_turn_status(
+    out_tx: &mpsc::UnboundedSender<String>,
+    method: &str,
+    thread_id: &str,
+    turn_id: &str,
+    status: &str,
+) {
+    send_rpc_notification(
+        out_tx,
+        method,
+        json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": status } }),
+    );
+}
+
+fn send_agent_delta(
+    out_tx: &mpsc::UnboundedSender<String>,
+    thread_id: &str,
+    item_id: &str,
+    delta: &str,
+) {
+    send_rpc_notification(
+        out_tx,
+        "item/agentMessage/delta",
+        json!({ "threadId": thread_id, "itemId": item_id, "delta": delta }),
+    );
 }
 
 fn send_rpc_ok(out_tx: &mpsc::UnboundedSender<String>, id: Value, result: Value) {

@@ -1,12 +1,15 @@
+use std::future::pending;
+use std::sync::atomic::AtomicUsize;
+use std::thread;
 use std::time::Duration;
 
-use nmd_protocol::chat::{BackgroundTaskItem, BackgroundTaskType};
-use tempfile::TempDir;
+use nmd_protocol::chat::BackgroundTaskItem;
+use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::super::*;
-use super::{test_chat_record, test_workspace};
-use crate::agent_client::{BoxFuture, SubagentDelta, TranscriptEvent};
+use super::{ActiveChatHarness, bg_task};
+use crate::agent_client::{BoxFuture, LoadedSubagentHistory, SubagentDelta, TranscriptEvent};
 use crate::test_support::TestAgentClient;
 
 struct BackgroundTurnClient {
@@ -26,20 +29,13 @@ impl TestAgentClient for BackgroundTurnClient {
         let task_id = self.task_id.clone();
 
         Box::pin(async move {
-            let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
-                task_id: BackgroundTaskId::from(task_id),
-                group_id: "default".to_string(),
-                turn: 1,
-                task_type: BackgroundTaskType::Command,
-                label: "cargo test".to_string(),
-                command: Some("cargo test".to_string()),
-                status: BackgroundTaskStatus::Running,
-                started_at_ms: now_ms(),
-                can_stop: Some(false),
-                has_output: Some(false),
-                is_daemon: Some(is_daemon),
-                ..BackgroundTask::default()
-            }));
+            let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task(
+                &task_id,
+                "cargo test",
+                "cargo test",
+                BackgroundTaskStatus::Running,
+                is_daemon,
+            )));
 
             let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                 delta: "Waiting for background task to finish...".to_string(),
@@ -55,9 +51,6 @@ impl TestAgentClient for BackgroundTurnClient {
 
 #[tokio::test]
 async fn background_task_keeps_phase_prompting_until_reactive_followup_settles() {
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
     let client: SharedAgentClient = Arc::new(BackgroundTurnClient {
@@ -66,44 +59,11 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         task_id: "conv-1/task-42".to_string(),
     });
 
-    let workspace = test_workspace("ws-bg", "Bg", dir.path().to_string_lossy().to_string());
-
-    let record = test_chat_record(
-        "chat-bg-hold",
-        workspace.id.as_str(),
-        ProviderType::Antigravity,
-        "ext-bg",
-        workspace.root_path.clone(),
-        "Bg Hold",
-    );
-    let rec_seed = record.clone();
-
-    db.write(move |db| {
-        db.upsert_workspace(&workspace, None)?;
-        db.upsert_chat(&rec_seed)
-    })
-    .await
-    .expect("seed");
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-bg-hold", "ws-bg", ProviderType::Antigravity)
+        .with_client(client, events_rx)
+        .open()
+        .await;
+    let active = opened.active;
 
     active
         .submit_prompt("Run tests".to_string(), Vec::new(), Vec::new())
@@ -111,50 +71,30 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
     // Allow send_prompt to resolve with EndTurn and drain events.
     sleep(Duration::from_millis(80)).await;
-    let (snap_waiting, _) = active.attach(None);
 
     assert_eq!(
-        snap_waiting.slots.phase,
+        active.attach(None).0.slots.phase,
         ChatPhase::Prompting,
         "phase must stay Prompting while a non-daemon background task is running"
     );
 
     // Settle the background task and emit a reactive follow-up reply.
-    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
-        task_id: BackgroundTaskId::from("conv-1/task-42"),
-        group_id: "default".to_string(),
-        turn: 1,
-        task_type: BackgroundTaskType::Command,
-        label: "cargo test".to_string(),
-        command: Some("cargo test".to_string()),
-        cwd: None,
-        status: BackgroundTaskStatus::Completed,
-        started_at_ms: now_ms(),
-        settled_at_ms: Some(now_ms()),
-        duration_ms: Some(100),
-        exit_code: Some(0),
-        progress: None,
-        summary: None,
-        error: None,
-        output_preview: None,
-        output_file: None,
-        resource_links: None,
-        parent_tool_call_id: None,
-        parent_subagent_id: None,
-        can_stop: Some(false),
-        has_output: Some(false),
-        is_daemon: Some(false),
-    }));
+    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task(
+        "conv-1/task-42",
+        "cargo test",
+        "cargo test",
+        BackgroundTaskStatus::Completed,
+        false,
+    )));
 
     sleep(Duration::from_millis(30)).await;
     let _ = events_tx.send(ClientEvent::AssistantTextDelta {
         delta: "All tests passed!".to_string(),
     });
     sleep(Duration::from_millis(50)).await;
-    let (snap_streaming, _) = active.attach(None);
 
     assert_eq!(
-        snap_streaming.slots.phase,
+        active.attach(None).0.slots.phase,
         ChatPhase::Prompting,
         "phase must stay Prompting during reactive follow-up streaming"
     );
@@ -163,8 +103,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
     let mut settled = false;
 
     for _ in 0..40 {
-        let (snap, _) = active.attach(None);
-        if snap.slots.phase == ChatPhase::Ready {
+        if active.attach(None).0.slots.phase == ChatPhase::Ready {
             settled = true;
             break;
         }
@@ -180,16 +119,6 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
 #[tokio::test]
 async fn background_wait_cancel_and_daemon_task_return_to_ready() {
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
-    let workspace = test_workspace("ws-bg-2", "Bg2", dir.path().to_string_lossy().to_string());
-    let ws_seed = workspace.clone();
-    db.write(move |db| db.upsert_workspace(&ws_seed, None))
-        .await
-        .expect("ws");
-
     // 1. Clicking Stop while awaiting a background task returns immediately to Ready.
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -199,38 +128,11 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         task_id: "conv-2/task-stop".to_string(),
     });
 
-    let record = test_chat_record(
-        "chat-bg-cancel",
-        workspace.id.as_str(),
-        ProviderType::Antigravity,
-        "ext-bg-cancel",
-        workspace.root_path.clone(),
-        "Bg Cancel",
-    );
-    let rec_seed = record.clone();
-    db.write(move |db| db.upsert_chat(&rec_seed))
-        .await
-        .expect("chat");
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db: db.clone(),
-        blobs: Arc::clone(&blobs),
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-bg-cancel", "ws-bg-2", ProviderType::Antigravity)
+        .with_client(client, events_rx)
+        .open()
+        .await;
+    let active = opened.active;
 
     active
         .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
@@ -241,7 +143,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
     assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Ready);
     active.close().await;
 
-    // Long-lived daemons (IsDaemon: true) must not hold the chat in Prompting after EndTurn.
+    // 2. Long-lived daemons (IsDaemon: true) must not hold the chat in Prompting after EndTurn.
     let (daemon_tx, daemon_rx) = mpsc::unbounded_channel();
 
     let daemon_client: SharedAgentClient = Arc::new(BackgroundTurnClient {
@@ -250,38 +152,12 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         task_id: "conv-2/task-daemon".to_string(),
     });
 
-    let daemon_record = test_chat_record(
-        "chat-bg-daemon",
-        workspace.id.as_str(),
-        ProviderType::Antigravity,
-        "ext-bg-daemon",
-        workspace.root_path.clone(),
-        "Bg Daemon",
-    );
-    let daemon_seed = daemon_record.clone();
-    db.write(move |db| db.upsert_chat(&daemon_seed))
-        .await
-        .expect("daemon chat");
-
-    let daemon_active = ActiveChat::open(ActiveChatInit {
-        record: daemon_record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(daemon_client),
-        events_rx: Some(daemon_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let daemon_opened =
+        ActiveChatHarness::new("chat-bg-daemon", "ws-bg-2", ProviderType::Antigravity)
+            .with_client(daemon_client, daemon_rx)
+            .open()
+            .await;
+    let daemon_active = daemon_opened.active;
 
     daemon_active
         .submit_prompt("Start dev server".to_string(), Vec::new(), Vec::new())
@@ -299,8 +175,6 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
 
 #[tokio::test]
 async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
-    use std::sync::atomic::AtomicUsize;
-
     struct PollingSubagentClient {
         events_tx: mpsc::UnboundedSender<ClientEvent>,
         poll_count: Arc<AtomicUsize>,
@@ -315,30 +189,26 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
             let events_tx = self.events_tx.clone();
 
             Box::pin(async move {
-                // Emit a provisional background task, rebind it to its canonical ID, and also
-                // spawn a running subagent before EndTurn.
-                let make_task = |id: &str| BackgroundTask {
-                    task_id: BackgroundTaskId::from(id),
-                    group_id: "default".to_string(),
-                    turn: 1,
-                    task_type: BackgroundTaskType::Command,
-                    label: "Run analysis".to_string(),
-                    command: Some("rg foo".to_string()),
-                    status: BackgroundTaskStatus::Running,
-                    started_at_ms: now_ms(),
-                    can_stop: Some(false),
-                    has_output: Some(false),
-                    is_daemon: Some(false),
-                    ..BackgroundTask::default()
-                };
+                // Emit a provisional task, rebind to canonical ID, and spawn a subagent.
+                let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task(
+                    "tc-prov-1",
+                    "Run analysis",
+                    "rg foo",
+                    BackgroundTaskStatus::Running,
+                    false,
+                )));
 
-                let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task("tc-prov-1")));
                 let _ = events_tx.send(ClientEvent::BackgroundTaskRebound {
                     from_task_id: BackgroundTaskId::from("tc-prov-1"),
                     to_task_id: BackgroundTaskId::from("conv-poll/task-5"),
                 });
-                let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task(
+
+                let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task(
                     "conv-poll/task-5",
+                    "Run analysis",
+                    "rg foo",
+                    BackgroundTaskStatus::Running,
+                    false,
                 )));
 
                 let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
@@ -361,23 +231,13 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
 
             Box::pin(async move {
                 if count == 0 {
-                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
-                        task_id: BackgroundTaskId::from("conv-poll/task-5"),
-                        group_id: "default".to_string(),
-                        turn: 1,
-                        task_type: BackgroundTaskType::Command,
-                        label: "Run analysis".to_string(),
-                        command: Some("rg foo".to_string()),
-                        status: BackgroundTaskStatus::Completed,
-                        started_at_ms: now_ms(),
-                        settled_at_ms: Some(now_ms()),
-                        duration_ms: Some(100),
-                        exit_code: Some(0),
-                        can_stop: Some(false),
-                        has_output: Some(false),
-                        is_daemon: Some(false),
-                        ..BackgroundTask::default()
-                    }));
+                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task(
+                        "conv-poll/task-5",
+                        "Run analysis",
+                        "rg foo",
+                        BackgroundTaskStatus::Completed,
+                        false,
+                    )));
 
                     let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
                         subagent_id: SubagentId::from("sub-poll-1"),
@@ -390,53 +250,17 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
         }
     }
 
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let poll_count = Arc::new(AtomicUsize::new(0));
     let client: SharedAgentClient = Arc::new(PollingSubagentClient {
         events_tx,
         poll_count: Arc::clone(&poll_count),
     });
-    let workspace = test_workspace("ws-poll", "Poll", dir.path().to_string_lossy().to_string());
-
-    let record = test_chat_record(
-        "chat-poll-settle",
-        workspace.id.as_str(),
-        ProviderType::Antigravity,
-        "ext-poll",
-        workspace.root_path.clone(),
-        "Poll Settle",
-    );
-    let rec_seed = record.clone();
-
-    db.write(move |db| {
-        db.upsert_workspace(&workspace, None)?;
-        db.upsert_chat(&rec_seed)
-    })
-    .await
-    .expect("seed");
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-poll-settle", "ws-poll", ProviderType::Antigravity)
+        .with_client(client, events_rx)
+        .open()
+        .await;
+    let active = opened.active;
 
     active
         .submit_prompt("Analyze files".to_string(), Vec::new(), Vec::new())
@@ -496,16 +320,6 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_submit_uses_stored_handle()
  {
-    use std::future::pending;
-    use std::sync::atomic::AtomicUsize;
-    use std::thread;
-
-    use nmd_protocol::chat::ChatBackendMeta;
-    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
-    use tokio::sync::Notify;
-
-    use crate::agent_client::LoadedSubagentHistory;
-
     struct CancellableHistoryClient {
         load_calls: Arc<AtomicUsize>,
         first_call_entered: Arc<Notify>,
@@ -553,42 +367,6 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         }
     }
 
-    let dir = TempDir::new().expect("temp dir");
-
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-
-    let record = ChatRecord {
-        chat_id: ChatId::from("chat-phase0-guards"),
-        workspace_id: WorkspaceId::from("ws-phase0"),
-        provider_id: Some(ProviderId::from("claude")),
-        provider_type: ProviderType::Claude,
-        external_chat_id: ExternalChatId::from("ext-guard"),
-        cwd: dir.path().to_string_lossy().to_string(),
-        title: "Phase 0 Guards".to_string(),
-        custom_title: None,
-        lifecycle: ChatLifecycle::Open,
-        hibernated: false,
-        pinned: false,
-        chat_type: ChatType::Main,
-        parent_chat_id: None,
-        forked_from_turn: None,
-        forked_from_item_id: None,
-        pending_handoff_text: None,
-        tab_order: 0,
-        last_mode_id: None,
-        last_model_id: None,
-        last_thought_level: None,
-        plan: Vec::new(),
-        usage: None,
-        backend_meta: ChatBackendMeta::default(),
-        created_at_ms: 1,
-        updated_at_ms: 1,
-        last_activity_at_ms: None,
-        archived_at_ms: None,
-    };
-
     let load_calls = Arc::new(AtomicUsize::new(0));
     let first_call_entered = Arc::new(Notify::new());
     let prompts_received = Arc::new(Mutex::new(Vec::new()));
@@ -601,30 +379,15 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig {
-            coalesce_ms: 0,
-            ..ViewPublisherConfig::default()
-        },
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-guards", "ws-guards", ProviderType::Claude)
+        .without_seed()
+        .with_provider_id("claude")
+        .with_client(client, events_rx)
+        .with_coalesce_ms(0)
+        .open()
+        .await;
+    let active = opened.active;
 
-    // Register a subagent via event so apply_loaded_history has a target entry.
     let sub_id = SubagentId::from("sub-cancel-test");
     let mut delta = SubagentDelta::new(sub_id.clone());
     delta.label = Some("Worker".to_string());
@@ -655,7 +418,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
     assert_eq!(load_calls.load(Ordering::SeqCst), 2);
     assert!(!snap.view.items.is_empty());
 
-    // 3. Submitting a prompt from a non-Tokio OS thread must use stored tokio_handle without panicking.
+    // 3. Submitting a prompt from a non-Tokio OS thread uses stored tokio_handle cleanly.
     let active_off_thread = Arc::clone(&active);
 
     let submit_result = thread::spawn(move || {

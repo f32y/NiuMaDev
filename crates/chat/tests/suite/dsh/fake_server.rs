@@ -81,6 +81,63 @@ impl FakeDshServerInstance {
         }
     }
 
+    fn send_follow_event(
+        &self,
+        stream_id: &str,
+        event_type: &str,
+        seq: i64,
+        time: i64,
+        data: Value,
+    ) {
+        self.send_mux_item(
+            stream_id,
+            json!({
+                "type": "event",
+                "event": { "type": event_type, "seq": seq, "time": time, "data": data }
+            }),
+        );
+    }
+
+    fn send_turn_end(&self, stream_id: &str, turn_num: i64, time: i64, reason: Value) {
+        self.send_follow_event(
+            stream_id,
+            "turn/end",
+            turn_num * 100 + 30,
+            time,
+            json!({ "turn": turn_num, "reason": reason }),
+        );
+    }
+
+    fn send_stream_chunk(
+        &self,
+        stream_id: &str,
+        attempt_id: &str,
+        meta: (i64, i64, i64),
+        chunk: (&str, &str),
+        fragmented: bool,
+    ) {
+        let (revision, index, time) = meta;
+        let (chunk_type, text) = chunk;
+
+        let val = json!({
+            "type": "assistant-stream",
+            "frame": {
+                "type": "chunk",
+                "attemptId": attempt_id,
+                "revision": revision,
+                "index": index,
+                "time": time,
+                "chunk": { "type": chunk_type, "text": text }
+            }
+        });
+
+        if fragmented {
+            self.send_mux_fragmented_item(stream_id, val);
+        } else {
+            self.send_mux_item(stream_id, val);
+        }
+    }
+
     fn crash_ws(&self) {
         if let Some(tx) = self.ws_tx.lock().as_ref() {
             let _ = tx.send(FakeWsOutbound::DropConnection);
@@ -680,17 +737,12 @@ async fn run_fake_dsh_turn(
         return;
     };
 
-    instance.send_mux_item(
+    instance.send_follow_event(
         &follow_id,
-        json!({
-            "type": "event",
-            "event": {
-                "type": "turn/start",
-                "seq": turn_num * 100 + 1,
-                "time": 1000,
-                "data": { "turn": turn_num }
-            }
-        }),
+        "turn/start",
+        turn_num * 100 + 1,
+        1000,
+        json!({ "turn": turn_num }),
     );
 
     match prompt_text.as_str() {
@@ -714,53 +766,31 @@ async fn run_fake_dsh_turn(
                 }),
             );
 
-            instance.send_mux_item(
+            instance.send_stream_chunk(
                 &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "chunk",
-                        "attemptId": "att-1",
-                        "revision": 2,
-                        "index": 0,
-                        "time": 1001,
-                        "chunk": { "type": "reasoning-delta", "text": "Checking workspace files" }
-                    }
-                }),
+                "att-1",
+                (2, 0, 1001),
+                ("reasoning-delta", "Checking workspace files"),
+                false,
             );
 
-            instance.send_mux_fragmented_item(
+            instance.send_stream_chunk(
                 &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "chunk",
-                        "attemptId": "att-1",
-                        "revision": 3,
-                        "index": 1,
-                        "time": 1002,
-                        "chunk": { "type": "text-delta", "text": "Session A " }
-                    }
-                }),
+                "att-1",
+                (3, 1, 1002),
+                ("text-delta", "Session A "),
+                true,
             );
 
-            instance.send_mux_item(
+            instance.send_stream_chunk(
                 &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "chunk",
-                        "attemptId": "att-1",
-                        "revision": 4,
-                        "index": 2,
-                        "time": 1003,
-                        "chunk": { "type": "text-delta", "text": "complete." }
-                    }
-                }),
+                "att-1",
+                (4, 2, 1003),
+                ("text-delta", "complete."),
+                false,
             );
 
-            // Real DSH commits and enqueues the durable assistant/message BEFORE emitting the
-            // terminal assistant-stream `end` frame; it must NOT duplicate streamed reasoning/text.
+            // Real DSH commits durable assistant/message BEFORE terminal `end` frame.
             instance.send_mux_item(
                 &follow_id,
                 json!({
@@ -794,107 +824,66 @@ async fn run_fake_dsh_turn(
                         "attemptId": "att-1",
                         "revision": 5,
                         "index": 3,
-                        "outcome": {
-                            "kind": "committed",
-                            "eventType": "assistant/message",
-                            "seq": msg_seq
-                        }
+                        "outcome": { "kind": "committed", "eventType": "assistant/message", "seq": msg_seq }
                     }
                 }),
             );
 
-            instance.send_mux_item(
+            instance.send_follow_event(
                 &follow_id,
+                "tool/call",
+                turn_num * 100 + 20,
+                1005,
+                json!({ "callId": "call-bash-1", "name": "bash", "arguments": "{\"command\":\"cargo check\"}" }),
+            );
+
+            instance.send_follow_event(
+                &follow_id,
+                "tool/result",
+                turn_num * 100 + 21,
+                1006,
                 json!({
-                    "type": "event",
-                    "event": {
-                        "type": "tool/call",
-                        "seq": turn_num * 100 + 20,
-                        "time": 1005,
-                        "data": {
-                            "callId": "call-bash-1",
-                            "name": "bash",
-                            "arguments": "{\"command\":\"cargo check\"}"
-                        }
+                    "message": {
+                        "toolCallId": "call-bash-1",
+                        "content": [{ "type": "text", "text": "Finished ok [exit code: 0]" }]
                     }
                 }),
             );
 
-            instance.send_mux_item(
+            instance.send_follow_event(
                 &follow_id,
+                "tool/call",
+                turn_num * 100 + 22,
+                1007,
+                json!({ "callId": "call-edit-1", "name": "edit", "arguments": "{\"file_path\":\"src/lib.rs\"}" }),
+            );
+
+            instance.send_follow_event(
+                &follow_id,
+                "tool/result",
+                turn_num * 100 + 23,
+                1008,
                 json!({
-                    "type": "event",
-                    "event": {
-                        "type": "tool/result",
-                        "seq": turn_num * 100 + 21,
-                        "time": 1006,
-                        "data": {
-                            "message": {
-                                "toolCallId": "call-bash-1",
-                                "content": [{ "type": "text", "text": "Finished ok [exit code: 0]" }]
-                            }
-                        }
+                    "message": {
+                        "toolCallId": "call-edit-1",
+                        "content": [{ "type": "text", "text": "Edited src/lib.rs" }]
+                    },
+                    "meta": {
+                        "diffs": [{ "path": "src/lib.rs", "oldText": "fn old() {}", "newText": "fn updated() {}" }]
                     }
                 }),
             );
 
-            instance.send_mux_item(
+            instance.send_follow_event(
                 &follow_id,
+                "todo/write",
+                turn_num * 100 + 24,
+                1009,
                 json!({
-                    "type": "event",
-                    "event": {
-                        "type": "tool/call",
-                        "seq": turn_num * 100 + 22,
-                        "time": 1007,
-                        "data": {
-                            "callId": "call-edit-1",
-                            "name": "edit",
-                            "arguments": "{\"file_path\":\"src/lib.rs\"}"
-                        }
-                    }
-                }),
-            );
-
-            instance.send_mux_item(
-                &follow_id,
-                json!({
-                    "type": "event",
-                    "event": {
-                        "type": "tool/result",
-                        "seq": turn_num * 100 + 23,
-                        "time": 1008,
-                        "data": {
-                            "message": {
-                                "toolCallId": "call-edit-1",
-                                "content": [{ "type": "text", "text": "Edited src/lib.rs" }]
-                            },
-                            "meta": {
-                                "diffs": [{
-                                    "path": "src/lib.rs",
-                                    "oldText": "fn old() {}",
-                                    "newText": "fn updated() {}"
-                                }]
-                            }
-                        }
-                    }
-                }),
-            );
-
-            instance.send_mux_item(
-                &follow_id,
-                json!({
-                    "type": "event",
-                    "event": {
-                        "type": "todo/write",
-                        "seq": turn_num * 100 + 24,
-                        "time": 1009,
-                        "data": {
-                            "todos": [
-                                { "content": "Inspect code", "status": "completed" },
-                                { "content": "Ship feature", "status": "in_progress" }
-                            ]
-                        }
-                    }
+                    "todos": [
+                        { "content": "Inspect code", "status": "completed" },
+                        { "content": "Ship feature", "status": "in_progress" }
+                    ]
                 }),
             );
 
@@ -928,18 +917,7 @@ async fn run_fake_dsh_turn(
                 );
             }
 
-            instance.send_mux_item(
-                &follow_id,
-                json!({
-                    "type": "event",
-                    "event": {
-                        "type": "turn/end",
-                        "seq": turn_num * 100 + 30,
-                        "time": 1010,
-                        "data": { "turn": turn_num, "reason": { "kind": "completed" } }
-                    }
-                }),
-            );
+            instance.send_turn_end(&follow_id, turn_num, 1010, json!({ "kind": "completed" }));
         }
         "interactive_turn" => {
             let events_id = instance
@@ -1017,12 +995,7 @@ async fn run_fake_dsh_turn(
                 outcome2,
                 json!({
                     "kind": "result",
-                    "value": {
-                        "answers": [{
-                            "id": "plan_choice",
-                            "selected": ["Approve"]
-                        }]
-                    }
+                    "value": { "answers": [{ "id": "plan_choice", "selected": ["Approve"] }] }
                 })
             );
 
@@ -1039,132 +1012,66 @@ async fn run_fake_dsh_turn(
             );
 
             sleep(Duration::from_millis(15)).await;
-
             instance.send_mux_item(
                 &events_id,
-                json!({
-                    "type": "cancel",
-                    "eventId": "wf-cancelled-1"
-                }),
+                json!({ "type": "cancel", "eventId": "wf-cancelled-1" }),
             );
 
-            instance.send_mux_item(
+            instance.send_stream_chunk(
                 &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "chunk",
-                        "attemptId": "att-int",
-                        "revision": 1,
-                        "index": 0,
-                        "time": 1020,
-                        "chunk": { "type": "text-delta", "text": "Interactive done." }
-                    }
-                }),
+                "att-int",
+                (1, 0, 1020),
+                ("text-delta", "Interactive done."),
+                false,
             );
 
-            instance.send_mux_item(
-                &follow_id,
-                json!({
-                    "type": "event",
-                    "event": {
-                        "type": "turn/end",
-                        "seq": turn_num * 100 + 30,
-                        "time": 1021,
-                        "data": { "turn": turn_num, "reason": { "kind": "completed" } }
-                    }
-                }),
-            );
+            instance.send_turn_end(&follow_id, turn_num, 1021, json!({ "kind": "completed" }));
         }
         "slow_turn" => {
-            instance.send_mux_item(
+            instance.send_stream_chunk(
                 &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "chunk",
-                        "attemptId": "att-slow",
-                        "revision": 1,
-                        "index": 0,
-                        "time": 1030,
-                        "chunk": { "type": "text-delta", "text": "Running slow DSH task..." }
-                    }
-                }),
+                "att-slow",
+                (1, 0, 1030),
+                ("text-delta", "Running slow DSH task..."),
+                false,
             );
 
             let cancelled = timeout(Duration::from_secs(5), &mut cancel_rx)
                 .await
                 .is_ok();
 
-            instance.send_mux_item(
+            instance.send_turn_end(
                 &follow_id,
-                json!({
-                    "type": "event",
-                    "event": {
-                        "type": "turn/end",
-                        "seq": turn_num * 100 + 30,
-                        "time": 1031,
-                        "data": {
-                            "turn": turn_num,
-                            "reason": { "kind": if cancelled { "interrupted" } else { "completed" } }
-                        }
-                    }
-                }),
+                turn_num,
+                1031,
+                json!({ "kind": if cancelled { "interrupted" } else { "completed" } }),
             );
         }
         "auth_fail" => {
-            instance.send_mux_item(
+            instance.send_turn_end(
                 &follow_id,
+                turn_num,
+                1040,
                 json!({
-                    "type": "event",
-                    "event": {
-                        "type": "turn/end",
-                        "seq": turn_num * 100 + 30,
-                        "time": 1040,
-                        "data": {
-                            "turn": turn_num,
-                            "reason": {
-                                "kind": "error",
-                                "error": { "message": "Unauthorized: invalid DEEPSEEK_API_KEY" }
-                            }
-                        }
-                    }
+                    "kind": "error",
+                    "error": { "message": "Unauthorized: invalid DEEPSEEK_API_KEY" }
                 }),
             );
         }
         other => {
             sleep(Duration::from_millis(10)).await;
+            let att_id = format!("att-{turn_num}");
+            let echo = format!("Echo({session_id}): {other}");
 
-            instance.send_mux_item(
+            instance.send_stream_chunk(
                 &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "chunk",
-                        "attemptId": format!("att-{turn_num}"),
-                        "revision": 1,
-                        "index": 0,
-                        "time": 1050,
-                        "chunk": {
-                            "type": "text-delta",
-                            "text": format!("Echo({session_id}): {other}")
-                        }
-                    }
-                }),
+                &att_id,
+                (1, 0, 1050),
+                ("text-delta", &echo),
+                false,
             );
 
-            instance.send_mux_item(
-                &follow_id,
-                json!({
-                    "type": "event",
-                    "event": {
-                        "type": "turn/end",
-                        "seq": turn_num * 100 + 30,
-                        "time": 1051,
-                        "data": { "turn": turn_num, "reason": { "kind": "completed" } }
-                    }
-                }),
-            );
+            instance.send_turn_end(&follow_id, turn_num, 1051, json!({ "kind": "completed" }));
         }
     }
 }

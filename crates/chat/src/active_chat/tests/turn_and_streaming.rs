@@ -5,61 +5,30 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmd_base::id::ToolCallId;
-use nmd_protocol::chat::{ChatBackendMeta, ToolCallStatus, ToolCallType, ViewOp};
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-use nmd_storage::records::WorkspaceConfig;
-use tempfile::TempDir;
+use nmd_protocol::chat::{ToolCallStatus, ToolCallType};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use super::super::*;
-use super::{ImmediateReplyClient, test_chat_record, test_workspace};
-use crate::agent_client::{BoxFuture, InlineImageSource, ToolCallUpdateData, TranscriptEvent};
+use super::{ActiveChatHarness, ImmediateReplyClient, recv_phase_patch, user_msg_item};
+use crate::agent_client::{
+    BoxFuture, InlineImageSource, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
+    TurnUsageMetricsScope,
+};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
-    let dir = TempDir::new().expect("temp dir");
-
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let client: SharedAgentClient = Arc::new(ImmediateReplyClient { events_tx });
 
-    let record = test_chat_record(
-        "chat-drain",
-        "ws-drain",
-        ProviderType::Codex,
-        "ext-drain",
-        dir.path().to_string_lossy().to_string(),
-        "Drain test",
-    );
-
-    let initial_slots = ViewSlots {
-        phase: ChatPhase::Ready,
-        ..ViewSlots::default()
-    };
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots,
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig {
-            coalesce_ms: 50,
-            ..ViewPublisherConfig::default()
-        },
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-drain", "ws-drain", ProviderType::Codex)
+        .without_seed()
+        .with_client(client, events_rx)
+        .with_coalesce_ms(50)
+        .open()
+        .await;
+    let active = opened.active;
     let (_, mut patches) = active.attach(None);
 
     for turn in 1..=50u32 {
@@ -67,21 +36,7 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
         active
             .submit_prompt(prompt.clone(), Vec::new(), Vec::new())
             .expect("submit prompt");
-
-        loop {
-            let patch = patches.recv().await.expect("receive chat patch");
-
-            if patch.ops.iter().any(|op| {
-                matches!(
-                    op,
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
-                    }
-                )
-            }) {
-                break;
-            }
-        }
+        recv_phase_patch(&mut patches, ChatPhase::Ready).await;
 
         let (snapshot, _) = active.attach(Some(256));
         let expected_len = (turn as usize) * 3;
@@ -136,34 +91,24 @@ fn provider_normalizers_extract_inline_images_across_formats() {
 
     let anthropic_block = json!({
         "type": "image",
-        "source": {
-            "type": "base64",
-            "media_type": "image/png",
-            "data": "iVBORw0KGgo="
-        }
+        "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" }
     });
 
     assert!(matches!(
         extract_inline_image_from_block(Some(&anthropic_block)),
-        Some(InlineImageSource::Base64 {
-            media_type: Some(mime),
-            base64_data,
-        }) if mime == "image/png" && base64_data == "iVBORw0KGgo="
+        Some(InlineImageSource::Base64 { media_type: Some(mime), base64_data })
+            if mime == "image/png" && base64_data == "iVBORw0KGgo="
     ));
 
     let data_url_block = json!({
         "type": "image_url",
-        "image_url": {
-            "url": "data:image/webp;base64,UklGRh4AAABXRUJQ"
-        }
+        "image_url": { "url": "data:image/webp;base64,UklGRh4AAABXRUJQ" }
     });
 
     assert!(matches!(
         extract_inline_image_from_block(Some(&data_url_block)),
-        Some(InlineImageSource::Base64 {
-            media_type: Some(mime),
-            base64_data,
-        }) if mime == "image/webp" && base64_data == "UklGRh4AAABXRUJQ"
+        Some(InlineImageSource::Base64 { media_type: Some(mime), base64_data })
+            if mime == "image/webp" && base64_data == "UklGRh4AAABXRUJQ"
     ));
 
     let claude_tool_content = json!([
@@ -181,53 +126,33 @@ fn provider_normalizers_extract_inline_images_across_formats() {
         "tool": "screenshot",
         "status": "completed",
         "result": {
-            "content": [
-                { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
-            ]
+            "content": [{ "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }]
         }
     });
 
-    let codex_mcp_event = normalize_codex_item_completed_event(
-        codex_mcp.as_object().expect("codex mcp object"),
-        None,
-    );
     assert!(matches!(
-        codex_mcp_event,
+        normalize_codex_item_completed_event(codex_mcp.as_object().unwrap(), None),
         Some(TranscriptEvent::ToolCallUpdated(update)) if update.images.len() == 1
     ));
 
-    let codex_view = json!({
-        "id": "view-1",
-        "type": "imageView",
-        "path": "shot.png"
-    });
-
-    let codex_view_event = normalize_codex_item_completed_event(
-        codex_view.as_object().expect("codex imageView object"),
-        None,
-    );
+    let codex_view = json!({ "id": "view-1", "type": "imageView", "path": "shot.png" });
 
     assert!(matches!(
-        codex_view_event,
+        normalize_codex_item_completed_event(codex_view.as_object().unwrap(), None),
         Some(TranscriptEvent::ToolCallUpdated(update))
-            if matches!(
-                update.images.as_slice(),
-                [InlineImageSource::LocalFile { path }] if path == "shot.png"
-            )
+            if matches!(update.images.as_slice(), [InlineImageSource::LocalFile { path }] if path == "shot.png")
     ));
 
     let dsh_result = json!({
         "message": {
-            "content": [
-                {
-                    "type": "tool-result",
-                    "toolCallId": "dsh-tc-1",
-                    "content": [
-                        { "type": "text", "text": "ok" },
-                        { "type": "image", "mediaType": "image/png", "data": "iVBORw0KGgo=" }
-                    ]
-                }
-            ]
+            "content": [{
+                "type": "tool-result",
+                "toolCallId": "dsh-tc-1",
+                "content": [
+                    { "type": "text", "text": "ok" },
+                    { "type": "image", "mediaType": "image/png", "data": "iVBORw0KGgo=" }
+                ]
+            }]
         }
     });
     let dsh_patch =
@@ -242,13 +167,11 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
     const TINY_GIF_B64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
-    let dir = TempDir::new().expect("temp dir");
-    let gif_bytes = BASE64_STANDARD.decode(TINY_GIF_B64).expect("decode gif");
-    fs::write(dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
     let tool_id = ToolCallId::from("tc-shot-1");
+    let png_src = || InlineImageSource::Base64 {
+        media_type: Some("image/png".to_string()),
+        base64_data: TINY_PNG_B64.to_string(),
+    };
 
     let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::EmitAndFinish(
@@ -267,14 +190,8 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     name: Some("screenshot".to_string()),
                     status: Some(ToolCallStatus::Completed),
                     images: vec![
-                        InlineImageSource::Base64 {
-                            media_type: Some("image/png".to_string()),
-                            base64_data: TINY_PNG_B64.to_string(),
-                        },
-                        InlineImageSource::Base64 {
-                            media_type: Some("image/png".to_string()),
-                            base64_data: TINY_PNG_B64.to_string(),
-                        },
+                        png_src(),
+                        png_src(),
                         InlineImageSource::LocalFile {
                             path: "local_shot.gif".to_string(),
                         },
@@ -285,17 +202,11 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     ],
                     ..ToolCallUpdateData::default()
                 }),
-                ClientEvent::AssistantImage(InlineImageSource::Base64 {
-                    media_type: Some("image/png".to_string()),
-                    base64_data: TINY_PNG_B64.to_string(),
-                }),
+                ClientEvent::AssistantImage(png_src()),
                 ClientEvent::AssistantTextDelta {
                     delta: "Here is the rendered screenshot.".to_string(),
                 },
-                ClientEvent::AssistantImage(InlineImageSource::Base64 {
-                    media_type: Some("image/png".to_string()),
-                    base64_data: TINY_PNG_B64.to_string(),
-                }),
+                ClientEvent::AssistantImage(png_src()),
             ],
             PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -303,74 +214,20 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
             },
         ))
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
-    let chat_id = ChatId::from("chat-inline-images");
 
-    let record = test_chat_record(
-        chat_id.as_str(),
-        "ws-img",
-        ProviderType::Claude,
-        "ext-img",
-        dir.path().to_string_lossy().to_string(),
-        "Inline images",
-    );
-
-    let workspace = test_workspace(
-        "ws-img",
-        "Img Workspace",
-        dir.path().to_string_lossy().to_string(),
-    );
-
-    let record_seed = record.clone();
-
-    db.write(move |db| {
-        db.upsert_workspace(&workspace, Some(0))?;
-        db.upsert_chat(&record_seed)
-    })
-    .await
-    .expect("seed workspace and chat");
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig {
-            coalesce_ms: 10,
-            ..ViewPublisherConfig::default()
-        },
-        db: db.clone(),
-        blobs: Arc::clone(&blobs),
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let harness = ActiveChatHarness::new("chat-inline-images", "ws-img", ProviderType::Claude)
+        .with_client(Arc::new(scripted), events_rx)
+        .with_coalesce_ms(10);
+    let gif_bytes = BASE64_STANDARD.decode(TINY_GIF_B64).expect("decode gif");
+    fs::write(harness.dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
+    let opened = harness.open().await;
+    let active = opened.active;
     let (_, mut patches) = active.attach(None);
+
     active
         .submit_prompt("Capture a screenshot".to_string(), Vec::new(), Vec::new())
         .expect("submit prompt");
-
-    loop {
-        let patch = patches.recv().await.expect("receive patch");
-
-        if patch.ops.iter().any(|op| {
-            matches!(
-                op,
-                ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Phase(ChatPhase::Ready),
-                }
-            )
-        }) {
-            break;
-        }
-    }
+    recv_phase_patch(&mut patches, ChatPhase::Ready).await;
 
     let (snapshot, _) = active.attach(Some(32));
 
@@ -387,8 +244,8 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     assert_eq!(tool_images.len(), 2);
     assert_eq!(tool_images[0].media_type, "image/png");
     assert_eq!(tool_images[1].media_type, "image/gif");
-    assert!(blobs.has(&tool_images[0].blob_id));
-    assert!(blobs.has(&tool_images[1].blob_id));
+    assert!(opened.blobs.has(&tool_images[0].blob_id));
+    assert!(opened.blobs.has(&tool_images[1].blob_id));
 
     let assistant_item = snapshot
         .items
@@ -403,19 +260,20 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     let assistant_images = assistant_item.images.as_ref().expect("assistant images");
     assert_eq!(assistant_images.len(), 1);
     assert_eq!(assistant_images[0].media_type, "image/png");
-    assert!(blobs.has(&assistant_images[0].blob_id));
+    assert!(opened.blobs.has(&assistant_images[0].blob_id));
 
-    // Verify persisted SQLite transcript retains both tool and assistant image references.
-    let chat_id_read = chat_id.clone();
-    let reloaded = db
-        .read(move |db| db.get_transcript_tail(&chat_id_read, 32))
+    let chat_id = ChatId::from("chat-inline-images");
+
+    let reloaded = opened
+        .db
+        .read(move |db| db.get_transcript_tail(&chat_id, 32))
         .await
         .expect("reload transcript");
+
     assert!(reloaded.items.iter().any(|item| matches!(
         item,
         TranscriptItem::ToolCall(tc) if tc.images.as_ref().is_some_and(|imgs| imgs.len() == 2)
     )));
-
     assert!(reloaded.items.iter().any(|item| matches!(
         item,
         TranscriptItem::AssistantMessage(msg)
@@ -427,35 +285,13 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
 
 #[tokio::test]
 async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_it() {
-    let dir = TempDir::new().expect("temp dir");
-
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
     let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::Fail(ChatError::internal("network unreachable")))
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
     let prior_ended_at_ms = 1_700_000_123_456u64;
 
-    let record = test_chat_record(
-        "chat-activity",
-        "ws-activity",
-        ProviderType::Claude,
-        "ext-activity",
-        dir.path().to_string_lossy().to_string(),
-        "Activity test",
-    );
-
     let initial_items = vec![
-        TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from("item-u1"),
-            turn: 1,
-            text: "Hello".to_string(),
-            attachments: Vec::new(),
-            references: None,
-            created_at_ms: prior_ended_at_ms - 5_000,
-        })),
+        user_msg_item("item-u1", 1, "Hello", prior_ended_at_ms - 5_000),
         TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
             id: TranscriptItemId::from("item-s1"),
             turn: 1,
@@ -468,27 +304,13 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
         })),
     ];
 
-    let initial_slots = ViewSlots {
-        phase: ChatPhase::Ready,
-        ..ViewSlots::default()
-    };
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items,
-        initial_slots,
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-activity", "ws-activity", ProviderType::Claude)
+        .without_seed()
+        .with_initial_items(initial_items)
+        .with_client(Arc::new(scripted), events_rx)
+        .open()
+        .await;
+    let active = opened.active;
     let (initial_snap, mut patches) = active.attach(None);
 
     assert_eq!(
@@ -500,26 +322,10 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
     active
         .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
         .expect("submit prompt");
-
-    loop {
-        let patch = patches.recv().await.expect("receive chat patch");
-
-        if patch.ops.iter().any(|op| {
-            matches!(
-                op,
-                ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Phase(ChatPhase::Error),
-                }
-            )
-        }) {
-            break;
-        }
-    }
-
-    let (after_err_snap, _) = active.attach(None);
+    recv_phase_patch(&mut patches, ChatPhase::Error).await;
 
     assert_eq!(
-        after_err_snap.slots.last_model_activity_at_ms,
+        active.attach(None).0.slots.last_model_activity_at_ms,
         Some(prior_ended_at_ms),
         "an error turn with no model output must not reset last_model_activity_at_ms"
     );
@@ -529,24 +335,12 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
 
 #[tokio::test]
 async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft_and_tool_wait() {
-    use crate::agent_client::{TurnUsageMetricsSample, TurnUsageMetricsScope};
-
-    let dir = TempDir::new().expect("tempdir");
-    let db = Database::open_in_memory().expect("db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-
-    let workspace = test_workspace(
-        "ws-multi-step",
-        "MultiStep",
-        dir.path().to_string_lossy().to_string(),
-    );
-
     let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::Custom(Arc::new(|_sub, tx| {
             let events_tx = tx.clone();
 
             Box::pin(async move {
-                // Step 1: pre-TTFT wait (~80ms), then decode (~50ms) before tool handoff.
+                // Step 1: pre-TTFT (~80ms), then decode (~50ms) before tool handoff.
                 sleep(Duration::from_millis(80)).await;
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Reading Cargo.toml".to_string(),
@@ -574,7 +368,7 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
                     ..ToolCallUpdateData::default()
                 }));
 
-                // Step 2: pre-first-token wait (~80ms), then reply decode (~50ms).
+                // Step 2: pre-first-token (~80ms), then reply decode (~50ms).
                 sleep(Duration::from_millis(80)).await;
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: "Done.".to_string(),
@@ -601,58 +395,26 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
             })
         })))
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
 
-    let record = test_chat_record(
+    let opened = ActiveChatHarness::new(
         "chat-multi-step",
-        workspace.id.as_str(),
+        "ws-multi-step",
         ProviderType::Antigravity,
-        "ext-multi-step",
-        workspace.root_path.clone(),
-        "Multi-step metrics",
-    );
-    let rec_seed = record.clone();
-
-    db.write(move |db| {
-        db.upsert_workspace(&workspace, None)?;
-        db.upsert_chat(&rec_seed)
-    })
-    .await
-    .expect("seed");
-
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
+    )
+    .with_client(Arc::new(scripted), events_rx)
+    .open()
     .await;
+    let active = opened.active;
 
     active
         .submit_prompt("Read Cargo.toml".to_string(), Vec::new(), Vec::new())
         .expect("submit");
 
     for _ in 0..80 {
-        if active.attach(None).0.slots.phase == ChatPhase::Ready
-            && active
-                .attach(None)
-                .0
-                .slots
-                .turn_metrics
-                .as_ref()
-                .is_some_and(|m| !m.streaming)
+        let slots = active.attach(None).0.slots;
+
+        if slots.phase == ChatPhase::Ready
+            && slots.turn_metrics.as_ref().is_some_and(|m| !m.streaming)
         {
             break;
         }
@@ -670,8 +432,6 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
     assert!(!settled.tokens_per_sec_estimated);
     assert_eq!(settled.output_tokens, Some(309));
 
-    // Must accumulate both Step 1 (~50ms) and Step 2 (~50ms) decode intervals (~100ms),
-    // while excluding pre-TTFT (~80ms + ~80ms) and tool wait (~120ms) (total wall >= 380ms).
     let gen_ms = settled.generation_ms.unwrap_or(0);
 
     assert!(
@@ -685,20 +445,8 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
 
 #[tokio::test]
 async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not_block_on_db() {
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-    let chat_id = ChatId::from("chat-incremental");
-
     let seed_items = vec![
-        TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from("u1"),
-            turn: 1,
-            text: "historical turn 1".to_string(),
-            attachments: Vec::new(),
-            references: None,
-            created_at_ms: 100,
-        })),
+        user_msg_item("u1", 1, "historical turn 1", 100),
         TranscriptItem::Notice(Box::new(NoticeItem {
             id: TranscriptItemId::from("n1"),
             turn: 1,
@@ -709,108 +457,29 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         })),
     ];
 
-    let record = ChatRecord {
-        chat_id: chat_id.clone(),
-        workspace_id: WorkspaceId::from("ws-inc"),
-        provider_id: None,
-        provider_type: ProviderType::Claude,
-        external_chat_id: ExternalChatId::from("ext-inc"),
-        cwd: dir.path().to_string_lossy().to_string(),
-        title: "Incremental test".to_string(),
-        custom_title: None,
-        lifecycle: ChatLifecycle::Open,
-        hibernated: false,
-        pinned: false,
-        chat_type: ChatType::Main,
-        parent_chat_id: None,
-        forked_from_turn: None,
-        forked_from_item_id: None,
-        tab_order: 0,
-        last_mode_id: None,
-        last_model_id: None,
-        last_thought_level: None,
-        pending_handoff_text: None,
-        usage: None,
-        plan: Vec::new(),
-        backend_meta: ChatBackendMeta::default(),
-        created_at_ms: 1,
-        updated_at_ms: 1,
-        last_activity_at_ms: None,
-        archived_at_ms: None,
-    };
-
-    let ws_seed = WorkspaceConfig {
-        id: WorkspaceId::from("ws-inc"),
-        name: "WS".to_string(),
-        root_path: dir.path().to_string_lossy().to_string(),
-        additional_dirs: Vec::new(),
-        trust_policy: None,
-        default_provider_id: None,
-        workspace_type: WorkspaceType::Standard,
-        bot_id: None,
-        temporary: false,
-        pinned: false,
-        created_at_ms: 1,
-        updated_at_ms: 1,
-    };
-
-    let rec_seed = record.clone();
-    let chat_seed = chat_id.clone();
-    let items_seed = seed_items.clone();
-
-    db.write(move |db| {
-        db.upsert_workspace(&ws_seed, None)?;
-        db.upsert_chat(&rec_seed)?;
-        db.replace_transcript(&chat_seed, &items_seed)
-    })
-    .await
-    .expect("seed incremental test");
-
     let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::HoldUntilLatch {
             on_start: Vec::new(),
         })
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
 
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: seed_items,
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db: db.clone(),
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-incremental", "ws-inc", ProviderType::Claude)
+        .with_initial_items(seed_items)
+        .with_client(Arc::new(scripted), events_rx)
+        .open()
+        .await;
+    let active = opened.active;
+    let db = opened.db;
+    let chat_id = ChatId::from("chat-incremental");
 
-    // Stamp a sentinel directly onto seq 0 in SQLite AFTER ActiveChat::open. If subsequent
-    // checkpoints run incrementally (not FullReplace), seq 0 stays untouched in SQLite.
-    let sentinel_row = TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from("u1-sentinel"),
-        turn: 1,
-        text: "untouched historical row".to_string(),
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: 100,
-    }));
-
+    // Stamp a sentinel onto seq 0 AFTER open to verify incremental checkpoints keep it intact.
+    let sentinel_row = user_msg_item("u1-sentinel", 1, "untouched historical row", 100);
     let chat_sentinel = chat_id.clone();
     db.write(move |db| db.upsert_transcript_item(&chat_sentinel, 0, &sentinel_row))
         .await
         .expect("write sentinel");
 
-    // Hold the DB writer thread busy while calling `submit_prompt` to prove
-    // `start_turn` returns immediately and dispatches `send_prompt` without blocking on SQLite.
+    // Hold DB writer thread busy while calling `submit_prompt` to prove non-blocking dispatch.
     let (db_locked_tx, db_locked_rx) = oneshot::channel();
     let (release_db_tx, release_db_rx) = std_mpsc::channel::<()>();
     let db_blocker_ref = db.clone();
@@ -835,11 +504,11 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     let _ = release_db_tx.send(());
     db_blocker.await.expect("join db blocker");
 
-    // Release the mock turn reply and wait until turn 2 settles.
     handle.emit(ClientEvent::AssistantTextDelta {
         delta: "second reply".to_string(),
     });
     turn_latch.end_turn();
+
     let mut settled = false;
 
     for _ in 0..50 {
@@ -851,13 +520,12 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     }
 
     assert!(settled, "turn 2 must complete cleanly");
-    let chat_read = chat_id.clone();
+
     let persisted = db
-        .read(move |db| db.get_transcript_tail(&chat_read, 20))
+        .read(move |db| db.get_transcript_tail(&chat_id, 20))
         .await
         .expect("read persisted tail");
 
-    // seq 0 still keeps the sentinel -> proves incremental delta was used, not FullReplace!
     assert_eq!(persisted.items[0].id().as_str(), "u1-sentinel");
     assert_eq!(persisted.items[1].id().as_str(), "n1");
     assert!(persisted.items.iter().any(|item| matches!(
@@ -868,39 +536,18 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         item,
         TranscriptItem::AssistantMessage(msg) if msg.text == "second reply"
     )));
+
     active.close().await;
 }
 
 #[tokio::test]
 async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() {
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-
-    let record = test_chat_record(
-        "chat-atomic-flags",
-        "ws-atomic",
-        ProviderType::Claude,
-        "ext-atomic",
-        dir.path().to_string_lossy().into(),
-        "Atomic flags",
-    );
-
-    let active = ActiveChat::open_empty(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots::default(),
-        capabilities: ClientCapabilities::default(),
-        client: None,
-        events_rx: None,
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    });
+    let opened = ActiveChatHarness::new("chat-atomic-flags", "ws-atomic", ProviderType::Claude)
+        .without_seed()
+        .with_initial_slots(ViewSlots::default())
+        .open_empty()
+        .await;
+    let active = opened.active;
     assert!(!active.is_live());
 
     // Both `is_live` and `set_coalesce_ms` must succeed without acquiring `core.lock()`.
@@ -925,7 +572,6 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
 
     assert!(active.is_live());
 
-    // Disconnect clears both `core.client` and the atomic `is_live` flag.
     events_tx
         .send(ClientEvent::Disconnected {
             reason: "eof".to_string(),
@@ -986,10 +632,6 @@ impl PromptInjector for SequencePromptInjector {
 
 #[tokio::test]
 async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-
     let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::Reply("Ack".to_string()))
         .on_next_turn(TurnScript::Reply("Ack".to_string()))
@@ -997,7 +639,6 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
             "simulated prompt failure",
         )))
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
 
     let settled_outcomes = Arc::new(Mutex::new(Vec::new()));
     let settled_notify = Arc::new(Notify::new());
@@ -1012,39 +653,17 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
         settled_notify: Arc::clone(&settled_notify),
     });
 
-    let record = test_chat_record(
-        "chat-prefix",
-        "ws-bot",
-        ProviderType::Codex,
-        "ext-prefix",
-        dir.path().to_string_lossy().to_string(),
-        "",
-    );
+    let opened = ActiveChatHarness::new("chat-prefix", "ws-bot", ProviderType::Codex)
+        .without_seed()
+        .with_title("")
+        .with_client(Arc::new(scripted), events_rx)
+        .with_coalesce_ms(0)
+        .with_prompt_injector(prompt_injector)
+        .open()
+        .await;
+    let active = opened.active;
 
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig {
-            coalesce_ms: 0,
-            ..ViewPublisherConfig::default()
-        },
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: Some(prompt_injector),
-    })
-    .await;
-
-    // Turn 1: invisible prefix prepended to PromptSubmission while transcript & title_prompt stay clean.
+    // Turn 1: invisible prefix prepended to PromptSubmission while transcript stays clean.
     active
         .submit_prompt("Hello bot".to_string(), Vec::new(), Vec::new())
         .expect("submit turn 1");
@@ -1079,13 +698,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
         .expect("turn 2 settled");
-
-    {
-        let sent = handle.recorded_prompts();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1].text, "Second message");
-    }
-
+    assert_eq!(handle.recorded_prompts()[1].text, "Second message");
     assert_eq!(
         *settled_outcomes.lock(),
         vec![TurnOutcome::Completed, TurnOutcome::Completed]
@@ -1111,39 +724,20 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
 
 #[tokio::test]
 async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = Database::open(dir.path().join("db.sqlite")).expect("open db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
-
-    let record = test_chat_record(
-        "chat-lockfree-status",
-        "ws-lockfree",
-        ProviderType::Claude,
-        "ext-lockfree-1",
-        dir.path().to_string_lossy().to_string(),
-        "Lock-free status",
-    );
-
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
         events_tx: events_tx.clone(),
     });
 
-    let active = ActiveChat::open_empty(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots::default(),
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    });
+    let opened =
+        ActiveChatHarness::new("chat-lockfree-status", "ws-lockfree", ProviderType::Claude)
+            .with_disk_db()
+            .without_seed()
+            .with_initial_slots(ViewSlots::default())
+            .with_client(client, events_rx)
+            .open_empty()
+            .await;
+    let active = opened.active;
 
     {
         let _guard = active.core.lock();
@@ -1154,7 +748,7 @@ async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
         assert_eq!(active.provider_kind(), ProviderType::Claude);
         assert_eq!(
             active.external_chat_id(),
-            ExternalChatId::from("ext-lockfree-1")
+            ExternalChatId::from("ext-chat-lockfree-status")
         );
         assert!(!active.is_queue_paused_by_error());
         assert_eq!(active.transcript_item_count(), 0);

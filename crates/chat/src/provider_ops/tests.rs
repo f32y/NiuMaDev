@@ -13,8 +13,10 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatus,
 };
 use nmd_storage::provider::{
-    ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DshProviderOptions,
-    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
+    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
+    CustomModelEntry, DshProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
+    ProviderApiConfig, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
+    ThoughtLevelOption,
 };
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 
@@ -22,25 +24,49 @@ use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use super::apply_env_overrides_and_unsets;
 use super::{
     OnboardingDetectState, PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay,
-    apply_resolved_env, build_acp_preset_provider_config, build_command_preview,
-    build_prestart_config_options, detect_onboarding_harnesses_with_env,
+    apply_provider_model_curation, apply_resolved_env, build_acp_preset_provider_config,
+    build_command_preview, build_prestart_config_options, claude_models_to_discovered,
+    default_mode_option_for_provider, detect_onboarding_harnesses_with_env,
     extract_discovered_models_from_config_options, is_provider_runtime_equal,
     is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
     provider_custom_api_env_names, provider_has_custom_endpoint, resolve_effective_provider_env,
-    resolve_provider_command, verify_provider_draft,
+    resolve_effective_thought_option, resolve_provider_command, resolve_provider_default_mode,
+    resolve_saved_model_choice, verify_provider_draft,
 };
 use crate::runtime::default_builtin_providers;
 use crate::thought_level_memory::ModelThoughtLevelMemory;
 
-fn sample_claude_provider() -> ProviderConfig {
+fn test_provider(
+    id: &str,
+    name: &str,
+    icon: &str,
+    is_builtin: bool,
+    sort_order: u32,
+    options: ProviderOptions,
+) -> ProviderConfig {
     ProviderConfig {
-        id: ProviderId::from("claude"),
-        name: "Claude Code".to_string(),
-        icon: "claudecode".to_string(),
-        accent_color: Some("#d97706".to_string()),
+        id: ProviderId::from(id),
+        name: name.to_string(),
+        icon: icon.to_string(),
+        accent_color: None,
         enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Claude(ClaudeProviderOptions {
+        is_builtin,
+        options,
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order,
+    }
+}
+
+fn sample_claude_provider() -> ProviderConfig {
+    let mut cfg = test_provider(
+        "claude",
+        "Claude Code",
+        "claudecode",
+        true,
+        1,
+        ProviderOptions::Claude(ClaudeProviderOptions {
             binary_path: String::new(),
             config_dir: "/tmp/claude-cfg".to_string(),
             allow_bypass_permissions: true,
@@ -48,11 +74,88 @@ fn sample_claude_provider() -> ProviderConfig {
             debug_log: false,
             custom_api: None,
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 1,
+    );
+    cfg.accent_color = Some("#d97706".to_string());
+
+    cfg
+}
+
+fn env_var(id: &str, name: &str, value: &str) -> ProviderEnvVar {
+    ProviderEnvVar {
+        id: id.to_string(),
+        name: name.to_string(),
+        value: value.to_string(),
+        enabled: true,
+        sensitive: false,
+        unset: None,
+        redacted: None,
     }
+}
+
+fn env_unset(id: &str, name: &str) -> ProviderEnvVar {
+    ProviderEnvVar {
+        unset: Some(true),
+        ..env_var(id, name, "")
+    }
+}
+
+fn env_redacted(id: &str, name: &str) -> ProviderEnvVar {
+    ProviderEnvVar {
+        sensitive: true,
+        redacted: Some(true),
+        ..env_var(id, name, "")
+    }
+}
+
+fn resolved_env(name: &str, value: &str, unset: bool) -> ResolvedEnvVar {
+    ResolvedEnvVar {
+        name: name.to_string(),
+        value: value.to_string(),
+        unset,
+        unreadable_secret: false,
+    }
+}
+
+fn discovered_model(
+    slug: &str,
+    name: &str,
+    is_default: Option<bool>,
+    thought_choices: Option<&[(&str, &str, Option<bool>)]>,
+) -> DiscoveredProviderModel {
+    let options = thought_choices.map(|choices| {
+        vec![ModelOptionDescriptor::Select {
+            id: "thought_level".to_string(),
+            label: "Effort".to_string(),
+            description: None,
+            choices: choices
+                .iter()
+                .map(|&(val, label, def)| ModelOptionChoice {
+                    value: val.to_string(),
+                    label: label.to_string(),
+                    description: None,
+                    is_default: def,
+                })
+                .collect(),
+        }]
+    });
+
+    DiscoveredProviderModel {
+        slug: slug.to_string(),
+        name: name.to_string(),
+        description: None,
+        is_default,
+        options,
+    }
+}
+
+fn find_opt<'a>(opts: &'a [ChatConfigOption], id: &str) -> &'a ChatConfigOption {
+    opts.iter()
+        .find(|opt| opt.id == id)
+        .unwrap_or_else(|| panic!("missing option {id}"))
+}
+
+fn opt_values(opt: &ChatConfigOption) -> Vec<&str> {
+    opt.options.iter().map(|c| c.value.as_str()).collect()
 }
 
 #[test]
@@ -61,7 +164,6 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
         parse_shell_args("--flag \"hello world\" 'single quoted' --dir=/a\\ b"),
         vec!["--flag", "hello world", "single quoted", "--dir=/a b"]
     );
-
     assert_eq!(
         parse_shell_args_for_platform(
             r#"C:\Tools\agy --config C:\Users\alice\cfg \\server\share\bin --dir=/a\ b"#,
@@ -75,7 +177,6 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
             "--dir=/a b",
         ]
     );
-
     assert_eq!(
         parse_shell_args_for_platform(r"echo a\\b --dir=/a\ b", false),
         vec!["echo", r"a\b", "--dir=/a b"]
@@ -103,138 +204,63 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
         ]
     );
 
-    assert!(is_sensitive_env_name("ANTHROPIC_AUTH_TOKEN"));
-    assert!(is_sensitive_env_name("OPENAI_API_KEY"));
-    assert!(is_sensitive_env_name("MY_CUSTOM_KEY"));
-    assert!(!is_sensitive_env_name("HTTP_PROXY"));
-    assert!(!is_sensitive_env_name("ANTHROPIC_BASE_URL"));
+    for (name, expected) in [
+        ("ANTHROPIC_AUTH_TOKEN", true),
+        ("OPENAI_API_KEY", true),
+        ("MY_CUSTOM_KEY", true),
+        ("HTTP_PROXY", false),
+        ("ANTHROPIC_BASE_URL", false),
+    ] {
+        assert_eq!(is_sensitive_env_name(name), expected, "{name}");
+    }
 }
 
 #[test]
 fn cli_version_parser_extracts_semver_tokens() {
-    assert_eq!(
-        parse_cli_version("2.1.42 (Claude Code)\n", ""),
-        Some("2.1.42".to_string())
-    );
-    assert_eq!(
-        parse_cli_version("codex-cli v0.45.0-alpha.1", ""),
-        Some("0.45.0-alpha.1".to_string())
-    );
-    assert_eq!(
-        parse_cli_version("", "agy 1.8.2"),
-        Some("1.8.2".to_string())
-    );
-    assert_eq!(parse_cli_version("usage: tool [flags]", ""), None);
+    for (stdout, stderr, expected) in [
+        ("2.1.42 (Claude Code)\n", "", Some("2.1.42")),
+        ("codex-cli v0.45.0-alpha.1", "", Some("0.45.0-alpha.1")),
+        ("", "agy 1.8.2", Some("1.8.2")),
+        ("usage: tool [flags]", "", None),
+    ] {
+        assert_eq!(
+            parse_cli_version(stdout, stderr).as_deref(),
+            expected,
+            "{stdout:?}/{stderr:?}"
+        );
+    }
 }
 
 #[test]
 fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     let global_env = vec![
-        ResolvedEnvVar {
-            name: "HTTP_PROXY".to_string(),
-            value: "http://global:8080".to_string(),
-            unset: false,
-            unreadable_secret: false,
-        },
-        ResolvedEnvVar {
-            name: "SHARED_TOKEN".to_string(),
-            value: "global-secret".to_string(),
-            unset: false,
-            unreadable_secret: false,
-        },
-        ResolvedEnvVar {
-            name: "DROP_ME".to_string(),
-            value: "global-val".to_string(),
-            unset: false,
-            unreadable_secret: false,
-        },
+        resolved_env("HTTP_PROXY", "http://global:8080", false),
+        resolved_env("SHARED_TOKEN", "global-secret", false),
+        resolved_env("DROP_ME", "global-val", false),
     ];
 
     let provider_secrets = ResolvedProviderSecrets {
         env_vars: vec![
-            ResolvedEnvVar {
-                name: "HTTP_PROXY".to_string(),
-                value: "http://provider:9090".to_string(),
-                unset: false,
-                unreadable_secret: false,
-            },
-            ResolvedEnvVar {
-                name: "DROP_ME".to_string(),
-                value: String::new(),
-                unset: true,
-                unreadable_secret: false,
-            },
-            ResolvedEnvVar {
-                name: "ANTHROPIC_API_KEY".to_string(),
-                value: "sk-ant-999".to_string(),
-                unset: false,
-                unreadable_secret: false,
-            },
+            resolved_env("HTTP_PROXY", "http://provider:9090", false),
+            resolved_env("DROP_ME", "", true),
+            resolved_env("ANTHROPIC_API_KEY", "sk-ant-999", false),
         ],
         custom_api_key: None,
         custom_api_secret_stored: false,
     };
 
     let global_redacted = vec![
-        ProviderEnvVar {
-            id: "g1".to_string(),
-            name: "HTTP_PROXY".to_string(),
-            value: "http://global:8080".to_string(),
-            enabled: true,
-            sensitive: false,
-            unset: None,
-            redacted: None,
-        },
-        ProviderEnvVar {
-            id: "g2".to_string(),
-            name: "SHARED_TOKEN".to_string(),
-            value: String::new(),
-            enabled: true,
-            sensitive: true,
-            unset: None,
-            redacted: Some(true),
-        },
-        ProviderEnvVar {
-            id: "g3".to_string(),
-            name: "DROP_ME".to_string(),
-            value: "global-val".to_string(),
-            enabled: true,
-            sensitive: false,
-            unset: None,
-            redacted: None,
-        },
+        env_var("g1", "HTTP_PROXY", "http://global:8080"),
+        env_redacted("g2", "SHARED_TOKEN"),
+        env_var("g3", "DROP_ME", "global-val"),
     ];
 
     let mut provider = sample_claude_provider();
 
     provider.env = vec![
-        ProviderEnvVar {
-            id: "p1".to_string(),
-            name: "HTTP_PROXY".to_string(),
-            value: "http://provider:9090".to_string(),
-            enabled: true,
-            sensitive: false,
-            unset: None,
-            redacted: None,
-        },
-        ProviderEnvVar {
-            id: "p2".to_string(),
-            name: "DROP_ME".to_string(),
-            value: String::new(),
-            enabled: true,
-            sensitive: false,
-            unset: Some(true),
-            redacted: None,
-        },
-        ProviderEnvVar {
-            id: "p3".to_string(),
-            name: "ANTHROPIC_API_KEY".to_string(),
-            value: String::new(),
-            enabled: true,
-            sensitive: true,
-            unset: None,
-            redacted: Some(true),
-        },
+        env_var("p1", "HTTP_PROXY", "http://provider:9090"),
+        env_unset("p2", "DROP_ME"),
+        env_redacted("p3", "ANTHROPIC_API_KEY"),
     ];
 
     let effective = resolve_effective_provider_env(&provider, &provider_secrets, &global_env);
@@ -258,8 +284,7 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert!(!effective.overrides.contains_key("DROP_ME"));
     assert_eq!(effective.unset_env, vec!["DROP_ME".to_string()]);
 
-    let mut merged_env = BTreeMap::new();
-    merged_env.insert("DROP_ME".to_string(), "from-shell".to_string());
+    let mut merged_env = BTreeMap::from([("DROP_ME".to_string(), "from-shell".to_string())]);
     apply_resolved_env(&mut merged_env, &effective);
     apply_driver_dir_env(&mut merged_env, &provider.options);
     assert!(!merged_env.contains_key("DROP_ME"));
@@ -269,29 +294,43 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     );
 
     let posix_preview = build_command_preview_for_platform(&provider, &global_redacted, false);
-    assert!(posix_preview.contains("env -u DROP_ME"));
-    assert!(posix_preview.contains("ANTHROPIC_API_KEY=***"));
-    assert!(posix_preview.contains("SHARED_TOKEN=***"));
+
+    for needle in [
+        "env -u DROP_ME",
+        "ANTHROPIC_API_KEY=***",
+        "SHARED_TOKEN=***",
+        "--allow-dangerously-skip-permissions",
+        "--verbose",
+    ] {
+        assert!(posix_preview.contains(needle), "posix missing {needle}");
+    }
+
     assert!(!posix_preview.contains("sk-ant-999"));
-    assert!(posix_preview.contains("--allow-dangerously-skip-permissions"));
-    assert!(posix_preview.contains("--verbose"));
 
     let windows_preview = build_command_preview_for_platform(&provider, &global_redacted, true);
-    assert!(windows_preview.contains("Remove-Item Env:DROP_ME"));
+
+    for needle in [
+        "Remove-Item Env:DROP_ME",
+        "$env:ANTHROPIC_API_KEY=***",
+        "$env:SHARED_TOKEN=***",
+        "--allow-dangerously-skip-permissions",
+        "--verbose",
+    ] {
+        assert!(windows_preview.contains(needle), "windows missing {needle}");
+    }
+
     assert!(!windows_preview.contains("env -u"));
-    assert!(windows_preview.contains("$env:ANTHROPIC_API_KEY=***"));
-    assert!(windows_preview.contains("$env:SHARED_TOKEN=***"));
     assert!(!windows_preview.contains("sk-ant-999"));
-    assert!(windows_preview.contains("--allow-dangerously-skip-permissions"));
-    assert!(windows_preview.contains("--verbose"));
 
     let host_preview = build_command_preview(&provider, &global_redacted);
 
-    if cfg!(windows) {
-        assert_eq!(host_preview, windows_preview);
+    let expected_host = if cfg!(windows) {
+        &windows_preview
     } else {
-        assert_eq!(host_preview, posix_preview);
-    }
+        &posix_preview
+    };
+
+    assert_eq!(&host_preview, expected_host);
 }
 
 #[test]
@@ -348,6 +387,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
     disabled.enabled = false;
     let snap = verify_provider_draft(&disabled, &empty_secrets, &[], false).await;
     assert_eq!(snap.status, ProviderStatus::Disabled);
+
     let mut missing = sample_claude_provider();
 
     if let ProviderOptions::Claude(ref mut opts) = missing.options {
@@ -360,7 +400,6 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
 
     #[cfg(unix)]
     {
-        use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -408,120 +447,49 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
     });
 
     let discovered = vec![
-        DiscoveredProviderModel {
-            slug: "claude-sonnet-4".to_string(),
-            name: "Claude Sonnet 4".to_string(),
-            description: None,
-            is_default: Some(true),
-            options: Some(vec![ModelOptionDescriptor::Select {
-                id: "thought_level".to_string(),
-                label: "Effort".to_string(),
-                description: None,
-                choices: vec![
-                    ModelOptionChoice {
-                        value: "low".to_string(),
-                        label: "Low".to_string(),
-                        description: None,
-                        is_default: None,
-                    },
-                    ModelOptionChoice {
-                        value: "high".to_string(),
-                        label: "High".to_string(),
-                        description: None,
-                        is_default: Some(true),
-                    },
-                ],
-            }]),
-        },
-        DiscoveredProviderModel {
-            slug: "claude-opus-4".to_string(),
-            name: "Claude Opus 4".to_string(),
-            description: None,
-            is_default: None,
-            options: Some(vec![ModelOptionDescriptor::Select {
-                id: "thought_level".to_string(),
-                label: "Effort".to_string(),
-                description: None,
-                choices: vec![
-                    ModelOptionChoice {
-                        value: "high".to_string(),
-                        label: "High".to_string(),
-                        description: None,
-                        is_default: Some(true),
-                    },
-                    ModelOptionChoice {
-                        value: "max".to_string(),
-                        label: "Max".to_string(),
-                        description: None,
-                        is_default: None,
-                    },
-                ],
-            }]),
-        },
-        DiscoveredProviderModel {
-            slug: "claude-haiku-4".to_string(),
-            name: "Claude Haiku 4".to_string(),
-            description: None,
-            is_default: None,
-            options: None,
-        },
+        discovered_model(
+            "claude-sonnet-4",
+            "Claude Sonnet 4",
+            Some(true),
+            Some(&[("low", "Low", None), ("high", "High", Some(true))]),
+        ),
+        discovered_model(
+            "claude-opus-4",
+            "Claude Opus 4",
+            None,
+            Some(&[("high", "High", Some(true)), ("max", "Max", None)]),
+        ),
+        discovered_model("claude-haiku-4", "Claude Haiku 4", None, None),
     ];
+
     let opts = build_prestart_config_options(&claude, &discovered, None, None, None, None);
-
-    let mode_opt = opts.iter().find(|opt| opt.id == "mode").expect("mode");
-
+    let mode_opt = find_opt(&opts, "mode");
     assert!(
-        mode_opt
-            .options
-            .iter()
-            .any(|choice| choice.value == "full-access"),
+        opt_values(mode_opt).contains(&"full-access"),
         "full-access must always be available in the permission selector"
     );
     assert_eq!(mode_opt.current_value, "auto");
 
     // Configured provider default_mode applies to fresh pre-start chats while saved_mode still wins.
-    if let Some(ref mut settings) = claude.models {
-        settings.default_mode = Some("full-access".to_string());
-    }
-
-    let opts_with_default_mode =
+    claude.models.as_mut().unwrap().default_mode = Some("full-access".to_string());
+    let opts_with_default =
         build_prestart_config_options(&claude, &discovered, None, None, None, None);
-
     assert_eq!(
-        opts_with_default_mode
-            .iter()
-            .find(|opt| opt.id == "mode")
-            .map(|opt| opt.current_value.as_str()),
-        Some("full-access")
+        find_opt(&opts_with_default, "mode").current_value,
+        "full-access"
     );
 
-    let opts_with_saved_mode =
+    let opts_with_saved =
         build_prestart_config_options(&claude, &discovered, None, Some("plan"), None, None);
+    assert_eq!(find_opt(&opts_with_saved, "mode").current_value, "plan");
 
-    assert_eq!(
-        opts_with_saved_mode
-            .iter()
-            .find(|opt| opt.id == "mode")
-            .map(|opt| opt.current_value.as_str()),
-        Some("plan")
-    );
-
-    let model_opt = opts.iter().find(|opt| opt.id == "model").expect("model");
+    let model_opt = find_opt(&opts, "model");
     assert_eq!(model_opt.current_value, "claude-opus-4");
     assert_eq!(
-        model_opt
-            .options
-            .iter()
-            .map(|c| c.value.as_str())
-            .collect::<Vec<_>>(),
+        opt_values(model_opt),
         vec!["claude-opus-4", "claude-sonnet-4", "custom-model"]
     );
-
-    let effort_opt = opts
-        .iter()
-        .find(|opt| opt.id == "thought_level")
-        .expect("thought_level");
-    assert_eq!(effort_opt.current_value, "max");
+    assert_eq!(find_opt(&opts, "thought_level").current_value, "max");
 
     // Queue mode + effort, then switch model: stale effort must clear and choices refresh.
     let mut pending = PendingChatOptions::default();
@@ -547,37 +515,19 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         sticky_called = true;
         None
     });
+
     assert!(
         !sticky_called,
         "sticky memory lookup must be skipped when thought_level is already queued"
     );
-
+    assert_eq!(find_opt(&overlaid, "mode").current_value, "plan");
     assert_eq!(
-        overlaid
-            .iter()
-            .find(|opt| opt.id == "mode")
-            .unwrap()
-            .current_value,
-        "plan"
-    );
-    assert_eq!(
-        overlaid
-            .iter()
-            .find(|opt| opt.id == "model")
-            .unwrap()
-            .current_value,
+        find_opt(&overlaid, "model").current_value,
         "claude-sonnet-4"
     );
-    assert_eq!(
-        overlaid
-            .iter()
-            .find(|opt| opt.id == "thought_level")
-            .unwrap()
-            .current_value,
-        "low"
-    );
+    assert_eq!(find_opt(&overlaid, "thought_level").current_value, "low");
 
-    // Switching models pre-start without an explicit thought_level consults sticky memory.
+    // Switching models pre-start without a queued thought_level consults sticky memory.
     let mut sticky_memory = ModelThoughtLevelMemory::new();
     sticky_memory.set(&claude.id, "claude-sonnet-4", "low");
     let mut model_only_pending = PendingChatOptions::default();
@@ -592,87 +542,39 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
     );
 
     assert_eq!(
-        sticky_overlaid
-            .iter()
-            .find(|opt| opt.id == "thought_level")
-            .unwrap()
-            .current_value,
+        find_opt(&sticky_overlaid, "thought_level").current_value,
         "low"
     );
 
     // Verify Codex & DSH pre-start mode options include driver-accurate defaults.
-    let codex = ProviderConfig {
-        id: ProviderId::from("codex"),
-        name: "Codex".to_string(),
-        icon: "codex".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Codex(CodexProviderOptions {
-            binary_path: String::new(),
-            home_path: String::new(),
+    let codex = test_provider(
+        "codex",
+        "Codex",
+        "codex",
+        true,
+        2,
+        ProviderOptions::Codex(CodexProviderOptions {
             allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
+            ..Default::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 2,
-    };
+    );
     let codex_opts = build_prestart_config_options(&codex, &[], None, None, None, None);
+    assert!(opt_values(find_opt(&codex_opts, "mode")).contains(&"full-access"));
 
-    assert!(
-        codex_opts
-            .iter()
-            .find(|opt| opt.id == "mode")
-            .unwrap()
-            .options
-            .iter()
-            .any(|c| c.value == "full-access")
+    let dsh = test_provider(
+        "dsh",
+        "DeepSeek",
+        "deepseek",
+        true,
+        3,
+        ProviderOptions::Dsh(DshProviderOptions::default()),
     );
-
-    let dsh = ProviderConfig {
-        id: ProviderId::from("dsh"),
-        name: "DeepSeek".to_string(),
-        icon: "deepseek".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Dsh(DshProviderOptions {
-            binary_path: String::new(),
-            home_path: String::new(),
-            allow_bypass_permissions: false,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 3,
-    };
     let dsh_opts = build_prestart_config_options(&dsh, &[], None, None, None, None);
-
-    assert_eq!(
-        dsh_opts
-            .iter()
-            .find(|opt| opt.id == "mode")
-            .unwrap()
-            .current_value,
-        "workspace-write"
-    );
+    assert_eq!(find_opt(&dsh_opts, "mode").current_value, "workspace-write");
 }
 
 #[test]
 fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_id() {
-    use nmd_storage::provider::{
-        ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ThoughtLevelOption,
-    };
-
-    use super::{apply_provider_model_curation, resolve_effective_thought_option};
-
     let mut native_acp_opt = ChatConfigOption::select(
         "reasoning_effort",
         "Reasoning",
@@ -683,44 +585,43 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
         ],
     );
     native_acp_opt.category = Some("thought_level".to_string());
-    let mut specs = BTreeMap::new();
 
-    specs.insert(
-        "model-custom".to_string(),
-        ModelThoughtLevelSpec {
-            supported: ModelThoughtLevelsPolicy::Custom {
-                levels: vec![
-                    ThoughtLevelOption {
-                        value: "minimal".to_string(),
-                        label: None,
-                        description: None,
-                    },
-                    ThoughtLevelOption {
-                        value: "turbo_budget".to_string(),
-                        label: Some("Turbo".to_string()),
-                        description: None,
-                    },
-                ],
+    let specs = BTreeMap::from([
+        (
+            "model-custom".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Custom {
+                    levels: vec![
+                        ThoughtLevelOption {
+                            value: "minimal".to_string(),
+                            label: None,
+                            description: None,
+                        },
+                        ThoughtLevelOption {
+                            value: "turbo_budget".to_string(),
+                            label: Some("Turbo".to_string()),
+                            description: None,
+                        },
+                    ],
+                },
+                default_level: Some("turbo_budget".to_string()),
             },
-            default_level: Some("turbo_budget".to_string()),
-        },
-    );
-
-    specs.insert(
-        "model-disabled".to_string(),
-        ModelThoughtLevelSpec {
-            supported: ModelThoughtLevelsPolicy::Disabled,
-            default_level: None,
-        },
-    );
-
-    specs.insert(
-        "model-inherit".to_string(),
-        ModelThoughtLevelSpec {
-            supported: ModelThoughtLevelsPolicy::Inherit,
-            default_level: Some("low".to_string()),
-        },
-    );
+        ),
+        (
+            "model-disabled".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: None,
+            },
+        ),
+        (
+            "model-inherit".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("low".to_string()),
+            },
+        ),
+    ]);
 
     let settings = ProviderModelSettings {
         default_thought_level: Some("medium".to_string()),
@@ -795,61 +696,36 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
 #[test]
 fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution() {
     use nmd_protocol::provider::ProviderType;
-    use nmd_storage::provider::{
-        AcpProviderOptions, AntigravityProviderOptions, ModelThoughtLevelSpec,
-        ModelThoughtLevelsPolicy,
-    };
 
-    use super::{
-        default_mode_option_for_provider, resolve_provider_default_mode, resolve_saved_model_choice,
-    };
-
-    let mut specs = BTreeMap::new();
-
-    specs.insert(
-        "gemini-4-neon".to_string(),
-        ModelThoughtLevelSpec {
-            supported: ModelThoughtLevelsPolicy::Inherit,
-            default_level: Some("xhigh".to_string()),
-        },
+    let mut antigravity = test_provider(
+        "antigravity",
+        "Antigravity",
+        "antigravity",
+        true,
+        0,
+        ProviderOptions::Antigravity(AntigravityProviderOptions {
+            allow_bypass_permissions: true,
+            ..Default::default()
+        }),
     );
 
-    let antigravity = ProviderConfig {
-        id: ProviderId::from("antigravity"),
-        name: "Antigravity".to_string(),
-        icon: "antigravity".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Antigravity(AntigravityProviderOptions {
-            binary_path: String::new(),
-            allow_bypass_permissions: true,
-            auto_allow_mcp_in_auto_mode: false,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: Some(ProviderModelSettings {
-            default_mode: None,
-            model_thought_specs: specs,
-            ..ProviderModelSettings::default()
-        }),
-        prompt_cache_ttl: None,
-        sort_order: 0,
-    };
-    let mode_opt = default_mode_option_for_provider(&antigravity);
+    antigravity.models = Some(ProviderModelSettings {
+        model_thought_specs: BTreeMap::from([(
+            "gemini-4-neon".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("xhigh".to_string()),
+            },
+        )]),
+        ..ProviderModelSettings::default()
+    });
 
+    let mode_opt = default_mode_option_for_provider(&antigravity);
     assert_eq!(mode_opt.current_value, "auto");
     assert_eq!(
-        mode_opt
-            .options
-            .iter()
-            .map(|c| c.value.as_str())
-            .collect::<Vec<_>>(),
+        opt_values(&mode_opt),
         vec!["auto", "default", "accept-edits", "plan", "full-access"]
     );
-
     assert_eq!(
         resolve_provider_default_mode(&antigravity).as_deref(),
         Some("auto")
@@ -857,40 +733,27 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
 
     // Legacy saved "ask" on Antigravity normalizes to its real "default" mode.
     let mut agy_legacy_ask = antigravity.clone();
-
-    if let Some(ref mut settings) = agy_legacy_ask.models {
-        settings.default_mode = Some("ask".to_string());
-    }
-
+    agy_legacy_ask.models.as_mut().unwrap().default_mode = Some("ask".to_string());
     assert_eq!(
         resolve_provider_default_mode(&agy_legacy_ask).as_deref(),
         Some("default")
     );
 
     // Generic ACP with unset default_mode still defers to the harness default.
-    let generic_acp = ProviderConfig {
-        id: ProviderId::from("custom-acp"),
-        name: "Custom ACP".to_string(),
-        icon: "acp".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: ProviderOptions::Acp(AcpProviderOptions {
-            preset: None,
+    let generic_acp = test_provider(
+        "custom-acp",
+        "Custom ACP",
+        "acp",
+        false,
+        5,
+        ProviderOptions::Acp(AcpProviderOptions {
             command: "agent".to_string(),
-            args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
+            ..Default::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 5,
-    };
+    );
     assert_eq!(resolve_provider_default_mode(&generic_acp), None);
 
-    // A cached live template whose current mode was "default" must not override Antigravity's
-    // configured "auto" default or per-model "xhigh" default thought level.
+    // Cached live template must not override Antigravity's configured defaults.
     let live_template = vec![
         ChatConfigOption::select(
             "mode",
@@ -940,28 +803,9 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
         Some("gemini-4-neon-xhigh"),
         None,
     );
-
-    assert_eq!(
-        prestart
-            .iter()
-            .find(|opt| opt.id == "mode")
-            .map(|opt| opt.current_value.as_str()),
-        Some("auto")
-    );
-    assert_eq!(
-        prestart
-            .iter()
-            .find(|opt| opt.id == "model")
-            .map(|opt| opt.current_value.as_str()),
-        Some("gemini-4-neon")
-    );
-    assert_eq!(
-        prestart
-            .iter()
-            .find(|opt| opt.id == "thought_level")
-            .map(|opt| opt.current_value.as_str()),
-        Some("xhigh")
-    );
+    assert_eq!(find_opt(&prestart, "mode").current_value, "auto");
+    assert_eq!(find_opt(&prestart, "model").current_value, "gemini-4-neon");
+    assert_eq!(find_opt(&prestart, "thought_level").current_value, "xhigh");
 }
 
 #[test]
@@ -990,8 +834,8 @@ fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
     #[cfg(windows)]
     {
         let path = dir.join(format!("{name}.cmd"));
-        let body = format!("@echo off\r\necho {version_output}\r\n");
-        fs::write(&path, body).expect("write windows stub cli");
+        fs::write(&path, format!("@echo off\r\necho {version_output}\r\n"))
+            .expect("write windows stub cli");
     }
 
     #[cfg(unix)]
@@ -999,23 +843,21 @@ fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
         use std::os::unix::fs::PermissionsExt;
 
         let path = dir.join(name);
-        let body = format!("#!/bin/sh\necho \"{version_output}\"\n");
-        fs::write(&path, body).expect("write unix stub cli");
-
+        fs::write(&path, format!("#!/bin/sh\necho \"{version_output}\"\n"))
+            .expect("write unix stub cli");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod unix stub cli");
     }
 }
 
 fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
-    let mut env_map = BTreeMap::new();
-    env_map.insert("PATH".to_string(), bin_dir.to_string_lossy().into_owned());
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut env_map =
+        BTreeMap::from([("PATH".to_string(), bin_dir.to_string_lossy().into_owned())]);
 
     #[cfg(windows)]
-    {
-        for key in ["SystemRoot", "COMSPEC", "PATHEXT"] {
-            if let Ok(value) = env::var(key) {
-                env_map.insert(key.to_string(), value);
-            }
+    for key in ["SystemRoot", "COMSPEC", "PATHEXT"] {
+        if let Ok(value) = env::var(key) {
+            env_map.insert(key.to_string(), value);
         }
     }
 
@@ -1025,10 +867,16 @@ fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
 #[tokio::test]
 async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets() {
     let temp_dir = tempfile::tempdir().expect("temp dir");
-    write_stub_cli(temp_dir.path(), "claude", "claude 1.4.2");
-    write_stub_cli(temp_dir.path(), "npx", "10.9.0");
-    write_stub_cli(temp_dir.path(), "gemini", "gemini 0.3.1");
-    write_stub_cli(temp_dir.path(), "opencode", "opencode 0.8.0");
+
+    for (name, ver) in [
+        ("claude", "claude 1.4.2"),
+        ("npx", "10.9.0"),
+        ("gemini", "gemini 0.3.1"),
+        ("opencode", "opencode 0.8.0"),
+    ] {
+        write_stub_cli(temp_dir.path(), name, ver);
+    }
+
     let mut providers = default_builtin_providers();
 
     // Mark claude disabled to confirm onboarding detection ignores enabled = false.
@@ -1049,26 +897,24 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
     )
     .await;
 
-    let claude = candidates
-        .iter()
-        .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("claude"))
-        .expect("claude candidate");
+    let by_id = |id: &str| {
+        candidates
+            .iter()
+            .find(|c| c.existing_provider_id.as_ref().map(|p| p.as_str()) == Some(id))
+            .unwrap_or_else(|| panic!("missing candidate {id}"))
+    };
+
+    let claude = by_id("claude");
     assert_eq!(claude.detect_state, OnboardingDetectState::Installed);
     assert_eq!(claude.version.as_deref(), Some("1.4.2"));
     assert_eq!(claude.currently_enabled, Some(false));
 
-    let agy = candidates
-        .iter()
-        .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("antigravity"))
-        .expect("antigravity candidate");
-    assert_eq!(agy.detect_state, OnboardingDetectState::NotFound);
-    let dsh = candidates
-        .iter()
-        .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
-        .expect("dsh candidate");
-
     assert_eq!(
-        dsh.detect_state,
+        by_id("antigravity").detect_state,
+        OnboardingDetectState::NotFound
+    );
+    assert_eq!(
+        by_id("dsh").detect_state,
         OnboardingDetectState::AvailableViaPackageRunner {
             runner: "npx".to_string()
         }
@@ -1123,59 +969,31 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
 
 #[test]
 fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
-    use nmd_storage::provider::{
-        AcpProviderOptions, AntigravityProviderOptions, CodexProviderOptions, DshProviderOptions,
-        ProviderApiConfig,
-    };
-
     // Codex maps to OPENAI_BASE_URL / OPENAI_API_KEY and overrides stale provider.env / unset.
-    let codex = ProviderConfig {
-        id: ProviderId::from("codex-custom"),
-        name: "Custom Codex".to_string(),
-        icon: "codex".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: ProviderOptions::Codex(CodexProviderOptions {
-            binary_path: String::new(),
-            home_path: String::new(),
+    let mut codex = test_provider(
+        "codex-custom",
+        "Custom Codex",
+        "codex",
+        false,
+        2,
+        ProviderOptions::Codex(CodexProviderOptions {
             allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
             custom_api: Some(ProviderApiConfig::redacted(
                 "https://codex-gw.example/v1",
                 true,
             )),
+            ..Default::default()
         }),
-        env: vec![
-            ProviderEnvVar {
-                id: "old-url".to_string(),
-                name: "OPENAI_BASE_URL".to_string(),
-                value: "https://stale.example/v1".to_string(),
-                enabled: true,
-                sensitive: false,
-                unset: None,
-                redacted: None,
-            },
-            ProviderEnvVar {
-                id: "unset-key".to_string(),
-                name: "OPENAI_API_KEY".to_string(),
-                value: String::new(),
-                enabled: true,
-                sensitive: false,
-                unset: Some(true),
-                redacted: None,
-            },
-        ],
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 2,
-    };
+    );
+
+    codex.env = vec![
+        env_var("old-url", "OPENAI_BASE_URL", "https://stale.example/v1"),
+        env_unset("unset-key", "OPENAI_API_KEY"),
+    ];
 
     let mut codex_secrets = ResolvedProviderSecrets::from_unsaved_provider(&codex);
     codex_secrets.custom_api_key = Some("sk-codex-gw".to_string());
     codex_secrets.custom_api_secret_stored = true;
-
     let resolved_codex = resolve_effective_provider_env(&codex, &codex_secrets, &[]);
 
     assert_eq!(
@@ -1209,8 +1027,11 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
             "sk-ant-gw",
         )));
 
-    let claude_secrets = ResolvedProviderSecrets::from_unsaved_provider(&claude);
-    let resolved_claude = resolve_effective_provider_env(&claude, &claude_secrets, &[]);
+    let resolved_claude = resolve_effective_provider_env(
+        &claude,
+        &ResolvedProviderSecrets::from_unsaved_provider(&claude),
+        &[],
+    );
 
     assert_eq!(
         resolved_claude
@@ -1228,31 +1049,27 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
     );
 
     // DeepSeek maps to DSH_BASE_URL / DEEPSEEK_API_KEY.
-    let dsh = ProviderConfig {
-        id: ProviderId::from("dsh-custom"),
-        name: "DeepSeek".to_string(),
-        icon: "deepseek".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: ProviderOptions::Dsh(DshProviderOptions {
-            binary_path: String::new(),
-            home_path: String::new(),
+    let dsh = test_provider(
+        "dsh-custom",
+        "DeepSeek",
+        "deepseek",
+        false,
+        3,
+        ProviderOptions::Dsh(DshProviderOptions {
             allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://ds-gw.example",
                 "sk-ds-gw",
             )),
+            ..Default::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 3,
-    };
-    let dsh_secrets = ResolvedProviderSecrets::from_unsaved_provider(&dsh);
-    let resolved_dsh = resolve_effective_provider_env(&dsh, &dsh_secrets, &[]);
+    );
+
+    let resolved_dsh = resolve_effective_provider_env(
+        &dsh,
+        &ResolvedProviderSecrets::from_unsaved_provider(&dsh),
+        &[],
+    );
 
     assert_eq!(
         resolved_dsh
@@ -1271,15 +1088,12 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
 
     // Antigravity passes --cloud_code_endpoint CLI flag + GEMINI_API_KEY env var.
     let agy_opts = ProviderOptions::Antigravity(AntigravityProviderOptions {
-        binary_path: String::new(),
         allow_bypass_permissions: true,
-        auto_allow_mcp_in_auto_mode: false,
-        extra_args: Vec::new(),
-        debug_log: false,
         custom_api: Some(ProviderApiConfig::with_plaintext_key(
             "https://agy-gw.example",
             "sk-agy",
         )),
+        ..Default::default()
     });
     let (_, agy_args) = resolve_provider_command(&agy_opts);
     assert_eq!(
@@ -1292,8 +1106,7 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         preset: Some("gemini-cli".to_string()),
         command: "gemini".to_string(),
         args: vec!["--acp".to_string()],
-        debug_log: false,
-        custom_api: None,
+        ..Default::default()
     });
 
     assert_eq!(
@@ -1304,24 +1117,22 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
     // Windows case-insensitive env override removes mixed-case host duplicates.
     #[cfg(windows)]
     {
-        let mut base = BTreeMap::new();
-        base.insert(
-            "openai_base_url".to_string(),
-            "http://old.local".to_string(),
-        );
-        base.insert(
-            "http_proxy".to_string(),
-            "http://127.0.0.1:7890".to_string(),
-        );
+        let mut base = BTreeMap::from([
+            (
+                "openai_base_url".to_string(),
+                "http://old.local".to_string(),
+            ),
+            (
+                "http_proxy".to_string(),
+                "http://127.0.0.1:7890".to_string(),
+            ),
+        ]);
 
-        let mut overrides = BTreeMap::new();
-        overrides.insert(
+        let overrides = BTreeMap::from([(
             "OPENAI_BASE_URL".to_string(),
             "https://new.example/v1".to_string(),
-        );
-
-        let unset = vec!["HTTP_PROXY".to_string()];
-        apply_env_overrides_and_unsets(&mut base, &overrides, &unset);
+        )]);
+        apply_env_overrides_and_unsets(&mut base, &overrides, &["HTTP_PROXY".to_string()]);
         assert!(!base.contains_key("openai_base_url"));
         assert!(!base.contains_key("http_proxy"));
         assert_eq!(
@@ -1336,29 +1147,19 @@ fn pending_options_startup_model_injection_preserves_queued_thought_level() {
     let mut pending = PendingChatOptions::default();
     pending.set_config_option("thought_level".to_string(), "xhigh".to_string());
     assert!(pending.set_startup_model_if_absent("gpt-5.4".to_string()));
-    assert_eq!(
-        pending.ordered_config_options(),
-        vec![
-            ("model".to_string(), "gpt-5.4".to_string()),
-            ("thought_level".to_string(), "xhigh".to_string()),
-        ]
-    );
+    let expected = vec![
+        ("model".to_string(), "gpt-5.4".to_string()),
+        ("thought_level".to_string(), "xhigh".to_string()),
+    ];
+    assert_eq!(pending.ordered_config_options(), expected);
 
-    // Must not overwrite an explicit model switch or drop thought_level when already set.
+    // Must not overwrite a queued model switch or drop thought_level when already set.
     assert!(!pending.set_startup_model_if_absent("gpt-5.3-codex".to_string()));
-    assert_eq!(
-        pending.ordered_config_options(),
-        vec![
-            ("model".to_string(), "gpt-5.4".to_string()),
-            ("thought_level".to_string(), "xhigh".to_string()),
-        ]
-    );
+    assert_eq!(pending.ordered_config_options(), expected);
 }
 
 #[test]
 fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
-    use nmd_storage::provider::ProviderApiConfig;
-
     let mut claude = sample_claude_provider();
     assert!(!provider_has_custom_endpoint(&claude));
 
@@ -1372,7 +1173,6 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
     assert!(!provider_has_custom_endpoint(&claude));
 
-    // Dedicated Custom API endpoint marks the provider as custom-endpoint.
     claude
         .options
         .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
@@ -1384,56 +1184,22 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
     // Provider-level env overrides follow entry precedence (enabled / unset / redacted).
     claude.options.set_custom_api(None);
-
-    claude.env = vec![
-        ProviderEnvVar {
-            id: "1".to_string(),
-            name: "ANTHROPIC_BASE_URL".to_string(),
-            value: "https://env-proxy.example.com".to_string(),
-            enabled: false,
-            sensitive: false,
-            unset: None,
-            redacted: None,
-        },
-        ProviderEnvVar {
-            id: "2".to_string(),
-            name: "ANTHROPIC_BASE_URL".to_string(),
-            value: "   ".to_string(),
-            enabled: true,
-            sensitive: false,
-            unset: None,
-            redacted: None,
-        },
-    ];
-
+    let mut disabled_env = env_var("1", "ANTHROPIC_BASE_URL", "https://env-proxy.example.com");
+    disabled_env.enabled = false;
+    claude.env = vec![disabled_env, env_var("2", "ANTHROPIC_BASE_URL", "   ")];
     assert!(!provider_has_custom_endpoint(&claude));
 
-    claude.env.push(ProviderEnvVar {
-        id: "3".to_string(),
-        name: "ANTHROPIC_BASE_URL".to_string(),
-        value: "https://env-proxy.example.com".to_string(),
-        enabled: true,
-        sensitive: false,
-        unset: None,
-        redacted: None,
-    });
+    claude.env.push(env_var(
+        "3",
+        "ANTHROPIC_BASE_URL",
+        "https://env-proxy.example.com",
+    ));
 
     assert!(provider_has_custom_endpoint(&claude));
 
-    // A subsequent unset clears the earlier provider env endpoint.
-    claude.env.push(ProviderEnvVar {
-        id: "4".to_string(),
-        name: "ANTHROPIC_BASE_URL".to_string(),
-        value: String::new(),
-        enabled: true,
-        sensitive: false,
-        unset: Some(true),
-        redacted: None,
-    });
-
+    claude.env.push(env_unset("4", "ANTHROPIC_BASE_URL"));
     assert!(!provider_has_custom_endpoint(&claude));
 
-    // Dedicated custom_api.endpoint takes precedence over an env unset entry.
     claude
         .options
         .set_custom_api(Some(ProviderApiConfig::redacted(
@@ -1443,19 +1209,8 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
     assert!(provider_has_custom_endpoint(&claude));
 
-    // Redacted sensitive env var endpoint also counts as configured.
     claude.options.set_custom_api(None);
-
-    claude.env = vec![ProviderEnvVar {
-        id: "5".to_string(),
-        name: "ANTHROPIC_BASE_URL".to_string(),
-        value: String::new(),
-        enabled: true,
-        sensitive: true,
-        unset: None,
-        redacted: Some(true),
-    }];
-
+    claude.env = vec![env_redacted("5", "ANTHROPIC_BASE_URL")];
     assert!(provider_has_custom_endpoint(&claude));
 
     // Codex checks OPENAI_BASE_URL in provider.env.
@@ -1465,15 +1220,11 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
         .expect("codex builtin");
     assert!(!provider_has_custom_endpoint(&codex));
 
-    codex.env.push(ProviderEnvVar {
-        id: "c1".to_string(),
-        name: "OPENAI_BASE_URL".to_string(),
-        value: "https://codex-proxy.example/v1".to_string(),
-        enabled: true,
-        sensitive: false,
-        unset: None,
-        redacted: None,
-    });
+    codex.env.push(env_var(
+        "c1",
+        "OPENAI_BASE_URL",
+        "https://codex-proxy.example/v1",
+    ));
 
     assert!(provider_has_custom_endpoint(&codex));
 
@@ -1499,109 +1250,62 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
 #[test]
 fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_levels() {
-    use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
-    use nmd_protocol::provider::{
-        DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor,
-    };
-    use nmd_storage::provider::{
-        CodexProviderOptions, DshProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
-        ProviderApiConfig, ThoughtLevelOption,
-    };
-
-    use super::{
-        apply_provider_model_curation, claude_models_to_discovered, is_provider_runtime_equal,
-    };
     use crate::claude::normalize::ClaudeModelDescriptor;
 
-    let codex_custom = ProviderConfig {
-        id: ProviderId::from("codex-custom"),
-        name: "Codex Proxy".to_string(),
-        icon: "codex".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: ProviderOptions::Codex(CodexProviderOptions {
+    let codex_custom = test_provider(
+        "codex-custom",
+        "Codex Proxy",
+        "codex",
+        false,
+        1,
+        ProviderOptions::Codex(CodexProviderOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://proxy.example/v1",
                 "sk-test",
             )),
             ..Default::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 1,
-    };
+    );
 
     let discovered = vec![
-        DiscoveredProviderModel {
-            slug: "deepseek-chat".to_string(),
-            name: "DeepSeek Chat".to_string(),
-            description: None,
-            is_default: Some(true),
-            options: None,
-        },
-        DiscoveredProviderModel {
-            slug: "deepseek-reasoner".to_string(),
-            name: "DeepSeek Reasoner".to_string(),
-            description: None,
-            is_default: None,
-            options: Some(vec![ModelOptionDescriptor::Select {
-                id: "thought_level".to_string(),
-                label: "Effort".to_string(),
-                description: None,
-                choices: vec![
-                    ModelOptionChoice {
-                        value: "low".to_string(),
-                        label: "Low".to_string(),
-                        description: None,
-                        is_default: Some(false),
-                    },
-                    ModelOptionChoice {
-                        value: "high".to_string(),
-                        label: "High".to_string(),
-                        description: None,
-                        is_default: Some(true),
-                    },
-                ],
-            }]),
-        },
+        discovered_model("deepseek-chat", "DeepSeek Chat", Some(true), None),
+        discovered_model(
+            "deepseek-reasoner",
+            "DeepSeek Reasoner",
+            None,
+            Some(&[("low", "Low", Some(false)), ("high", "High", Some(true))]),
+        ),
     ];
 
-    // Codex CLI returned built-in GPT-5 models and fallback effort levels; live curation on
-    // a custom-endpoint provider must prefer discovered endpoint models and hide efforts when
-    // the endpoint did not report any for `deepseek-chat`.
-    let cli_slots = vec![
-        ChatConfigOption::select(
-            "model",
-            "Model",
-            "deepseek-chat",
-            vec![ConfigSelectOption::new("gpt-5-codex", "GPT-5 Codex")],
-        ),
-        ChatConfigOption::select(
-            "thought_level",
-            "Effort",
-            "medium",
-            vec![
-                ConfigSelectOption::new("low", "Low"),
-                ConfigSelectOption::new("medium", "Medium"),
-                ConfigSelectOption::new("high", "High"),
-            ],
-        ),
-    ];
-    let curated_no_effort = apply_provider_model_curation(cli_slots, &codex_custom, &discovered);
-    let model_opt = curated_no_effort
-        .iter()
-        .find(|opt| opt.id == "model")
-        .expect("model option");
+    // Live curation on a custom-endpoint provider prefers discovered models and hides
+    // CLI fallback efforts when the endpoint reported none for `deepseek-chat`.
+    let curated_no_effort = apply_provider_model_curation(
+        vec![
+            ChatConfigOption::select(
+                "model",
+                "Model",
+                "deepseek-chat",
+                vec![ConfigSelectOption::new("gpt-5-codex", "GPT-5 Codex")],
+            ),
+            ChatConfigOption::select(
+                "thought_level",
+                "Effort",
+                "medium",
+                vec![
+                    ConfigSelectOption::new("low", "Low"),
+                    ConfigSelectOption::new("medium", "Medium"),
+                    ConfigSelectOption::new("high", "High"),
+                ],
+            ),
+        ],
+        &codex_custom,
+        &discovered,
+    );
+    let model_opt = find_opt(&curated_no_effort, "model");
 
     assert_eq!(model_opt.current_value, "deepseek-chat");
     assert_eq!(
-        model_opt
-            .options
-            .iter()
-            .map(|c| c.value.as_str())
-            .collect::<Vec<_>>(),
+        opt_values(model_opt),
         vec!["deepseek-chat", "deepseek-reasoner"]
     );
     assert!(
@@ -1611,62 +1315,53 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
         "must not leak CLI fallback efforts onto custom endpoint model without effort metadata"
     );
 
-    // When active model IS `deepseek-reasoner`, its strict endpoint-returned efforts appear.
-    let cli_slots_reasoner = vec![
-        ChatConfigOption::select(
-            "model",
-            "Model",
-            "deepseek-reasoner",
-            vec![ConfigSelectOption::new("gpt-5-codex", "GPT-5 Codex")],
-        ),
-        ChatConfigOption::select(
-            "thought_level",
-            "Effort",
-            "medium",
-            vec![
-                ConfigSelectOption::new("minimal", "Minimal"),
-                ConfigSelectOption::new("medium", "Medium"),
-            ],
-        ),
-    ];
-    let curated_reasoner =
-        apply_provider_model_curation(cli_slots_reasoner, &codex_custom, &discovered);
+    // When active model IS `deepseek-reasoner`, its endpoint-returned efforts appear.
+    let curated_reasoner = apply_provider_model_curation(
+        vec![
+            ChatConfigOption::select(
+                "model",
+                "Model",
+                "deepseek-reasoner",
+                vec![ConfigSelectOption::new("gpt-5-codex", "GPT-5 Codex")],
+            ),
+            ChatConfigOption::select(
+                "thought_level",
+                "Effort",
+                "medium",
+                vec![
+                    ConfigSelectOption::new("minimal", "Minimal"),
+                    ConfigSelectOption::new("medium", "Medium"),
+                ],
+            ),
+        ],
+        &codex_custom,
+        &discovered,
+    );
+
     let effort_opt = curated_reasoner
         .iter()
         .find(|opt| opt.is_thought_level())
         .expect("discovered effort option");
-
-    assert_eq!(
-        effort_opt
-            .options
-            .iter()
-            .map(|c| c.value.as_str())
-            .collect::<Vec<_>>(),
-        vec!["low", "high"]
-    );
+    assert_eq!(opt_values(effort_opt), vec!["low", "high"]);
     assert_eq!(effort_opt.current_value, "high");
 
     // Manual Custom thought policy configured by the user still takes precedence.
     let mut codex_with_manual = codex_custom.clone();
 
-    let mut manual_specs = BTreeMap::new();
-
-    manual_specs.insert(
-        "deepseek-chat".to_string(),
-        ModelThoughtLevelSpec {
-            supported: ModelThoughtLevelsPolicy::Custom {
-                levels: vec![ThoughtLevelOption {
-                    value: "high".to_string(),
-                    label: None,
-                    description: None,
-                }],
-            },
-            default_level: Some("high".to_string()),
-        },
-    );
-
     codex_with_manual.models = Some(ProviderModelSettings {
-        model_thought_specs: manual_specs,
+        model_thought_specs: BTreeMap::from([(
+            "deepseek-chat".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Custom {
+                    levels: vec![ThoughtLevelOption {
+                        value: "high".to_string(),
+                        label: None,
+                        description: None,
+                    }],
+                },
+                default_level: Some("high".to_string()),
+            },
+        )]),
         ..Default::default()
     });
 
@@ -1687,26 +1382,21 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
         .expect("manual effort option");
     assert_eq!(manual_effort.current_value, "high");
 
-    // DSH custom endpoint strips `niumadev-custom/` prefix from current_value to match bare slug.
-    let dsh_custom = ProviderConfig {
-        id: ProviderId::from("dsh-custom"),
-        name: "DSH Custom".to_string(),
-        icon: "deepseek".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: ProviderOptions::Dsh(DshProviderOptions {
+    // DSH custom endpoint strips `niumadev-custom/` prefix from current_value.
+    let dsh_custom = test_provider(
+        "dsh-custom",
+        "DSH Custom",
+        "deepseek",
+        false,
+        2,
+        ProviderOptions::Dsh(DshProviderOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://ds.example/v1",
                 "sk-ds",
             )),
             ..Default::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 2,
-    };
+    );
 
     let dsh_curated = apply_provider_model_curation(
         vec![ChatConfigOption::select(
@@ -1720,11 +1410,8 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
     );
 
     assert_eq!(
-        dsh_curated
-            .iter()
-            .find(|opt| opt.id == "model")
-            .map(|opt| opt.current_value.as_str()),
-        Some("deepseek-reasoner")
+        find_opt(&dsh_curated, "model").current_value,
+        "deepseek-reasoner"
     );
 
     // Changing `models` on custom-endpoint DSH invalidates runtime equality.

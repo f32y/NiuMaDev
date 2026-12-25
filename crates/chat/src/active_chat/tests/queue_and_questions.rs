@@ -1,22 +1,68 @@
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use nmd_protocol::chat::{QuestionAnswerOutcome, QuestionField, QuestionPrompt};
-use serde_json::Value;
-use tempfile::TempDir;
+use nmd_base::error::DomainErrorCode;
+use nmd_chat_core::{
+    async_question_replies_to_receipt_entries, fold_optional_freeform_fields,
+    format_async_question_reply_display, format_async_question_reply_message,
+    is_async_question_message_answered, parse_async_question_reply_message,
+    record_answered_async_question_replies,
+};
+use nmd_protocol::chat::{
+    FileReference, FileReferenceType, QuestionAnswerOutcome, QuestionFieldType, QuestionOption,
+    QuestionPrompt, QuestionPromptSource, ViewOp, ViewSlotPatch,
+};
+use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
-use super::super::interactions::build_question_receipt;
+use super::super::interactions::{build_async_question_reply_entries, build_question_receipt};
 use super::super::*;
-use super::{test_chat_record, test_workspace};
+use super::{ActiveChatHarness, async_question_prompt, question_field, wait_phase};
 use crate::agent_client::QuestionDecision;
 use crate::test_support::{ScriptedAgentClient, TurnScript};
 
+fn q_option(id: &str, label: &str, recommended: Option<bool>) -> QuestionOption {
+    QuestionOption {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+        recommended,
+    }
+}
+
+async fn wait_pending_question(active: &ActiveChat) {
+    timeout(Duration::from_secs(2), async {
+        while active
+            .attach(None)
+            .0
+            .slots
+            .pending_questions
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("pending question published");
+}
+
 #[test]
 fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
-    use nmd_protocol::chat::{QuestionFieldType, QuestionOption, QuestionPromptSource};
-
     let q1_prompt = "How should gpui_tokio be handled?";
     let q2_prompt = "Switch CI workflows to the standalone repo?";
+
+    let mut q1 = question_field("q1", q1_prompt, QuestionFieldType::SingleSelect, true);
+    q1.options = vec![
+        q_option("1", "Keep local third_party/gpui_tokio", Some(true)),
+        q_option("2", "Move into gpui repo", None),
+    ];
+    let mut q2 = question_field("q2", q2_prompt, QuestionFieldType::MultiSelect, false);
+    q2.options = vec![
+        q_option("ci", "Update CI", None),
+        q_option("release", "Update release workflows", None),
+    ];
 
     let prompt = QuestionPrompt {
         question_request_id: "req-1".to_string(),
@@ -26,113 +72,33 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
         tool_call_id: None,
         message: Some("The agent has 2 questions.".to_string()),
         questions: vec![
-            QuestionField {
-                id: "q1".to_string(),
-                header: None,
-                prompt: q1_prompt.to_string(),
-                input_type: QuestionFieldType::SingleSelect,
-                options: vec![
-                    QuestionOption {
-                        id: "1".to_string(),
-                        label: "Keep local third_party/gpui_tokio".to_string(),
-                        description: None,
-                        recommended: Some(true),
-                    },
-                    QuestionOption {
-                        id: "2".to_string(),
-                        label: "Move into gpui repo".to_string(),
-                        description: None,
-                        recommended: None,
-                    },
-                ],
-                required: true,
-                allow_other: false,
-                other_field_id: None,
-                other_placeholder: None,
-                default_value: None,
-                min_length: None,
-                min_items: None,
-                max_items: None,
-            },
-            QuestionField {
-                id: "q1_freeform".to_string(),
-                header: None,
-                prompt: format!("Optional free-form answer to: {q1_prompt}"),
-                input_type: QuestionFieldType::Text,
-                options: Vec::new(),
-                required: false,
-                allow_other: false,
-                other_field_id: None,
-                other_placeholder: None,
-                default_value: None,
-                min_length: None,
-                min_items: None,
-                max_items: None,
-            },
-            QuestionField {
-                id: "q2".to_string(),
-                header: None,
-                prompt: q2_prompt.to_string(),
-                input_type: QuestionFieldType::MultiSelect,
-                options: vec![
-                    QuestionOption {
-                        id: "ci".to_string(),
-                        label: "Update CI".to_string(),
-                        description: None,
-                        recommended: None,
-                    },
-                    QuestionOption {
-                        id: "release".to_string(),
-                        label: "Update release workflows".to_string(),
-                        description: None,
-                        recommended: None,
-                    },
-                ],
-                required: false,
-                allow_other: false,
-                other_field_id: None,
-                other_placeholder: None,
-                default_value: None,
-                min_length: None,
-                min_items: None,
-                max_items: None,
-            },
-            QuestionField {
-                id: "q2_freeform".to_string(),
-                header: None,
-                prompt: format!("Optional free-form answer to: {q2_prompt}"),
-                input_type: QuestionFieldType::Text,
-                options: Vec::new(),
-                required: false,
-                allow_other: false,
-                other_field_id: None,
-                other_placeholder: None,
-                default_value: None,
-                min_length: None,
-                min_items: None,
-                max_items: None,
-            },
+            q1,
+            question_field(
+                "q1_freeform",
+                &format!("Optional free-form answer to: {q1_prompt}"),
+                QuestionFieldType::Text,
+                false,
+            ),
+            q2,
+            question_field(
+                "q2_freeform",
+                &format!("Optional free-form answer to: {q2_prompt}"),
+                QuestionFieldType::Text,
+                false,
+            ),
         ],
         subagent_id: None,
         subagent_label: None,
     };
 
-    let mut answers = BTreeMap::new();
-    answers.insert("q1".to_string(), Value::String("1".to_string()));
-
-    answers.insert(
-        "q2".to_string(),
-        Value::Array(vec![
-            Value::String("ci".to_string()),
-            Value::String("release".to_string()),
-        ]),
-    );
-
-    answers.insert(
-        "q2_freeform".to_string(),
-        Value::String("Also update docs".to_string()),
-    );
-
+    let answers = BTreeMap::from([
+        ("q1".into(), Value::String("1".into())),
+        ("q2".into(), json!(["ci", "release"])),
+        (
+            "q2_freeform".into(),
+            Value::String("Also update docs".into()),
+        ),
+    ]);
     let receipt = build_question_receipt(&prompt, &QuestionDecision::Accepted { answers }, 1);
 
     assert_eq!(receipt.outcome, QuestionAnswerOutcome::Answered);
@@ -150,29 +116,18 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
     );
     assert_eq!(receipt.entries[1].skipped, None);
 
-    // Verify receipts also resolve write-in answers when fields are already folded via `other_field_id`.
-    use nmd_chat_core::fold_optional_freeform_fields;
-
+    // Receipts also resolve write-in answers when fields are already folded via `other_field_id`.
     let folded_prompt = QuestionPrompt {
         questions: fold_optional_freeform_fields(prompt.questions),
         ..prompt
     };
     assert_eq!(folded_prompt.questions.len(), 2);
 
-    let mut folded_answers = BTreeMap::new();
-    folded_answers.insert(
-        "q1_freeform".to_string(),
-        Value::String("Use a workspace crate".to_string()),
-    );
-
-    folded_answers.insert(
-        "q2".to_string(),
-        Value::Array(vec![Value::String("ci".to_string())]),
-    );
-    folded_answers.insert(
-        "q2_freeform".to_string(),
-        Value::String("Also update docs".to_string()),
-    );
+    let folded_answers = BTreeMap::from([
+        ("q1_freeform".into(), json!("Use a workspace crate")),
+        ("q2".into(), json!(["ci"])),
+        ("q2_freeform".into(), json!("Also update docs")),
+    ]);
 
     let folded_receipt = build_question_receipt(
         &folded_prompt,
@@ -197,64 +152,24 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
-    use nmd_base::error::DomainErrorCode;
-    use nmd_protocol::chat::{FileReference, FileReferenceType};
-
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("in-memory db");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-    let attachment = blobs.put(b"fake-png-bytes", "image/png").expect("put blob");
-
-    let ws = test_workspace("ws-queue-edge", "Queue", dir.path().display().to_string());
-    let ws_seed = ws.clone();
-    db.write(move |db| db.upsert_workspace(&ws_seed, None))
-        .await
-        .expect("insert ws");
-
-    let record = test_chat_record(
-        "chat-queue-edge",
-        &ws.id,
-        ProviderType::Codex,
-        "ext-queue-edge",
-        ws.root_path.clone(),
-        "Queue edge",
-    );
-    let rec_seed = record.clone();
-    db.write(move |db| db.upsert_chat(&rec_seed))
-        .await
-        .expect("insert chat");
-
     let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::HoldUntilLatch {
             on_start: Vec::new(),
         })
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
 
-    let active = ActiveChat::open(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig {
-            coalesce_ms: 0,
-            ..ViewPublisherConfig::default()
-        },
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    })
-    .await;
+    let opened = ActiveChatHarness::new("chat-queue-edge", "ws-queue-edge", ProviderType::Codex)
+        .with_client(Arc::new(scripted), events_rx)
+        .with_coalesce_ms(0)
+        .open()
+        .await;
 
-    // Start turn 1 (blocked until notified) and enqueue two items.
+    let attachment = opened
+        .blobs
+        .put(b"fake-png-bytes", "image/png")
+        .expect("put blob");
+    let active = opened.active;
+
     active
         .submit_prompt("turn-1".into(), Vec::new(), Vec::new())
         .expect("start turn 1");
@@ -268,8 +183,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     let (snap, _) = active.attach(None);
     let rev_before = snap.cursor.revision;
     let items = snap.slots.queued_prompts.expect("queued");
-    let id1 = items[0].id.clone();
-    let id2 = items[1].id.clone();
+    let (id1, id2) = (items[0].id.clone(), items[1].id.clone());
 
     // 1. Invalid empty update returns InvalidRequest and publishes zero patches.
     let err = active
@@ -301,26 +215,18 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
         .expect_err("steering locked item must fail");
     assert_eq!(steer_err.code(), DomainErrorCode::Busy);
     assert!(active.steer_queued_prompt("missing").await.is_ok());
+
     let latch = timeout(Duration::from_secs(2), handle.next_latch())
         .await
         .expect("turn 1 started");
     latch.end_turn();
-
-    for _ in 0..50 {
-        if active.phase() == ChatPhase::Ready {
-            break;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    assert_eq!(active.phase(), ChatPhase::Ready);
+    wait_phase(&active, ChatPhase::Ready).await;
     assert_eq!(handle.recorded_prompts().len(), 1);
 
-    // 5. Updating locked front item with attachment + reference unlocks and starts turn 2,
-    //    then auto-drains turn 3 in reordered order.
+    // 5. Updating locked front item unlocks and starts turn 2, then auto-drains turn 3.
     let reference = FileReference {
         relative_path: "src/lib.rs".into(),
-        absolute_path: format!("{}/src/lib.rs", ws.root_path),
+        absolute_path: format!("{}/src/lib.rs", opened.workspace.root_path),
         reference_type: FileReferenceType::File,
     };
 
@@ -353,94 +259,21 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn discarded_pending_steer_and_failed_queued_start_release_async_question_reservation() {
-    use std::collections::BTreeMap;
-
-    use nmd_protocol::chat::{
-        QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
-    };
-    use serde_json::json;
-
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-    let ws = test_workspace("ws-async-res", "ws", dir.path().to_string_lossy().into());
-
-    db.write({
-        let ws = ws.clone();
-        move |db| db.upsert_workspace(&ws, None)
-    })
-    .await
-    .expect("workspace");
-
-    let record = test_chat_record(
-        "chat-async-res",
-        "ws-async-res",
-        ProviderType::Codex,
-        "ext-async-res",
-        ws.root_path.clone(),
-        "Async reservation release",
-    );
-
-    db.write({
-        let record = record.clone();
-        move |db| db.upsert_chat(&record)
-    })
-    .await
-    .expect("chat");
-
     let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::HoldUntilLatch {
             on_start: Vec::new(),
         })
         .build();
-    let client: SharedAgentClient = Arc::new(scripted);
 
-    let active = ActiveChat::open_empty(ActiveChatInit {
-        record,
-        initial_items: Vec::new(),
-        initial_slots: ViewSlots {
-            phase: ChatPhase::Ready,
-            ..ViewSlots::default()
-        },
-        capabilities: ClientCapabilities::default(),
-        client: Some(client),
-        events_rx: Some(events_rx),
-        publisher_config: ViewPublisherConfig::default(),
-        db,
-        blobs,
-        thought_level_memory: None,
-        mcp_approvals: None,
-        auto_allow_mcp_in_auto_mode: false,
-        prompt_injector: None,
-    });
+    let opened = ActiveChatHarness::new("chat-async-res", "ws-async-res", ProviderType::Codex)
+        .with_client(Arc::new(scripted), events_rx)
+        .open_empty()
+        .await;
+    let active = opened.active;
 
-    let field = QuestionField {
-        id: "q_0".into(),
-        header: None,
-        prompt: "Proceed?".into(),
-        input_type: QuestionFieldType::Text,
-        options: Vec::new(),
-        required: true,
-        allow_other: true,
-        other_field_id: None,
-        other_placeholder: None,
-        default_value: None,
-        min_length: None,
-        min_items: None,
-        max_items: None,
-    };
-
-    let prompt = QuestionPrompt {
-        question_request_id: "async-msg:msg-1".into(),
-        source: QuestionPromptSource::AsyncMessage,
-        delivery_mode: QuestionPromptDeliveryMode::Async,
-        source_message_id: Some("msg-1".into()),
-        tool_call_id: None,
-        message: None,
-        questions: vec![field],
-        subagent_id: None,
-        subagent_label: None,
-    };
+    let mut field = question_field("q_0", "Proceed?", QuestionFieldType::Text, true);
+    field.allow_other = true;
+    let prompt = async_question_prompt("msg-1", vec![field]);
 
     active
         .submit_prompt("start turn".into(), vec![], vec![])
@@ -452,21 +285,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         prompt,
     });
 
-    timeout(Duration::from_secs(2), async {
-        while active
-            .attach(None)
-            .0
-            .slots
-            .pending_questions
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty()
-        {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("pending question published");
+    wait_pending_question(&active).await;
 
     // 1. Answering while native steer is unsupported queues the reply and reserves `msg-1`.
     let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
@@ -489,8 +308,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         .unwrap()
         .id;
 
-    // 2. Steering moves the queued reply into `pending_steer`; reconnect teardown discards it
-    //    and must release the reservation so `msg-1` can be reopened.
+    // 2. Steering moves the queued reply into `pending_steer`; reconnect teardown releases it.
     active
         .steer_queued_prompt(&queued_id)
         .await
@@ -515,10 +333,11 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         editing: None,
     };
 
-    {
-        let mut core = active.core.lock();
-        core.answered_async_questions.insert("msg-1".into());
-    }
+    active
+        .core
+        .lock()
+        .answered_async_questions
+        .insert("msg-1".into());
 
     assert!(active.start_queued_item(orphan).is_err());
     active
@@ -528,51 +347,15 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
 #[test]
 fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_receipts() {
-    use std::collections::{BTreeMap, HashSet};
-
-    use nmd_chat_core::{
-        async_question_replies_to_receipt_entries, format_async_question_reply_display,
-        format_async_question_reply_message, is_async_question_message_answered,
-        parse_async_question_reply_message, record_answered_async_question_replies,
-    };
-    use nmd_protocol::chat::{
-        QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode,
-        QuestionPromptSource,
-    };
-    use serde_json::json;
-
-    use super::interactions::build_async_question_reply_entries;
-
-    let make_field = |id: &str, ty: QuestionFieldType, required: bool| QuestionField {
-        id: id.into(),
-        header: None,
-        prompt: format!("Prompt {id}"),
-        input_type: ty,
-        options: Vec::new(),
-        required,
-        allow_other: false,
-        other_field_id: None,
-        other_placeholder: None,
-        default_value: None,
-        min_length: None,
-        min_items: None,
-        max_items: None,
-    };
-
-    let make_prompt = |questions: Vec<QuestionField>| QuestionPrompt {
-        question_request_id: "async-msg:batch-1".into(),
-        source: QuestionPromptSource::AsyncMessage,
-        delivery_mode: QuestionPromptDeliveryMode::Async,
-        source_message_id: Some("batch-1".into()),
-        tool_call_id: None,
-        message: None,
-        questions,
-        subagent_id: None,
-        subagent_label: None,
+    let field = |id: &str, ty: QuestionFieldType, req: bool| {
+        question_field(id, &format!("Prompt {id}"), ty, req)
     };
 
     // 1. MultiSelect rejects non-array, non-string items, and all-blank string arrays.
-    let multi = make_prompt(vec![make_field("m", QuestionFieldType::MultiSelect, true)]);
+    let multi = async_question_prompt(
+        "batch-1",
+        vec![field("m", QuestionFieldType::MultiSelect, true)],
+    );
 
     for invalid in [
         json!("a"),
@@ -594,11 +377,14 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     }
 
     // 2. Boolean, Integer, and Number reject mismatched JSON types.
-    let typed = make_prompt(vec![
-        make_field("b", QuestionFieldType::Boolean, true),
-        make_field("i", QuestionFieldType::Integer, true),
-        make_field("n", QuestionFieldType::Number, true),
-    ]);
+    let typed = async_question_prompt(
+        "batch-1",
+        vec![
+            field("b", QuestionFieldType::Boolean, true),
+            field("i", QuestionFieldType::Integer, true),
+            field("n", QuestionFieldType::Number, true),
+        ],
+    );
 
     for (key, bad_val) in [
         ("b", json!("true")),
@@ -634,28 +420,13 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     assert_eq!(typed_entries[1].answer, "42");
     assert_eq!(typed_entries[2].answer, "3.5");
 
-    // 3. Skipping an optional field still records its questionItemId so reload marks batch answered.
-    let mut multi_opt = make_field("q_0", QuestionFieldType::MultiSelect, true);
-
-    multi_opt.options = vec![
-        QuestionOption {
-            id: "a".into(),
-            label: "Alpha".into(),
-            description: None,
-            recommended: None,
-        },
-        QuestionOption {
-            id: "b".into(),
-            label: "Beta".into(),
-            description: None,
-            recommended: None,
-        },
-    ];
-
-    let optional_prompt = make_prompt(vec![
-        multi_opt,
-        make_field("q_1", QuestionFieldType::Text, false),
-    ]);
+    // 3. Skipping an optional field records its questionItemId so reload marks batch answered.
+    let mut multi_opt = field("q_0", QuestionFieldType::MultiSelect, true);
+    multi_opt.options = vec![q_option("a", "Alpha", None), q_option("b", "Beta", None)];
+    let optional_prompt = async_question_prompt(
+        "batch-1",
+        vec![multi_opt, field("q_1", QuestionFieldType::Text, false)],
+    );
     let answers = BTreeMap::from([("q_0".into(), json!(["a", " ", "b"]))]);
     let entries = build_async_question_reply_entries("batch-1", &optional_prompt, &answers)
         .expect("optional skipped field should succeed");
@@ -680,7 +451,10 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     );
 
     // 4. All-optional prompt still rejects a completely empty submission.
-    let all_optional = make_prompt(vec![make_field("opt", QuestionFieldType::Text, false)]);
+    let all_optional = async_question_prompt(
+        "batch-1",
+        vec![field("opt", QuestionFieldType::Text, false)],
+    );
 
     assert_eq!(
         build_async_question_reply_entries("batch-1", &all_optional, &BTreeMap::new())
@@ -692,73 +466,11 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn async_question_submission_flushes_once_across_idle_queue_and_native_steer() {
-    use std::collections::BTreeMap;
-
-    use nmd_protocol::chat::{
-        QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
-        ViewOp, ViewSlotPatch,
-    };
-    use serde_json::json;
-
-    let make_prompt = |msg_id: &str| QuestionPrompt {
-        question_request_id: format!("async-msg:{msg_id}"),
-        source: QuestionPromptSource::AsyncMessage,
-        delivery_mode: QuestionPromptDeliveryMode::Async,
-        source_message_id: Some(msg_id.into()),
-        tool_call_id: None,
-        message: None,
-        questions: vec![QuestionField {
-            id: "q_0".into(),
-            header: None,
-            prompt: "Proceed?".into(),
-            input_type: QuestionFieldType::Text,
-            options: Vec::new(),
-            required: true,
-            allow_other: true,
-            other_field_id: None,
-            other_placeholder: None,
-            default_value: None,
-            min_length: None,
-            min_items: None,
-            max_items: None,
-        }],
-        subagent_id: None,
-        subagent_label: None,
-    };
-
     for (label, start_busy, native_steer) in [
         ("idle", false, false),
         ("queue", true, false),
         ("native_steer", true, true),
     ] {
-        let dir = TempDir::new().expect("temp dir");
-        let db = Database::open_in_memory().expect("in-memory sqlite");
-        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
-        let ws = test_workspace("ws-flush", "ws", dir.path().to_string_lossy().into());
-
-        db.write({
-            let ws = ws.clone();
-            move |db| db.upsert_workspace(&ws, None)
-        })
-        .await
-        .expect("workspace");
-
-        let record = test_chat_record(
-            &format!("chat-flush-{label}"),
-            "ws-flush",
-            ProviderType::Codex,
-            &format!("ext-flush-{label}"),
-            ws.root_path.clone(),
-            "Async flush check",
-        );
-
-        db.write({
-            let record = record.clone();
-            move |db| db.upsert_chat(&record)
-        })
-        .await
-        .expect("chat");
-
         let (scripted, events_rx, handle) = ScriptedAgentClient::builder()
             .on_next_turn(TurnScript::HoldUntilLatch {
                 on_start: Vec::new(),
@@ -771,26 +483,16 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
                 }
             })
             .build();
-        let client: SharedAgentClient = Arc::new(scripted);
 
-        let active = ActiveChat::open_empty(ActiveChatInit {
-            record,
-            initial_items: Vec::new(),
-            initial_slots: ViewSlots {
-                phase: ChatPhase::Ready,
-                ..ViewSlots::default()
-            },
-            capabilities: ClientCapabilities::default(),
-            client: Some(client),
-            events_rx: Some(events_rx),
-            publisher_config: ViewPublisherConfig::default(),
-            db,
-            blobs,
-            thought_level_memory: None,
-            mcp_approvals: None,
-            auto_allow_mcp_in_auto_mode: false,
-            prompt_injector: None,
-        });
+        let opened = ActiveChatHarness::new(
+            &format!("chat-flush-{label}"),
+            "ws-flush",
+            ProviderType::Codex,
+        )
+        .with_client(Arc::new(scripted), events_rx)
+        .open_empty()
+        .await;
+        let active = opened.active;
 
         if start_busy {
             active
@@ -798,27 +500,16 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
                 .expect("start busy turn");
         }
 
+        let mut field = question_field("q_0", "Proceed?", QuestionFieldType::Text, true);
+        field.allow_other = true;
+
         handle.emit(ClientEvent::AsyncQuestionMessage {
             message_id: "msg-1".into(),
             text: "Proceed?".into(),
-            prompt: make_prompt("msg-1"),
+            prompt: async_question_prompt("msg-1", vec![field]),
         });
 
-        timeout(Duration::from_secs(2), async {
-            while active
-                .attach(None)
-                .0
-                .slots
-                .pending_questions
-                .as_deref()
-                .unwrap_or_default()
-                .is_empty()
-            {
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("pending question published");
+        wait_pending_question(&active).await;
 
         let (_snap, mut rx) = active.attach(None);
         let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
@@ -834,7 +525,6 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
             rx.try_recv().is_err(),
             "{label}: async question submission must emit a single patch without a second flush"
         );
-
         assert!(
             first_patch.ops.iter().any(|op| matches!(
                 op,
