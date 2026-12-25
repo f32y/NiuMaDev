@@ -192,21 +192,7 @@ impl ChatRuntime {
 
         let deleted = self
             .db
-            .try_write(move |db| {
-                let providers = db.read().list_providers()?;
-
-                if providers
-                    .iter()
-                    .find(|entry| entry.id == pid)
-                    .is_some_and(|entry| entry.is_builtin)
-                {
-                    return Err(ChatError::invalid_request(
-                        "Built-in providers cannot be deleted",
-                    ));
-                }
-
-                Ok(db.delete_provider(&pid)?)
-            })
+            .try_write(move |db| delete_provider_in_db(db, &pid))
             .await?;
 
         if deleted {
@@ -221,41 +207,43 @@ impl ChatRuntime {
         Ok(deleted)
     }
 
+    /// Enqueues a non-builtin provider deletion in FIFO DB order, refreshes quota metadata, and
+    /// emits `HostEvent::ProvidersChanged` only after SQLite commits.
+    pub fn delete_provider_detached(&self, provider_id: &ProviderId) {
+        let pid = provider_id.clone();
+        let quota_service = self.quota_service.clone();
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            let deleted = match delete_provider_in_db(db, &pid) {
+                Ok(deleted) => deleted,
+                Err(ChatError::Storage(err)) => return Err(err),
+                Err(_) => return Ok(()),
+            };
+
+            if deleted {
+                quota_service.invalidate_provider(pid);
+                if let Ok(all) = db.read().list_providers_redacted() {
+                    quota_service.sync_providers(all);
+                }
+                host_events.emit(HostEvent::ProvidersChanged);
+            }
+
+            Ok(())
+        });
+    }
+
     pub async fn reset_builtin_provider(
         &self,
         provider_id: &ProviderId,
     ) -> Result<ProviderConfig, ChatError> {
-        let template = default_builtin_providers()
-            .into_iter()
-            .find(|entry| &entry.id == provider_id)
-            .ok_or_else(|| {
-                ChatError::not_found(format!(
-                    "Built-in provider '{}' not found",
-                    provider_id.as_str()
-                ))
-            })?;
-
+        let template = builtin_provider_template(provider_id, None)?;
         let now = now_ms();
         let pid = provider_id.clone();
 
         let template = self
             .db
-            .write(move |db| {
-                let mut template = template;
-
-                if let Some(existing) = db
-                    .read()
-                    .list_providers()?
-                    .into_iter()
-                    .find(|entry| entry.id == pid)
-                {
-                    template.sort_order = existing.sort_order;
-                }
-
-                db.reset_provider_clearing_secrets(&template, now)?;
-
-                Ok(template)
-            })
+            .write(move |db| reset_builtin_provider_in_db(db, &pid, template, false, now))
             .await?;
         self.sync_provider_mcp_auto_allow(&template);
         self.invalidate_provider_pools(Some(provider_id)).await;
@@ -267,6 +255,39 @@ impl ChatRuntime {
         }
 
         self.host_events.emit(HostEvent::ProvidersChanged);
+
+        Ok(template)
+    }
+
+    /// Validates a built-in provider reset template, enqueues the DB reset and quota sync in FIFO
+    /// order, and emits `HostEvent::ProvidersChanged` only after SQLite commits.
+    pub fn reset_builtin_provider_detached(
+        &self,
+        provider_id: &ProviderId,
+        existing_sort_order: Option<u32>,
+    ) -> Result<ProviderConfig, ChatError> {
+        let template = builtin_provider_template(provider_id, existing_sort_order)?;
+        let now = now_ms();
+        let pid = provider_id.clone();
+        let template_write = template.clone();
+        let keep_sort_order = existing_sort_order.is_some();
+        let quota_service = self.quota_service.clone();
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            let _ = reset_builtin_provider_in_db(db, &pid, template_write, keep_sort_order, now)?;
+            quota_service.invalidate_provider(pid);
+
+            if let Ok(all) = db.read().list_providers_redacted() {
+                quota_service.sync_providers(all);
+            }
+
+            host_events.emit(HostEvent::ProvidersChanged);
+
+            Ok(())
+        });
+
+        self.sync_provider_mcp_auto_allow(&template);
 
         Ok(template)
     }
@@ -690,6 +711,65 @@ impl ChatRuntime {
     pub async fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, ChatError> {
         Ok(self.db.write(ensure_default_providers_in_db).await?)
     }
+}
+
+fn delete_provider_in_db(db: &mut DbWrite<'_>, pid: &ProviderId) -> Result<bool, ChatError> {
+    let providers = db.read().list_providers()?;
+
+    if providers
+        .iter()
+        .find(|entry| &entry.id == pid)
+        .is_some_and(|entry| entry.is_builtin)
+    {
+        return Err(ChatError::invalid_request(
+            "Built-in providers cannot be deleted",
+        ));
+    }
+
+    Ok(db.delete_provider(pid)?)
+}
+
+fn builtin_provider_template(
+    provider_id: &ProviderId,
+    existing_sort_order: Option<u32>,
+) -> Result<ProviderConfig, ChatError> {
+    let mut template = default_builtin_providers()
+        .into_iter()
+        .find(|entry| &entry.id == provider_id)
+        .ok_or_else(|| {
+            ChatError::not_found(format!(
+                "Built-in provider '{}' not found",
+                provider_id.as_str()
+            ))
+        })?;
+
+    if let Some(sort_order) = existing_sort_order {
+        template.sort_order = sort_order;
+    }
+
+    Ok(template)
+}
+
+fn reset_builtin_provider_in_db(
+    db: &mut DbWrite<'_>,
+    pid: &ProviderId,
+    mut template: ProviderConfig,
+    sort_order_already_resolved: bool,
+    now: u64,
+) -> Result<ProviderConfig, StorageError> {
+    if !sort_order_already_resolved
+        && let Some(existing) = db
+            .read()
+            .list_providers()?
+            .into_iter()
+            .find(|entry| &entry.id == pid)
+    {
+        template.sort_order = existing.sort_order;
+    }
+
+    db.reset_provider_clearing_secrets(&template, now)?;
+
+    Ok(template)
 }
 
 /// Seeds built-in providers inside a write transaction when the `providers` table is empty.

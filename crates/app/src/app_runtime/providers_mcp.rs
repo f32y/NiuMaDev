@@ -10,17 +10,14 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{McpServerId, ProviderId};
-use nmd_chat::host_events::HostEvent;
 use nmd_chat::mcp::SharedMcpStatus;
 use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
 };
-use nmd_chat::runtime::default_builtin_providers;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
-    discover_external_mcp_configs, extract_http_host_port, import_mcp_servers_into_db,
-    validate_mcp_http_url,
+    discover_external_mcp_configs, extract_http_host_port, validate_mcp_http_url,
 };
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
@@ -45,23 +42,13 @@ impl AppRuntime {
     pub fn upsert_mcp_server(&self, server: &McpServerConfig) {
         self.inner
             .chat_runtime
-            .invalidate_shared_mcp_server(&server.id);
-        let server = server.clone();
-        let cipher = Arc::clone(&self.inner.cipher);
-        self.inner
-            .db
-            .write_detached(move |db| db.upsert_mcp_server(&server, &cipher));
+            .upsert_mcp_server_detached(server.clone());
     }
 
     pub fn delete_mcp_server(&self, server_id: &McpServerId) {
         self.inner
             .chat_runtime
-            .invalidate_shared_mcp_server(server_id);
-        let server_id = server_id.clone();
-        self.inner.db.write_detached(move |db| {
-            let _ = db.delete_mcp_server(&server_id)?;
-            Ok(())
-        });
+            .delete_mcp_server_detached(server_id);
     }
 
     /// Lock-free snapshot of runtime status for managed/shared MCP servers.
@@ -178,23 +165,11 @@ impl AppRuntime {
         incoming: ParsedMcpImport,
         strategy: McpImportConflictStrategy,
     ) -> Result<McpImportReport> {
-        let cipher = Arc::clone(&self.inner.cipher);
-
-        let report = self
+        Ok(self
             .inner
-            .db
-            .try_write(move |db| import_mcp_servers_into_db(db, &cipher, incoming, strategy))
-            .await?;
-
-        if report.updated_count > 0 {
-            for srv in &report.servers {
-                self.inner
-                    .chat_runtime
-                    .invalidate_shared_mcp_server(&srv.id);
-            }
-        }
-
-        Ok(report)
+            .chat_runtime
+            .import_mcp_servers(incoming, strategy)
+            .await?)
     }
 
     /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.
@@ -269,19 +244,9 @@ impl AppRuntime {
     }
 
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
-        let provider_id_write = provider_id.clone();
-        let chat_runtime = Arc::clone(&self.inner.chat_runtime);
-
-        self.inner.db.write_detached(move |db| {
-            let _ = db.delete_provider(&provider_id_write)?;
-            if let Ok(all) = db.read().list_providers_redacted() {
-                chat_runtime.sync_quota_providers(all);
-            }
-            // Emit after SQLite commits so remote subscribers observe the deleted state.
-            chat_runtime.host_events().emit(HostEvent::ProvidersChanged);
-            Ok(())
-        });
-
+        self.inner
+            .chat_runtime
+            .delete_provider_detached(provider_id);
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
     }
 
@@ -291,50 +256,11 @@ impl AppRuntime {
         existing_sort_order: Option<u32>,
         cx: &App,
     ) -> Result<ProviderConfig> {
-        let mut template = default_builtin_providers()
-            .into_iter()
-            .find(|entry| &entry.id == provider_id)
-            .with_context(|| format!("built-in provider '{}' not found", provider_id.as_str()))?;
-
-        if let Some(sort_order) = existing_sort_order {
-            template.sort_order = sort_order;
-        }
-
-        let now = now_ms();
-        let pid = provider_id.clone();
-        let template_write = template.clone();
-        let chat_runtime = Arc::clone(&self.inner.chat_runtime);
-
-        self.inner.db.write_detached(move |db| {
-            let mut record = template_write;
-
-            if existing_sort_order.is_none()
-                && let Some(existing) = db
-                    .read()
-                    .list_providers()?
-                    .into_iter()
-                    .find(|entry| entry.id == pid)
-            {
-                record.sort_order = existing.sort_order;
-            }
-
-            db.reset_provider_clearing_secrets(&record, now)?;
-
-            if let Ok(all) = db.read().list_providers_redacted() {
-                chat_runtime.sync_quota_providers(all);
-            }
-
-            // Emit after SQLite commits so subscribers never observe pre-reset secrets.
-            chat_runtime.host_events().emit(HostEvent::ProvidersChanged);
-
-            Ok(())
-        });
-
-        self.inner
+        let template = self
+            .inner
             .chat_runtime
-            .sync_provider_mcp_auto_allow(&template);
+            .reset_builtin_provider_detached(provider_id, existing_sort_order)?;
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
-
         Ok(template)
     }
 

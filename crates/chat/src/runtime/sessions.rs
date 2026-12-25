@@ -1008,23 +1008,27 @@ impl ChatRuntime {
     pub fn begin_hibernate_chat(&self, chat_id: &ChatId) -> u64 {
         let epoch = self.bump_chat_lifecycle_epoch(chat_id, true);
         let chat_id_write = chat_id.clone();
+        let host_events = self.host_events.clone();
 
         self.db
             .write_coalesced(CoalesceKey::ChatHibernated(chat_id.clone()), move |db| {
-                let _ = db.update_chat(
-                    &chat_id_write,
-                    &ChatRecordPatch {
-                        hibernated: Some(true),
-                        ..ChatRecordPatch::default()
-                    },
-                );
+                if db
+                    .update_chat(
+                        &chat_id_write,
+                        &ChatRecordPatch {
+                            hibernated: Some(true),
+                            ..ChatRecordPatch::default()
+                        },
+                    )?
+                    .is_some()
+                {
+                    host_events.emit(HostEvent::ChatSummaryChanged {
+                        chat_id: chat_id_write,
+                    });
+                }
 
                 Ok(())
             });
-
-        self.host_events.emit(HostEvent::ChatSummaryChanged {
-            chat_id: chat_id.clone(),
-        });
 
         epoch
     }
@@ -1034,23 +1038,27 @@ impl ChatRuntime {
     pub fn begin_resume_chat(&self, chat_id: &ChatId) -> u64 {
         let epoch = self.bump_chat_lifecycle_epoch(chat_id, false);
         let chat_id_write = chat_id.clone();
+        let host_events = self.host_events.clone();
 
         self.db
             .write_coalesced(CoalesceKey::ChatHibernated(chat_id.clone()), move |db| {
-                let _ = db.update_chat(
-                    &chat_id_write,
-                    &ChatRecordPatch {
-                        hibernated: Some(false),
-                        ..ChatRecordPatch::default()
-                    },
-                );
+                if db
+                    .update_chat(
+                        &chat_id_write,
+                        &ChatRecordPatch {
+                            hibernated: Some(false),
+                            ..ChatRecordPatch::default()
+                        },
+                    )?
+                    .is_some()
+                {
+                    host_events.emit(HostEvent::ChatSummaryChanged {
+                        chat_id: chat_id_write,
+                    });
+                }
 
                 Ok(())
             });
-
-        self.host_events.emit(HostEvent::ChatSummaryChanged {
-            chat_id: chat_id.clone(),
-        });
 
         epoch
     }
@@ -1172,13 +1180,7 @@ impl ChatRuntime {
 
     pub async fn archive_chat(&self, chat_id: &ChatId) {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-        self.bump_chat_lifecycle_epoch(chat_id, false);
-        self.revoke_mcp_chat(chat_id);
-        let removed = self.active_chats.lock().remove(chat_id);
-
-        if let Some(active) = removed {
-            active.close().await;
-        }
+        self.close_chat_locked(chat_id, true).await;
 
         let chat_id_write = chat_id.clone();
         let now = now_ms();
@@ -1191,15 +1193,99 @@ impl ChatRuntime {
         });
     }
 
+    /// Enqueues a tab close in FIFO DB order and emits `HostEvent::ChatSummaryChanged` after commit.
+    pub fn close_chat_tab_detached(&self, chat_id: &ChatId) {
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            let _ = db.close_chat_tab(&chat_id_write, now)?;
+            host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id_write,
+            });
+            Ok(())
+        });
+    }
+
+    /// Enqueues a chat archive in FIFO DB order and emits `HostEvent::ChatSummaryChanged` after commit.
+    pub fn archive_chat_detached(&self, chat_id: &ChatId) {
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            let _ = db.archive_chat(&chat_id_write, now)?;
+            host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id_write,
+            });
+            Ok(())
+        });
+    }
+
+    /// Closes a chat tab if it has persisted or live items, or deletes it if empty, emitting
+    /// the matching `HostEvent` only after the SQLite transaction commits.
+    pub fn close_or_delete_empty_chat_detached(
+        &self,
+        chat_id: &ChatId,
+        live_has_items: bool,
+        now: u64,
+    ) {
+        let old_chat_id = chat_id.clone();
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            let event = db.transaction(|tx| {
+                if tx.read().get_chat(&old_chat_id)?.is_some() {
+                    let db_has_items = tx
+                        .read()
+                        .get_transcript_tail(&old_chat_id, 1)
+                        .map(|tail| tail.total_items > 0)
+                        .unwrap_or(false);
+
+                    if live_has_items || db_has_items {
+                        let _ = tx.close_chat_tab(&old_chat_id, now)?;
+                        return Ok(Some(HostEvent::ChatSummaryChanged {
+                            chat_id: old_chat_id.clone(),
+                        }));
+                    } else {
+                        let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
+                        return Ok(Some(HostEvent::ChatDeleted {
+                            chat_id: old_chat_id.clone(),
+                        }));
+                    }
+                }
+
+                Ok(None)
+            })?;
+
+            if let Some(event) = event {
+                host_events.emit(event);
+            }
+
+            Ok(())
+        });
+    }
+
+    /// Enqueues a chat deletion in FIFO DB order and emits `HostEvent::ChatDeleted` after commit.
+    pub fn delete_chat_detached(&self, chat_id: &ChatId) {
+        let chat_id_write = chat_id.clone();
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            if db.delete_chat(&chat_id_write, &ChatDeleteOptions::default())? {
+                host_events.emit(HostEvent::ChatDeleted {
+                    chat_id: chat_id_write,
+                });
+            }
+
+            Ok(())
+        });
+    }
+
     pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, ChatError> {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-        self.bump_chat_lifecycle_epoch(chat_id, false);
-        self.revoke_mcp_chat(chat_id);
-        let removed = self.active_chats.lock().remove(chat_id);
-
-        if let Some(active) = removed {
-            active.close().await;
-        }
+        self.close_chat_locked(chat_id, false).await;
 
         let chat_id_write = chat_id.clone();
         let deleted = self

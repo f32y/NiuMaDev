@@ -8,14 +8,12 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use gpui::{App, AppContext, AsyncApp};
 use gpui_tokio::Tokio;
-use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BackgroundTaskId, ChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat::error::ChatError;
-use nmd_chat::host_events::HostEvent;
 use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
-use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, new_local_chat_record, rename_chat_in_db};
+use nmd_chat::runtime::{ChatRuntime, RewindChatRequest, new_local_chat_record};
 use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
@@ -25,10 +23,10 @@ use nmd_protocol::chat::{
     StoredComposerDraft, SubagentStopOutcome, UrlDecision, is_thought_level_option_id,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
-use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+use nmd_protocol::workspace::ChatType;
+use nmd_storage::CoalesceKey;
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
-use nmd_storage::{CoalesceKey, DbRead, StorageError};
+use nmd_storage::records::{ChatListFilter, ChatRecord};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
 
@@ -79,14 +77,7 @@ impl AppRuntime {
 
     /// Materializes a lazily created local chat record into SQLite and notifies remote observers.
     pub fn persist_local_chat(&self, record: ChatRecord) {
-        let chat_id = record.chat_id.clone();
-        self.inner
-            .db
-            .write_detached(move |db| db.upsert_chat(&record));
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::ChatSummaryChanged { chat_id });
+        self.inner.chat_runtime.persist_local_chat_detached(record);
     }
 
     pub fn register_dormant_local_chat(&self, record: ChatRecord, provider: &ProviderConfig) {
@@ -214,23 +205,9 @@ impl AppRuntime {
         chat_id: &ChatId,
         custom_title: Option<&str>,
     ) -> (Option<String>, u64) {
-        let (live_effective_title, now) = self.apply_live_chat_custom_title(chat_id, custom_title);
-
-        let chat_id_write = chat_id.clone();
-        let custom_for_write = custom_title.map(str::to_owned);
-        self.inner.db.write_detached(move |db| {
-            let _ = rename_chat_in_db(db, &chat_id_write, custom_for_write.as_deref())?;
-            Ok(())
-        });
-
         self.inner
             .chat_runtime
-            .host_events()
-            .emit(HostEvent::ChatSummaryChanged {
-                chat_id: chat_id.clone(),
-            });
-
-        (live_effective_title, now)
+            .rename_chat_detached(chat_id, custom_title)
     }
 
     pub fn update_chat_provider(&self, chat_id: &ChatId, provider: &ProviderConfig) {
@@ -306,18 +283,7 @@ impl AppRuntime {
             });
         }
 
-        let chat_id_write = chat_id.clone();
-        self.inner.db.write_detached(move |db| {
-            let _ = db.delete_chat(&chat_id_write, &ChatDeleteOptions::default())?;
-            Ok(())
-        });
-
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::ChatDeleted {
-                chat_id: chat_id.clone(),
-            });
+        self.inner.chat_runtime.delete_chat_detached(chat_id);
     }
 
     /// Resets an open conversation in place: persists non-empty history as `Closed` (or deletes
@@ -428,40 +394,11 @@ impl AppRuntime {
         }
 
         if old_unpersisted_tab_order.is_none() {
-            let old_chat_id = chat_id.clone();
-            let host_events = self.inner.chat_runtime.host_events().clone();
-
-            self.inner.db.write_detached(move |db| {
-                let event = db.transaction(|tx| {
-                    if tx.read().get_chat(&old_chat_id)?.is_some() {
-                        let db_has_items = tx
-                            .read()
-                            .get_transcript_tail(&old_chat_id, 1)
-                            .map(|tail| tail.total_items > 0)
-                            .unwrap_or(false);
-
-                        if live_has_items || db_has_items {
-                            let _ = tx.close_chat_tab(&old_chat_id, now)?;
-                            return Ok(Some(HostEvent::ChatSummaryChanged {
-                                chat_id: old_chat_id.clone(),
-                            }));
-                        } else {
-                            let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
-                            return Ok(Some(HostEvent::ChatDeleted {
-                                chat_id: old_chat_id.clone(),
-                            }));
-                        }
-                    }
-
-                    Ok(None)
-                })?;
-
-                if let Some(event) = event {
-                    host_events.emit(event);
-                }
-
-                Ok(())
-            });
+            self.inner.chat_runtime.close_or_delete_empty_chat_detached(
+                chat_id,
+                live_has_items,
+                now,
+            );
         }
 
         self.inner
@@ -527,17 +464,7 @@ impl AppRuntime {
             return;
         }
 
-        let chat_id_write = chat_id.clone();
-        let now = now_ms();
-        let host_events = self.inner.chat_runtime.host_events().clone();
-
-        self.inner.db.write_detached(move |db| {
-            let _ = db.close_chat_tab(&chat_id_write, now)?;
-            host_events.emit(HostEvent::ChatSummaryChanged {
-                chat_id: chat_id_write,
-            });
-            Ok(())
-        });
+        self.inner.chat_runtime.close_chat_tab_detached(chat_id);
     }
 
     pub fn set_chat_pinned(&self, chat_id: &ChatId, pinned: bool, updated_at_ms: u64) {
@@ -560,17 +487,7 @@ impl AppRuntime {
             return;
         }
 
-        let chat_id_write = chat_id.clone();
-        let now = now_ms();
-        let host_events = self.inner.chat_runtime.host_events().clone();
-
-        self.inner.db.write_detached(move |db| {
-            let _ = db.archive_chat(&chat_id_write, now)?;
-            host_events.emit(HostEvent::ChatSummaryChanged {
-                chat_id: chat_id_write,
-            });
-            Ok(())
-        });
+        self.inner.chat_runtime.archive_chat_detached(chat_id);
     }
 
     pub fn chat_has_live_items(&self, chat_id: &ChatId) -> bool {
@@ -582,15 +499,7 @@ impl AppRuntime {
     /// Returns `true` when `chat_id` has no persisted transcript items and no persisted side
     /// chats in SQLite, making it safe to replace in place when resuming a saved session.
     pub async fn is_chat_empty_in_db(&self, chat_id: &ChatId) -> Result<bool> {
-        let _ = self.inner.db.flush().await;
-
-        let chat_id = chat_id.clone();
-
-        Ok(self
-            .inner
-            .db
-            .read(move |db| is_chat_empty_in_db_read(db, &chat_id))
-            .await?)
+        Ok(self.inner.chat_runtime.is_chat_empty_in_db(chat_id).await?)
     }
 
     /// Reopens `chat_id` in SQLite and, in the same flushed database round-trip, optionally checks
@@ -600,43 +509,11 @@ impl AppRuntime {
         chat_id: &ChatId,
         check_empty_chat_id: Option<&ChatId>,
     ) -> Result<(Option<ChatRecord>, bool)> {
-        let _ = self.inner.db.flush().await;
-
-        let chat_id_write = chat_id.clone();
-        let empty_check_id = check_empty_chat_id.cloned();
-
-        let patch = ChatRecordPatch {
-            lifecycle: Some(ChatLifecycle::Open),
-            hibernated: Some(false),
-            archived_at_ms: FieldPatch::Clear,
-            updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
-        };
-
-        let (updated, source_empty) = self
+        Ok(self
             .inner
-            .db
-            .write(move |db| {
-                let source_empty = match empty_check_id.as_ref() {
-                    Some(src) => is_chat_empty_in_db_read(db.read(), src)?,
-                    None => false,
-                };
-
-                let updated = db.update_chat(&chat_id_write, &patch)?;
-                Ok((updated, source_empty))
-            })
-            .await?;
-
-        if updated.is_some() {
-            self.inner
-                .chat_runtime
-                .host_events()
-                .emit(HostEvent::ChatSummaryChanged {
-                    chat_id: chat_id.clone(),
-                });
-        }
-
-        Ok((updated, source_empty))
+            .chat_runtime
+            .reopen_chat_tab_with_empty_check(chat_id, check_empty_chat_id)
+            .await?)
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
@@ -1723,28 +1600,4 @@ impl AppRuntime {
             on_result,
         );
     }
-}
-
-fn is_chat_empty_in_db_read(
-    db: DbRead<'_>,
-    chat_id: &ChatId,
-) -> result::Result<bool, StorageError> {
-    let has_items = db
-        .get_transcript_tail(chat_id, 1)
-        .map(|tail| tail.total_items > 0)
-        .unwrap_or(false);
-
-    if has_items {
-        return Ok(false);
-    }
-
-    let side_chats = db.list_chats(&ChatListFilter {
-        workspace_id: None,
-        include_archived: true,
-        chat_type: Some(ChatType::Side),
-        parent_chat_id: Some(chat_id.clone()),
-        ..ChatListFilter::default()
-    })?;
-
-    Ok(side_chats.is_empty())
 }

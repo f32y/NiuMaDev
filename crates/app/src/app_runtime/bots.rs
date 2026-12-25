@@ -189,7 +189,6 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<ChatRecord>> + 'static + use<> {
         let service = self.bot_service();
-        let db = self.inner.db.clone();
         let chat_runtime = Arc::clone(&self.inner.chat_runtime);
         let bots_root = self.inner.bots_root.clone();
 
@@ -210,9 +209,7 @@ impl AppRuntime {
                 automation_run_id: None,
             });
 
-            let record_to_save = record.clone();
-            db.write(move |db| db.upsert_chat(&record_to_save)).await?;
-
+            chat_runtime.persist_local_chat(&record).await?;
             chat_runtime.register_new_local_chat(record.clone(), &provider);
 
             if set_as_home_chat && let Some(service) = service {

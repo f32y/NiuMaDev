@@ -22,6 +22,7 @@ use crate::external_sessions::jsonl::read_file_watermark;
 use crate::external_sessions::{
     DiscoveredRemoteChat, hydrate_external_chat_file, inspect_chat_external_sync,
 };
+use crate::host_events::HostEvent;
 use crate::time::now_ms;
 
 impl ChatRuntime {
@@ -259,6 +260,10 @@ impl ChatRuntime {
             .read(move |db| db.get_chat(&chat_id_final))
             .await?
             .unwrap_or(updated_record);
+
+        self.host_events.emit(HostEvent::ChatSummaryChanged {
+            chat_id: chat_id.clone(),
+        });
         let sync_status = inspect_chat_external_sync(&final_record, now_ms());
         Ok((final_record, sync_status))
     }

@@ -34,7 +34,6 @@ use nmd_bot::{
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
-use nmd_chat::host_events::HostEvent;
 #[cfg(test)]
 use nmd_chat::provider_ops::OnboardingHarnessCandidate;
 use nmd_chat::provider_ops::PendingChatOptions;
@@ -1485,19 +1484,9 @@ impl AppRuntime {
     }
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) {
-        let workspace_write = workspace.clone();
-        let host_events = self.inner.chat_runtime.host_events().clone();
-
-        self.inner.db.write_detached(move |db| {
-            db.upsert_workspace(&workspace_write, None)?;
-            host_events.emit(HostEvent::WorkspacesChanged);
-            Ok(())
-        });
-
         self.inner
             .chat_runtime
-            .file_index()
-            .invalidate(Some(&workspace.id));
+            .upsert_workspace_detached(workspace.clone());
     }
 
     fn teardown_workspace_runtime(
@@ -1546,18 +1535,9 @@ impl AppRuntime {
             .map(|chat_id| (chat_id.clone(), false))
             .collect();
         self.teardown_workspace_runtime(workspace_id, teardown_targets, cx);
-        let workspace_id = workspace_id.clone();
-        let host_events = self.inner.chat_runtime.host_events().clone();
-
-        self.inner.db.write_detached(move |db| {
-            let _ = db.delete_workspace(&workspace_id)?;
-            host_events.emit(HostEvent::WorkspacesChanged);
-
-            for chat_id in chat_ids {
-                host_events.emit(HostEvent::ChatDeleted { chat_id });
-            }
-            Ok(())
-        });
+        self.inner
+            .chat_runtime
+            .delete_workspace_detached(workspace_id, chat_ids);
     }
 
     pub fn remove_workspace_keep_data(
@@ -1569,50 +1549,38 @@ impl AppRuntime {
     ) {
         // Checkpoint persisted live chats to SQLite before tearing down processes.
         self.teardown_workspace_runtime(workspace_id, chats, cx);
-        let workspace_id = workspace_id.clone();
-        let host_events = self.inner.chat_runtime.host_events().clone();
-
-        self.inner.db.write_detached(move |db| {
-            let _ = db.remove_workspace_keep_data(&workspace_id, removed_at_ms)?;
-            host_events.emit(HostEvent::WorkspacesChanged);
-            Ok(())
-        });
+        self.inner
+            .chat_runtime
+            .remove_workspace_keep_data_detached(workspace_id, removed_at_ms);
     }
 
     pub async fn restore_workspace_and_hydrate(
         &self,
         workspace: WorkspaceConfig,
     ) -> Result<RestoredWorkspaceData> {
-        let cipher = Arc::clone(&self.inner.cipher);
-        let ws_write = workspace.clone();
-
         let restored = self
             .inner
-            .db
-            .write(move |db| {
-                let _ = db.restore_workspace(&ws_write)?;
-
-                let rx = db.read();
-
+            .chat_runtime
+            .restore_workspace_with(workspace, |rx, workspace_id, cipher| {
                 let chats = rx.list_chats(&ChatListFilter {
-                    workspace_id: Some(ws_write.id.clone()),
+                    workspace_id: Some(workspace_id.clone()),
                     include_archived: false,
                     chat_type: Some(ChatType::Main),
                     parent_chat_id: None,
                     ..ChatListFilter::default()
                 })?;
 
-                let terminals = rx.list_workspace_terminals(&ws_write.id)?;
-                let drafts = rx.list_workspace_drafts(&ws_write.id)?;
+                let terminals = rx.list_workspace_terminals(workspace_id)?;
+                let drafts = rx.list_workspace_drafts(workspace_id)?;
                 let mcp_servers =
-                    sort_mcp_servers(&rx.list_workspace_mcp_servers(&ws_write.id, &cipher)?);
+                    sort_mcp_servers(&rx.list_workspace_mcp_servers(workspace_id, cipher)?);
                 let repo_script_trusts = rx.list_workspace_repo_script_trusts(
-                    &ws_write.id,
+                    workspace_id,
                     Some(WORKSPACE_PRETRUST_TARGET_KEY),
                 )?;
 
                 Ok(RestoredWorkspaceData {
-                    workspace_id: ws_write.id,
+                    workspace_id: workspace_id.clone(),
                     chats,
                     terminals,
                     drafts,
@@ -1621,15 +1589,6 @@ impl AppRuntime {
                 })
             })
             .await?;
-
-        self.inner
-            .chat_runtime
-            .file_index()
-            .invalidate(Some(&workspace.id));
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::WorkspacesChanged);
 
         Ok(restored)
     }
