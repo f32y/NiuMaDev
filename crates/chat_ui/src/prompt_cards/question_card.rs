@@ -25,11 +25,8 @@ use super::{
     PromptCardsPanel, PromptSubagentContext, StepSelectFn, WindowActionFn, prompt_card_shell,
     render_subagent_pill,
 };
-use crate::highlight::dispatch_highlight_requests;
-use crate::image_cache::dispatch_image_requests;
-use crate::math::dispatch_math_requests;
-use crate::mermaid::dispatch_mermaid_requests;
-use crate::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+use crate::cache_util::PendingAssetQueues;
+use crate::{MarkdownRenderContext, render_markdown_blocks};
 
 /// Animated disclosure visibility state for `QuestionPromptCard`'s collapsible body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -845,17 +842,8 @@ fn render_question_prompt_markdown(
     }
 
     let row_key = format!("question-md-{}-{}", prompt.question_request_id, field.id);
-    let mut pending_highlights = Vec::new();
-    let mut pending_images = Vec::new();
-    let mut pending_mermaid = Vec::new();
-    let mut pending_math = Vec::new();
-
-    let mut pending = MarkdownPendingRequests {
-        highlights: &mut pending_highlights,
-        images: &mut pending_images,
-        mermaid: &mut pending_mermaid,
-        math: &mut pending_math,
-    };
+    let mut pending_queues = PendingAssetQueues::default();
+    let mut pending = pending_queues.as_markdown_pending();
 
     let request_id = prompt.question_request_id.clone();
     let panel = cx.weak_entity();
@@ -898,30 +886,18 @@ fn render_question_prompt_markdown(
     };
     let body = render_markdown_blocks(blocks, &md_ctx, &mut pending, cx);
 
-    if !pending_mermaid.is_empty()
-        || !pending_math.is_empty()
-        || !pending_highlights.is_empty()
-        || !pending_images.is_empty()
-    {
+    if !pending_queues.is_empty() {
         let panel = cx.weak_entity();
 
         cx.defer(move |cx| {
-            if !pending_images.is_empty()
-                && let Some(entity) = panel.upgrade()
-            {
-                let loader = entity.read(cx).image_loader.clone();
-                dispatch_image_requests(pending_images, loader, panel.clone(), cx);
-            }
-
-            if !pending_mermaid.is_empty() {
-                dispatch_mermaid_requests(pending_mermaid, panel.clone(), cx);
-            }
-            if !pending_math.is_empty() {
-                dispatch_math_requests(pending_math, panel.clone(), cx);
-            }
-            if !pending_highlights.is_empty() {
-                dispatch_highlight_requests(pending_highlights, panel, cx);
-            }
+            let loader = (!pending_queues.images.is_empty())
+                .then(|| {
+                    panel
+                        .upgrade()
+                        .and_then(|entity| entity.read(cx).image_loader.clone())
+                })
+                .flatten();
+            pending_queues.dispatch_now(loader, panel, cx);
         });
     }
 

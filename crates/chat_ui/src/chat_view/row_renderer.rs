@@ -22,6 +22,7 @@ use crate::artifact_card::{
 use crate::background_task_card::{
     BackgroundTaskCardRenderContext, render_background_task_group_row,
 };
+use crate::cache_util::PendingAssetQueues;
 use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
@@ -29,16 +30,12 @@ use crate::grouper::{
     ArtifactRow, AssistantAsyncQuestionsRow, AssistantRow, ForkBannerInfo, NoticeRow,
     PendingStatusRow, PreparedRow, QuestionAnswerRow, UserRow, format_elapsed_duration,
 };
-use crate::highlight::HighlightRequest;
 use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, InlineImageRenderOpts, render_inline_image_gallery,
 };
 use crate::markdown::{
-    MarkdownPendingRequests, MarkdownRenderContext, collect_message_image_gallery,
-    render_markdown_block_iter,
+    MarkdownRenderContext, collect_message_image_gallery, render_markdown_block_iter,
 };
-use crate::math::MathRenderRequest;
-use crate::mermaid::MermaidRenderRequest;
 use crate::minimap::MINIMAP_MIN_TURNS;
 use crate::plan_card::{render_plan_card, render_standalone_plan_chip};
 use crate::selection::{FindSegmentLookup, SelectionRenderContext};
@@ -48,16 +45,12 @@ use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble, user_bubbl
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
 impl ChatView {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_row(
         &self,
         index: usize,
         frame_now_ms: u64,
         entity: Entity<Self>,
-        pending_highlights: &mut Vec<HighlightRequest>,
-        pending_images: &mut Vec<ImageDecodeRequest>,
-        pending_mermaid: &mut Vec<MermaidRenderRequest>,
-        pending_math: &mut Vec<MathRenderRequest>,
+        pending: &mut PendingAssetQueues,
         cx: &App,
     ) -> AnyElement {
         let Some(row) = self.grouper.get(index).cloned() else {
@@ -117,7 +110,7 @@ impl ChatView {
                 fade_frame_interval,
                 &sel_ctx,
                 &entity,
-                pending_images,
+                &mut pending.images,
                 cx,
             ),
             PreparedRow::PlanCard(plan_card) => render_plan_card(plan_card, cx),
@@ -137,10 +130,7 @@ impl ChatView {
                 &sel_ctx,
                 fade_lookup,
                 &entity,
-                pending_highlights,
-                pending_images,
-                pending_mermaid,
-                pending_math,
+                pending,
                 cx,
             ),
             PreparedRow::WorkGroup(work) => {
@@ -163,7 +153,13 @@ impl ChatView {
                     on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
                 };
 
-                render_work_group(work, &wg_ctx, pending_highlights, pending_images, cx)
+                render_work_group(
+                    work,
+                    &wg_ctx,
+                    &mut pending.highlights,
+                    &mut pending.images,
+                    cx,
+                )
             }
             PreparedRow::TurnFooter(footer) => {
                 let show_actions =
@@ -187,7 +183,7 @@ impl ChatView {
                     on_fork: (!self.compact_subagent_mode).then(|| Rc::clone(&cbs.on_fork_turn)),
                 };
 
-                render_turn_footer(footer, &footer_ctx, pending_highlights, cx)
+                render_turn_footer(footer, &footer_ctx, &mut pending.highlights, cx)
             }
             PreparedRow::TurnInterrupted(interrupted) => render_transcript_divider(
                 format!("turn-interrupted:{}", interrupted.key),
@@ -216,13 +212,7 @@ impl ChatView {
                     on_open_url: Some(Rc::clone(&cbs.on_open_url)),
                 };
 
-                let mut pending_md = MarkdownPendingRequests {
-                    highlights: pending_highlights,
-                    images: pending_images,
-                    mermaid: pending_mermaid,
-                    math: pending_math,
-                };
-
+                let mut pending_md = pending.as_markdown_pending();
                 render_subagent_group_row(group, &sub_ctx, &mut pending_md, cx)
             }
             PreparedRow::BackgroundTaskGroup(group) => {
@@ -355,17 +345,13 @@ impl ChatView {
         render_user_bubble(user, &user_ctx, pending_images, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_assistant_markdown_row(
         &self,
         assistant: &AssistantRow,
         sel_ctx: &SelectionRenderContext<'_>,
         fade_lookup: Option<StreamFadeLookup<'_>>,
         entity: &Entity<Self>,
-        pending_highlights: &mut Vec<HighlightRequest>,
-        pending_images: &mut Vec<ImageDecodeRequest>,
-        pending_mermaid: &mut Vec<MermaidRenderRequest>,
-        pending_math: &mut Vec<MathRenderRequest>,
+        pending: &mut PendingAssetQueues,
         cx: &App,
     ) -> AnyElement {
         let cbs = &self.row_callbacks;
@@ -415,12 +401,7 @@ impl ChatView {
         let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
 
         if !assistant.blocks.is_empty() {
-            let mut pending_md = MarkdownPendingRequests {
-                highlights: pending_highlights,
-                images: pending_images,
-                mermaid: pending_mermaid,
-                math: pending_math,
-            };
+            let mut pending_md = pending.as_markdown_pending();
 
             body = body.child(render_markdown_block_iter(
                 assistant.blocks.iter().map(Arc::as_ref),
@@ -465,7 +446,7 @@ impl ChatView {
                     on_context_menu: Some(&cbs.on_image_context_menu),
                     on_open_url: Some(&cbs.on_open_url),
                 },
-                pending_images,
+                &mut pending.images,
                 Some(&cbs.on_open_image),
                 cx,
             ));

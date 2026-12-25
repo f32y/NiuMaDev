@@ -1,4 +1,4 @@
-//! Reusable bounded caches for GPUI rendering hot paths (`TwoGenCache` and `BoundedGpuCache`).
+//! Reusable bounded caches for GPUI rendering hot paths (`TwoGenCache`, `BoundedLru`, and `BoundedGpuCache`).
 
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
@@ -284,38 +284,33 @@ where
     }
 }
 
-/// Entry stored inside a `BoundedGpuCache` that reports its estimated GPU byte cost and
-/// yields its retired `Arc<RenderImage>` when evicted or overwritten.
-pub trait GpuCacheEntry {
-    fn estimated_gpu_bytes(&self) -> usize;
-
-    fn into_render_image(self) -> Option<Arc<RenderImage>>;
-}
-
-/// Entry- and byte-bounded LRU cache that queues evicted `Arc<RenderImage>` handles for
-/// foreground `cx.drop_image(...)` cleanup.
-pub struct BoundedGpuCache<K, V> {
-    entries: FxHashMap<K, V>,
+/// Entry- and optional-byte-bounded LRU cache backed by `FxHashMap` and `VecDeque`.
+pub struct BoundedLru<K, V> {
+    entries: FxHashMap<K, (V, usize)>,
     order: VecDeque<K>,
-    total_gpu_bytes: usize,
-    pending_gpu_drops: Vec<Arc<RenderImage>>,
+    total_bytes: usize,
     max_entries: usize,
-    max_bytes: usize,
+    max_bytes: Option<usize>,
 }
 
-impl<K, V> BoundedGpuCache<K, V>
+impl<K, V> BoundedLru<K, V>
 where
-    K: Copy + Eq + Hash,
-    V: Clone + GpuCacheEntry,
+    K: Clone + Eq + Hash,
 {
-    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+    pub fn new(max_entries: usize) -> Self {
         Self {
             entries: FxHashMap::default(),
             order: VecDeque::new(),
-            total_gpu_bytes: 0,
-            pending_gpu_drops: Vec::new(),
-            max_entries,
-            max_bytes,
+            total_bytes: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: None,
+        }
+    }
+
+    pub fn with_byte_limit(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_bytes: Some(max_bytes),
+            ..Self::new(max_entries)
         }
     }
 
@@ -327,8 +322,112 @@ where
         self.entries.is_empty()
     }
 
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.entries.get(key).map(|(value, _)| value)
+    }
+
+    fn touch_existing(&mut self, key: &K) {
+        if self.order.back() != Some(key)
+            && let Some(pos) = self.order.iter().position(|existing| existing == key)
+        {
+            self.order.remove(pos);
+            self.order.push_back(key.clone());
+        }
+    }
+
+    /// Looks up `key` and promotes it to the most-recently-used position.
+    pub fn get_lru(&mut self, key: &K) -> Option<&V> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.touch_existing(key);
+        self.entries.get(key).map(|(value, _)| value)
+    }
+
+    /// Inserts `value` with estimated byte cost `bytes` and returns any replaced or evicted values.
+    pub fn insert(&mut self, key: K, value: V, bytes: usize) -> Vec<V> {
+        let mut evicted = Vec::new();
+
+        if let Some((previous, prev_bytes)) = self.entries.insert(key.clone(), (value, bytes)) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev_bytes);
+            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
+                self.order.remove(pos);
+            }
+            evicted.push(previous);
+        }
+
+        self.order.push_back(key);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+
+        while (self.entries.len() > self.max_entries
+            || self.max_bytes.is_some_and(|limit| self.total_bytes > limit))
+            && self.order.len() > 1
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some((removed, removed_bytes)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+                evicted.push(removed);
+            }
+        }
+
+        evicted
+    }
+
+    pub fn clear(&mut self) -> Vec<V> {
+        let removed: Vec<V> = self.entries.drain().map(|(_, (value, _))| value).collect();
+        self.order.clear();
+        self.total_bytes = 0;
+        removed
+    }
+}
+
+/// Entry stored inside a `BoundedGpuCache` that reports its estimated GPU byte cost and
+/// yields its retired `Arc<RenderImage>` when evicted or overwritten.
+pub trait GpuCacheEntry {
+    fn estimated_gpu_bytes(&self) -> usize;
+
+    fn into_render_image(self) -> Option<Arc<RenderImage>>;
+}
+
+/// Entry- and byte-bounded LRU cache that queues evicted `Arc<RenderImage>` handles for
+/// foreground `cx.drop_image(...)` cleanup.
+pub struct BoundedGpuCache<K, V> {
+    lru: BoundedLru<K, V>,
+    pending_gpu_drops: Vec<Arc<RenderImage>>,
+}
+
+impl<K, V> BoundedGpuCache<K, V>
+where
+    K: Copy + Eq + Hash,
+    V: Clone + GpuCacheEntry,
+{
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            lru: BoundedLru::with_byte_limit(max_entries, max_bytes),
+            pending_gpu_drops: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.lru.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lru.is_empty()
+    }
+
     pub fn total_gpu_bytes(&self) -> usize {
-        self.total_gpu_bytes
+        self.lru.total_bytes()
     }
 
     pub fn pending_gpu_drops_len(&self) -> usize {
@@ -336,75 +435,39 @@ where
     }
 
     pub fn contains_key(&self, key: &K) -> bool {
-        self.entries.contains_key(key)
+        self.lru.contains_key(key)
     }
 
     pub fn peek(&self, key: &K) -> Option<V> {
-        self.entries.get(key).cloned()
+        self.lru.peek(key).cloned()
     }
 
     /// Looks up `key` and promotes it to the most-recently-used position in the eviction queue.
     pub fn get_lru(&mut self, key: &K) -> Option<V> {
-        let value = self.entries.get(key)?.clone();
-
-        if self.order.back() != Some(key)
-            && let Some(pos) = self.order.iter().position(|existing| existing == key)
-        {
-            self.order.remove(pos);
-            self.order.push_back(*key);
-        }
-
-        Some(value)
+        self.lru.get_lru(key).cloned()
     }
 
     pub fn queue_gpu_drop(&mut self, image: Arc<RenderImage>) {
         self.pending_gpu_drops.push(image);
     }
 
-    pub fn insert(&mut self, key: K, entry: V) {
-        let entry_bytes = entry.estimated_gpu_bytes();
-
-        if let Some(previous) = self.entries.insert(key, entry) {
-            self.total_gpu_bytes = self
-                .total_gpu_bytes
-                .saturating_sub(previous.estimated_gpu_bytes());
-
-            if let Some(image) = previous.into_render_image() {
-                self.pending_gpu_drops.push(image);
-            }
-            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
-                self.order.remove(pos);
-            }
-        }
-
-        self.order.push_back(key);
-        self.total_gpu_bytes = self.total_gpu_bytes.saturating_add(entry_bytes);
-
-        while (self.entries.len() > self.max_entries || self.total_gpu_bytes > self.max_bytes)
-            && self.order.len() > 1
-        {
-            if let Some(oldest) = self.order.pop_front()
-                && let Some(removed) = self.entries.remove(&oldest)
-            {
-                self.total_gpu_bytes = self
-                    .total_gpu_bytes
-                    .saturating_sub(removed.estimated_gpu_bytes());
-                if let Some(image) = removed.into_render_image() {
-                    self.pending_gpu_drops.push(image);
-                }
-            }
-        }
-    }
-
-    pub fn clear(&mut self) {
-        for (_, entry) in self.entries.drain() {
+    fn retire_entries(&mut self, removed: Vec<V>) {
+        for entry in removed {
             if let Some(image) = entry.into_render_image() {
                 self.pending_gpu_drops.push(image);
             }
         }
+    }
 
-        self.order.clear();
-        self.total_gpu_bytes = 0;
+    pub fn insert(&mut self, key: K, entry: V) {
+        let entry_bytes = entry.estimated_gpu_bytes();
+        let evicted = self.lru.insert(key, entry, entry_bytes);
+        self.retire_entries(evicted);
+    }
+
+    pub fn clear(&mut self) {
+        let removed = self.lru.clear();
+        self.retire_entries(removed);
     }
 
     pub fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {

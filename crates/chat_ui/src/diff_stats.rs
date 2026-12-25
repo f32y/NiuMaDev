@@ -4,7 +4,6 @@
 pub use nmd_chat_core::diff::MaterializedDiffLineType as DiffLineType;
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -17,9 +16,8 @@ use nmd_base::path::{
 use nmd_chat_core::diff::{format_unified_patch_lines, materialize_tool_diff};
 use nmd_protocol::chat::{ToolDiff, ToolDiffChangeType};
 use nmd_ui::FileIconId;
-use rustc_hash::FxHashMap;
 
-use crate::cache_util::{FNV_OFFSET_BASIS, fnv_mix};
+use crate::cache_util::{BoundedLru, FNV_OFFSET_BASIS, fnv_mix};
 
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
 pub const DIFF_CACHE_CAPACITY: usize = 128;
@@ -137,64 +135,47 @@ impl DiffCacheKey {
     }
 }
 
-#[derive(Default)]
 struct SharedDiffCache {
-    entries: FxHashMap<DiffCacheKey, FileDiffSummary>,
-    order: VecDeque<DiffCacheKey>,
+    lru: BoundedLru<DiffCacheKey, FileDiffSummary>,
     hits: u64,
     misses: u64,
 }
 
+impl Default for SharedDiffCache {
+    fn default() -> Self {
+        Self {
+            lru: BoundedLru::new(DIFF_CACHE_CAPACITY),
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
 impl SharedDiffCache {
     fn get(&mut self, key: &DiffCacheKey) -> Option<FileDiffSummary> {
-        if let Some(summary) = self.entries.get(key) {
-            let hit = summary.clone();
+        if let Some(summary) = self.lru.get_lru(key) {
             self.hits = self.hits.saturating_add(1);
-
-            if self.order.back() != Some(key)
-                && let Some(pos) = self.order.iter().position(|existing| existing == key)
-            {
-                self.order.remove(pos);
-                self.order.push_back(*key);
-            }
-
-            return Some(hit);
+            return Some(summary.clone());
         }
 
         self.misses = self.misses.saturating_add(1);
-
         None
     }
 
     fn insert(&mut self, key: DiffCacheKey, summary: FileDiffSummary) {
-        if self.entries.insert(key, summary).is_some()
-            && let Some(pos) = self.order.iter().position(|existing| existing == &key)
-        {
-            self.order.remove(pos);
-        }
-
-        self.order.push_back(key);
-
-        while self.entries.len() > DIFF_CACHE_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            } else {
-                break;
-            }
-        }
+        let _ = self.lru.insert(key, summary, 0);
     }
 
     fn stats(&self) -> DiffCacheStats {
         DiffCacheStats {
-            len: self.entries.len(),
+            len: self.lru.len(),
             hits: self.hits,
             misses: self.misses,
         }
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
+        let _ = self.lru.clear();
         self.hits = 0;
         self.misses = 0;
     }

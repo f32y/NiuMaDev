@@ -9,7 +9,6 @@
 //!    immediately destroys that tab's WebView instances; once active previews across all tabs drop
 //!    to zero, a single grace timer (default 60s) fires to shut down the WebView runtime/process.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -43,7 +42,9 @@ use super::backend::{
     PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
     WebViewCreateParams,
 };
-use crate::cache_util::{FNV_OFFSET_BASIS, composite_rgba, fnv_mix, opaque_base, rgba_hex};
+use crate::cache_util::{
+    BoundedLru, FNV_OFFSET_BASIS, composite_rgba, fnv_mix, opaque_base, rgba_hex,
+};
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::image_cache::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef};
 
@@ -396,8 +397,7 @@ pub(crate) struct HtmlWebViewManagerCore<B: PlatformWebViewBackend> {
     runtime_init_task: Option<Task<()>>,
     documents: Rc<HtmlDocumentRegistry>,
     frames: FxHashMap<HtmlFrameKey, ManagedHtmlFrame<B::Runtime>>,
-    cached_heights: FxHashMap<HtmlRenderId, u32>,
-    cached_height_order: VecDeque<HtmlRenderId>,
+    cached_heights: BoundedLru<HtmlRenderId, u32>,
     idle_grace: Duration,
     max_active_views: usize,
     next_request_gen: u64,
@@ -416,8 +416,7 @@ impl<B: PlatformWebViewBackend> HtmlWebViewManagerCore<B> {
             runtime_init_task: None,
             documents: Rc::new(HtmlDocumentRegistry::new()),
             frames: FxHashMap::default(),
-            cached_heights: FxHashMap::default(),
-            cached_height_order: VecDeque::new(),
+            cached_heights: BoundedLru::new(MAX_CACHED_HTML_HEIGHTS),
             idle_grace,
             max_active_views: max_active_views.max(1),
             next_request_gen: 1,
@@ -466,20 +465,12 @@ impl<B: PlatformWebViewBackend> HtmlWebViewManagerCore<B> {
     }
 
     pub(crate) fn peek_cached_height(&self, render_id: &HtmlRenderId) -> Option<u32> {
-        self.cached_heights.get(render_id).copied()
+        self.cached_heights.peek(render_id).copied()
     }
 
     fn remember_height(&mut self, render_id: &HtmlRenderId, height: u32) {
         let clamped = clamp_html_render_height(height);
-        self.cached_heights.insert(render_id.clone(), clamped);
-        self.cached_height_order.retain(|id| id != render_id);
-        self.cached_height_order.push_back(render_id.clone());
-
-        while self.cached_height_order.len() > MAX_CACHED_HTML_HEIGHTS {
-            if let Some(oldest) = self.cached_height_order.pop_front() {
-                self.cached_heights.remove(&oldest);
-            }
-        }
+        let _ = self.cached_heights.insert(render_id.clone(), clamped, 0);
     }
 
     fn cancel_idle_teardown(&mut self) {

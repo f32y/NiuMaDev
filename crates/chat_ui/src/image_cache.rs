@@ -40,8 +40,11 @@ use nmd_ui::{ActiveTheme, DotPulseSpinner, Icon, IconName, tooltip_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+#[cfg(test)]
+use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
-    BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, TwoGenCache, fnv_mix,
+    BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, TwoGenCache,
+    drop_retired_gpu_images, fnv_mix,
 };
 
 pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
@@ -373,13 +376,7 @@ impl ImageCacheEntry {
 
 /// Diagnostic snapshot of the bounded transcript image cache.
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ImageCacheStats {
-    pub entries: usize,
-    pub total_gpu_bytes: usize,
-    pub in_flight: usize,
-    pub pending_gpu_drops: usize,
-}
+pub type ImageCacheStats = GpuCacheStats;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageCacheKey {
@@ -652,9 +649,7 @@ pub fn image_cache_stats() -> ImageCacheStats {
 /// atlas textures through GPUI.
 pub(crate) fn flush_pending_image_gpu_drops(cx: &mut App) {
     let retired = IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-    for render_image in retired {
-        cx.drop_image(render_image, None);
-    }
+    drop_retired_gpu_images(retired, cx);
 }
 
 /// Clears the transcript image cache and drops all cached GPU atlas textures.
@@ -664,10 +659,7 @@ pub fn clear_image_cache(cx: &mut App) {
         cache.clear();
         cache.cache.take_pending_gpu_drops()
     });
-
-    for render_image in retired {
-        cx.drop_image(render_image, None);
-    }
+    drop_retired_gpu_images(retired, cx);
 }
 
 /// Test-only cache reset when no GPUI `App` context is available.
@@ -977,9 +969,7 @@ pub fn dispatch_image_requests<T: 'static>(
 
             if !retired.is_empty() || any_visual_change {
                 cx.update(|cx| {
-                    for render_image in retired {
-                        cx.drop_image(render_image, None);
-                    }
+                    drop_retired_gpu_images(retired, cx);
 
                     if any_visual_change {
                         let _ = entity.update(cx, |_view, cx| {

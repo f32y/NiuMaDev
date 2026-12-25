@@ -10,7 +10,7 @@ pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
 pub use crate::bottom_sheet::BottomSheet;
 pub use crate::button::{Button, ButtonVariant, IconButton};
-pub use crate::cache::{BoundedGpuCache, GpuCacheEntry, TwoGenCache};
+pub use crate::cache::{BoundedGpuCache, BoundedLru, GpuCacheEntry, TwoGenCache};
 pub use crate::card::{
     Banner, Card, Divider, EdgeFadeDirection, EdgeFadeMask, EmptyState, InsetCanvas, SurfaceRim,
 };

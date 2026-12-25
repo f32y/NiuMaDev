@@ -40,22 +40,20 @@ use self::callbacks::ChatRowCallbacks;
 use self::find_controller::ChatFindState;
 use self::row_renderer::render_fork_banner;
 use crate::background_task_card::BackgroundTaskOutputState;
+use crate::cache_util::PendingAssetQueues;
 use crate::diff_theme::DiffThemeColors;
 use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper, WorkStep};
-use crate::highlight::dispatch_highlight_requests;
 use crate::html_frame::{HtmlDocumentLoader, release_owner_html_previews, sync_html_webview_theme};
 use crate::image_cache::{
     ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,
-    ImageLightboxRequest, ImageSourceRef, default_image_save_dir, dispatch_image_requests,
-    flush_pending_image_gpu_drops, load_gpui_image_for_clipboard, load_raw_image_bytes_for_export,
+    ImageLightboxRequest, ImageSourceRef, default_image_save_dir, flush_pending_image_gpu_drops,
+    load_gpui_image_for_clipboard, load_raw_image_bytes_for_export,
     resolve_local_image_gallery_item, spawn_copy_image_to_clipboard, spawn_save_image_with_prompt,
     suggested_image_filename,
 };
 use crate::markdown::TableColWidths;
-use crate::math::{dispatch_math_requests, flush_pending_math_gpu_drops};
-use crate::mermaid::{
-    MermaidLightboxRequest, dispatch_mermaid_requests, flush_pending_mermaid_gpu_drops,
-};
+use crate::math::flush_pending_math_gpu_drops;
+use crate::mermaid::{MermaidLightboxRequest, flush_pending_mermaid_gpu_drops};
 use crate::minimap::{
     ActiveTurnQuery, MINIMAP_MIN_TURNS, MINIMAP_OVERLAY_WIDTH_PX, MinimapPreviewCache,
     MinimapSyncState, MinimapTurn, MinimapView, resolve_active_turn_index,
@@ -2009,34 +2007,21 @@ impl Render for ChatView {
         let frame_now_ms = now_ms();
 
         let transcript_list = list(self.list_state.clone(), move |ix, _window, cx| {
-            let mut pending_highlights = Vec::new();
-            let mut pending_images = Vec::new();
-            let mut pending_mermaid = Vec::new();
-            let mut pending_math = Vec::new();
+            let mut pending = PendingAssetQueues::default();
 
             let element = list_entity.read(cx).render_row(
                 ix,
                 frame_now_ms,
                 list_entity.clone(),
-                &mut pending_highlights,
-                &mut pending_images,
-                &mut pending_mermaid,
-                &mut pending_math,
+                &mut pending,
                 cx,
             );
 
-            if !pending_highlights.is_empty() {
-                dispatch_highlight_requests(pending_highlights, list_entity.downgrade(), cx);
-            }
-            if !pending_images.is_empty() {
-                let loader = list_entity.read(cx).image_loader.clone();
-                dispatch_image_requests(pending_images, loader, list_entity.downgrade(), cx);
-            }
-            if !pending_mermaid.is_empty() {
-                dispatch_mermaid_requests(pending_mermaid, list_entity.downgrade(), cx);
-            }
-            if !pending_math.is_empty() {
-                dispatch_math_requests(pending_math, list_entity.downgrade(), cx);
+            if !pending.is_empty() {
+                let loader = (!pending.images.is_empty())
+                    .then(|| list_entity.read(cx).image_loader.clone())
+                    .flatten();
+                pending.dispatch_now(loader, list_entity.downgrade(), cx);
             }
 
             element

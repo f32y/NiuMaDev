@@ -21,8 +21,11 @@ use resvg::usvg::{self, fontdb};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
+#[cfg(test)]
+use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
-    BoundedGpuCache, ContentDigest, GpuCacheEntry, composite_rgba, opaque_base, rgba_bytes,
+    AssetPeek, BoundedGpuCache, ContentDigest, GpuCacheEntry, InFlightBatchGuard, composite_rgba,
+    drop_retired_gpu_images, opaque_base, rgba_bytes,
 };
 
 pub const MAX_MATH_SOURCE_BYTES: usize = 16 * 1024;
@@ -150,19 +153,7 @@ pub struct MathRenderRequest {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MathCacheStats {
-    pub entries: usize,
-    pub total_gpu_bytes: usize,
-    pub in_flight: usize,
-    pub pending_gpu_drops: usize,
-}
-
-enum MathPeek {
-    Hit(MathCacheEntry),
-    InFlight,
-    Miss,
-}
+pub type MathCacheStats = GpuCacheStats;
 
 struct MathCacheState {
     cache: BoundedGpuCache<MathCacheKey, MathCacheEntry>,
@@ -179,13 +170,13 @@ impl MathCacheState {
         }
     }
 
-    fn peek_status(&self, key: &MathCacheKey) -> MathPeek {
+    fn peek_status(&self, key: &MathCacheKey) -> AssetPeek<MathCacheEntry> {
         if let Some(entry) = self.cache.peek(key) {
-            MathPeek::Hit(entry)
+            AssetPeek::Hit(entry)
         } else if self.in_flight.contains(key) {
-            MathPeek::InFlight
+            AssetPeek::InFlight
         } else {
-            MathPeek::Miss
+            AssetPeek::Miss
         }
     }
 
@@ -200,41 +191,18 @@ thread_local! {
     static MATH_CACHE: RefCell<MathCacheState> = RefCell::new(MathCacheState::new());
 }
 
-struct MathInFlightBatchGuard {
-    generation: u64,
-    keys: Vec<MathCacheKey>,
-}
+fn rollback_math_in_flight(generation: u64, keys: &[MathCacheKey]) {
+    MATH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
-impl MathInFlightBatchGuard {
-    fn new(generation: u64, keys: Vec<MathCacheKey>) -> Self {
-        Self { generation, keys }
-    }
-
-    fn mark_completed(&mut self, key: &MathCacheKey) {
-        if let Some(pos) = self.keys.iter().position(|existing| existing == key) {
-            self.keys.swap_remove(pos);
-        }
-    }
-}
-
-impl Drop for MathInFlightBatchGuard {
-    fn drop(&mut self) {
-        if self.keys.is_empty() {
+        if cache.generation != generation {
             return;
         }
 
-        MATH_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-
-            if cache.generation != self.generation {
-                return;
-            }
-
-            for key in &self.keys {
-                cache.in_flight.remove(key);
-            }
-        });
-    }
+        for key in keys {
+            cache.in_flight.remove(key);
+        }
+    });
 }
 
 /// Resolves an opaque packed RGBA (`0xRRGGBBAA`) foreground color for math rendering against the
@@ -274,9 +242,7 @@ pub(crate) fn compute_math_cache_key(
 /// Releases any retired Math GPU atlas textures through GPUI.
 pub(crate) fn flush_pending_math_gpu_drops(cx: &mut App) {
     let retired = MATH_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-    for render_image in retired {
-        cx.drop_image(render_image, None);
-    }
+    drop_retired_gpu_images(retired, cx);
 }
 
 /// Clears cached math renders and releases all GPU atlas textures.
@@ -286,10 +252,7 @@ pub fn clear_math_cache(cx: &mut App) {
         cache.clear();
         cache.cache.take_pending_gpu_drops()
     });
-
-    for render_image in retired {
-        cx.drop_image(render_image, None);
-    }
+    drop_retired_gpu_images(retired, cx);
 }
 
 #[cfg(test)]
@@ -335,9 +298,9 @@ pub(crate) fn peek_or_queue_math(
     let key = compute_math_cache_key(latex, digest, display_mode, font_size_px, fg_rgba);
 
     match MATH_CACHE.with(|cache| cache.borrow().peek_status(&key)) {
-        MathPeek::Hit(entry) => return Some(entry),
-        MathPeek::InFlight => return None,
-        MathPeek::Miss => {}
+        AssetPeek::Hit(entry) => return Some(entry),
+        AssetPeek::InFlight => return None,
+        AssetPeek::Miss => {}
     }
 
     if pending.len() < MAX_QUEUED_MATH_JOBS && !pending.iter().any(|req| req.key == key) {
@@ -391,8 +354,12 @@ pub fn dispatch_math_requests<T: 'static>(
     }
 
     let bg_executor = cx.background_executor().clone();
-    let mut in_flight_guard =
-        MathInFlightBatchGuard::new(generation, to_run.iter().map(|req| req.key).collect());
+
+    let mut in_flight_guard = InFlightBatchGuard::new(
+        generation,
+        to_run.iter().map(|req| req.key).collect(),
+        rollback_math_in_flight,
+    );
 
     cx.spawn(async move |cx| {
         let mut remaining = to_run.into_iter();
@@ -453,9 +420,7 @@ pub fn dispatch_math_requests<T: 'static>(
 
             if inserted_any || !retired.is_empty() {
                 cx.update(|cx| {
-                    for render_image in retired {
-                        cx.drop_image(render_image, None);
-                    }
+                    drop_retired_gpu_images(retired, cx);
 
                     if inserted_any {
                         let _ = entity.update(cx, |_view, cx| {

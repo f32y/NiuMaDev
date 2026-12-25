@@ -35,9 +35,11 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
+#[cfg(test)]
+use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
-    BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, composite_rgba, fnv_mix,
-    opaque_base, rgba_bytes, rgba_hex,
+    AssetPeek, BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, composite_rgba,
+    drop_retired_gpu_images, fnv_mix, opaque_base, rgba_bytes, rgba_hex,
 };
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
@@ -329,13 +331,7 @@ pub type MermaidOpenHandler = Rc<dyn Fn(MermaidLightboxRequest, &mut Window, &mu
 
 /// Diagnostic snapshot of the bounded Mermaid diagram cache.
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MermaidCacheStats {
-    pub entries: usize,
-    pub total_gpu_bytes: usize,
-    pub in_flight: usize,
-    pub pending_gpu_drops: usize,
-}
+pub type MermaidCacheStats = GpuCacheStats;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MermaidCacheKey {
@@ -373,12 +369,6 @@ struct QueuedMermaidJob {
     notify: Box<dyn FnOnce(&mut App) + Send>,
 }
 
-enum MermaidPeek {
-    Hit(MermaidCacheEntry),
-    InFlight,
-    Miss,
-}
-
 struct MermaidCacheState {
     cache: BoundedGpuCache<MermaidCacheKey, MermaidCacheEntry>,
     in_flight: FxHashMap<MermaidCacheKey, OperationControl>,
@@ -396,13 +386,13 @@ impl MermaidCacheState {
         }
     }
 
-    fn peek_status(&mut self, key: &MermaidCacheKey) -> MermaidPeek {
+    fn peek_status(&mut self, key: &MermaidCacheKey) -> AssetPeek<MermaidCacheEntry> {
         if let Some(entry) = self.cache.get_lru(key) {
-            MermaidPeek::Hit(entry)
+            AssetPeek::Hit(entry)
         } else if self.in_flight.contains_key(key) {
-            MermaidPeek::InFlight
+            AssetPeek::InFlight
         } else {
-            MermaidPeek::Miss
+            AssetPeek::Miss
         }
     }
 
@@ -494,9 +484,7 @@ pub fn mermaid_cache_stats() -> MermaidCacheStats {
 /// Releases any retired Mermaid GPU atlas textures through GPUI.
 pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
     let retired = MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-    for render_image in retired {
-        cx.drop_image(render_image, None);
-    }
+    drop_retired_gpu_images(retired, cx);
 }
 
 /// Cancels in-flight Mermaid renders, clears the cache, and releases all GPU atlas textures.
@@ -506,10 +494,7 @@ pub fn clear_mermaid_cache(cx: &mut App) {
         cache.clear();
         cache.cache.take_pending_gpu_drops()
     });
-
-    for render_image in retired {
-        cx.drop_image(render_image, None);
-    }
+    drop_retired_gpu_images(retired, cx);
 }
 
 #[cfg(test)]
@@ -541,9 +526,9 @@ pub(crate) fn peek_or_queue_mermaid(
     let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
 
     match MERMAID_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
-        MermaidPeek::Hit(entry) => return Some(entry),
-        MermaidPeek::InFlight => return None,
-        MermaidPeek::Miss => {}
+        AssetPeek::Hit(entry) => return Some(entry),
+        AssetPeek::InFlight => return None,
+        AssetPeek::Miss => {}
     }
 
     if pending.len() < MAX_QUEUED_MERMAID_JOBS && !pending.iter().any(|req| req.key == key) {
@@ -664,9 +649,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                 });
 
                 cx.update(|cx| {
-                    for render_image in retired {
-                        cx.drop_image(render_image, None);
-                    }
+                    drop_retired_gpu_images(retired, cx);
                     notify(cx);
                 });
             }
