@@ -116,6 +116,109 @@ pub struct TerminalColorScheme {
     pub bright_white: String,
 }
 
+impl TerminalColorScheme {
+    pub const ANSI_COLOR_KEYS: [&'static str; 16] = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightPurple",
+        "brightCyan",
+        "brightWhite",
+    ];
+
+    /// Returns the 16 ANSI colors in standard index order `0..16`.
+    pub fn ansi_palette(&self) -> [&str; 16] {
+        [
+            &self.black,
+            &self.red,
+            &self.green,
+            &self.yellow,
+            &self.blue,
+            &self.purple,
+            &self.cyan,
+            &self.white,
+            &self.bright_black,
+            &self.bright_red,
+            &self.bright_green,
+            &self.bright_yellow,
+            &self.bright_blue,
+            &self.bright_purple,
+            &self.bright_cyan,
+            &self.bright_white,
+        ]
+    }
+
+    /// Constructs a `TerminalColorScheme` from metadata, base surface colors, and 16 ANSI colors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_ansi_palette(
+        id: String,
+        name: String,
+        appearance: ThemeAppearance,
+        source: TerminalColorSchemeSource,
+        background: String,
+        foreground: String,
+        cursor_color: String,
+        selection_background: String,
+        ansi: [String; 16],
+    ) -> Self {
+        let [
+            black,
+            red,
+            green,
+            yellow,
+            blue,
+            purple,
+            cyan,
+            white,
+            bright_black,
+            bright_red,
+            bright_green,
+            bright_yellow,
+            bright_blue,
+            bright_purple,
+            bright_cyan,
+            bright_white,
+        ] = ansi;
+
+        Self {
+            id,
+            name,
+            appearance,
+            source,
+            background,
+            foreground,
+            cursor_color,
+            selection_background,
+            black,
+            red,
+            green,
+            yellow,
+            blue,
+            purple,
+            cyan,
+            white,
+            bright_black,
+            bright_red,
+            bright_green,
+            bright_yellow,
+            bright_blue,
+            bright_purple,
+            bright_cyan,
+            bright_white,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalPreferences {

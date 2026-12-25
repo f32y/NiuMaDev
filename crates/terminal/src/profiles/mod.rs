@@ -3,9 +3,11 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use std::{env, fs, mem};
+use std::{env, mem};
 
 use nmd_base::id::TerminalProfileId;
+use nmd_platform::fs::is_executable_file;
+use nmd_platform::login_env::get_env_value;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use tokio::process::Command as AsyncCommand;
 use tokio::runtime::Handle as TokioHandle;
@@ -309,10 +311,15 @@ pub async fn detect_terminal_profiles() -> Vec<TerminalProfile> {
     let platform = TargetPlatform::current();
     let env_map: BTreeMap<String, String> = env::vars().collect();
 
-    detect_terminal_profiles_with(platform, &env_map, default_is_executable, |wsl_exe| {
-        let wsl = wsl_exe.to_string();
-        async move { probe_wsl_distros(&wsl).await }
-    })
+    detect_terminal_profiles_with(
+        platform,
+        &env_map,
+        |path| is_executable_file(Path::new(path)),
+        |wsl_exe| {
+            let wsl = wsl_exe.to_string();
+            async move { probe_wsl_distros(&wsl).await }
+        },
+    )
     .await
 }
 
@@ -337,6 +344,27 @@ where
     }
 }
 
+fn detected_profile(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    command: String,
+    args: Vec<String>,
+    icon: TerminalProfileIcon,
+) -> TerminalProfile {
+    TerminalProfile {
+        id: TerminalProfileId::from(id.into()),
+        name: name.into(),
+        command,
+        args,
+        starting_directory: None,
+        env: BTreeMap::new(),
+        icon,
+        hidden: false,
+        source: TerminalProfileSource::Detected,
+        color_scheme_id: None,
+    }
+}
+
 async fn detect_windows_profiles<F, Fut>(
     env_map: &BTreeMap<String, String>,
     is_executable: &impl Fn(&str) -> bool,
@@ -347,8 +375,8 @@ where
     Fut: Future<Output = Vec<String>>,
 {
     let mut profiles = Vec::new();
-    let system_root = env_ci(env_map, "SystemRoot").unwrap_or("C:\\Windows");
-    let program_files = env_ci(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
+    let system_root = get_env_value(env_map, "SystemRoot").unwrap_or("C:\\Windows");
+    let program_files = get_env_value(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
 
     let pwsh =
         find_in_path("pwsh.exe", env_map, TargetPlatform::Windows, is_executable).or_else(|| {
@@ -357,18 +385,13 @@ where
         });
 
     if let Some(command) = pwsh {
-        profiles.push(TerminalProfile {
-            id: TerminalProfileId::from("detected:pwsh"),
-            name: "PowerShell 7".to_string(),
+        profiles.push(detected_profile(
+            "detected:pwsh",
+            "PowerShell 7",
             command,
-            args: vec!["-NoLogo".to_string()],
-            starting_directory: None,
-            env: BTreeMap::new(),
-            icon: TerminalProfileIcon::Powershell,
-            hidden: false,
-            source: TerminalProfileSource::Detected,
-            color_scheme_id: None,
-        });
+            vec!["-NoLogo".to_string()],
+            TerminalProfileIcon::Powershell,
+        ));
     }
 
     let win_ps = find_in_path(
@@ -386,52 +409,37 @@ where
     });
 
     if let Some(command) = win_ps {
-        profiles.push(TerminalProfile {
-            id: TerminalProfileId::from("detected:powershell"),
-            name: "Windows PowerShell".to_string(),
+        profiles.push(detected_profile(
+            "detected:powershell",
+            "Windows PowerShell",
             command,
-            args: vec!["-NoLogo".to_string()],
-            starting_directory: None,
-            env: BTreeMap::new(),
-            icon: TerminalProfileIcon::Powershell,
-            hidden: false,
-            source: TerminalProfileSource::Detected,
-            color_scheme_id: None,
-        });
+            vec!["-NoLogo".to_string()],
+            TerminalProfileIcon::Powershell,
+        ));
     }
 
-    let cmd_exe = env_ci(env_map, "COMSPEC")
+    let cmd_exe = get_env_value(env_map, "COMSPEC")
         .filter(|path| is_executable(path))
         .map(str::to_string)
         .or_else(|| find_in_path("cmd.exe", env_map, TargetPlatform::Windows, is_executable))
         .unwrap_or_else(|| join_win(system_root, &["System32", "cmd.exe"]));
 
-    profiles.push(TerminalProfile {
-        id: TerminalProfileId::from("detected:cmd"),
-        name: "Command Prompt".to_string(),
-        command: cmd_exe,
-        args: Vec::new(),
-        starting_directory: None,
-        env: BTreeMap::new(),
-        icon: TerminalProfileIcon::Cmd,
-        hidden: false,
-        source: TerminalProfileSource::Detected,
-        color_scheme_id: None,
-    });
+    profiles.push(detected_profile(
+        "detected:cmd",
+        "Command Prompt",
+        cmd_exe,
+        Vec::new(),
+        TerminalProfileIcon::Cmd,
+    ));
 
     if let Some(command) = resolve_git_bash_path(env_map, is_executable) {
-        profiles.push(TerminalProfile {
-            id: TerminalProfileId::from("detected:git-bash"),
-            name: "Git Bash".to_string(),
+        profiles.push(detected_profile(
+            "detected:git-bash",
+            "Git Bash",
             command,
-            args: vec!["--login".to_string(), "-i".to_string()],
-            starting_directory: None,
-            env: BTreeMap::new(),
-            icon: TerminalProfileIcon::Bash,
-            hidden: false,
-            source: TerminalProfileSource::Detected,
-            color_scheme_id: None,
-        });
+            vec!["--login".to_string(), "-i".to_string()],
+            TerminalProfileIcon::Bash,
+        ));
     }
 
     let wsl_exe =
@@ -442,18 +450,13 @@ where
 
     if let Some(wsl_command) = wsl_exe {
         for distro in list_wsl_distros(&wsl_command).await {
-            profiles.push(TerminalProfile {
-                id: TerminalProfileId::from(format!("detected:wsl:{distro}")),
-                name: format!("{distro} (WSL)"),
-                command: wsl_command.clone(),
-                args: vec!["-d".to_string(), distro],
-                starting_directory: None,
-                env: BTreeMap::new(),
-                icon: TerminalProfileIcon::Wsl,
-                hidden: false,
-                source: TerminalProfileSource::Detected,
-                color_scheme_id: None,
-            });
+            profiles.push(detected_profile(
+                format!("detected:wsl:{distro}"),
+                format!("{distro} (WSL)"),
+                wsl_command.clone(),
+                vec!["-d".to_string(), distro],
+                TerminalProfileIcon::Wsl,
+            ));
         }
     }
 
@@ -516,18 +519,13 @@ fn detect_unix_profiles(
             vec!["-l".to_string()]
         };
 
-        profiles.push(TerminalProfile {
-            id: TerminalProfileId::from(format!("detected:{base}")),
-            name: label_for_unix_shell(&base),
-            command: candidate,
+        profiles.push(detected_profile(
+            format!("detected:{base}"),
+            label_for_unix_shell(&base),
+            candidate,
             args,
-            starting_directory: None,
-            env: BTreeMap::new(),
-            icon: icon_for_unix_shell(&base),
-            hidden: false,
-            source: TerminalProfileSource::Detected,
-            color_scheme_id: None,
-        });
+            icon_for_unix_shell(&base),
+        ));
     }
 
     profiles
@@ -538,13 +536,13 @@ fn resolve_git_bash_path(
     is_executable: &impl Fn(&str) -> bool,
 ) -> Option<String> {
     let mut candidates = Vec::new();
-    let program_files = env_ci(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
+    let program_files = get_env_value(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
     let program_files_x86 =
-        env_ci(env_map, "ProgramFiles(x86)").unwrap_or("C:\\Program Files (x86)");
+        get_env_value(env_map, "ProgramFiles(x86)").unwrap_or("C:\\Program Files (x86)");
     candidates.push(join_win(program_files, &["Git", "bin", "bash.exe"]));
     candidates.push(join_win(program_files_x86, &["Git", "bin", "bash.exe"]));
 
-    if let Some(local_app_data) = env_ci(env_map, "LOCALAPPDATA") {
+    if let Some(local_app_data) = get_env_value(env_map, "LOCALAPPDATA") {
         candidates.push(join_win(
             local_app_data,
             &["Programs", "Git", "bin", "bash.exe"],
@@ -569,7 +567,7 @@ fn find_in_path(
     platform: TargetPlatform,
     is_executable: &impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let path_value = env_ci(env_map, "PATH")?;
+    let path_value = get_env_value(env_map, "PATH")?;
 
     let delimiter = if platform == TargetPlatform::Windows {
         ';'
@@ -594,18 +592,6 @@ fn find_in_path(
     }
 
     None
-}
-
-fn env_ci<'a>(env_map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    env_map
-        .get(key)
-        .or_else(|| {
-            env_map
-                .iter()
-                .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
-                .map(|(_, value)| value)
-        })
-        .map(String::as_str)
 }
 
 fn join_win(base: &str, parts: &[&str]) -> String {
@@ -637,24 +623,6 @@ fn label_for_unix_shell(basename: &str) -> String {
         "fish" => "Fish".to_string(),
         "sh" => "POSIX Shell".to_string(),
         other => other.to_string(),
-    }
-}
-
-fn default_is_executable(candidate: &str) -> bool {
-    let Ok(meta) = fs::metadata(candidate) else {
-        return false;
-    };
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
     }
 }
 

@@ -183,7 +183,8 @@ impl ChatView {
         self.remeasure_row_by_key(&row_key);
 
         if opening && needs_lazy_load && !self.bg_task_outputs.contains_key(&task_id) {
-            self.insert_bg_task_output(task_id.clone(), BackgroundTaskOutputState::Loading);
+            self.bg_task_outputs
+                .insert(task_id.clone(), BackgroundTaskOutputState::Loading);
             cx.emit(ChatViewEvent::LoadBackgroundTaskOutput {
                 chat_id: self.chat_id.clone(),
                 task_id,
@@ -202,31 +203,6 @@ impl ChatView {
         size_of::<(BackgroundTaskId, BackgroundTaskOutputState)>() + text_len
     }
 
-    fn insert_bg_task_output(
-        &mut self,
-        task_id: BackgroundTaskId,
-        state: BackgroundTaskOutputState,
-    ) {
-        let next_bytes = Self::bg_task_output_entry_bytes(&state);
-
-        if let Some(prev) = self.bg_task_outputs.insert(task_id, state) {
-            self.cached_bg_task_outputs_bytes = self
-                .cached_bg_task_outputs_bytes
-                .saturating_sub(Self::bg_task_output_entry_bytes(&prev));
-        }
-
-        self.cached_bg_task_outputs_bytes =
-            self.cached_bg_task_outputs_bytes.saturating_add(next_bytes);
-    }
-
-    fn remove_bg_task_output(&mut self, task_id: &BackgroundTaskId) {
-        if let Some(prev) = self.bg_task_outputs.remove(task_id) {
-            self.cached_bg_task_outputs_bytes = self
-                .cached_bg_task_outputs_bytes
-                .saturating_sub(Self::bg_task_output_entry_bytes(&prev));
-        }
-    }
-
     /// Stores asynchronously loaded and pre-sliced background task output for inline rows.
     pub fn set_background_task_output(
         &mut self,
@@ -241,10 +217,10 @@ impl ChatView {
                 && self.bg_task_outputs.len() >= MAX_BG_TASK_OUTPUT_CACHE
                 && let Some(evict_id) = self.bg_task_outputs.keys().next().cloned()
             {
-                self.remove_bg_task_output(&evict_id);
+                self.bg_task_outputs.remove(&evict_id);
             }
 
-            self.insert_bg_task_output(
+            self.bg_task_outputs.insert(
                 task_id.clone(),
                 BackgroundTaskOutputState::Loaded(preformatted),
             );
@@ -252,7 +228,7 @@ impl ChatView {
             self.bg_task_outputs.get(&task_id),
             Some(BackgroundTaskOutputState::Loading)
         ) {
-            self.remove_bg_task_output(&task_id);
+            self.bg_task_outputs.remove(&task_id);
         }
 
         let affected_keys: Vec<SharedString> = self

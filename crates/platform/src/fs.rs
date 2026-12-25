@@ -86,8 +86,8 @@ pub fn write_file_atomically(
     Ok(())
 }
 
-/// Returns whether `path` is a regular file with any Unix execute bit set (`0o111`).
-#[cfg(not(any(windows, target_arch = "wasm32")))]
+/// Returns whether `path` is a regular file (requiring any execute bit `0o111` on Unix).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;

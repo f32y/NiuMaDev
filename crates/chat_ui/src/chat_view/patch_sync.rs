@@ -78,13 +78,6 @@ impl ChatView {
         let prev_len = self.minimap_turns.len();
 
         if turns_changed {
-            self.cached_minimap_text_bytes = merged
-                .iter()
-                .map(|turn| {
-                    turn.user_preview.len() + turn.assistant_preview.as_deref().map_or(0, str::len)
-                })
-                .sum();
-
             self.minimap_turns = Rc::from(merged);
 
             if self.minimap_turns.len() > prev_len {
@@ -154,12 +147,6 @@ impl ChatView {
                 });
 
         if last_turn.assistant_preview != next_preview {
-            let prev_len = last_turn.assistant_preview.as_deref().map_or(0, str::len);
-            let next_len = next_preview.as_deref().map_or(0, str::len);
-            self.cached_minimap_text_bytes = self
-                .cached_minimap_text_bytes
-                .saturating_sub(prev_len)
-                .saturating_add(next_len);
             let mut next_turns = self.minimap_turns.to_vec();
 
             if let Some(tail) = next_turns.last_mut() {
@@ -255,19 +242,12 @@ impl ChatView {
         self.find_content_generation = self.find_content_generation.wrapping_add(1);
         self.cached_row_index_by_key.clear();
         self.cached_row_index_by_key.reserve(rows.len());
-        self.cached_row_index_key_bytes = 0;
         self.cached_turns_with_footer.clear();
         self.cached_inline_plan_row_index = None;
         self.cached_active_subagent_row_indices.clear();
 
         for (idx, row) in rows.iter().enumerate() {
-            let key = row.key().clone();
-            let key_len = key.len();
-
-            if self.cached_row_index_by_key.insert(key, idx).is_none() {
-                self.cached_row_index_key_bytes =
-                    self.cached_row_index_key_bytes.saturating_add(key_len);
-            }
+            self.cached_row_index_by_key.insert(row.key().clone(), idx);
 
             match row.as_ref() {
                 PreparedRow::PlanCard(_) if self.cached_inline_plan_row_index.is_none() => {
@@ -538,9 +518,6 @@ impl ChatView {
             created_at_ms: created_at,
         };
 
-        self.cached_pending_user_bytes = self
-            .cached_pending_user_bytes
-            .saturating_add(mem::size_of::<UserMessageItem>() + pending_item.text.capacity());
         self.pending_user_messages.push(pending_item);
         self.pending_status_label = status_label;
         self.optimistic_turn_started_at_ms = Some(created_at);
@@ -583,18 +560,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let before = self.pending_user_messages.len();
-        let mut kept_bytes = 0usize;
-
-        self.pending_user_messages.retain(|item| {
-            let keep = &item.id != item_id;
-            if keep {
-                kept_bytes = kept_bytes
-                    .saturating_add(mem::size_of::<UserMessageItem>() + item.text.capacity());
-            }
-            keep
-        });
-
-        self.cached_pending_user_bytes = kept_bytes;
+        self.pending_user_messages
+            .retain(|item| &item.id != item_id);
         let cleared_status = self.pending_status_label.take().is_some();
 
         if self.pending_user_messages.is_empty() {
@@ -691,12 +658,9 @@ impl ChatView {
     }
 
     fn rebuild_item_tracking(&mut self) {
-        self.item_bytes.clear();
-        self.item_bytes.reserve(self.items.len());
         self.item_versions.clear();
         self.item_versions.reserve(self.items.len());
         self.cached_user_seq_by_id.clear();
-        let mut total = 0usize;
 
         for (offset, item) in self.items.iter().enumerate() {
             if let TranscriptItem::UserMessage(user) = item {
@@ -704,15 +668,11 @@ impl ChatView {
                     .insert(user.id.clone(), self.cursor.start_index + offset);
             }
 
-            let bytes = item.estimated_bytes();
-            total = total.saturating_add(bytes);
-            self.item_bytes.push(bytes);
             let ver = self.next_item_version;
             self.next_item_version = self.next_item_version.wrapping_add(1).max(1);
             self.item_versions.push(ver);
         }
 
-        self.cached_items_bytes = total;
         self.cached_changed_file_count.set(None);
     }
 
@@ -727,18 +687,8 @@ impl ChatView {
         }
     }
 
-    fn refresh_item_bytes_and_version_at(&mut self, idx: usize) {
-        if let Some(item) = self.items.get(idx) {
-            let next_bytes = item.estimated_bytes();
-
-            if let Some(slot) = self.item_bytes.get_mut(idx) {
-                self.cached_items_bytes = self
-                    .cached_items_bytes
-                    .saturating_sub(*slot)
-                    .saturating_add(next_bytes);
-                *slot = next_bytes;
-            }
-
+    fn bump_item_version_at(&mut self, idx: usize) {
+        if idx < self.items.len() {
             let next_ver = self.alloc_item_version();
 
             if let Some(ver_slot) = self.item_versions.get_mut(idx) {
@@ -1068,10 +1018,7 @@ impl ChatView {
             .iter()
             .position(|pending| pending.text.trim() == arrived_user_text.trim())
         {
-            let removed = self.pending_user_messages.remove(pos);
-            self.cached_pending_user_bytes = self
-                .cached_pending_user_bytes
-                .saturating_sub(mem::size_of::<UserMessageItem>() + removed.text.capacity());
+            self.pending_user_messages.remove(pos);
             self.pending_status_label = None;
         }
     }
@@ -1127,18 +1074,9 @@ impl ChatView {
                 })
                 .collect();
 
-            let mut kept_bytes = 0usize;
-
             self.bg_task_outputs.retain(|id, state| {
-                let keep = matches!(state, BackgroundTaskOutputState::Loaded(_))
-                    && live_bg_ids.contains(id);
-                if keep {
-                    kept_bytes = kept_bytes.saturating_add(Self::bg_task_output_entry_bytes(state));
-                }
-                keep
+                matches!(state, BackgroundTaskOutputState::Loaded(_)) && live_bg_ids.contains(id)
             });
-
-            self.cached_bg_task_outputs_bytes = kept_bytes;
         }
 
         self.clear_deferred_stream_flush(true);
@@ -1343,7 +1281,7 @@ impl ChatView {
                         }
 
                         if let Some(idx) = mutated_idx {
-                            self.refresh_item_bytes_and_version_at(idx);
+                            self.bump_item_version_at(idx);
                         }
                         if appended_stream {
                             self.mark_item_streaming(item_id, fade_now, fade_duration_ms, true);
@@ -1387,7 +1325,7 @@ impl ChatView {
                         }
 
                         if let Some(idx) = mutated_idx {
-                            self.refresh_item_bytes_and_version_at(idx);
+                            self.bump_item_version_at(idx);
                         }
 
                         if changed_stream_state {
@@ -1509,11 +1447,6 @@ impl ChatView {
                             let shifts_later_user_row = self.items[local_end..]
                                 .iter()
                                 .any(|item| matches!(item, TranscriptItem::UserMessage(_)));
-                            let removed_bytes: usize =
-                                self.item_bytes[local_start..local_end].iter().sum();
-                            let new_bytes: Vec<usize> =
-                                items.iter().map(TranscriptItem::estimated_bytes).collect();
-                            let added_bytes: usize = new_bytes.iter().sum();
                             let mut new_versions = Vec::with_capacity(items.len());
 
                             for _ in 0..items.len() {
@@ -1578,13 +1511,8 @@ impl ChatView {
                                 self.sync_user_seq_index_from(local_start);
                             }
 
-                            self.item_bytes.splice(local_start..local_end, new_bytes);
                             self.item_versions
                                 .splice(local_start..local_end, new_versions);
-                            self.cached_items_bytes = self
-                                .cached_items_bytes
-                                .saturating_sub(removed_bytes)
-                                .saturating_add(added_bytes);
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
                             summary.items_changed = true;
@@ -1599,7 +1527,6 @@ impl ChatView {
                                 .saturating_add(*delete_count)
                                 .saturating_sub(self.cursor.start_index)
                                 .min(self.items.len());
-                            let removed_bytes: usize = self.item_bytes[0..overlap].iter().sum();
                             let mut drained_assistant_ids: Vec<TranscriptItemId> = Vec::new();
                             let mut drained_user_ids: Vec<TranscriptItemId> = Vec::new();
                             let mut drained_tool_diffs = false;
@@ -1637,10 +1564,7 @@ impl ChatView {
                             }
 
                             self.items.drain(0..overlap);
-                            self.item_bytes.drain(0..overlap);
                             self.item_versions.drain(0..overlap);
-                            self.cached_items_bytes =
-                                self.cached_items_bytes.saturating_sub(removed_bytes);
                             self.cursor.start_index = *from_index;
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
@@ -2199,9 +2123,7 @@ impl ChatView {
 
         // Freeze scroll anchor before prepending rows so the viewport never jumps upward.
         self.list_state.freeze_scroll_position();
-        let mut merged_bytes = Vec::with_capacity(older_items.len() + self.item_bytes.len());
         let mut merged_versions = Vec::with_capacity(older_items.len() + self.item_versions.len());
-        let mut added_bytes = 0usize;
         let mut prepended_tool_diffs = false;
 
         for (offset, item) in older_items.iter().enumerate() {
@@ -2218,9 +2140,6 @@ impl ChatView {
                 _ => {}
             }
 
-            let bytes = item.estimated_bytes();
-            added_bytes = added_bytes.saturating_add(bytes);
-            merged_bytes.push(bytes);
             merged_versions.push(self.alloc_item_version());
         }
 
@@ -2228,11 +2147,8 @@ impl ChatView {
             self.cached_changed_file_count.set(None);
         }
 
-        merged_bytes.append(&mut self.item_bytes);
         merged_versions.append(&mut self.item_versions);
-        self.item_bytes = merged_bytes;
         self.item_versions = merged_versions;
-        self.cached_items_bytes = self.cached_items_bytes.saturating_add(added_bytes);
         let mut merged = Vec::with_capacity(older_items.len() + self.items.len());
         merged.extend(older_items);
         merged.append(&mut self.items);
