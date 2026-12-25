@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
-use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
+use crate::frame::SnapshotSlot;
 use crate::ghostty::{BlockHandle, BlockPlacement};
 use crate::osc133::CommandStart;
 
@@ -119,9 +119,9 @@ impl BlockSnapshot {
     }
 }
 
-/// Single-slot O(1) snapshot publication channel for command block metadata (mirrors `FrameStore`).
+/// Single-slot O(1) snapshot publication channel for command block metadata.
 pub(crate) struct BlockSnapshotStore {
-    current: Mutex<Arc<BlockSnapshot>>,
+    slot: SnapshotSlot<BlockSnapshot>,
     total_bytes: AtomicUsize,
 }
 
@@ -134,13 +134,13 @@ impl Default for BlockSnapshotStore {
 impl BlockSnapshotStore {
     pub(crate) fn new() -> Self {
         Self {
-            current: Mutex::new(Arc::new(BlockSnapshot::default())),
+            slot: SnapshotSlot::new(BlockSnapshot::default()),
             total_bytes: AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn load(&self) -> Arc<BlockSnapshot> {
-        Arc::clone(&self.current.lock())
+        self.slot.load()
     }
 
     pub(crate) fn total_bytes(&self) -> usize {
@@ -150,8 +150,7 @@ impl BlockSnapshotStore {
     pub(crate) fn publish(&self, snapshot: Arc<BlockSnapshot>) {
         self.total_bytes
             .store(snapshot.total_bytes, Ordering::Relaxed);
-        let previous = mem::replace(&mut *self.current.lock(), snapshot);
-        drop(previous);
+        self.slot.publish(snapshot);
     }
 }
 

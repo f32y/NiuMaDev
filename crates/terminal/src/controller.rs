@@ -6,10 +6,9 @@ use smallvec::SmallVec;
 use crate::profiles::TargetPlatform;
 use crate::viewport::HoveredLink;
 use crate::{
-    BlockReader, BlockSnapshot, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
-    SearchCache, SearchMatch, SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint,
-    SelectionRange, SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers,
-    expand_logical_line, expand_word,
+    MouseAction, MouseButton, MouseEventInput, PublishedFrame, SearchMatch, SearchMatchLocation,
+    SearchOptions, SelectionMode, SelectionPoint, SelectionRange, SelectionSurface, TerminalKey,
+    TerminalModes, TerminalModifiers, expand_logical_line, expand_word,
 };
 
 type RowSearchMatches = SmallVec<[(u16, u16, usize); 2]>;
@@ -138,7 +137,6 @@ pub struct PaneController {
     pub last_link_probe: Option<(SelectionPoint, Option<u64>, u64)>,
     pub active_block_id: Option<u64>,
     pub find: FindState,
-    pub search_cache: SearchCache,
     pressed_keys: SmallVec<[TerminalKey; 8]>,
     wheel_remainder: f32,
 }
@@ -574,33 +572,6 @@ impl PaneController {
             // Focus the bottom-most (most recent) match first.
             self.find.active_index = Some(self.find.matches.len() - 1);
         }
-    }
-
-    /// Re-runs the cached cross-block + live viewport search when the find bar is open.
-    pub fn refresh_find(
-        &mut self,
-        blocks: &BlockSnapshot,
-        reader: &BlockReader,
-        frame: &PublishedFrame,
-    ) {
-        if !self.find.open {
-            return;
-        }
-
-        if self.find.query.is_empty() {
-            self.find.matches.clear();
-            self.find.match_index = Arc::default();
-
-            self.find.active_index = None;
-            self.find.dirty = false;
-            return;
-        }
-
-        let matches =
-            self.search_cache
-                .search(&self.find.query, self.find.options, blocks, reader, frame);
-        let index = Arc::new(build_search_match_index(&matches));
-        self.apply_find_results(matches, index);
     }
 
     pub fn find_next(&mut self) -> Option<SearchMatch> {

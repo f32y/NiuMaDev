@@ -24,11 +24,10 @@ use libghostty_vt_sys::{
 };
 
 use crate::ghostty::error::{VtError, VtResult};
-use crate::ghostty::grid_read::{read_row_hyperlinks, read_row_meta_flags, style_from_vt};
-use crate::ghostty::kitty::PLACEHOLDER;
+use crate::ghostty::grid_read::{decode_cell_into_row, read_row_hyperlinks, read_row_meta_flags};
 use crate::ghostty::types::{
-    CellStyle, CellText, CellWide, ColorsSnapshot, CursorShape, CursorSnapshot, RawPalette, Rgb,
-    RowMeta, SnapshotRow, TerminalCell,
+    CellText, ColorsSnapshot, CursorShape, CursorSnapshot, RawPalette, Rgb, RowMeta, SnapshotRow,
+    TerminalCell,
 };
 
 /// Incremental reader over Ghostty's `RenderState`.
@@ -265,79 +264,43 @@ impl RenderStateReader {
                 )
             })?;
 
-            let wide = CellWide::from(wide_raw);
+            let row_cells = self.row_cells;
 
-            // Fast path: blank default cell requires no further FFI calls.
-            if tag == VtCellContentTag::CODEPOINT
-                && cp == 0
-                && !has_styling
-                && wide == CellWide::Narrow
-            {
-                x += 1;
-                continue;
-            }
+            decode_cell_into_row(
+                x,
+                tag,
+                cp,
+                wide_raw,
+                has_styling,
+                virtual_placeholder,
+                palette,
+                || read_cell_grapheme_utf8(row_cells),
+                || {
+                    let mut raw_style = VtStyle::default();
 
-            let text = match tag {
-                VtCellContentTag::CODEPOINT => {
-                    if cp == 0 {
-                        CellText::default()
-                    } else {
-                        char::from_u32(cp)
-                            .unwrap_or(char::REPLACEMENT_CHARACTER)
-                            .into()
-                    }
-                }
-                VtCellContentTag::CODEPOINT_GRAPHEME => read_cell_grapheme_utf8(self.row_cells),
-                _ => CellText::default(),
-            };
+                    (unsafe {
+                        ghostty_render_state_row_cells_get(
+                            row_cells,
+                            VtRowCellsData::STYLE,
+                            (&mut raw_style as *mut VtStyle).cast(),
+                        )
+                    } == VtResultCode::SUCCESS)
+                        .then_some(raw_style)
+                },
+                |_bg_tag| {
+                    let mut bg = VtColorRgb::default();
 
-            let mut style = CellStyle::default();
-
-            if has_styling {
-                let mut raw_style = VtStyle::default();
-
-                if unsafe {
-                    ghostty_render_state_row_cells_get(
-                        self.row_cells,
-                        VtRowCellsData::STYLE,
-                        (&mut raw_style as *mut VtStyle).cast(),
-                    )
-                } == VtResultCode::SUCCESS
-                {
-                    let is_placeholder =
-                        virtual_placeholder && text.as_str().starts_with(PLACEHOLDER);
-                    style = style_from_vt(&raw_style, palette, is_placeholder);
-                }
-            }
-
-            if style.bg.is_none()
-                && matches!(
-                    tag,
-                    VtCellContentTag::BG_COLOR_PALETTE | VtCellContentTag::BG_COLOR_RGB
-                )
-            {
-                let mut bg = VtColorRgb::default();
-
-                if unsafe {
-                    ghostty_render_state_row_cells_get(
-                        self.row_cells,
-                        VtRowCellsData::BG_COLOR,
-                        (&mut bg as *mut VtColorRgb).cast(),
-                    )
-                } == VtResultCode::SUCCESS
-                {
-                    style.bg = Some(Rgb::from_vt(bg));
-                }
-            }
-
-            if !text.is_empty() || style.bg.is_some() || wide != CellWide::Narrow {
-                cells.push(TerminalCell {
-                    col: x,
-                    text,
-                    wide,
-                    style,
-                });
-            }
+                    (unsafe {
+                        ghostty_render_state_row_cells_get(
+                            row_cells,
+                            VtRowCellsData::BG_COLOR,
+                            (&mut bg as *mut VtColorRgb).cast(),
+                        )
+                    } == VtResultCode::SUCCESS)
+                        .then(|| Rgb::from_vt(bg))
+                },
+                &mut cells,
+            );
 
             x += 1;
         }

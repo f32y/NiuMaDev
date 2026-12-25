@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::blocks::BlockSnapshot;
 use crate::frame::PublishedFrame;
-use crate::ghostty::{BlockReader, CellWide, SnapshotRow};
+use crate::ghostty::{BlockReader, SnapshotRow};
 
 /// Search behavior options.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,38 +178,16 @@ impl SearchCache {
 fn project_row(row: &SnapshotRow, cols: u16) -> CachedRowLine {
     let mut text = String::with_capacity(cols as usize);
     let mut byte_to_col = Vec::with_capacity(cols as usize);
-    let mut cursor_col = 0u16;
 
-    for cell in &row.cells {
-        while cursor_col < cell.col {
-            text.push(' ');
-            byte_to_col.push(cursor_col);
-            cursor_col += 1;
-        }
-
-        if matches!(cell.wide, CellWide::SpacerTail | CellWide::SpacerHead) {
-            cursor_col = cell.col.saturating_add(1);
-            continue;
-        }
-
-        let cell_width = if cell.wide == CellWide::Wide { 2 } else { 1 };
-
-        let piece = if cell.text.is_empty() {
-            " "
-        } else {
-            cell.text.as_str()
-        };
-
+    let end_col = row.expand_cells(|col, piece| {
         for _ in piece.as_bytes() {
-            byte_to_col.push(cell.col);
+            byte_to_col.push(col);
         }
-
         text.push_str(piece);
-        cursor_col = cell.col.saturating_add(cell_width);
-    }
+    });
 
     // Sentinel end column for converting match end byte offsets cleanly.
-    byte_to_col.push(cursor_col);
+    byte_to_col.push(end_col);
 
     CachedRowLine { text, byte_to_col }
 }

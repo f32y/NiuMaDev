@@ -277,95 +277,52 @@ pub fn selection_expand_needs_async(
     mode: SelectionMode,
     max_sync_rows: usize,
 ) -> bool {
-    if is_block_list {
-        if point.line < frozen_lines {
-            return true;
-        }
-        if mode != SelectionMode::Line {
-            return false;
-        }
-
-        let total_live = frame.live_block_row_count();
-        let local = point.line - frozen_lines;
-
-        if local >= total_live {
-            return false;
-        }
-
-        let mut start = local;
-
-        while start > 0 {
-            let Some(prev) = frame.live_block_row(start - 1) else {
-                break;
-            };
-            if !prev.meta.wrapped {
-                break;
-            }
-
-            start -= 1;
-
-            if local - start + 1 > max_sync_rows {
-                return true;
-            }
-        }
-
-        // `expand_logical_line` checks `surface.line(start_line - 1)` when `start_line > 0`.
-        // Reaching live row 0 while frozen rows precede it would cross into the last frozen block.
-        if start == 0 && frozen_lines > 0 {
-            return true;
-        }
-
-        let mut end = local;
-
-        while end + 1 < total_live {
-            let Some(curr) = frame.live_block_row(end) else {
-                break;
-            };
-            if !curr.meta.wrapped {
-                break;
-            }
-
-            end += 1;
-
-            if end - start + 1 > max_sync_rows {
-                return true;
-            }
-        }
-
-        return false;
+    if is_block_list && point.line < frozen_lines {
+        return true;
     }
-
     if mode != SelectionMode::Line {
         return false;
     }
 
-    let total = frame.rows_data.len();
+    let (local, total) = if is_block_list {
+        (point.line - frozen_lines, frame.live_block_row_count())
+    } else {
+        (point.line, frame.rows_data.len())
+    };
 
-    if point.line >= total {
+    if local >= total {
         return false;
     }
 
-    let mut start = point.line;
+    let row_wrapped = |idx: usize| -> bool {
+        let row = if is_block_list {
+            frame.live_block_row(idx)
+        } else {
+            frame.row(idx)
+        };
 
-    while start > 0 {
-        if !frame.rows_data[start - 1].meta.wrapped {
-            break;
-        }
+        row.is_some_and(|r| r.meta.wrapped)
+    };
 
+    let mut start = local;
+
+    while start > 0 && row_wrapped(start - 1) {
         start -= 1;
 
-        if point.line - start + 1 > max_sync_rows {
+        if local - start + 1 > max_sync_rows {
             return true;
         }
     }
 
-    let mut end = point.line;
+    // `expand_logical_line` checks `surface.line(start_line - 1)` when `start_line > 0`.
+    // Reaching live row 0 while frozen rows precede it would cross into the last frozen block.
+    if is_block_list && start == 0 && frozen_lines > 0 {
+        return true;
+    }
 
-    while end + 1 < total {
-        if !frame.rows_data[end].meta.wrapped {
-            break;
-        }
+    let mut end = local;
 
+    while end + 1 < total && row_wrapped(end) {
         end += 1;
 
         if end - start + 1 > max_sync_rows {

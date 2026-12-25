@@ -1,6 +1,4 @@
 use std::ffi::CStr;
-#[cfg(not(target_os = "macos"))]
-use std::fs;
 use std::io::{self, Error, ErrorKind};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -12,6 +10,7 @@ use std::task::{Context, Poll, ready};
 use std::{env, ptr};
 
 use nmd_platform::fs::is_executable_file;
+use nmd_platform::process::collect_tree_pids;
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tracing::info;
@@ -59,9 +58,10 @@ pub struct ProcessTree(Weak<ProcessGroup>);
 
 impl ProcessTree {
     pub fn process_count(&self) -> io::Result<usize> {
-        self.0
-            .upgrade()
-            .map_or(Ok(0), |group| group_process_count(group.0))
+        let Some(pgid) = self.pgid() else {
+            return Ok(0);
+        };
+        collect_tree_pids(None, Some(pgid)).map(|pids| pids.len())
     }
 
     pub fn pgid(&self) -> Option<u32> {
@@ -69,70 +69,6 @@ impl ProcessTree {
             .upgrade()
             .and_then(|group| u32::try_from(group.0).ok())
     }
-}
-
-#[cfg(target_os = "macos")]
-fn group_process_count(pgid: libc::pid_t) -> io::Result<usize> {
-    use std::mem::{size_of, size_of_val};
-    use std::os::raw::{c_int, c_void};
-
-    unsafe extern "C" {
-        fn proc_listpgrppids(pgrpid: c_int, buffer: *mut c_void, buffersize: c_int) -> c_int;
-    }
-
-    let mut pids: Vec<c_int> = vec![0; 32];
-
-    loop {
-        let bytes = c_int::try_from(size_of_val(pids.as_slice()))
-            .map_err(|_| Error::other("process list exceeds native buffer limit"))?;
-
-        let count = unsafe {
-            *libc::__error() = 0;
-            proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes)
-        };
-
-        let error = Error::last_os_error();
-
-        if count < 0 || (count == 0 && error.raw_os_error() != Some(0)) {
-            return Err(error);
-        }
-
-        let count = count as usize;
-
-        if count < pids.len() {
-            return Ok(count);
-        }
-
-        let next = pids
-            .len()
-            .checked_mul(2)
-            .filter(|len| *len <= c_int::MAX as usize / size_of::<c_int>())
-            .ok_or_else(|| Error::other("process list exceeds native buffer limit"))?;
-        pids.resize(next, 0);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn group_process_count(pgid: libc::pid_t) -> io::Result<usize> {
-    let entries = fs::read_dir("/proc")?;
-
-    Ok(entries
-        .flatten()
-        .filter(|entry| {
-            let Ok(status) = fs::read_to_string(entry.path().join("stat")) else {
-                return false;
-            };
-            let Some((_, after_comm)) = status.rsplit_once(')') else {
-                return false;
-            };
-
-            after_comm
-                .split_whitespace()
-                .nth(2)
-                .and_then(|field| field.parse::<libc::pid_t>().ok())
-                == Some(pgid)
-        })
-        .count())
 }
 
 #[derive(Clone, Copy, Debug)]

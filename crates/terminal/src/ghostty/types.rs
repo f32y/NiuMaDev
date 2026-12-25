@@ -331,31 +331,41 @@ pub struct SnapshotRow {
 }
 
 impl SnapshotRow {
-    /// Materializes a grid-width plain string (one char per narrow column,
-    /// skipping spacer tails) for link and search matching.
-    pub fn plain_text(&self, cols: u16) -> String {
-        let mut out = String::with_capacity(cols as usize);
+    /// Iterates sparse cells in grid order, filling empty column gaps with `" "` and skipping
+    /// wide-char spacer cells. Returns the final column cursor after the last cell.
+    pub(crate) fn expand_cells(&self, mut emit: impl FnMut(u16, &str)) -> u16 {
         let mut cursor_col = 0u16;
 
         for cell in &self.cells {
             while cursor_col < cell.col {
-                out.push(' ');
+                emit(cursor_col, " ");
                 cursor_col += 1;
             }
 
-            if cell.wide == CellWide::SpacerTail || cell.wide == CellWide::SpacerHead {
+            if matches!(cell.wide, CellWide::SpacerTail | CellWide::SpacerHead) {
                 cursor_col = cell.col.saturating_add(1);
                 continue;
             }
 
-            if cell.text.is_empty() {
-                out.push(' ');
+            let piece = if cell.text.is_empty() {
+                " "
             } else {
-                out.push_str(cell.text.as_str());
-            }
+                cell.text.as_str()
+            };
 
-            cursor_col = cell.col.saturating_add(1);
+            emit(cell.col, piece);
+            let width = if cell.wide == CellWide::Wide { 2 } else { 1 };
+            cursor_col = cell.col.saturating_add(width);
         }
+
+        cursor_col
+    }
+
+    /// Materializes a grid-width plain string (one char per narrow column,
+    /// skipping spacer tails) for link and search matching.
+    pub fn plain_text(&self, cols: u16) -> String {
+        let mut out = String::with_capacity(cols as usize);
+        let mut cursor_col = self.expand_cells(|_, piece| out.push_str(piece));
 
         while cursor_col < cols {
             out.push(' ');

@@ -17,15 +17,15 @@ use gpui::{
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
-    AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkCandidate, LinkTarget,
-    LiveBlockSurface, MouseAction, MouseButton, MouseEventInput, OptionAsAlt, PaneController,
-    ProgressReport, PublishedFrame, Rgb, RowLinkInput, RowSegment, SearchCache, SearchMatch,
-    SearchMatchLocation, SelectionMode, SelectionPoint, TargetPlatform, TerminalEvent,
-    TerminalEventReceiver, TerminalKey, TerminalModes, TerminalModifiers, TerminalSession,
-    UnifiedSurface, WakeHook, WakeReceiver, WakeSignal, WheelOutcome, build_search_match_index,
-    escape_path_for_shell, expand_logical_line, expand_word, extract_selected_text,
-    parse_link_candidate, resolve_existing_file, resolve_link, selection_expand_needs_async,
-    wake_channel,
+    AutoScrollDir, BlockEntry, BlockReader, BlockSnapshot, KeyAction, KeyGuardDecision, KeyInput,
+    LinkCandidate, LinkTarget, LiveBlockSurface, MouseAction, MouseButton, MouseEventInput,
+    OptionAsAlt, PaneController, ProgressReport, PublishedFrame, Rgb, RowLinkInput, RowSegment,
+    SearchCache, SearchMatch, SearchMatchLocation, SelectionMode, SelectionPoint, SelectionRange,
+    TargetPlatform, TerminalEvent, TerminalEventReceiver, TerminalKey, TerminalModes,
+    TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver, WakeSignal,
+    WheelOutcome, build_search_match_index, escape_path_for_shell, expand_logical_line,
+    expand_word, extract_selected_text, parse_link_candidate, resolve_existing_file, resolve_link,
+    selection_expand_needs_async, wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -166,25 +166,19 @@ impl Focusable for TerminalPane {
     }
 }
 
-macro_rules! with_selection_surface {
-    ($pane:expr, $frame:expr, |$surface:ident| $body:block) => {{
-        let blocks = $pane.session.block_snapshot();
-        let reader = $pane.session.block_reader();
-
-        if resolve_viewport_mode(
-            $frame.alt_screen,
-            $pane.config.command_blocks,
-            blocks.entries().len(),
-        ) == ViewportMode::BlockList
-        {
-            let surface = UnifiedSurface::new(&blocks, reader, $frame);
-            let $surface = &surface;
-            $body
-        } else {
-            let $surface = $frame.as_ref();
-            $body
-        }
-    }};
+fn extract_text_on_surface(
+    frame: &PublishedFrame,
+    blocks: &BlockSnapshot,
+    reader: &BlockReader,
+    is_block_list: bool,
+    range: SelectionRange,
+) -> String {
+    if is_block_list {
+        let surface = UnifiedSurface::new(blocks, reader, frame);
+        extract_selected_text(&surface, range)
+    } else {
+        extract_selected_text(frame, range)
+    }
 }
 
 impl TerminalPane {
@@ -425,21 +419,41 @@ impl TerminalPane {
         }
     }
 
+    fn viewport_mode(&self, frame: &PublishedFrame, blocks: &BlockSnapshot) -> ViewportMode {
+        resolve_viewport_mode(
+            frame.alt_screen,
+            self.config.command_blocks,
+            blocks.entries().len(),
+        )
+    }
+
+    fn is_block_list(&self, frame: &PublishedFrame, blocks: &BlockSnapshot) -> bool {
+        self.viewport_mode(frame, blocks) == ViewportMode::BlockList
+    }
+
     /// Extracts currently selected text across frozen blocks and the live viewport.
     pub fn extract_selected_text(&self) -> Option<String> {
         let range = self.controller.selection?;
         let frame = self.session.latest_frame();
-        let text = with_selection_surface!(self, &frame, |surface| {
-            extract_selected_text(surface, range)
-        });
+        let blocks = self.session.block_snapshot();
+        let is_block_list = self.is_block_list(&frame, &blocks);
+
+        let text = extract_text_on_surface(
+            &frame,
+            &blocks,
+            self.session.block_reader(),
+            is_block_list,
+            range,
+        );
+
         (!text.is_empty()).then_some(text)
     }
 
     fn selection_needs_async_extract(
         &self,
-        range: nmd_terminal::SelectionRange,
+        range: SelectionRange,
         frame: &PublishedFrame,
-        blocks: &nmd_terminal::BlockSnapshot,
+        blocks: &BlockSnapshot,
     ) -> bool {
         let (start, end) = range.ordered();
         let line_span = end.line.saturating_sub(start.line) + 1;
@@ -448,12 +462,7 @@ impl TerminalPane {
             return true;
         }
 
-        if resolve_viewport_mode(
-            frame.alt_screen,
-            self.config.command_blocks,
-            blocks.entries().len(),
-        ) == ViewportMode::BlockList
-        {
+        if self.is_block_list(frame, blocks) {
             let frozen_rows: usize = blocks.entries().iter().map(|e| e.rows).sum();
             if start.line < frozen_rows {
                 return true;
@@ -465,17 +474,11 @@ impl TerminalPane {
 
     fn extract_live_selected_text(
         &self,
-        range: nmd_terminal::SelectionRange,
+        range: SelectionRange,
         frame: &PublishedFrame,
-        blocks: &nmd_terminal::BlockSnapshot,
+        blocks: &BlockSnapshot,
     ) -> Option<String> {
-        let is_block_list = resolve_viewport_mode(
-            frame.alt_screen,
-            self.config.command_blocks,
-            blocks.entries().len(),
-        ) == ViewportMode::BlockList;
-
-        let text = if is_block_list {
+        let text = if self.is_block_list(frame, blocks) {
             let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
             let surface = LiveBlockSurface::new(frame, frozen_lines);
             extract_selected_text(&surface, range)
@@ -486,11 +489,119 @@ impl TerminalPane {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Extracts `range` synchronously when safe (live-only & `<= 64` rows), or offloads to
+    /// `background_executor` when touching frozen blocks or large selections.
+    /// Returns `true` when non-empty text was handled immediately or an async task was spawned.
+    fn with_selected_text<F>(
+        &mut self,
+        range: SelectionRange,
+        frame: Arc<PublishedFrame>,
+        blocks: Arc<BlockSnapshot>,
+        cx: &mut Context<Self>,
+        on_text: F,
+    ) -> bool
+    where
+        F: FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    {
+        if self.selection_needs_async_extract(range, &frame, &blocks) {
+            let reader = self.session.block_reader().clone();
+            let is_block_list = self.is_block_list(&frame, &blocks);
+
+            cx.spawn(async move |weak, cx| {
+                let text = cx
+                    .background_spawn(async move {
+                        extract_text_on_surface(&frame, &blocks, &reader, is_block_list, range)
+                    })
+                    .await;
+
+                if !text.is_empty() {
+                    let _ = weak.update(cx, |this, cx| on_text(this, text, cx));
+                }
+            })
+            .detach();
+
+            return true;
+        }
+
+        // Reuse the validated snapshot with `LiveBlockSurface` so a concurrent freeze
+        // cannot make this synchronous branch acquire a frozen `BlockRef`.
+        if let Some(text) = self.extract_live_selected_text(range, &frame, &blocks) {
+            on_text(self, text, cx);
+            return true;
+        }
+
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_selection_at(
+        &mut self,
+        frame: &Arc<PublishedFrame>,
+        point: SelectionPoint,
+        mode: SelectionMode,
+        click_count: usize,
+        alt_held: bool,
+        is_drag: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let blocks = self.session.block_snapshot();
+        let is_block_list = self.is_block_list(frame, &blocks);
+        let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
+
+        if selection_expand_needs_async(
+            frame,
+            frozen_lines,
+            is_block_list,
+            point,
+            mode,
+            ASYNC_COPY_ROW_THRESHOLD,
+        ) {
+            if is_drag {
+                self.controller.drag.last_point = Some(point);
+            } else {
+                self.controller
+                    .start_pending_expanded_selection(point, mode);
+            }
+
+            self.spawn_async_selection_expand(
+                Arc::clone(frame),
+                blocks,
+                is_block_list,
+                point,
+                mode,
+                is_drag,
+                cx,
+            );
+
+            return;
+        }
+
+        self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+
+        // Reuse the checked `frame` and `frozen_lines` snapshot without a `BlockReader`
+        // so the synchronous UI path can never acquire or drop a native `BlockRef`.
+        if is_block_list {
+            let surface = LiveBlockSurface::new(frame, frozen_lines);
+
+            if is_drag {
+                self.controller.update_selection_drag(&surface, point);
+            } else {
+                self.controller
+                    .start_selection(&surface, point, click_count, alt_held);
+            }
+        } else if is_drag {
+            self.controller.update_selection_drag(frame.as_ref(), point);
+        } else {
+            self.controller
+                .start_selection(frame.as_ref(), point, click_count, alt_held);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn_async_selection_expand(
         &mut self,
         frame: Arc<PublishedFrame>,
-        blocks: Arc<nmd_terminal::BlockSnapshot>,
+        blocks: Arc<BlockSnapshot>,
         is_block_list: bool,
         point: SelectionPoint,
         mode: SelectionMode,
@@ -551,42 +662,9 @@ impl TerminalPane {
         if let Some(range) = self.controller.selection {
             let blocks = self.session.block_snapshot();
 
-            if self.selection_needs_async_extract(range, &frame, &blocks) {
-                let reader = self.session.block_reader().clone();
-                let command_blocks = self.config.command_blocks;
-
-                cx.spawn(async move |_weak, cx| {
-                    let text = cx
-                        .background_spawn(async move {
-                            if resolve_viewport_mode(
-                                frame.alt_screen,
-                                command_blocks,
-                                blocks.entries().len(),
-                            ) == ViewportMode::BlockList
-                            {
-                                let surface = UnifiedSurface::new(&blocks, &reader, &frame);
-                                extract_selected_text(&surface, range)
-                            } else {
-                                extract_selected_text(frame.as_ref(), range)
-                            }
-                        })
-                        .await;
-
-                    if !text.is_empty() {
-                        cx.update(|cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        });
-                    }
-                })
-                .detach();
-
-                return true;
-            }
-
-            // Reuse the validated snapshot with `LiveBlockSurface` so a concurrent freeze
-            // cannot make this synchronous branch acquire a frozen `BlockRef`.
-            if let Some(text) = self.extract_live_selected_text(range, &frame, &blocks) {
+            if self.with_selected_text(range, Arc::clone(&frame), blocks, cx, |_this, text, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }) {
                 return true;
             }
         }
@@ -648,7 +726,6 @@ impl TerminalPane {
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
         self.controller.clear_selection();
         self.controller.active_block_id = None;
-        self.controller.search_cache.clear();
 
         if let Some(cache) = self.search_cache.as_mut() {
             cache.clear();
@@ -667,14 +744,7 @@ impl TerminalPane {
 
         {
             let mut state = self.render_state.borrow_mut();
-            state.frozen_images.clear();
-            state.frozen_rows.clear();
-            state.frozen_block_cols.clear();
-            state.frozen_fetch_epoch = state.frozen_fetch_epoch.wrapping_add(1);
-            state.in_flight_frozen_rows.clear();
-            state.in_flight_frozen_images.clear();
-            state.pending_frozen_row_fetches.clear();
-            state.pending_frozen_image_fetches.clear();
+            state.frozen.clear_all();
             state.live_scrollback_rows.clear();
             state.last_live_scrollback_request = None;
         }
@@ -692,12 +762,7 @@ impl TerminalPane {
         let frame = self.session.latest_frame();
         let blocks = self.session.block_snapshot();
 
-        let total_lines = if resolve_viewport_mode(
-            frame.alt_screen,
-            self.config.command_blocks,
-            blocks.entries().len(),
-        ) == ViewportMode::BlockList
-        {
+        let total_lines = if self.is_block_list(&frame, &blocks) {
             let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
             frozen_lines + frame.live_block_row_count()
         } else {
@@ -904,56 +969,16 @@ impl TerminalPane {
 
         let frame = self.session.latest_frame();
         let blocks = self.session.block_snapshot();
+        let cwd = self.last_cwd.clone();
 
-        if self.selection_needs_async_extract(range, &frame, &blocks) {
-            let reader = self.session.block_reader().clone();
-            let command_blocks = self.config.command_blocks;
-            let cwd = self.last_cwd.clone();
-
-            cx.spawn(async move |weak, cx| {
-                let output = cx
-                    .background_spawn(async move {
-                        if resolve_viewport_mode(
-                            frame.alt_screen,
-                            command_blocks,
-                            blocks.entries().len(),
-                        ) == ViewportMode::BlockList
-                        {
-                            let surface = UnifiedSurface::new(&blocks, &reader, &frame);
-                            extract_selected_text(&surface, range)
-                        } else {
-                            extract_selected_text(frame.as_ref(), range)
-                        }
-                    })
-                    .await;
-
-                if !output.is_empty() {
-                    let _ = weak.update(cx, |_this, cx| {
-                        cx.emit(TerminalPaneEvent::CustomBlockAction {
-                            action_id,
-                            command: None,
-                            cwd,
-                            exit_code: None,
-                            output,
-                        });
-                    });
-                }
-            })
-            .detach();
-
-            return;
-        }
-
-        let Some(output) = self.extract_live_selected_text(range, &frame, &blocks) else {
-            return;
-        };
-
-        cx.emit(TerminalPaneEvent::CustomBlockAction {
-            action_id,
-            command: None,
-            cwd: self.last_cwd.clone(),
-            exit_code: None,
-            output,
+        self.with_selected_text(range, frame, blocks, cx, move |_this, output, cx| {
+            cx.emit(TerminalPaneEvent::CustomBlockAction {
+                action_id,
+                command: None,
+                cwd,
+                exit_code: None,
+                output,
+            });
         });
     }
 
@@ -1032,10 +1057,7 @@ impl TerminalPane {
                     state.last_live_scrollback_request = None;
                 }
 
-                let needs_prune = {
-                    let state = self.render_state.borrow();
-                    !state.frozen_images.is_empty() || !state.frozen_rows.is_empty()
-                };
+                let needs_prune = self.render_state.borrow().frozen.has_cached_entries();
 
                 if needs_prune {
                     let live_ids: FxHashSet<u64> = self
@@ -1046,18 +1068,10 @@ impl TerminalPane {
                         .map(|entry| entry.handle.id())
                         .collect();
 
-                    let mut state = self.render_state.borrow_mut();
-                    state.frozen_images.retain_blocks(&live_ids);
-                    state.frozen_rows.retain_blocks(&live_ids);
-                    state
-                        .frozen_block_cols
-                        .retain(|(block_id, _), _| live_ids.contains(block_id));
-                    state
-                        .in_flight_frozen_rows
-                        .retain(|(block_id, ..), _| live_ids.contains(block_id));
-                    state
-                        .in_flight_frozen_images
-                        .retain(|(block_id, ..)| live_ids.contains(block_id));
+                    self.render_state
+                        .borrow_mut()
+                        .frozen
+                        .retain_blocks(&live_ids);
                 }
 
                 if self.controller.find.open && !self.controller.find.query.is_empty() {
@@ -1148,7 +1162,7 @@ impl TerminalPane {
             return;
         }
 
-        let epoch = self.render_state.borrow().frozen_fetch_epoch;
+        let epoch = self.render_state.borrow().frozen.fetch_epoch;
         let reader = self.session.block_reader().clone();
 
         cx.spawn(async move |weak, cx| {
@@ -1239,21 +1253,22 @@ impl TerminalPane {
                 {
                     let mut state = this.render_state.borrow_mut();
 
-                    if state.frozen_fetch_epoch != epoch {
+                    if state.frozen.fetch_epoch != epoch {
                         return;
                     }
 
                     for (flight_key, block_cols, lines) in row_results {
-                        state.in_flight_frozen_rows.remove(&flight_key);
+                        state.frozen.in_flight_rows.remove(&flight_key);
 
                         if block_cols > 0 {
                             state
-                                .frozen_block_cols
+                                .frozen
+                                .block_cols
                                 .insert((flight_key.0, flight_key.1), block_cols);
                         }
 
                         for (cache_key, line) in lines {
-                            state.frozen_rows.insert(cache_key, line);
+                            state.frozen.rows.insert(cache_key, line);
                             inserted_any = true;
                         }
                     }
@@ -1261,12 +1276,13 @@ impl TerminalPane {
                     for (block_id, block_gen, requested_ids, decoded) in img_results {
                         for image_id in requested_ids {
                             state
-                                .in_flight_frozen_images
+                                .frozen
+                                .in_flight_images
                                 .remove(&(block_id, block_gen, image_id));
                         }
 
                         for item in decoded {
-                            state.frozen_images.insert_decoded(block_id, item);
+                            state.frozen.images.insert_decoded(block_id, item);
                             inserted_any = true;
                         }
                     }
@@ -1745,61 +1761,15 @@ impl TerminalPane {
                     SelectionMode::Word
                 };
 
-                let blocks = self.session.block_snapshot();
-
-                let is_block_list = resolve_viewport_mode(
-                    frame.alt_screen,
-                    self.config.command_blocks,
-                    blocks.entries().len(),
-                ) == ViewportMode::BlockList;
-
-                let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
-
-                let needs_async = selection_expand_needs_async(
+                self.expand_selection_at(
                     &frame,
-                    frozen_lines,
-                    is_block_list,
                     hit.point,
                     mode,
-                    ASYNC_COPY_ROW_THRESHOLD,
+                    event.click_count,
+                    event.modifiers.alt,
+                    false,
+                    cx,
                 );
-
-                if needs_async {
-                    self.controller
-                        .start_pending_expanded_selection(hit.point, mode);
-
-                    self.spawn_async_selection_expand(
-                        Arc::clone(&frame),
-                        blocks,
-                        is_block_list,
-                        hit.point,
-                        mode,
-                        false,
-                        cx,
-                    );
-                } else {
-                    self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
-
-                    // Reuse the checked `frame` and `frozen_lines` snapshot without a `BlockReader`
-                    // so the synchronous UI path can never acquire or drop a native `BlockRef`.
-                    if is_block_list {
-                        let surface = LiveBlockSurface::new(&frame, frozen_lines);
-
-                        self.controller.start_selection(
-                            &surface,
-                            hit.point,
-                            event.click_count,
-                            event.modifiers.alt,
-                        );
-                    } else {
-                        self.controller.start_selection(
-                            frame.as_ref(),
-                            hit.point,
-                            event.click_count,
-                            event.modifiers.alt,
-                        );
-                    }
-                }
             }
 
             if self.controller.selection != prev_selection {
@@ -1836,48 +1806,7 @@ impl TerminalPane {
                     self.controller.update_simple_selection_drag(hit.point);
                 } else {
                     let mode = self.controller.drag.mode;
-                    let blocks = self.session.block_snapshot();
-
-                    let is_block_list = resolve_viewport_mode(
-                        frame.alt_screen,
-                        self.config.command_blocks,
-                        blocks.entries().len(),
-                    ) == ViewportMode::BlockList;
-
-                    let frozen_lines: usize = blocks.entries().iter().map(|entry| entry.rows).sum();
-
-                    let needs_async = selection_expand_needs_async(
-                        &frame,
-                        frozen_lines,
-                        is_block_list,
-                        hit.point,
-                        mode,
-                        ASYNC_COPY_ROW_THRESHOLD,
-                    );
-
-                    if needs_async {
-                        self.controller.drag.last_point = Some(hit.point);
-
-                        self.spawn_async_selection_expand(
-                            Arc::clone(&frame),
-                            blocks,
-                            is_block_list,
-                            hit.point,
-                            mode,
-                            true,
-                            cx,
-                        );
-                    } else {
-                        self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
-
-                        if is_block_list {
-                            let surface = LiveBlockSurface::new(&frame, frozen_lines);
-                            self.controller.update_selection_drag(&surface, hit.point);
-                        } else {
-                            self.controller
-                                .update_selection_drag(frame.as_ref(), hit.point);
-                        }
-                    }
+                    self.expand_selection_at(&frame, hit.point, mode, 0, false, true, cx);
                 }
             }
 
@@ -2225,8 +2154,8 @@ impl TerminalPane {
     fn resolve_frozen_link_blocking(
         hit: HitTestResult,
         block_id: u64,
-        blocks: &nmd_terminal::BlockSnapshot,
-        reader: &nmd_terminal::BlockReader,
+        blocks: &BlockSnapshot,
+        reader: &BlockReader,
         workspace_root: Option<&Path>,
     ) -> Option<HoveredLink> {
         const LINK_WRAP_WINDOW: i64 = 8;
@@ -2271,24 +2200,36 @@ impl TerminalPane {
         })
     }
 
-    /// Resolves live OSC-8 / URLs and TTL-cached paths synchronously (zero I/O), and offloads
-    /// uncached filesystem path probes and frozen-block `BlockReader` reads to `background_executor`.
-    fn probe_link_for_hover(
+    /// Shared sync/async link resolver backing both hover probing and Cmd/Ctrl+Click opening.
+    ///
+    /// Resolves live URLs and TTL-cached paths synchronously without I/O, and offloads frozen-block
+    /// `BlockReader` reads and uncached filesystem stats to `background_executor`.
+    fn resolve_link_at<F>(
         &mut self,
         hit: HitTestResult,
         frame: &PublishedFrame,
+        track_hover_task: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
-        self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
-        self.link_probe_task = None;
-        let seq = self.link_probe_seq;
+        on_resolved: F,
+    ) -> (bool, bool)
+    where
+        F: FnOnce(&mut Self, Option<HoveredLink>, &mut Context<Self>) -> bool + 'static,
+    {
+        let seq = if track_hover_task {
+            self.link_probe_seq = self.link_probe_seq.wrapping_add(1);
+            self.link_probe_task = None;
+            Some(self.link_probe_seq)
+        } else {
+            None
+        };
+
         let workspace_root = self.config.workspace_root.clone();
 
         if let Some(block_id) = hit.block_id {
             let blocks = self.session.block_snapshot();
             let reader = self.session.block_reader().clone();
 
-            self.link_probe_task = Some(cx.spawn(async move |weak, cx| {
+            let task = cx.spawn(async move |weak, cx| {
                 let next_link = cx
                     .background_spawn(async move {
                         Self::resolve_frozen_link_blocking(
@@ -2302,20 +2243,26 @@ impl TerminalPane {
                     .await;
 
                 let _ = weak.update(cx, |this, cx| {
-                    if this.link_probe_seq != seq {
-                        return;
+                    if let Some(expected) = seq {
+                        if this.link_probe_seq != expected {
+                            return;
+                        }
+                        this.link_probe_task = None;
                     }
 
-                    this.link_probe_task = None;
-
-                    if this.controller.hovered_link != next_link {
-                        this.controller.hovered_link = next_link;
+                    if on_resolved(this, next_link, cx) {
                         cx.notify();
                     }
                 });
-            }));
+            });
 
-            return false;
+            if track_hover_task {
+                self.link_probe_task = Some(task);
+            } else {
+                task.detach();
+            }
+
+            return (false, true);
         }
 
         let next_link = match Self::parse_live_link_candidate(hit, frame) {
@@ -2342,7 +2289,7 @@ impl TerminalPane {
                     let raw_for_cache = raw_path.clone();
                     let root_for_cache = workspace_root.clone();
 
-                    self.link_probe_task = Some(cx.spawn(async move |weak, cx| {
+                    let task = cx.spawn(async move |weak, cx| {
                         let resolved = cx
                             .background_spawn(async move {
                                 resolve_existing_file(&raw_path, workspace_root.as_deref())
@@ -2356,34 +2303,58 @@ impl TerminalPane {
                                 resolved.clone(),
                             );
 
-                            if this.link_probe_seq != seq {
-                                return;
+                            if let Some(expected) = seq {
+                                if this.link_probe_seq != expected {
+                                    return;
+                                }
+                                this.link_probe_task = None;
                             }
 
-                            this.link_probe_task = None;
                             let next_link = resolved.map(|path| HoveredLink {
                                 target: LinkTarget::WorkspaceFile { path, line, column },
                                 segments: mapped_segments,
                             });
 
-                            if this.controller.hovered_link != next_link {
-                                this.controller.hovered_link = next_link;
+                            if on_resolved(this, next_link, cx) {
                                 cx.notify();
                             }
                         });
-                    }));
+                    });
 
-                    return false;
+                    if track_hover_task {
+                        self.link_probe_task = Some(task);
+                    } else {
+                        task.detach();
+                    }
+
+                    return (false, true);
                 }
             }
         };
 
-        if self.controller.hovered_link != next_link {
-            self.controller.hovered_link = next_link;
-            true
-        } else {
-            false
-        }
+        let found_sync = next_link.is_some();
+        let changed = on_resolved(self, next_link, cx);
+        (changed, found_sync)
+    }
+
+    /// Resolves live OSC-8 / URLs and TTL-cached paths synchronously (zero I/O), and offloads
+    /// uncached filesystem path probes and frozen-block `BlockReader` reads to `background_executor`.
+    fn probe_link_for_hover(
+        &mut self,
+        hit: HitTestResult,
+        frame: &PublishedFrame,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (changed, _) = self.resolve_link_at(hit, frame, true, cx, |this, next_link, _cx| {
+            if this.controller.hovered_link != next_link {
+                this.controller.hovered_link = next_link;
+                true
+            } else {
+                false
+            }
+        });
+
+        changed
     }
 
     /// Handles Cmd/Ctrl+Click without blocking the UI thread on filesystem stats or frozen reads.
@@ -2402,94 +2373,14 @@ impl TerminalPane {
             return true;
         }
 
-        let workspace_root = self.config.workspace_root.clone();
-
-        if let Some(block_id) = hit.block_id {
-            let blocks = self.session.block_snapshot();
-            let reader = self.session.block_reader().clone();
-
-            cx.spawn(async move |weak, cx| {
-                let resolved = cx
-                    .background_spawn(async move {
-                        Self::resolve_frozen_link_blocking(
-                            hit,
-                            block_id,
-                            &blocks,
-                            &reader,
-                            workspace_root.as_deref(),
-                        )
-                    })
-                    .await;
-
-                if let Some(link) = resolved {
-                    let _ = weak.update(cx, |_this, cx| {
-                        cx.emit(TerminalPaneEvent::OpenLink(link.target));
-                    });
-                }
-            })
-            .detach();
-
-            return true;
-        }
-
-        match Self::parse_live_link_candidate(hit, frame) {
-            None => false,
-            Some(LinkCandidate::Url(resolved)) => {
-                cx.emit(TerminalPaneEvent::OpenLink(resolved.target));
-                true
+        let (_, handled) = self.resolve_link_at(hit, frame, false, cx, |_this, next_link, cx| {
+            if let Some(link) = next_link {
+                cx.emit(TerminalPaneEvent::OpenLink(link.target));
             }
-            Some(LinkCandidate::FilePath {
-                raw_path,
-                line,
-                column,
-                ..
-            }) => {
-                if let Some(cached) =
-                    self.lookup_cached_link_path(&raw_path, workspace_root.as_ref())
-                {
-                    if let Some(path) = cached {
-                        cx.emit(TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile {
-                            path,
-                            line,
-                            column,
-                        }));
-                        return true;
-                    }
+            false
+        });
 
-                    return false;
-                }
-
-                let raw_for_cache = raw_path.clone();
-                let root_for_cache = workspace_root.clone();
-
-                cx.spawn(async move |weak, cx| {
-                    let resolved = cx
-                        .background_spawn(async move {
-                            resolve_existing_file(&raw_path, workspace_root.as_deref())
-                        })
-                        .await;
-
-                    let _ = weak.update(cx, |this, cx| {
-                        this.insert_cached_link_path(
-                            raw_for_cache,
-                            root_for_cache,
-                            resolved.clone(),
-                        );
-
-                        if let Some(path) = resolved {
-                            cx.emit(TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile {
-                                path,
-                                line,
-                                column,
-                            }));
-                        }
-                    });
-                })
-                .detach();
-
-                true
-            }
-        }
+        handled
     }
 
     fn handle_drop_paths(
@@ -2684,12 +2575,7 @@ impl Render for TerminalPane {
 
         let (mode, catalog, live_rows, has_active_command, active_block_has_command, list_ops) = {
             let blocks = self.session.block_snapshot();
-
-            let mode = resolve_viewport_mode(
-                frame.alt_screen,
-                self.config.command_blocks,
-                blocks.entries().len(),
-            );
+            let mode = self.viewport_mode(&frame, &blocks);
 
             let (catalog, live_rows, list_ops) = if mode == ViewportMode::BlockList {
                 let live_rows = live_rows_for_block_list(&frame);

@@ -146,25 +146,28 @@ impl PublishedFrame {
     }
 }
 
-/// Shared single-slot atomic frame publication store (`O(1)` `Arc` load/swap).
-pub struct FrameStore {
-    current: Mutex<Arc<PublishedFrame>>,
+/// Shared single-slot atomic snapshot publication store (`O(1)` `Arc` load/swap).
+pub struct SnapshotSlot<T> {
+    current: Mutex<Arc<T>>,
 }
 
-impl FrameStore {
-    pub fn new(initial: PublishedFrame) -> Self {
+impl<T> SnapshotSlot<T> {
+    pub fn new(initial: T) -> Self {
         Self {
             current: Mutex::new(Arc::new(initial)),
         }
     }
 
-    pub fn load(&self) -> Arc<PublishedFrame> {
+    pub fn load(&self) -> Arc<T> {
         Arc::clone(&self.current.lock())
     }
 
-    pub fn publish(&self, frame: Arc<PublishedFrame>) {
-        // Drop the previous frame outside the mutex so heap deallocation never blocks readers.
-        let previous = mem::replace(&mut *self.current.lock(), frame);
+    pub fn publish(&self, next: Arc<T>) {
+        // Drop the previous snapshot outside the mutex so heap deallocation never blocks readers.
+        let previous = mem::replace(&mut *self.current.lock(), next);
         drop(previous);
     }
 }
+
+/// Shared single-slot atomic frame publication store (`O(1)` `Arc` load/swap).
+pub type FrameStore = SnapshotSlot<PublishedFrame>;

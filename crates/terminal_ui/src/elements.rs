@@ -62,86 +62,79 @@ pub(crate) struct FrozenImageFetchRequest {
     pub image_ids: Vec<u32>,
 }
 
-/// Bounded two-generation cache of immutable frozen-block `DisplayLine`s so scrolling,
-/// hovering, and selecting in frozen blocks avoid repeated `BlockRef::read_row` + shaping prep.
-pub struct FrozenRowCache {
-    cache: TwoGenCache<FrozenRowCacheKey, DisplayLine>,
+/// Grouped frozen-block caches, in-flight fetch tracking, and deferred request queues.
+pub struct FrozenCacheBundle {
+    pub images: FrozenImageCache,
+    pub rows: TwoGenCache<FrozenRowCacheKey, DisplayLine>,
+    pub block_cols: FxHashMap<(u64, u64), u16>,
+    pub fetch_epoch: u64,
+    pub in_flight_rows: FxHashMap<(u64, u64, Rgb, Rgb), Range<usize>>,
+    pub in_flight_images: FxHashSet<(u64, u64, u32)>,
+    pub pending_row_fetches: Vec<FrozenRowFetchRequest>,
+    pub pending_image_fetches: Vec<FrozenImageFetchRequest>,
 }
 
-impl Default for FrozenRowCache {
-    fn default() -> Self {
+impl FrozenCacheBundle {
+    pub fn new(release: ReleaseQueue) -> Self {
         Self {
-            cache: TwoGenCache::with_byte_estimator(
+            images: FrozenImageCache::new(release),
+            rows: TwoGenCache::with_byte_estimator(
                 FROZEN_ROW_CACHE_GENERATION_LIMIT,
                 DisplayLine::estimated_bytes,
             ),
+            block_cols: FxHashMap::default(),
+            fetch_epoch: 0,
+            in_flight_rows: FxHashMap::default(),
+            in_flight_images: FxHashSet::default(),
+            pending_row_fetches: Vec::new(),
+            pending_image_fetches: Vec::new(),
         }
     }
-}
 
-impl FrozenRowCache {
-    pub fn get(&mut self, key: FrozenRowCacheKey) -> Option<DisplayLine> {
-        self.cache.get_promoted(key).cloned()
+    pub fn invalidate_rows(&mut self) {
+        self.rows.clear();
+        self.block_cols.clear();
+        self.fetch_epoch = self.fetch_epoch.wrapping_add(1);
+        self.in_flight_rows.clear();
+        self.pending_row_fetches.clear();
     }
 
-    pub fn contains_key(&self, key: &FrozenRowCacheKey) -> bool {
-        self.cache.contains_key(key)
+    pub fn clear_all(&mut self) {
+        self.images.clear();
+        self.invalidate_rows();
+        self.in_flight_images.clear();
+        self.pending_image_fetches.clear();
     }
 
-    pub fn insert(&mut self, key: FrozenRowCacheKey, line: DisplayLine) {
-        self.cache.insert(key, line);
+    pub fn has_cached_entries(&self) -> bool {
+        !self.images.is_empty() || !self.rows.is_empty()
     }
 
     pub fn retain_blocks(&mut self, live_ids: &FxHashSet<u64>) {
-        self.cache
+        self.images.retain_blocks(live_ids);
+        self.rows
             .retain(|(block_id, ..), _| live_ids.contains(block_id));
+        self.block_cols
+            .retain(|(block_id, _), _| live_ids.contains(block_id));
+        self.in_flight_rows
+            .retain(|(block_id, ..), _| live_ids.contains(block_id));
+        self.in_flight_images
+            .retain(|(block_id, ..)| live_ids.contains(block_id));
     }
 
-    pub fn clear(&mut self) {
-        self.cache.clear();
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.cache.is_empty()
-    }
-
-    pub fn estimated_bytes(&self) -> usize {
-        self.cache.estimated_bytes()
-    }
-}
-
-/// Bounded two-generation cache of live scrollback `DisplayLine`s so scrolling through
-/// a running block's scrollback avoids repeated `build_display_line` work.
-pub struct LiveScrollbackRowCache {
-    cache: TwoGenCache<LiveScrollbackRowCacheKey, DisplayLine>,
-}
-
-impl Default for LiveScrollbackRowCache {
-    fn default() -> Self {
-        Self {
-            cache: TwoGenCache::with_byte_estimator(
-                LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT,
-                DisplayLine::estimated_bytes,
-            ),
-        }
-    }
-}
-
-impl LiveScrollbackRowCache {
-    pub fn get(&mut self, key: LiveScrollbackRowCacheKey) -> Option<DisplayLine> {
-        self.cache.get_promoted(key).cloned()
-    }
-
-    pub fn insert(&mut self, key: LiveScrollbackRowCacheKey, line: DisplayLine) {
-        self.cache.insert(key, line);
-    }
-
-    pub fn clear(&mut self) {
-        self.cache.clear();
+    pub fn take_pending_fetches(
+        &mut self,
+    ) -> (Vec<FrozenRowFetchRequest>, Vec<FrozenImageFetchRequest>) {
+        (
+            mem::take(&mut self.pending_row_fetches),
+            mem::take(&mut self.pending_image_fetches),
+        )
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        self.cache.estimated_bytes()
+        self.rows
+            .estimated_bytes()
+            .saturating_add(self.images.estimated_bytes())
     }
 }
 
@@ -151,15 +144,8 @@ impl LiveScrollbackRowCache {
 pub struct TerminalRenderState {
     pub frame_cache: TerminalFrameCache,
     pub shaped_cache: ShapedLineCache,
-    pub frozen_images: FrozenImageCache,
-    pub frozen_rows: FrozenRowCache,
-    pub frozen_block_cols: FxHashMap<(u64, u64), u16>,
-    pub frozen_fetch_epoch: u64,
-    pub in_flight_frozen_rows: FxHashMap<(u64, u64, Rgb, Rgb), Range<usize>>,
-    pub in_flight_frozen_images: FxHashSet<(u64, u64, u32)>,
-    pub pending_frozen_row_fetches: Vec<FrozenRowFetchRequest>,
-    pub pending_frozen_image_fetches: Vec<FrozenImageFetchRequest>,
-    pub live_scrollback_rows: LiveScrollbackRowCache,
+    pub frozen: FrozenCacheBundle,
+    pub live_scrollback_rows: TwoGenCache<LiveScrollbackRowCacheKey, DisplayLine>,
     pub last_live_scrollback_request: Option<(Range<usize>, u64)>,
     pub hit_map: FrozenHitMap,
     pub last_pty_size: Option<PtySize>,
@@ -172,15 +158,11 @@ impl TerminalRenderState {
         Self {
             frame_cache: TerminalFrameCache::default(),
             shaped_cache: ShapedLineCache::default(),
-            frozen_images: FrozenImageCache::new(release),
-            frozen_rows: FrozenRowCache::default(),
-            frozen_block_cols: FxHashMap::default(),
-            frozen_fetch_epoch: 0,
-            in_flight_frozen_rows: FxHashMap::default(),
-            in_flight_frozen_images: FxHashSet::default(),
-            pending_frozen_row_fetches: Vec::new(),
-            pending_frozen_image_fetches: Vec::new(),
-            live_scrollback_rows: LiveScrollbackRowCache::default(),
+            frozen: FrozenCacheBundle::new(release),
+            live_scrollback_rows: TwoGenCache::with_byte_estimator(
+                LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT,
+                DisplayLine::estimated_bytes,
+            ),
             last_live_scrollback_request: None,
             hit_map: FrozenHitMap::default(),
             last_pty_size: None,
@@ -191,11 +173,7 @@ impl TerminalRenderState {
 
     pub fn invalidate_theme(&mut self) {
         self.frame_cache.invalidate_theme();
-        self.frozen_rows.clear();
-        self.frozen_block_cols.clear();
-        self.frozen_fetch_epoch = self.frozen_fetch_epoch.wrapping_add(1);
-        self.in_flight_frozen_rows.clear();
-        self.pending_frozen_row_fetches.clear();
+        self.frozen.invalidate_rows();
         self.live_scrollback_rows.clear();
     }
 
@@ -207,12 +185,7 @@ impl TerminalRenderState {
             .saturating_add(self.live_scrollback_rows.estimated_bytes())
             .saturating_add(self.shaped_cache.estimated_bytes());
 
-        let block_ui = self
-            .frozen_rows
-            .estimated_bytes()
-            .saturating_add(self.frozen_images.estimated_bytes());
-
-        (history_ui, block_ui)
+        (history_ui, self.frozen.estimated_bytes())
     }
 
     /// Re-measures font cell metrics only when family, size, or line-height changes.
@@ -642,13 +615,12 @@ impl Element for BlockListElement {
 
         // Flush any frozen row/image cache misses collected during paint onto a deferred
         // background fetch pass so `paint()` itself never acquires `BlockRef` or decodes pixels.
-        let (row_reqs, img_reqs) = {
-            let mut state = self.input.render_state.borrow_mut();
-            (
-                mem::take(&mut state.pending_frozen_row_fetches),
-                mem::take(&mut state.pending_frozen_image_fetches),
-            )
-        };
+        let (row_reqs, img_reqs) = self
+            .input
+            .render_state
+            .borrow_mut()
+            .frozen
+            .take_pending_fetches();
 
         if !row_reqs.is_empty() || !img_reqs.is_empty() {
             let pane_weak = self.input.pane.downgrade();
@@ -847,9 +819,7 @@ impl Element for BlockListItemElement {
     ) {
         let cell = prepaint.cell;
         let origin_x = f32::from(bounds.left()) + TERMINAL_PADDING_X;
-        let theme = &self.input.theme;
         let base_run = &self.input.base_run;
-        let font_size = px(cell.font_size_px);
         let mut state = self.input.render_state.borrow_mut();
         let state_ref = &mut *state;
         let viewport_bounds = state_ref.hit_map.pane_bounds.unwrap_or(bounds);
@@ -896,7 +866,7 @@ impl Element for BlockListItemElement {
                     default_bg,
                 );
 
-                if let Some(cached) = state_ref.frozen_rows.get(cache_key) {
+                if let Some(cached) = state_ref.frozen.rows.get_promoted(cache_key).cloned() {
                     built_rows.push((local_row, cached));
                 } else {
                     any_visible_miss = true;
@@ -911,7 +881,7 @@ impl Element for BlockListItemElement {
                 && ((vis_start > 0 && {
                     let probe = vis_start.saturating_sub(FROZEN_ROW_PREFETCH_MARGIN);
 
-                    !state_ref.frozen_rows.contains_key(&(
+                    !state_ref.frozen.rows.contains_key(&(
                         block_id,
                         block_generation,
                         probe,
@@ -924,7 +894,7 @@ impl Element for BlockListItemElement {
                         .min(entry.rows)
                         .saturating_sub(1);
 
-                    !state_ref.frozen_rows.contains_key(&(
+                    !state_ref.frozen.rows.contains_key(&(
                         block_id,
                         block_generation,
                         probe,
@@ -939,24 +909,26 @@ impl Element for BlockListItemElement {
                 let flight_key = (block_id, block_generation, default_fg, default_bg);
 
                 let already_covered = state_ref
-                    .in_flight_frozen_rows
+                    .frozen
+                    .in_flight_rows
                     .get(&flight_key)
                     .is_some_and(|active| {
                         active.start <= desired_start && active.end >= desired_end
                     });
 
                 if !already_covered {
-                    let merged = match state_ref.in_flight_frozen_rows.get(&flight_key) {
+                    let merged = match state_ref.frozen.in_flight_rows.get(&flight_key) {
                         Some(existing) => {
                             existing.start.min(desired_start)..existing.end.max(desired_end)
                         }
                         None => desired_start..desired_end,
                     };
 
-                    state_ref.in_flight_frozen_rows.insert(flight_key, merged);
+                    state_ref.frozen.in_flight_rows.insert(flight_key, merged);
 
                     state_ref
-                        .pending_frozen_row_fetches
+                        .frozen
+                        .pending_row_fetches
                         .push(FrozenRowFetchRequest {
                             handle: entry.handle,
                             row_range: desired_start..desired_end,
@@ -967,56 +939,41 @@ impl Element for BlockListItemElement {
             }
 
             let paint_cols = state_ref
-                .frozen_block_cols
+                .frozen
+                .block_cols
                 .get(&(block_id, block_generation))
                 .copied()
                 .unwrap_or(cols);
 
-            for (local_row, line) in &built_rows {
-                let row_matches =
-                    self.input
-                        .search_index
-                        .matches_for(&SearchMatchLocation::FrozenBlock {
-                            block_id,
-                            row: *local_row,
-                        });
+            let slice_ctx = RowSlicePaintCtx {
+                input: &self.input,
+                base_run,
+                cell,
+                origin_x,
+                cols: paint_cols,
+            };
 
-                let params = RowPaintParams {
-                    origin_x,
-                    origin_y: prepaint.content_top + *local_row as f32 * cell.height_px,
-                    cell_w: cell.width_px,
-                    cell_h: cell.height_px,
-                    font_size,
-                    cols: paint_cols,
-                    unified_line: prepaint.unified_line_start + *local_row,
-                    base_run,
-                    theme,
-                    selection: self.input.selection,
-                    hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: row_matches,
-                    active_match_index: self.input.active_match_index,
-                };
-                paint_row_backgrounds(line, &params, window);
-            }
+            let frozen_rows_iter = || built_rows.iter().map(|(row, line)| (*row, line));
 
-            for (local_row, line) in &built_rows {
-                let params = RowPaintParams {
-                    origin_x,
-                    origin_y: prepaint.content_top + *local_row as f32 * cell.height_px,
-                    cell_w: cell.width_px,
-                    cell_h: cell.height_px,
-                    font_size,
-                    cols: paint_cols,
-                    unified_line: prepaint.unified_line_start + *local_row,
-                    base_run,
-                    theme,
-                    selection: None,
-                    hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &[],
-                    active_match_index: None,
-                };
-                paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
-            }
+            slice_ctx.paint_backgrounds(
+                frozen_rows_iter(),
+                prepaint.content_top,
+                prepaint.unified_line_start,
+                |local_row| SearchMatchLocation::FrozenBlock {
+                    block_id,
+                    row: local_row,
+                },
+                window,
+            );
+
+            slice_ctx.paint_foregrounds(
+                frozen_rows_iter(),
+                prepaint.content_top,
+                prepaint.unified_line_start,
+                &mut state_ref.shaped_cache,
+                window,
+                cx,
+            );
 
             if !entry.placements.is_empty() {
                 let mut missing_image_ids = Vec::new();
@@ -1024,7 +981,7 @@ impl Element for BlockListItemElement {
                 paint_frozen_block_images(
                     block_id,
                     &entry.placements,
-                    &mut state_ref.frozen_images,
+                    &mut state_ref.frozen.images,
                     &mut missing_image_ids,
                     origin_x,
                     prepaint.content_top,
@@ -1036,13 +993,15 @@ impl Element for BlockListItemElement {
 
                 missing_image_ids.retain(|&image_id| {
                     state_ref
-                        .in_flight_frozen_images
+                        .frozen
+                        .in_flight_images
                         .insert((block_id, block_generation, image_id))
                 });
 
                 if !missing_image_ids.is_empty() {
                     state_ref
-                        .pending_frozen_image_fetches
+                        .frozen
+                        .pending_image_fetches
                         .push(FrozenImageFetchRequest {
                             handle: entry.handle,
                             image_ids: missing_image_ids,
@@ -1105,6 +1064,83 @@ fn sync_live_scrollback_window(
     }
 }
 
+/// Shared parameters for painting a batch of terminal rows (background or foreground pass).
+struct RowSlicePaintCtx<'a> {
+    input: &'a TerminalPaintInput,
+    base_run: &'a TextRun,
+    cell: CellMetrics,
+    origin_x: f32,
+    cols: u16,
+}
+
+impl<'a> RowSlicePaintCtx<'a> {
+    fn paint_backgrounds<'r>(
+        &self,
+        rows: impl IntoIterator<Item = (usize, &'r DisplayLine)>,
+        base_origin_y: f32,
+        base_unified_line: usize,
+        mut location_for_row: impl FnMut(usize) -> SearchMatchLocation,
+        window: &mut Window,
+    ) {
+        let font_size = px(self.cell.font_size_px);
+
+        for (local_row, line) in rows {
+            let row_matches = self
+                .input
+                .search_index
+                .matches_for(&location_for_row(local_row));
+
+            let params = RowPaintParams {
+                origin_x: self.origin_x,
+                origin_y: base_origin_y + local_row as f32 * self.cell.height_px,
+                cell_w: self.cell.width_px,
+                cell_h: self.cell.height_px,
+                font_size,
+                cols: self.cols,
+                unified_line: base_unified_line + local_row,
+                base_run: self.base_run,
+                theme: &self.input.theme,
+                selection: self.input.selection,
+                hovered_link: self.input.hovered_link.as_ref(),
+                search_matches: row_matches,
+                active_match_index: self.input.active_match_index,
+            };
+            paint_row_backgrounds(line, &params, window);
+        }
+    }
+
+    fn paint_foregrounds<'r>(
+        &self,
+        rows: impl IntoIterator<Item = (usize, &'r DisplayLine)>,
+        base_origin_y: f32,
+        base_unified_line: usize,
+        shaped_cache: &mut ShapedLineCache,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let font_size = px(self.cell.font_size_px);
+
+        for (local_row, line) in rows {
+            let params = RowPaintParams {
+                origin_x: self.origin_x,
+                origin_y: base_origin_y + local_row as f32 * self.cell.height_px,
+                cell_w: self.cell.width_px,
+                cell_h: self.cell.height_px,
+                font_size,
+                cols: self.cols,
+                unified_line: base_unified_line + local_row,
+                base_run: self.base_run,
+                theme: &self.input.theme,
+                selection: None,
+                hovered_link: self.input.hovered_link.as_ref(),
+                search_matches: &[],
+                active_match_index: None,
+            };
+            paint_row_foreground(line, shaped_cache, &params, window, cx);
+        }
+    }
+}
+
 /// Shared 6-layer live terminal painter used by both `TerminalGridElement`
 /// and `BlockListItemElement`, supporting live scrollback rows above the active viewport.
 #[allow(clippy::too_many_arguments)]
@@ -1125,7 +1161,6 @@ fn paint_live_viewport_rows(
 ) {
     let frame = &input.frame;
     let theme = &input.theme;
-    let font_size = px(cell.font_size_px);
     let active_origin_y = origin_y + scrollback_rows as f32 * cell.height_px;
 
     let sb_range = visible_rows.start.min(scrollback_rows)..visible_rows.end.min(scrollback_rows);
@@ -1159,8 +1194,8 @@ fn paint_live_viewport_rows(
                 default_bg,
             );
 
-            let display = if let Some(cached) = state.live_scrollback_rows.get(cache_key) {
-                cached
+            let display = if let Some(cached) = state.live_scrollback_rows.get_promoted(cache_key) {
+                cached.clone()
             } else {
                 let built = build_display_line(
                     snapshot_row,
@@ -1181,6 +1216,22 @@ fn paint_live_viewport_rows(
 
     let display_lines = state.frame_cache.sync_frame(frame, theme, input.focused);
 
+    let slice_ctx = RowSlicePaintCtx {
+        input,
+        base_run,
+        cell,
+        origin_x,
+        cols: frame.cols,
+    };
+
+    let sb_rows_iter = || sb_built.iter().map(|(row, line)| (*row, line));
+
+    let active_rows_iter = || {
+        active_range
+            .clone()
+            .filter_map(|row_idx| display_lines.get(row_idx).map(|line| (row_idx, line)))
+    };
+
     // Layer 1: Kitty images below backgrounds.
     paint_live_kitty_layer(
         &frame.placements,
@@ -1195,57 +1246,23 @@ fn paint_live_viewport_rows(
     );
 
     // Layer 2: Batched cell backgrounds, selection, and search highlights.
-    for (local_row, line) in &sb_built {
-        let row_matches = input
-            .search_index
-            .matches_for(&SearchMatchLocation::LiveViewport { row: *local_row });
+    slice_ctx.paint_backgrounds(
+        sb_rows_iter(),
+        origin_y,
+        unified_line_start,
+        |row| SearchMatchLocation::LiveViewport { row },
+        window,
+    );
 
-        let params = RowPaintParams {
-            origin_x,
-            origin_y: origin_y + *local_row as f32 * cell.height_px,
-            cell_w: cell.width_px,
-            cell_h: cell.height_px,
-            font_size,
-            cols: frame.cols,
-            unified_line: unified_line_start + *local_row,
-            base_run,
-            theme,
-            selection: input.selection,
-            hovered_link: input.hovered_link.as_ref(),
-            search_matches: row_matches,
-            active_match_index: input.active_match_index,
-        };
-        paint_row_backgrounds(line, &params, window);
-    }
-
-    for row_idx in active_range.clone() {
-        let Some(line) = display_lines.get(row_idx) else {
-            continue;
-        };
-
-        let row_matches = input
-            .search_index
-            .matches_for(&SearchMatchLocation::LiveViewport {
-                row: scrollback_rows + row_idx,
-            });
-
-        let params = RowPaintParams {
-            origin_x,
-            origin_y: active_origin_y + row_idx as f32 * cell.height_px,
-            cell_w: cell.width_px,
-            cell_h: cell.height_px,
-            font_size,
-            cols: frame.cols,
-            unified_line: unified_line_start + scrollback_rows + row_idx,
-            base_run,
-            theme,
-            selection: input.selection,
-            hovered_link: input.hovered_link.as_ref(),
-            search_matches: row_matches,
-            active_match_index: input.active_match_index,
-        };
-        paint_row_backgrounds(line, &params, window);
-    }
+    slice_ctx.paint_backgrounds(
+        active_rows_iter(),
+        active_origin_y,
+        unified_line_start + scrollback_rows,
+        |row_idx| SearchMatchLocation::LiveViewport {
+            row: scrollback_rows + row_idx,
+        },
+        window,
+    );
 
     // Layer 3: Kitty images below text.
     paint_live_kitty_layer(
@@ -1261,24 +1278,16 @@ fn paint_live_viewport_rows(
     );
 
     // Layer 4: Shaped text, procedural vector glyphs, SGR decorations, virtual images.
-    for (local_row, line) in &sb_built {
-        let params = RowPaintParams {
-            origin_x,
-            origin_y: origin_y + *local_row as f32 * cell.height_px,
-            cell_w: cell.width_px,
-            cell_h: cell.height_px,
-            font_size,
-            cols: frame.cols,
-            unified_line: unified_line_start + *local_row,
-            base_run,
-            theme,
-            selection: None,
-            hovered_link: input.hovered_link.as_ref(),
-            search_matches: &[],
-            active_match_index: None,
-        };
-        paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
+    slice_ctx.paint_foregrounds(
+        sb_rows_iter(),
+        origin_y,
+        unified_line_start,
+        &mut state.shaped_cache,
+        window,
+        cx,
+    );
 
+    for (local_row, _) in &sb_built {
         if let Some(raw_row) = frame.live_scrollback.row(*local_row) {
             paint_virtual_placeholders_for_row(
                 raw_row,
@@ -1295,28 +1304,16 @@ fn paint_live_viewport_rows(
         }
     }
 
+    slice_ctx.paint_foregrounds(
+        active_rows_iter(),
+        active_origin_y,
+        unified_line_start + scrollback_rows,
+        &mut state.shaped_cache,
+        window,
+        cx,
+    );
+
     for row_idx in active_range.clone() {
-        let Some(line) = display_lines.get(row_idx) else {
-            continue;
-        };
-
-        let params = RowPaintParams {
-            origin_x,
-            origin_y: active_origin_y + row_idx as f32 * cell.height_px,
-            cell_w: cell.width_px,
-            cell_h: cell.height_px,
-            font_size,
-            cols: frame.cols,
-            unified_line: unified_line_start + scrollback_rows + row_idx,
-            base_run,
-            theme,
-            selection: None,
-            hovered_link: input.hovered_link.as_ref(),
-            search_matches: &[],
-            active_match_index: None,
-        };
-        paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
-
         if let Some(raw_row) = frame.row(row_idx) {
             paint_virtual_placeholders_for_row(
                 raw_row,

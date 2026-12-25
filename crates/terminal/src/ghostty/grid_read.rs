@@ -121,6 +121,81 @@ pub(crate) fn read_row_meta_flags(raw_row: VtRow) -> VtResult<(bool, bool, bool,
     ))
 }
 
+fn push_hyperlink_span(hyperlinks: &mut Vec<HyperlinkSpan>, col: u16, uri: String) {
+    match hyperlinks.last_mut() {
+        Some(last) if last.end_col + 1 == col && last.uri == uri => {
+            last.end_col = col;
+        }
+        _ => hyperlinks.push(HyperlinkSpan {
+            start_col: col,
+            end_col: col,
+            uri,
+        }),
+    }
+}
+
+/// Decodes one cell's text, style, and background fallback, appending it to `cells` when visible.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_cell_into_row(
+    col: u16,
+    tag: VtCellContentTag::Type,
+    cp: u32,
+    wide_raw: VtCellWide::Type,
+    has_styling: bool,
+    virtual_placeholder: bool,
+    palette: &RawPalette,
+    read_grapheme: impl FnOnce() -> CellText,
+    read_style: impl FnOnce() -> Option<VtStyle>,
+    read_bg: impl FnOnce(VtCellContentTag::Type) -> Option<Rgb>,
+    cells: &mut Vec<TerminalCell>,
+) {
+    let wide = CellWide::from(wide_raw);
+
+    // Fast path: blank default cell requires no further FFI calls.
+    if tag == VtCellContentTag::CODEPOINT && cp == 0 && !has_styling && wide == CellWide::Narrow {
+        return;
+    }
+
+    let text = match tag {
+        VtCellContentTag::CODEPOINT => {
+            if cp == 0 {
+                CellText::default()
+            } else {
+                char::from_u32(cp)
+                    .unwrap_or(char::REPLACEMENT_CHARACTER)
+                    .into()
+            }
+        }
+        VtCellContentTag::CODEPOINT_GRAPHEME => read_grapheme(),
+        _ => CellText::default(),
+    };
+
+    let mut style = CellStyle::default();
+
+    if has_styling && let Some(raw_style) = read_style() {
+        let is_placeholder = virtual_placeholder && text.as_str().starts_with(PLACEHOLDER);
+        style = style_from_vt(&raw_style, palette, is_placeholder);
+    }
+
+    if style.bg.is_none()
+        && matches!(
+            tag,
+            VtCellContentTag::BG_COLOR_PALETTE | VtCellContentTag::BG_COLOR_RGB
+        )
+    {
+        style.bg = read_bg(tag);
+    }
+
+    if !text.is_empty() || style.bg.is_some() || wide != CellWide::Narrow {
+        cells.push(TerminalCell {
+            col,
+            text,
+            wide,
+            style,
+        });
+    }
+}
+
 pub(crate) fn read_row_hyperlinks(mut grid_ref: VtGridRef, cols: u16) -> Vec<HyperlinkSpan> {
     let mut hyperlinks: Vec<HyperlinkSpan> = Vec::new();
 
@@ -128,16 +203,7 @@ pub(crate) fn read_row_hyperlinks(mut grid_ref: VtGridRef, cols: u16) -> Vec<Hyp
         grid_ref.x = x;
 
         if let Some(uri) = grid_ref_hyperlink_uri(&grid_ref) {
-            match hyperlinks.last_mut() {
-                Some(last) if last.end_col + 1 == x && last.uri == uri => {
-                    last.end_col = x;
-                }
-                _ => hyperlinks.push(HyperlinkSpan {
-                    start_col: x,
-                    end_col: x,
-                    uri,
-                }),
-            }
+            push_hyperlink_span(&mut hyperlinks, x, uri);
         }
     }
 
@@ -227,87 +293,52 @@ pub(crate) fn read_grid_ref_row(
             )
         })?;
 
-        let wide = CellWide::from(wide_raw);
-
-        let text = match tag {
-            VtCellContentTag::CODEPOINT => {
-                if cp == 0 {
-                    CellText::default()
-                } else {
-                    char::from_u32(cp)
-                        .unwrap_or(char::REPLACEMENT_CHARACTER)
-                        .into()
-                }
-            }
-            VtCellContentTag::CODEPOINT_GRAPHEME => grid_ref_graphemes(&grid_ref).into(),
-            _ => CellText::default(),
-        };
-
-        let mut style = CellStyle::default();
-
-        if has_styling {
-            let mut raw_style = VtStyle::default();
-
-            if unsafe { ghostty_grid_ref_style(&grid_ref, &mut raw_style) } == VtResultCode::SUCCESS
-            {
-                let is_placeholder = virtual_placeholder && text.as_str().starts_with(PLACEHOLDER);
-                style = style_from_vt(&raw_style, palette, is_placeholder);
-            }
-        }
-
-        if style.bg.is_none() {
-            if tag == VtCellContentTag::BG_COLOR_PALETTE {
-                let mut idx: VtColorPaletteIndex = 0;
-
-                if unsafe {
-                    ghostty_cell_get(
-                        raw,
-                        VtCellData::COLOR_PALETTE,
-                        (&mut idx as *mut VtColorPaletteIndex).cast(),
-                    )
-                } == VtResultCode::SUCCESS
-                {
-                    style.bg = Some(palette[idx as usize]);
-                }
-            } else if tag == VtCellContentTag::BG_COLOR_RGB {
-                let mut rgb = VtColorRgb::default();
-
-                if unsafe {
-                    ghostty_cell_get(
-                        raw,
-                        VtCellData::COLOR_RGB,
-                        (&mut rgb as *mut VtColorRgb).cast(),
-                    )
-                } == VtResultCode::SUCCESS
-                {
-                    style.bg = Some(Rgb::from_vt(rgb));
-                }
-            }
-        }
-
         if has_link && let Some(uri) = grid_ref_hyperlink_uri(&grid_ref) {
-            match hyperlinks.last_mut() {
-                Some(last) if last.end_col + 1 == x && last.uri == uri => {
-                    last.end_col = x;
+            push_hyperlink_span(&mut hyperlinks, x, uri);
+        }
+
+        decode_cell_into_row(
+            x,
+            tag,
+            cp,
+            wide_raw,
+            has_styling,
+            virtual_placeholder,
+            palette,
+            || grid_ref_graphemes(&grid_ref).into(),
+            || {
+                let mut raw_style = VtStyle::default();
+                (unsafe { ghostty_grid_ref_style(&grid_ref, &mut raw_style) }
+                    == VtResultCode::SUCCESS)
+                    .then_some(raw_style)
+            },
+            |bg_tag| {
+                if bg_tag == VtCellContentTag::BG_COLOR_PALETTE {
+                    let mut idx: VtColorPaletteIndex = 0;
+
+                    (unsafe {
+                        ghostty_cell_get(
+                            raw,
+                            VtCellData::COLOR_PALETTE,
+                            (&mut idx as *mut VtColorPaletteIndex).cast(),
+                        )
+                    } == VtResultCode::SUCCESS)
+                        .then(|| palette[idx as usize])
+                } else {
+                    let mut rgb = VtColorRgb::default();
+
+                    (unsafe {
+                        ghostty_cell_get(
+                            raw,
+                            VtCellData::COLOR_RGB,
+                            (&mut rgb as *mut VtColorRgb).cast(),
+                        )
+                    } == VtResultCode::SUCCESS)
+                        .then(|| Rgb::from_vt(rgb))
                 }
-                _ => hyperlinks.push(HyperlinkSpan {
-                    start_col: x,
-                    end_col: x,
-                    uri,
-                }),
-            }
-        }
-
-        if text.is_empty() && style.bg.is_none() && wide == CellWide::Narrow {
-            continue;
-        }
-
-        cells.push(TerminalCell {
-            col: x,
-            text,
-            wide,
-            style,
-        });
+            },
+            &mut cells,
+        );
     }
 
     Ok(SnapshotRow {
