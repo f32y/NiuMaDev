@@ -1,4 +1,4 @@
-pub use jsonl::read_file_watermark;
+pub use nmd_agent_spi::jsonl::{self, read_file_watermark};
 pub use paths::{
     ExternalScanRootsOverride, ResolvedScanRoot, file_uri_to_local_path, is_path_in_workspace,
     normalize_path_for_compare,
@@ -18,7 +18,6 @@ pub use sync::{
     refresh_chat_sync_watermark_if_changed,
 };
 
-pub mod jsonl;
 pub mod paths;
 
 mod antigravity;

@@ -25,7 +25,6 @@ http.workspace = true
 nmd_agent_spi.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
-nmd_external_sessions.workspace = true
 nmd_mcp.workspace = true
 nmd_platform.workspace = true
 nmd_protocol.workspace = true

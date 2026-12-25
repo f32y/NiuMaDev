@@ -4766,7 +4766,6 @@ dependencies = [
  "nmd_agent_spi",
  "nmd_base",
  "nmd_chat_core",
- "nmd_external_sessions",
  "nmd_mcp",
  "nmd_platform",
  "nmd_protocol",
@@ -4788,6 +4787,7 @@ dependencies = [
 name = "nmd_agent_spi"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures",
  "libc",
  "nmd_base",
@@ -4903,27 +4903,33 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
+ "bytes",
+ "chrono",
  "gpui_tokio",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "nmd_agent_backends",
  "nmd_agent_spi",
  "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
- "nmd_external_sessions",
  "nmd_mcp",
  "nmd_platform",
  "nmd_protocol",
- "nmd_provider_telemetry",
  "nmd_storage",
- "nmd_workspace_ops",
  "parking_lot 0.13.0",
+ "reqwest",
  "rmcp",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -4974,26 +4980,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmd_external_sessions"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "gpui_tokio",
- "nmd_agent_spi",
- "nmd_base",
- "nmd_chat_core",
- "nmd_platform",
- "nmd_protocol",
- "nmd_storage",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "nmd_file_icons"
 version = "0.1.0"
 dependencies = [
@@ -5040,7 +5026,6 @@ dependencies = [
  "nmd_platform",
  "nmd_protocol",
  "nmd_storage",
- "nmd_workspace_ops",
  "parking_lot 0.13.0",
  "reqwest",
  "rmcp",
@@ -5108,30 +5093,6 @@ dependencies = [
  "nmd_base",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "nmd_provider_telemetry"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "chrono",
- "http-body-util",
- "hyper",
- "hyper-util",
- "nmd_agent_spi",
- "nmd_base",
- "nmd_external_sessions",
- "nmd_platform",
- "nmd_protocol",
- "nmd_storage",
- "parking_lot 0.13.0",
- "reqwest",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -5345,25 +5306,6 @@ dependencies = [
  "sha2",
  "wasm-bindgen",
  "zeroize",
-]
-
-[[package]]
-name = "nmd_workspace_ops"
-version = "0.1.0"
-dependencies = [
- "gpui_tokio",
- "nmd_agent_spi",
- "nmd_base",
- "nmd_platform",
- "nmd_protocol",
- "nmd_storage",
- "parking_lot 0.13.0",
- "serde_json",
- "tempfile",
- "tokio",
- "toml_edit 0.25.21+spec-1.1.0",
- "tracing",
- "uuid",
 ]
 
 [[package]]

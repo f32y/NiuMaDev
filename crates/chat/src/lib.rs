@@ -8,10 +8,7 @@ pub use nmd_agent_spi::{
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use nmd_agent_spi::{json_rpc, managed_process, stdio_transport, view_publisher};
-pub use nmd_external_sessions as external_sessions;
 pub use nmd_mcp as mcp;
-pub use nmd_provider_telemetry::{model_discovery, quota, usage};
-pub use nmd_workspace_ops as workspace;
 pub use runtime::ChatRuntime;
 pub use subagent_coordinator::SubagentStreamHandle;
 
@@ -25,9 +22,14 @@ pub(crate) use nmd_agent_spi::{stdio_transport, view_publisher};
 
 // Public chat runtime facade and service modules.
 pub mod active_chat;
+pub mod external_sessions;
 pub mod host_events;
+pub mod model_discovery;
 pub mod provider_ops;
+pub mod quota;
 pub mod runtime;
+pub mod usage;
+pub mod workspace;
 // Internal orchestrator helpers exposed only for integration tests (`test-support`).
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

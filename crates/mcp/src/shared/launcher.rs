@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use nmd_agent_spi::utils::extract_http_host_port;
 use nmd_platform::login_env::{LoginShellEnv, set_env_key};
 use nmd_platform::path::resolve_home_dir;
 use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
 };
-use nmd_workspace_ops::extract_http_host_port;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};

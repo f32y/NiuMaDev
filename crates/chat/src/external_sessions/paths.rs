@@ -1,26 +1,21 @@
+pub use nmd_agent_spi::normalize_common::{
+    extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
+};
+pub use nmd_agent_spi::time::{parse_rfc3339_ms, parse_timestamp_ms};
 pub use nmd_platform::path::normalize_path_for_compare;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDateTime};
 use nmd_agent_spi::drivers::driver_for_kind;
-use nmd_agent_spi::mcp_approvals::{
-    extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
-};
-use nmd_agent_spi::normalize_common::{
-    classify_common_tool_name, extract_tool_locations_from_object,
-};
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
-use nmd_protocol::chat::{ToolCallType, ToolLocation};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::records::WorkspaceConfig;
-use serde_json::Value;
 
 use super::jsonl::FileWatermark;
 
@@ -286,171 +281,6 @@ pub fn single_line_truncate(raw: &str, max_chars: usize) -> String {
 /// Truncates text to at most `max_chars` Unicode scalar values, preserving valid UTF-8 boundaries.
 pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
     truncate_chars_ascii_ellipsis(raw, max_chars)
-}
-
-/// Parses an ISO-8601 / RFC-3339 timestamp string or numeric epoch value into epoch milliseconds.
-pub fn parse_timestamp_ms(value: &Value) -> Option<u64> {
-    if let Some(num) = value.as_u64() {
-        return Some(normalize_epoch_ms(num));
-    }
-    if let Some(num) = value.as_i64()
-        && num > 0
-    {
-        return Some(normalize_epoch_ms(num as u64));
-    }
-    if let Some(num) = value.as_f64()
-        && num.is_finite()
-        && num > 0.0
-    {
-        return Some(normalize_epoch_ms(num as u64));
-    }
-
-    let raw = value.as_str()?.trim();
-
-    if raw.is_empty() {
-        return None;
-    }
-    if let Ok(num) = raw.parse::<u64>() {
-        return Some(normalize_epoch_ms(num));
-    }
-
-    parse_rfc3339_ms(raw)
-}
-
-fn normalize_epoch_ms(raw: u64) -> u64 {
-    if raw < 10_000_000_000 {
-        raw.saturating_mul(1_000)
-    } else if raw > 10_000_000_000_000_000 {
-        raw / 1_000_000
-    } else if raw > 10_000_000_000_000 {
-        raw / 1_000
-    } else {
-        raw
-    }
-}
-
-/// Parses an RFC-3339 (or UTC naive ISO-8601) timestamp string into epoch milliseconds.
-pub fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim();
-
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return u64::try_from(dt.timestamp_millis()).ok();
-    }
-
-    // Handle compact `+HHMM` / `-HHMM` offsets accepted by some external logs.
-    if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f%z") {
-        return u64::try_from(dt.timestamp_millis()).ok();
-    }
-
-    // Treat timezone-less timestamps as UTC.
-    let naive = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
-        .ok()?;
-
-    u64::try_from(naive.and_utc().timestamp_millis()).ok()
-}
-
-/// Classifies a tool name into `ToolCallType` and builds a concise human-readable title.
-pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCallType, String) {
-    let lower = name.trim().to_ascii_lowercase();
-
-    let ty = classify_common_tool_name(&lower).unwrap_or_else(|| {
-        if lower.contains("think") || lower.contains("reason") {
-            ToolCallType::Think
-        } else {
-            ToolCallType::Other
-        }
-    });
-
-    if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
-        let formatted =
-            format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input);
-
-        let title = if formatted.title.is_empty() {
-            name.to_string()
-        } else {
-            formatted.title
-        };
-
-        return (ty, single_line_truncate(&title, 120));
-    }
-
-    let detail = input.and_then(extract_tool_title_detail);
-
-    let title = match detail {
-        Some(detail) if !detail.is_empty() => format!("{name} {detail}"),
-        _ => name.to_string(),
-    };
-
-    (ty, single_line_truncate(&title, 120))
-}
-
-/// Extracts expandable command or MCP argument text from structured tool call input JSON.
-pub fn extract_tool_input_text(name: &str, input: Option<&Value>) -> Option<String> {
-    if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
-        return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input)
-            .input_text;
-    }
-
-    let lower = name.trim().to_ascii_lowercase();
-
-    if matches!(
-        lower.as_str(),
-        "bash" | "shell" | "shell_command" | "exec_command" | "run_command" | "execute" | "pwsh"
-    ) {
-        return extract_shell_command_input(input);
-    }
-
-    None
-}
-
-fn extract_tool_title_detail(input: &Value) -> Option<String> {
-    let obj = input.as_object()?;
-
-    for key in [
-        "file_path",
-        "path",
-        "AbsolutePath",
-        "TargetFile",
-        "command",
-        "CommandLine",
-        "cmd",
-        "pattern",
-        "Query",
-        "query",
-        "url",
-        "Url",
-    ] {
-        if let Some(val) = obj.get(key).and_then(Value::as_str) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(single_line_truncate(trimmed, 80));
-            }
-        }
-    }
-
-    None
-}
-
-/// Extracts file paths and optional line numbers from structured tool call input JSON.
-pub fn extract_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
-    let Some(obj) = input.and_then(Value::as_object) else {
-        return Vec::new();
-    };
-
-    extract_tool_locations_from_object(
-        obj,
-        &[
-            "file_path",
-            "path",
-            "AbsolutePath",
-            "TargetFile",
-            "SearchPath",
-            "DirectoryPath",
-        ],
-        &["line", "StartLine"],
-        true,
-    )
 }
 
 /// Returns the filename stem of `path` as a fallback identifier.

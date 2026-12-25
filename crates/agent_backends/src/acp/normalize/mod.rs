@@ -21,7 +21,7 @@ use nmd_agent_spi::agent_client::{
 };
 use nmd_agent_spi::drivers::is_elevated_permission_mode;
 use nmd_agent_spi::normalize_common::json_u64;
-use nmd_external_sessions::paths::parse_timestamp_ms;
+use nmd_agent_spi::time::parse_timestamp_ms;
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
     ContextUsage, PlanStep, PlanStepPriority, PlanStepStatus, SlashCommand,

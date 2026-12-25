@@ -9,9 +9,9 @@ use nmd_agent_spi::error::ChatError;
 use nmd_agent_spi::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_agent_spi::provider_env::set_env_key;
 use nmd_agent_spi::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
+use nmd_agent_spi::time::parse_timestamp_ms;
 use nmd_agent_spi::utils::extract_str_any;
 use nmd_base::id::ProviderId;
-use nmd_external_sessions::paths::parse_timestamp_ms;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{

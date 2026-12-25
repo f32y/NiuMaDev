@@ -1,3 +1,4 @@
+pub use nmd_agent_spi::utils::extract_http_host_port;
 pub use nmd_storage::mcp::McpImportConflictStrategy;
 
 use std::collections::{BTreeMap, HashMap};
@@ -105,34 +106,6 @@ pub fn validate_mcp_http_url(raw_url: &str) -> Result<String, ChatError> {
 }
 
 /// Extracts `host:port` suitable for TCP dialing from a validated `http://` or `https://` URL.
-pub fn extract_http_host_port(url: &str) -> Option<String> {
-    let (default_port, rest) = if let Some(after) = url.strip_prefix("https://") {
-        (443_u16, after)
-    } else {
-        let after = url.strip_prefix("http://")?;
-        (80_u16, after)
-    };
-
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-
-    if host_port.is_empty() {
-        return None;
-    }
-
-    if host_port.starts_with('[') {
-        if host_port.contains("]:") {
-            Some(host_port.to_string())
-        } else {
-            Some(format!("{host_port}:{default_port}"))
-        }
-    } else if host_port.contains(':') {
-        Some(host_port.to_string())
-    } else {
-        Some(format!("{host_port}:{default_port}"))
-    }
-}
-
 pub fn sort_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerConfig> {
     let mut out = servers.to_vec();
 

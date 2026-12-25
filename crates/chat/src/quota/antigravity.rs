@@ -7,12 +7,12 @@ use std::time::Duration;
 use nmd_agent_spi::error::ChatError;
 use nmd_agent_spi::normalize_common::contains_any_ascii_ci;
 use nmd_agent_spi::provider_env::{remove_env_key, set_env_key};
+use nmd_agent_spi::time::parse_timestamp_ms;
 use nmd_agent_spi::utils::{
     BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
     run_bounded_command,
 };
 use nmd_base::id::ProviderId;
-use nmd_external_sessions::paths::parse_timestamp_ms;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{

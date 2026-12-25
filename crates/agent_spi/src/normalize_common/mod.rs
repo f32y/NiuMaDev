@@ -17,6 +17,9 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::drivers::is_elevated_permission_mode;
+use crate::mcp_approvals::{
+    extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
+};
 
 /// Shared ASCII case-insensitive substring check used by provider auth-error detectors.
 pub fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
@@ -616,6 +619,109 @@ fn extract_schema_choices(obj: &Map<String, Value>) -> Vec<QuestionOption> {
             })
         })
         .collect()
+}
+
+/// Classifies a tool name into `ToolCallType` and builds a concise human-readable title.
+pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCallType, String) {
+    let lower = name.trim().to_ascii_lowercase();
+
+    let ty = classify_common_tool_name(&lower).unwrap_or_else(|| {
+        if lower.contains("think") || lower.contains("reason") {
+            ToolCallType::Think
+        } else {
+            ToolCallType::Other
+        }
+    });
+
+    if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
+        let formatted =
+            format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input);
+
+        let title = if formatted.title.is_empty() {
+            name.to_string()
+        } else {
+            formatted.title
+        };
+
+        return (ty, collapse_whitespace_truncated(&title, 120));
+    }
+
+    let detail = input.and_then(extract_tool_title_detail);
+
+    let title = match detail {
+        Some(detail) if !detail.is_empty() => format!("{name} {detail}"),
+        _ => name.to_string(),
+    };
+
+    (ty, collapse_whitespace_truncated(&title, 120))
+}
+
+/// Extracts expandable command or MCP argument text from structured tool call input JSON.
+pub fn extract_tool_input_text(name: &str, input: Option<&Value>) -> Option<String> {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
+        return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input)
+            .input_text;
+    }
+
+    let lower = name.trim().to_ascii_lowercase();
+
+    if matches!(
+        lower.as_str(),
+        "bash" | "shell" | "shell_command" | "exec_command" | "run_command" | "execute" | "pwsh"
+    ) {
+        return extract_shell_command_input(input);
+    }
+
+    None
+}
+
+fn extract_tool_title_detail(input: &Value) -> Option<String> {
+    let obj = input.as_object()?;
+
+    for key in [
+        "file_path",
+        "path",
+        "AbsolutePath",
+        "TargetFile",
+        "command",
+        "CommandLine",
+        "cmd",
+        "pattern",
+        "Query",
+        "query",
+        "url",
+        "Url",
+    ] {
+        if let Some(val) = obj.get(key).and_then(Value::as_str) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(collapse_whitespace_truncated(trimmed, 80));
+            }
+        }
+    }
+
+    None
+}
+
+/// Extracts file paths and optional line numbers from structured tool call input JSON.
+pub fn extract_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
+    let Some(obj) = input.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+
+    extract_tool_locations_from_object(
+        obj,
+        &[
+            "file_path",
+            "path",
+            "AbsolutePath",
+            "TargetFile",
+            "SearchPath",
+            "DirectoryPath",
+        ],
+        &["line", "StartLine"],
+        true,
+    )
 }
 
 #[cfg(test)]

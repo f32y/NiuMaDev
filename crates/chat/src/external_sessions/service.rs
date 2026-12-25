@@ -26,25 +26,25 @@ use nmd_storage::records::{
 use nmd_storage::{Database, DbRead, DbWrite, StorageError};
 use uuid::Uuid;
 
-use crate::antigravity::{
+use super::antigravity::{
     AntigravityCwdIndex, collect_antigravity_db_only_summaries, collect_antigravity_files,
     extract_antigravity_conv_id, hydrate_antigravity_file, parse_antigravity_summary,
     preview_antigravity_file,
 };
-use crate::claude::{
+use super::claude::{
     collect_claude_files, hydrate_claude_file, parse_claude_summary, preview_claude_file,
 };
-use crate::codex::{
+use super::codex::{
     collect_codex_files, hydrate_codex_file, load_codex_session_index, parse_codex_summary,
     preview_codex_file,
 };
-use crate::jsonl::{FileWatermark, read_file_watermark};
-use crate::paths::{
+use super::jsonl::{FileWatermark, read_file_watermark};
+use super::paths::{
     ExternalScanRootsOverride, ParsedExternalSummary, is_path_in_workspace,
     resolve_antigravity_scan_roots, resolve_claude_scan_roots, resolve_codex_scan_roots,
     single_line_truncate,
 };
-use crate::sync::inspect_chat_external_sync;
+use super::sync::inspect_chat_external_sync;
 
 pub const DEFAULT_MAX_FILES_PER_SOURCE: usize = 200;
 pub const DEFAULT_PREVIEW_MAX_MESSAGES: usize = 40;

@@ -9,15 +9,15 @@ use nmd_agent_spi::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
     normalize_chat_title,
 };
-use nmd_agent_spi::normalize_common::{extract_xml_tag, truncate_chars};
-use nmd_agent_spi::time::now_ms;
+use nmd_agent_spi::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
+use nmd_agent_spi::normalize_common::{
+    extract_tool_input_text, extract_tool_locations, extract_xml_tag, infer_tool_kind_and_title,
+    truncate_chars,
+};
+use nmd_agent_spi::time::{now_ms, parse_timestamp_ms};
 use nmd_agent_spi::utils::extract_str_any;
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
-use nmd_external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
-use nmd_external_sessions::paths::{
-    extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title, parse_timestamp_ms,
-};
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
 use serde_json::{Map, Value};
 
