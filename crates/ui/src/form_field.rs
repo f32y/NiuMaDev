@@ -175,7 +175,7 @@ impl FilterChipItem {
     }
 }
 
-type ChipSelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type ChipSelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
 /// Wrapping pill filter chip bar with active highlight, optional icons/counts, and click handler.
 #[derive(IntoElement)]
@@ -201,7 +201,7 @@ impl FilterChipBar {
         self
     }
 
-    pub fn on_select(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
     }
@@ -272,7 +272,7 @@ impl RenderOnce for FilterChipBar {
 
             if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {
                 chip = chip.on_click(move |_event, window, cx| {
-                    handler(index, window, cx);
+                    handler(&index, window, cx);
                 });
             }
 

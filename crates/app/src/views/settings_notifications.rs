@@ -16,7 +16,6 @@ use nmd_protocol::remote::{
 };
 use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
-use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Selectable, SettingGroup, SettingRow, TextInputEvent,
     TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
@@ -24,7 +23,7 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::SettingsBinder;
+use super::settings_helpers::PrefsBinder;
 use crate::app_state::AppState;
 
 pub(super) enum NotificationsPanelEvent {
@@ -517,7 +516,7 @@ impl Render for NotificationsSettingsPanel {
             )
         };
 
-        let bind = SettingsBinder::new(&self.store);
+        let bind = PrefsBinder::app(&self.store);
 
         let desktop_group = SettingGroup::new()
             .title(tr!(cx, "settings.notify_desktop_group"))
@@ -527,10 +526,7 @@ impl Render for NotificationsSettingsPanel {
                 Some(tr!(cx, "settings.notify_turn_complete_desc")),
                 notify_turn,
                 None,
-                |enabled| AppPreferencesPatch {
-                    notify_on_turn_complete: Some(enabled),
-                    ..AppPreferencesPatch::default()
-                },
+                |p, enabled| p.notify_on_turn_complete = Some(enabled),
             ))
             .row(bind.toggle(
                 "settings-notify-approval",
@@ -538,10 +534,7 @@ impl Render for NotificationsSettingsPanel {
                 Some(tr!(cx, "settings.notify_approval_desc")),
                 notify_approval,
                 None,
-                |enabled| AppPreferencesPatch {
-                    notify_on_approval: Some(enabled),
-                    ..AppPreferencesPatch::default()
-                },
+                |p, enabled| p.notify_on_approval = Some(enabled),
             ))
             .row(bind.toggle(
                 "settings-notify-show-output",
@@ -549,10 +542,7 @@ impl Render for NotificationsSettingsPanel {
                 Some(tr!(cx, "settings.notify_show_output_preview_desc")),
                 notify_show_output,
                 None,
-                |enabled| AppPreferencesPatch {
-                    notify_show_output_preview: Some(enabled),
-                    ..AppPreferencesPatch::default()
-                },
+                |p, enabled| p.notify_show_output_preview = Some(enabled),
             ));
 
         let mobile_hint = match &self.remote_status {

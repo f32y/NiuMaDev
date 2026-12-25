@@ -8,7 +8,6 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
-use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SettingGroup, SettingRow,
     UiSize, UiTone,
@@ -17,7 +16,8 @@ use nmd_updater::UpdateDownloadProgress;
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
-use super::settings_helpers::{SettingsBinder, format_compact_byte_size};
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{PrefsBinder, format_compact_byte_size, observe_settings_section};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
 use crate::app_state::AppState;
@@ -38,43 +38,25 @@ impl AboutSettingsPanel {
         updater: Entity<UpdaterController>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut last_data_revision = store.read(cx).settings_revision();
+        let mut subscriptions =
+            observe_settings_section(&store, &overlays, SettingsSection::About, cx, |_, _, _| {});
 
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::About)
-            {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            cx.notify();
-        });
-
-        let updater_sub = cx.observe(&updater, |this, _updater, cx| {
+        subscriptions.push(cx.observe(&updater, |this, _updater, cx| {
             if this
                 .overlays
                 .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::About)
+                .is_settings_section_active(SettingsSection::About)
             {
                 cx.notify();
             }
-        });
+        }));
 
         Self {
             store,
             overlays,
             updater,
             release_notes_expanded: false,
-            _subscriptions: vec![store_sub, updater_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -221,7 +203,7 @@ impl AboutSettingsPanel {
             )
         };
 
-        let bind = SettingsBinder::new(&self.store);
+        let bind = PrefsBinder::app(&self.store);
 
         let (status_badge_label, status_badge_tone) =
             status_badge_parts(&update_state, waiting_for_idle, cx);
@@ -258,10 +240,7 @@ impl AboutSettingsPanel {
                     None,
                     auto_check,
                     Some("about-auto-check-toggle"),
-                    |enabled| AppPreferencesPatch {
-                        auto_check_updates: Some(enabled),
-                        ..AppPreferencesPatch::default()
-                    },
+                    |p, enabled| p.auto_check_updates = Some(enabled),
                 ))
                 .row(bind.segmented(
                     "settings-update-channel",
@@ -274,10 +253,7 @@ impl AboutSettingsPanel {
                     channel,
                     Some("about-update-channel"),
                     true,
-                    |next| AppPreferencesPatch {
-                        update_channel: Some(next),
-                        ..AppPreferencesPatch::default()
-                    },
+                    |p, next| p.update_channel = Some(next),
                 ))
                 .row(
                     SettingRow::new(tr!(cx, "updates.status_row"))

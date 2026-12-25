@@ -22,18 +22,17 @@ use nmd_terminal::{
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
-    RailItem, SelectOption, SettingGroup, SettingRow, TextInputView, Theme, ToggleSwitch, UiSize,
-    UiTone, dismiss_active_select, parse_css_color,
+    ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconName,
+    MasterDetailLayout, RailItem, SelectOption, SettingGroup, TextInputView, Theme, ToggleSwitch,
+    UiSize, UiTone, dismiss_active_select, parse_css_color,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, icon_choice_chip, observe_settings_section,
-    patch_terminal_prefs, path_input_with_browse, pick_path_into_input, rounded_text_input,
-    toggle_setting_row, value_select,
+    OverlayToastExt, PrefsBinder, icon_choice_chip, observe_settings_section, patch_terminal_prefs,
+    path_input_with_browse, pick_path_into_input, rounded_text_input, value_select,
 };
 use crate::app_state::AppState;
 
@@ -542,69 +541,54 @@ impl TerminalSettingsPanel {
         let command_blocks = prefs.command_blocks;
         let shell_integration = prefs.shell_integration;
         let option_as_meta = prefs.option_as_meta;
-        let store_prompt = self.store.clone();
-        let store_blocks = self.store.clone();
-        let store_integration = self.store.clone();
-        let store_meta = self.store.clone();
+        let bind = PrefsBinder::terminal(&self.store);
 
         let mut group = SettingGroup::new()
             .title(tr!(cx, "terminal_settings.behavior_group"))
-            .row(
-                SettingRow::new(tr!(cx, "terminal_settings.prompt_position")).control(
-                    enum_segmented_control(
-                        "settings-terminal-prompt-pos",
-                        &[
-                            (
-                                TerminalPromptPosition::Bottom,
-                                tr!(cx, "terminal_settings.prompt_bottom"),
-                            ),
-                            (
-                                TerminalPromptPosition::Top,
-                                tr!(cx, "terminal_settings.prompt_top"),
-                            ),
-                        ],
-                        prompt_position,
-                        move |next, _window, cx| {
-                            patch_terminal_prefs(&store_prompt, cx, |p| {
-                                p.prompt_position = Some(next);
-                            });
-                        },
+            .row(bind.segmented(
+                "settings-terminal-prompt-pos",
+                tr!(cx, "terminal_settings.prompt_position"),
+                None,
+                &[
+                    (
+                        TerminalPromptPosition::Bottom,
+                        tr!(cx, "terminal_settings.prompt_bottom"),
                     ),
-                ),
-            )
-            .row(toggle_setting_row(
+                    (
+                        TerminalPromptPosition::Top,
+                        tr!(cx, "terminal_settings.prompt_top"),
+                    ),
+                ],
+                prompt_position,
+                None,
+                false,
+                |p, next| p.prompt_position = Some(next),
+            ))
+            .row(bind.toggle(
                 "settings-terminal-command-blocks",
                 tr!(cx, "terminal_settings.command_blocks"),
                 Some(tr!(cx, "terminal_settings.command_blocks_desc")),
                 command_blocks,
                 None,
-                move |&enabled, _window, cx| {
-                    patch_terminal_prefs(&store_blocks, cx, |p| p.command_blocks = Some(enabled));
-                },
+                |p, enabled| p.command_blocks = Some(enabled),
             ))
-            .row(toggle_setting_row(
+            .row(bind.toggle(
                 "settings-terminal-shell-integration",
                 tr!(cx, "terminal_settings.shell_integration"),
                 Some(tr!(cx, "terminal_settings.shell_integration_desc")),
                 shell_integration,
                 None,
-                move |&enabled, _window, cx| {
-                    patch_terminal_prefs(&store_integration, cx, |p| {
-                        p.shell_integration = Some(enabled);
-                    });
-                },
+                |p, enabled| p.shell_integration = Some(enabled),
             ));
 
         if cx.platform_info().os == OperatingSystem::Mac {
-            group = group.row(toggle_setting_row(
+            group = group.row(bind.toggle(
                 "settings-terminal-option-as-meta",
                 tr!(cx, "terminal_settings.option_as_meta"),
                 Some(tr!(cx, "terminal_settings.option_as_meta_desc")),
                 option_as_meta,
                 None,
-                move |&enabled, _window, cx| {
-                    patch_terminal_prefs(&store_meta, cx, |p| p.option_as_meta = Some(enabled));
-                },
+                |p, enabled| p.option_as_meta = Some(enabled),
             ));
         }
 
@@ -950,17 +934,15 @@ impl TerminalSettingsPanel {
                 .gap(px(12.0))
                 .p(px(14.0))
                 .child(action_bar)
-                .child(field_block(
+                .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_name"),
                     draft.name_input.clone(),
-                    cx,
                 ))
-                .child(field_block(
+                .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_icon"),
                     icon_row,
-                    cx,
                 ))
-                .child(field_block(
+                .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_command"),
                     path_input_with_browse(
                         draft.command_input.clone(),
@@ -971,14 +953,12 @@ impl TerminalSettingsPanel {
                             this.browse_command_path(cx);
                         }),
                     ),
-                    cx,
                 ))
-                .child(field_block(
+                .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_args"),
                     draft.args_input.clone(),
-                    cx,
                 ))
-                .child(field_block(
+                .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_cwd"),
                     path_input_with_browse(
                         draft.cwd_input.clone(),
@@ -989,7 +969,6 @@ impl TerminalSettingsPanel {
                             this.browse_starting_directory(cx);
                         }),
                     ),
-                    cx,
                 ))
                 .child(inline_form_row(
                     tr!(cx, "terminal_settings.profile_scheme"),
@@ -1012,10 +991,9 @@ impl TerminalSettingsPanel {
                     ),
                     theme,
                 ))
-                .child(field_block(
+                .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_env"),
                     env_list,
-                    cx,
                 ));
 
             if let Some(err) = &draft.validation_error {
@@ -1173,25 +1151,6 @@ fn inline_form_row(
         .justify_between()
         .gap(px(10.0))
         .child(title)
-        .child(control)
-        .into_any_element()
-}
-
-fn field_block(label: SharedString, control: impl IntoElement, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .w_full()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_secondary)
-                .child(label),
-        )
         .child(control)
         .into_any_element()
 }

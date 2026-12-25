@@ -21,18 +21,18 @@ use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerApproval, McpServerConfig, McpServerScope,
     McpServerTransport, McpSharedIdleShutdown, McpTransportConfig, normalize_mcp_server_key,
 };
-use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
-    Select, SelectAlign, SelectOption, SettingGroup, SettingRow, Spinner, TextAreaView,
-    TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Button, Disableable, FilterChipBar, FilterChipItem, Icon, IconButton,
+    IconName, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
+    Spinner, TextAreaView, TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone,
+    tooltip_text,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, SettingsBinder, enum_segmented_control, inline_drawer_footer,
-    observe_section_theme_and_locale,
+    OverlayToastExt, PrefsBinder, enum_segmented_control, inline_drawer_footer,
+    observe_settings_section, spawn_section_watch,
 };
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
 use crate::app_state::AppState;
@@ -150,34 +150,15 @@ impl McpSettingsPanel {
         })
         .collect();
 
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        subscriptions.push(cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Mcp)
-            {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            cx.notify();
-        }));
-
-        subscriptions.extend(observe_section_theme_and_locale(
+        subscriptions.extend(observe_settings_section(
+            &store,
             &overlays,
             SettingsSection::Mcp,
             cx,
+            |_, _, _| {},
         ));
 
-        let (always_allowed, mut approvals_rx, shared_statuses, mut shared_statuses_rx) = {
+        let (always_allowed, approvals_rx, shared_statuses, shared_statuses_rx) = {
             let runtime = store.read(cx).runtime();
 
             (
@@ -188,57 +169,33 @@ impl McpSettingsPanel {
             )
         };
 
-        let approvals_task = cx.spawn(async move |this, cx| {
-            while approvals_rx.changed().await.is_ok() {
-                let next = Arc::clone(&*approvals_rx.borrow_and_update());
-
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        let changed = this.always_allowed.as_ref() != next.as_ref();
-
-                        if changed {
-                            this.always_allowed = next;
-
-                            if this.overlays.read(cx).is_settings_section_active(
-                                super::settings_dialog::SettingsSection::Mcp,
-                            ) {
-                                cx.notify();
-                            }
-                        }
-                    })
-                    .is_ok();
-
-                if !keep_going {
-                    break;
+        let approvals_task = spawn_section_watch(
+            approvals_rx,
+            overlays.clone(),
+            SettingsSection::Mcp,
+            cx,
+            |this, next| {
+                let changed = this.always_allowed.as_ref() != next.as_ref();
+                if changed {
+                    this.always_allowed = next;
                 }
-            }
-        });
+                changed
+            },
+        );
 
-        let shared_statuses_task = cx.spawn(async move |this, cx| {
-            while shared_statuses_rx.changed().await.is_ok() {
-                let next = Arc::clone(&*shared_statuses_rx.borrow_and_update());
-
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        let changed = this.shared_statuses.as_ref() != next.as_ref();
-
-                        if changed {
-                            this.shared_statuses = next;
-
-                            if this.overlays.read(cx).is_settings_section_active(
-                                super::settings_dialog::SettingsSection::Mcp,
-                            ) {
-                                cx.notify();
-                            }
-                        }
-                    })
-                    .is_ok();
-
-                if !keep_going {
-                    break;
+        let shared_statuses_task = spawn_section_watch(
+            shared_statuses_rx,
+            overlays.clone(),
+            SettingsSection::Mcp,
+            cx,
+            |this, next| {
+                let changed = this.shared_statuses.as_ref() != next.as_ref();
+                if changed {
+                    this.shared_statuses = next;
                 }
-            }
-        });
+                changed
+            },
+        );
 
         Self {
             store,
@@ -1336,17 +1293,12 @@ impl Render for McpSettingsPanel {
             .filter(|s| s.scope == McpServerScope::Global)
             .count();
 
-        let mut filter_items: Vec<(gpui::ElementId, String, McpScopeFilter)> = vec![
-            (
-                "mcp-filter-all".into(),
-                format!("{} ({})", tr!(cx, "mcp.filter_all"), servers.len()),
-                McpScopeFilter::All,
-            ),
-            (
-                "mcp-filter-global".into(),
-                format!("{} ({global_count})", tr!(cx, "mcp.scope_global")),
-                McpScopeFilter::Global,
-            ),
+        let mut filters = vec![McpScopeFilter::All, McpScopeFilter::Global];
+
+        let mut chip_items = vec![
+            FilterChipItem::new("mcp-filter-all", tr!(cx, "mcp.filter_all")).count(servers.len()),
+            FilterChipItem::new("mcp-filter-global", tr!(cx, "mcp.scope_global"))
+                .count(global_count),
         ];
 
         for (ws_idx, ws) in workspaces.iter().enumerate() {
@@ -1357,32 +1309,28 @@ impl Render for McpSettingsPanel {
                 })
                 .count();
 
-            filter_items.push((
-                ("mcp-filter-ws", ws_idx).into(),
-                format!("{} ({ws_count})", ws.name),
-                McpScopeFilter::Workspace(ws.id.clone()),
-            ));
+            filters.push(McpScopeFilter::Workspace(ws.id.clone()));
+            chip_items.push(
+                FilterChipItem::new(format!("mcp-filter-ws-{ws_idx}"), ws.name.clone())
+                    .count(ws_count),
+            );
         }
 
-        let mut scope_pills = div().flex().items_center().flex_wrap().gap(px(6.0));
+        let selected_filter_idx = filters
+            .iter()
+            .position(|filter| filter == &self.scope_filter)
+            .unwrap_or(0);
 
-        for (btn_id, label, filter) in filter_items {
-            let btn = Button::new(btn_id, label).size(UiSize::Xs);
-
-            let btn = if self.scope_filter == filter {
-                btn.primary()
-            } else {
-                btn.secondary()
-            };
-
-            scope_pills =
-                scope_pills.child(btn.on_click(cx.listener(move |this, _event, _window, cx| {
-                    if this.scope_filter != filter {
-                        this.scope_filter = filter.clone();
-                        cx.notify();
-                    }
-                })));
-        }
+        let scope_pills = FilterChipBar::new(chip_items, selected_filter_idx).on_select(
+            cx.listener(move |this, &index, _window, cx| {
+                if let Some(filter) = filters.get(index)
+                    && &this.scope_filter != filter
+                {
+                    this.scope_filter = filter.clone();
+                    cx.notify();
+                }
+            }),
+        );
 
         let header = div()
             .flex()
@@ -1430,7 +1378,7 @@ impl Render for McpSettingsPanel {
             .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
             .collect();
 
-        let bind = SettingsBinder::new(&self.store);
+        let bind = PrefsBinder::app(&self.store);
 
         let idle_group = SettingGroup::new().row(bind.select(
             "mcp-idle-shutdown-select",
@@ -1440,10 +1388,7 @@ impl Render for McpSettingsPanel {
             idle_options,
             &idle_shutdown,
             px(150.0),
-            |policy| AppPreferencesPatch {
-                mcp_shared_idle_shutdown: Some(policy),
-                ..AppPreferencesPatch::default()
-            },
+            |p, policy| p.mcp_shared_idle_shutdown = Some(policy),
         ));
 
         let mut col = div()

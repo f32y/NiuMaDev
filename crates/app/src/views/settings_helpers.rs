@@ -21,6 +21,7 @@ use nmd_ui::{
     SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, TextInputView, Theme,
     ToastTone, ToggleSwitch, UiSize,
 };
+use tokio::sync::watch;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
@@ -221,14 +222,41 @@ pub(super) fn toggle_setting_row(
     row.control(control)
 }
 
-/// Declarative row builder binding settings controls directly to `AppState::patch_preferences`.
-pub(super) struct SettingsBinder<'a> {
+/// Declarative row builder binding settings controls directly to `AppPreferencesPatch`
+/// or `TerminalPreferencesPatch` updates on `AppState`.
+pub(super) struct PrefsBinder<'a, P> {
     store: &'a Entity<AppState>,
+    apply: fn(&mut AppState, P, &mut Context<AppState>),
 }
 
-impl<'a> SettingsBinder<'a> {
-    pub(super) fn new(store: &'a Entity<AppState>) -> Self {
-        Self { store }
+impl<'a> PrefsBinder<'a, AppPreferencesPatch> {
+    pub(super) fn app(store: &'a Entity<AppState>) -> Self {
+        Self {
+            store,
+            apply: |store, patch, cx| {
+                store.patch_preferences(patch, cx);
+            },
+        }
+    }
+}
+
+impl<'a> PrefsBinder<'a, TerminalPreferencesPatch> {
+    pub(super) fn terminal(store: &'a Entity<AppState>) -> Self {
+        Self {
+            store,
+            apply: |store, patch, cx| {
+                store.patch_terminal_preferences(patch, cx);
+            },
+        }
+    }
+}
+
+impl<'a, P: Default + 'static> PrefsBinder<'a, P> {
+    fn dispatch(&self, mutate: impl FnOnce(&mut P), cx: &mut App) {
+        let mut patch = P::default();
+        mutate(&mut patch);
+        let apply = self.apply;
+        self.store.update(cx, |store, cx| apply(store, patch, cx));
     }
 
     pub(super) fn toggle(
@@ -238,9 +266,10 @@ impl<'a> SettingsBinder<'a> {
         description: Option<SharedString>,
         checked: bool,
         debug_selector: Option<&'static str>,
-        patch: fn(bool) -> AppPreferencesPatch,
+        set_field: fn(&mut P, bool),
     ) -> SettingRow {
         let store = self.store.clone();
+        let apply = self.apply;
 
         toggle_setting_row(
             id,
@@ -249,9 +278,11 @@ impl<'a> SettingsBinder<'a> {
             checked,
             debug_selector,
             move |&checked, _window, cx| {
-                store.update(cx, |store, cx| {
-                    store.patch_preferences(patch(checked), cx);
-                });
+                PrefsBinder {
+                    store: &store,
+                    apply,
+                }
+                .dispatch(|patch| set_field(patch, checked), cx);
             },
         )
     }
@@ -266,14 +297,17 @@ impl<'a> SettingsBinder<'a> {
         current: T,
         debug_selector: Option<&'static str>,
         compact: bool,
-        patch: fn(T) -> AppPreferencesPatch,
+        set_field: fn(&mut P, T),
     ) -> SettingRow {
         let store = self.store.clone();
+        let apply = self.apply;
 
         let control = enum_segmented_control(id, items, current, move |next, _window, cx| {
-            store.update(cx, |store, cx| {
-                store.patch_preferences(patch(next), cx);
-            });
+            PrefsBinder {
+                store: &store,
+                apply,
+            }
+            .dispatch(|patch| set_field(patch, next), cx);
         })
         .compact(compact);
 
@@ -305,9 +339,10 @@ impl<'a> SettingsBinder<'a> {
         options: Vec<SelectOption>,
         current: &T,
         min_width: Pixels,
-        patch: fn(T) -> AppPreferencesPatch,
+        set_field: fn(&mut P, T),
     ) -> SettingRow {
         let store = self.store.clone();
+        let apply = self.apply;
 
         let select = value_select(
             id,
@@ -316,9 +351,11 @@ impl<'a> SettingsBinder<'a> {
             current,
             min_width,
             move |&next, _window, cx| {
-                store.update(cx, |store, cx| {
-                    store.patch_preferences(patch(next), cx);
-                });
+                PrefsBinder {
+                    store: &store,
+                    apply,
+                }
+                .dispatch(|patch| set_field(patch, next), cx);
             },
         );
 
@@ -517,6 +554,38 @@ pub(super) fn observe_settings_section<V: 'static>(
 
     let [theme_sub, locale_sub] = observe_section_theme_and_locale(overlays, section, cx);
     vec![store_sub, theme_sub, locale_sub]
+}
+
+/// Spawns a watch-channel observer for a settings panel, updating state unconditionally and
+/// calling `cx.notify()` only while `section` is currently active.
+pub(super) fn spawn_section_watch<V, T>(
+    mut rx: watch::Receiver<T>,
+    overlays: Entity<ShellOverlayState>,
+    section: SettingsSection,
+    cx: &mut Context<V>,
+    mut apply: impl FnMut(&mut V, T) -> bool + 'static,
+) -> Task<()>
+where
+    V: 'static,
+    T: Clone + Send + Sync + 'static,
+{
+    cx.spawn(async move |this, cx| {
+        while rx.changed().await.is_ok() {
+            let next = rx.borrow_and_update().clone();
+
+            let alive = this
+                .update(cx, |this, cx| {
+                    if apply(this, next) && overlays.read(cx).is_settings_section_active(section) {
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+
+            if !alive {
+                break;
+            }
+        }
+    })
 }
 
 /// Opens a single-item file or directory dialog and invokes `on_pick` on the foreground executor

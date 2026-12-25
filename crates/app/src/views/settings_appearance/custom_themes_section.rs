@@ -14,9 +14,7 @@ use nmd_ui::{
 
 use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::{
-    OverlayToastExt, observe_section_theme_and_locale, pick_single_path,
-};
+use super::super::settings_helpers::{OverlayToastExt, observe_settings_section, pick_single_path};
 use crate::app_state::AppState;
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
@@ -69,27 +67,13 @@ impl CustomThemesSection {
                 .placeholder(tr!(cx, "settings.custom_theme_json_placeholder"))
         });
 
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this.overlays.read(cx).is_settings_section_active(
-                super::super::settings_dialog::SettingsSection::Appearance,
-            ) {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            cx.notify();
-        });
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
+        let subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Appearance,
+            cx,
+            |_, _, _| {},
+        );
 
         Self {
             store,
@@ -97,7 +81,7 @@ impl CustomThemesSection {
             theme_json_open: false,
             theme_json_input,
             theme_json_error: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 

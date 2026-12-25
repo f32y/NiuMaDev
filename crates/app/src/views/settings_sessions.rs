@@ -20,10 +20,10 @@ use nmd_protocol::workspace::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
-    OVERLAY_PRIORITY_DIALOG, ProviderIcon, Scrollbar, Select, SelectAlign, SelectOption, Spinner,
-    TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
-    dismiss_active_select,
+    ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, FilterChipBar, FilterChipItem,
+    Icon, IconName, OVERLAY_PRIORITY_DIALOG, ProviderIcon, Scrollbar, Select, SelectAlign,
+    SelectOption, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
+    UiTone, dismiss_active_select,
 };
 
 use super::ShellOverlayState;
@@ -1200,7 +1200,8 @@ impl ExternalSessionsSettingsPanel {
             ),
         ];
 
-        let mut pill_row = div().flex().items_center().gap(px(4.0)).flex_wrap();
+        let mut visible_filters = Vec::with_capacity(pills.len());
+        let mut chip_items = Vec::with_capacity(pills.len());
 
         for (filter, label, count) in pills {
             if filter == SourceFilter::Acp && count == 0 && self.source_filter != SourceFilter::Acp
@@ -1208,54 +1209,27 @@ impl ExternalSessionsSettingsPanel {
                 continue;
             }
 
-            let active = self.source_filter == filter;
-
-            let bg = if active {
-                theme.accent_soft
-            } else {
-                theme.bg_control
-            };
-
-            let fg = if active {
-                theme.accent
-            } else {
-                theme.fg_secondary
-            };
-
-            pill_row = pill_row.child(
-                div()
-                    .id(SharedString::from(format!("ext-filter-{filter:?}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(999.0))
-                    .bg(bg)
-                    .text_size(px(11.5))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        if this.source_filter != filter {
-                            this.source_filter = filter;
-                            this.prune_selection_state(cx);
-                            cx.notify();
-                        }
-                    }))
-                    .child(label)
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(if active { theme.accent } else { theme.fg_muted })
-                            .child(count.to_string()),
-                    ),
-            );
+            visible_filters.push(filter);
+            chip_items
+                .push(FilterChipItem::new(format!("ext-filter-{filter:?}"), label).count(count));
         }
+
+        let selected_idx = visible_filters
+            .iter()
+            .position(|&filter| filter == self.source_filter)
+            .unwrap_or(0);
+
+        let pill_row = FilterChipBar::new(chip_items, selected_idx)
+            .gap(4.0)
+            .on_select(cx.listener(move |this, &idx, _window, cx| {
+                if let Some(&filter) = visible_filters.get(idx)
+                    && this.source_filter != filter
+                {
+                    this.source_filter = filter;
+                    this.prune_selection_state(cx);
+                    cx.notify();
+                }
+            }));
 
         let all_checked = !cache.filtered_indices.is_empty()
             && cache.filtered_indices.iter().all(|&idx| {
