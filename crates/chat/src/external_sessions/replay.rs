@@ -1,99 +1,18 @@
-use nmd_agent_core::agent_client::{ToolCallUpdateData, TranscriptEvent};
+use nmd_agent_backends::session_logs::{LogChannel, LogRecord};
+use nmd_agent_core::agent_client::{InlineImageSource, ToolCallUpdateData, TranscriptEvent};
 use nmd_agent_core::transcript_reducer::TranscriptReducer;
 use nmd_agent_core::view_publisher::ViewPublisherConfig;
-use nmd_base::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId};
+use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{
-    AssistantMessageItem, AsyncQuestionAttachment, BlobRef, NoticeItem, NoticeLevel, NoticeType,
-    ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType, ToolLocation, TranscriptItem,
-    UserMessageItem, ViewSlots,
-};
-use nmd_protocol::workspace::{
-    ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
+    AssistantMessageItem, BlobRef, NoticeItem, NoticeLevel, NoticeType, ThoughtItem, ToolCallItem,
+    ToolCallStatus, ToolCallType, ToolLocation, TranscriptItem, UserMessageItem, ViewSlots,
 };
 
+use super::images::ExternalImageImporter;
 use super::paths::truncate_chars;
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
-const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
-
-/// Shared bounded preview accumulator used across Claude, Codex, and Antigravity JSONL previews.
-pub(crate) struct ExternalPreviewCollector {
-    max_messages: usize,
-    messages: Vec<ExternalChatPreviewMessage>,
-    total_messages: u64,
-    stopped_early: bool,
-}
-
-impl ExternalPreviewCollector {
-    pub(crate) fn new(max_messages: usize) -> Self {
-        Self {
-            max_messages,
-            messages: Vec::new(),
-            total_messages: 0,
-            stopped_early: false,
-        }
-    }
-
-    /// Records a preview message, returning `false` once `max_messages` is exceeded.
-    pub(crate) fn push(
-        &mut self,
-        role: ExternalChatPreviewRole,
-        text: &str,
-        timestamp_ms: Option<u64>,
-    ) -> bool {
-        self.total_messages += 1;
-
-        if self.messages.len() < self.max_messages {
-            self.messages.push(ExternalChatPreviewMessage {
-                role,
-                text: truncate_chars(text, MAX_PREVIEW_MESSAGE_CHARS),
-                timestamp_ms,
-            });
-            true
-        } else {
-            self.stopped_early = true;
-            false
-        }
-    }
-
-    pub(crate) fn total_messages(&self) -> u64 {
-        self.total_messages
-    }
-
-    pub(crate) fn stopped_early(&self) -> bool {
-        self.stopped_early
-    }
-
-    pub(crate) fn first_user_message(&self) -> Option<&str> {
-        self.messages
-            .iter()
-            .find(|msg| msg.role == ExternalChatPreviewRole::User)
-            .map(|msg| msg.text.as_str())
-    }
-
-    pub(crate) fn into_preview(
-        self,
-        source: ExternalChatSource,
-        external_chat_id: &ExternalChatId,
-        title: String,
-        cwd: Option<String>,
-    ) -> ExternalChatPreview {
-        ExternalChatPreview {
-            source,
-            external_chat_id: external_chat_id.clone(),
-            title,
-            cwd,
-            message_count: if self.stopped_early {
-                0
-            } else {
-                self.total_messages
-            },
-            truncated: self.stopped_early || self.total_messages > self.messages.len() as u64,
-            messages: self.messages,
-        }
-    }
-}
 
 /// Shared replay hydrator routing external JSONL sessions through [`TranscriptReducer`] so
 /// turn numbering, tool call indexing, tool result patching, and focus/HTML normalization stay
@@ -122,87 +41,132 @@ impl ExternalReplayHydrator {
         self.reducer.items().is_empty()
     }
 
-    pub(crate) fn has_tool_call(&self, call_id: &str) -> bool {
-        !call_id.is_empty()
-            && self
-                .reducer
-                .has_tool_call(&ToolCallId::from(call_id.to_string()))
-    }
-
-    pub(crate) fn next_id(&mut self, kind: &str) -> TranscriptItemId {
+    fn next_id(&mut self, kind: &str) -> TranscriptItemId {
         self.seq += 1;
         TranscriptItemId::from(format!("imp-{}-{kind}-{}", self.source_prefix, self.seq))
     }
 
-    pub(crate) fn push_user(
+    pub(crate) fn apply_record(
         &mut self,
-        id_kind: &str,
-        text: String,
-        attachments: Vec<BlobRef>,
-        created_at_ms: u64,
+        record: LogRecord,
+        image_importer: &mut ExternalImageImporter<'_>,
+        id_prefix: &str,
     ) {
-        let turn = self.reducer.next_turn();
-        let id = self.next_id(id_kind);
-
-        self.reducer
-            .push_item(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                id,
-                turn,
+        match record {
+            LogRecord::UserMessage {
                 text,
-                attachments,
-                references: None,
-                created_at_ms,
-            })));
-    }
+                images,
+                timestamp_ms,
+                ..
+            } => {
+                let attachments = import_images(&images, image_importer);
 
-    pub(crate) fn push_assistant(
-        &mut self,
-        id_kind: &str,
-        text: String,
-        images: Option<Vec<BlobRef>>,
-        async_questions: Option<AsyncQuestionAttachment>,
-        created_at_ms: u64,
-    ) {
-        let id = self.next_id(id_kind);
-        self.push_assistant_with_id(id, text, images, async_questions, created_at_ms);
-    }
+                if !text.is_empty() || !attachments.is_empty() {
+                    let turn = self.reducer.next_turn();
+                    let id = self.next_id(&format!("{id_prefix}user"));
 
-    pub(crate) fn push_assistant_with_id(
-        &mut self,
-        id: TranscriptItemId,
-        text: String,
-        images: Option<Vec<BlobRef>>,
-        async_questions: Option<AsyncQuestionAttachment>,
-        created_at_ms: u64,
-    ) {
-        let turn = self.reducer.turn_counter().max(1);
-
-        self.reducer
-            .push_item(TranscriptItem::AssistantMessage(Box::new(
-                AssistantMessageItem {
-                    id,
-                    turn,
-                    text,
-                    images,
-                    async_questions,
-                    streaming: false,
-                    created_at_ms,
-                },
-            )));
-    }
-
-    pub(crate) fn push_thought(&mut self, text: String, created_at_ms: u64) {
-        let turn = self.reducer.turn_counter().max(1);
-        let id = self.next_id("thought");
-
-        self.reducer
-            .push_item(TranscriptItem::Thought(Box::new(ThoughtItem {
-                id,
-                turn,
+                    self.reducer.push_item(TranscriptItem::UserMessage(Box::new(
+                        UserMessageItem {
+                            id,
+                            turn,
+                            text,
+                            attachments,
+                            references: None,
+                            created_at_ms: timestamp_ms.unwrap_or(0),
+                        },
+                    )));
+                }
+            }
+            LogRecord::AssistantMessage {
                 text,
-                streaming: false,
-                created_at_ms,
-            })));
+                images,
+                mut async_questions,
+                timestamp_ms,
+                ..
+            } => {
+                let imported = import_images(&images, image_importer);
+                let attached = (!imported.is_empty()).then_some(imported);
+
+                if !text.is_empty() || attached.is_some() || async_questions.is_some() {
+                    let turn = self.reducer.turn_counter().max(1);
+                    let id = self.next_id(&format!("{id_prefix}asst"));
+
+                    if let Some(ref mut aq) = async_questions
+                        && aq.message_id.is_empty()
+                    {
+                        aq.message_id = id.as_str().to_string();
+                    }
+
+                    self.reducer
+                        .push_item(TranscriptItem::AssistantMessage(Box::new(
+                            AssistantMessageItem {
+                                id,
+                                turn,
+                                text,
+                                images: attached,
+                                async_questions,
+                                streaming: false,
+                                created_at_ms: timestamp_ms.unwrap_or(0),
+                            },
+                        )));
+                }
+            }
+            LogRecord::Thought {
+                text, timestamp_ms, ..
+            } => {
+                let turn = self.reducer.turn_counter().max(1);
+                let id = self.next_id("thought");
+
+                self.reducer
+                    .push_item(TranscriptItem::Thought(Box::new(ThoughtItem {
+                        id,
+                        turn,
+                        text,
+                        streaming: false,
+                        created_at_ms: timestamp_ms.unwrap_or(0),
+                    })));
+            }
+            LogRecord::ToolCall {
+                call_id,
+                name,
+                title,
+                tool_type,
+                locations,
+                input_text,
+                timestamp_ms,
+                ..
+            } => {
+                self.push_tool_call(
+                    &call_id,
+                    name,
+                    title,
+                    tool_type,
+                    locations,
+                    input_text,
+                    timestamp_ms.unwrap_or(0),
+                );
+            }
+            LogRecord::ToolResult(result) => {
+                let imported = import_images(&result.images, image_importer);
+
+                self.apply_tool_result(
+                    &result.call_id,
+                    result.status,
+                    result.output_text,
+                    imported,
+                    result.timestamp_ms.unwrap_or(0),
+                );
+            }
+            LogRecord::Notice {
+                level,
+                notice_type,
+                message,
+                timestamp_ms,
+            } => {
+                self.push_notice(level, notice_type, message, timestamp_ms.unwrap_or(0));
+            }
+            LogRecord::Timestamp(_) | LogRecord::Meta(_) => {}
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -289,7 +253,7 @@ impl ExternalReplayHydrator {
         );
     }
 
-    pub(crate) fn push_notice(
+    fn push_notice(
         &mut self,
         level: NoticeLevel,
         notice_type: NoticeType,
@@ -315,8 +279,70 @@ impl ExternalReplayHydrator {
     }
 }
 
+/// Routes decoded `LogRecord`s into primary and legacy hydrator tracks, selecting primary when
+/// non-empty (needed for Codex rollout logs that carry legacy `event_msg` mirrors).
+pub(crate) struct DualChannelHydrator {
+    primary: ExternalReplayHydrator,
+    legacy: ExternalReplayHydrator,
+}
+
+impl DualChannelHydrator {
+    pub(crate) fn new(source_prefix: &'static str) -> Self {
+        Self {
+            primary: ExternalReplayHydrator::new(source_prefix),
+            legacy: ExternalReplayHydrator::new(source_prefix),
+        }
+    }
+
+    pub(crate) fn apply_records(
+        &mut self,
+        records: impl IntoIterator<Item = LogRecord>,
+        image_importer: &mut ExternalImageImporter<'_>,
+    ) {
+        for record in records {
+            let channel = match &record {
+                LogRecord::UserMessage { channel, .. }
+                | LogRecord::AssistantMessage { channel, .. }
+                | LogRecord::Thought { channel, .. }
+                | LogRecord::ToolCall { channel, .. } => *channel,
+                LogRecord::ToolResult(_) | LogRecord::Notice { .. } => LogChannel::Primary,
+                LogRecord::Timestamp(_) | LogRecord::Meta(_) => continue,
+            };
+
+            match channel {
+                LogChannel::Primary => self.primary.apply_record(record, image_importer, ""),
+                LogChannel::Legacy => self.legacy.apply_record(record, image_importer, "legacy-"),
+            }
+        }
+    }
+
+    pub(crate) fn into_items(self) -> Vec<TranscriptItem> {
+        if !self.primary.is_empty() {
+            self.primary.into_items()
+        } else {
+            self.legacy.into_items()
+        }
+    }
+}
+
+fn import_images(
+    sources: &[InlineImageSource],
+    importer: &mut ExternalImageImporter<'_>,
+) -> Vec<BlobRef> {
+    sources
+        .iter()
+        .filter_map(|source| importer.import_source(source))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use nmd_agent_backends::session_logs::{ExternalPreviewCollector, LogToolResult};
+    use nmd_base::id::ExternalChatId;
+    use nmd_protocol::workspace::{ExternalChatPreviewRole, ExternalChatSource};
+    use nmd_storage::blob_store::BlobStore;
+    use tempfile::tempdir;
+
     use super::*;
 
     #[test]
@@ -341,37 +367,58 @@ mod tests {
 
     #[test]
     fn replay_hydrator_routes_tool_results_and_ignores_orphans_via_transcript_reducer() {
-        let mut hydrator = ExternalReplayHydrator::new("test");
-        hydrator.push_user("user", "Inspect file".to_string(), Vec::new(), 100);
-        hydrator.push_thought("Checking".to_string(), 101);
+        let tmp = tempdir().expect("tempdir");
+        let blobs = BlobStore::open(tmp.path().join("blobs")).expect("blobs");
+        let mut importer = ExternalImageImporter::new(&blobs);
+        let mut hydrator = DualChannelHydrator::new("test");
 
-        hydrator.push_tool_call(
-            "call-1",
-            "Read".to_string(),
-            "Read src/lib.rs".to_string(),
-            ToolCallType::Read,
-            Vec::new(),
-            None,
-            102,
+        hydrator.apply_records(
+            [
+                LogRecord::UserMessage {
+                    channel: LogChannel::Primary,
+                    text: "Inspect file".to_string(),
+                    images: Vec::new(),
+                    timestamp_ms: Some(100),
+                },
+                LogRecord::Thought {
+                    channel: LogChannel::Primary,
+                    text: "Checking".to_string(),
+                    timestamp_ms: Some(101),
+                },
+                LogRecord::ToolCall {
+                    channel: LogChannel::Primary,
+                    call_id: "call-1".to_string(),
+                    name: "Read".to_string(),
+                    title: "Read src/lib.rs".to_string(),
+                    tool_type: ToolCallType::Read,
+                    locations: Vec::new(),
+                    input_text: None,
+                    timestamp_ms: Some(102),
+                },
+                LogRecord::ToolResult(Box::new(LogToolResult {
+                    call_id: "call-1".to_string(),
+                    status: Some(ToolCallStatus::Failed),
+                    output_text: Some("permission denied".to_string()),
+                    timestamp_ms: Some(103),
+                    ..LogToolResult::default()
+                })),
+                LogRecord::ToolResult(Box::new(LogToolResult {
+                    call_id: "orphan-call".to_string(),
+                    status: Some(ToolCallStatus::Failed),
+                    output_text: Some("should be ignored".to_string()),
+                    timestamp_ms: Some(104),
+                    ..LogToolResult::default()
+                })),
+                LogRecord::AssistantMessage {
+                    channel: LogChannel::Primary,
+                    text: "Done".to_string(),
+                    images: Vec::new(),
+                    async_questions: None,
+                    timestamp_ms: Some(105),
+                },
+            ],
+            &mut importer,
         );
-
-        hydrator.apply_tool_result(
-            "call-1",
-            Some(ToolCallStatus::Failed),
-            Some("permission denied".to_string()),
-            Vec::new(),
-            103,
-        );
-
-        hydrator.apply_tool_result(
-            "orphan-call",
-            Some(ToolCallStatus::Failed),
-            Some("should be ignored".to_string()),
-            Vec::new(),
-            104,
-        );
-
-        hydrator.push_assistant("asst", "Done".to_string(), None, None, 105);
 
         let items = hydrator.into_items();
         assert_eq!(items.len(), 4);

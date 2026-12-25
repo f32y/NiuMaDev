@@ -1,0 +1,567 @@
+//! Unified single-pass JSONL session log decoders and reusable sinks shared across live
+//! subagent history loaders (`claude`, `acp`) and external session scanning/hydration (`chat`).
+
+pub mod antigravity;
+pub mod claude;
+pub mod codex;
+
+use nmd_agent_core::agent_client::{
+    InlineImageSource, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
+};
+use nmd_agent_core::normalize_common::truncate_chars;
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
+use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_protocol::chat::{
+    AsyncQuestionAttachment, NoticeLevel, NoticeType, ToolCallStatus, ToolCallType, ToolDiff,
+    ToolLocation,
+};
+use nmd_protocol::workspace::{
+    ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
+};
+
+const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
+
+/// Distinguishes a provider's primary transcript stream from its legacy fallback stream (Codex).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogChannel {
+    Primary,
+    Legacy,
+}
+
+/// Controls how deeply a codec parses each JSONL record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeDetail {
+    /// Extracts only metadata and user/assistant display text for summary & preview scans.
+    SummaryOnly,
+    /// Extracts full transcript records including thoughts, tools, diffs, images, and notices.
+    Full,
+}
+
+/// Tail status observation emitted by Antigravity subagent logs for descriptor enrichment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannerTailState {
+    Running,
+    DoneWithoutTools,
+    Reset,
+}
+
+/// Metadata updates extracted from a single session log line.
+#[derive(Clone, Debug, Default)]
+pub struct LogMetaPatch {
+    pub external_id: Option<String>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub model: Option<String>,
+    pub tokens: Option<u64>,
+    pub custom_title: Option<String>,
+    pub ai_title: Option<String>,
+    pub meta_title: Option<String>,
+    pub excluded: bool,
+    pub last_send_message: Option<String>,
+    pub planner_tail: Option<PlannerTailState>,
+}
+
+/// Tool result payload emitted by session log decoders.
+#[derive(Clone, Debug, Default)]
+pub struct LogToolResult {
+    pub call_id: String,
+    pub name: Option<String>,
+    pub status: Option<ToolCallStatus>,
+    pub output_text: Option<String>,
+    pub diffs: Vec<ToolDiff>,
+    pub images: Vec<InlineImageSource>,
+    pub exit_code: Option<i32>,
+    pub timestamp_ms: Option<u64>,
+}
+
+/// Normalized event emitted by provider session log decoders.
+#[derive(Clone, Debug)]
+pub enum LogRecord {
+    Timestamp(u64),
+    Meta(Box<LogMetaPatch>),
+    UserMessage {
+        channel: LogChannel,
+        text: String,
+        images: Vec<InlineImageSource>,
+        timestamp_ms: Option<u64>,
+    },
+    AssistantMessage {
+        channel: LogChannel,
+        text: String,
+        images: Vec<InlineImageSource>,
+        async_questions: Option<AsyncQuestionAttachment>,
+        timestamp_ms: Option<u64>,
+    },
+    Thought {
+        channel: LogChannel,
+        text: String,
+        timestamp_ms: Option<u64>,
+    },
+    ToolCall {
+        channel: LogChannel,
+        call_id: String,
+        name: String,
+        title: String,
+        tool_type: ToolCallType,
+        locations: Vec<ToolLocation>,
+        input_text: Option<String>,
+        timestamp_ms: Option<u64>,
+    },
+    ToolResult(Box<LogToolResult>),
+    Notice {
+        level: NoticeLevel,
+        notice_type: NoticeType,
+        message: String,
+        timestamp_ms: Option<u64>,
+    },
+}
+
+/// Shared session metadata accumulator used by both [`SummarySink`] and [`PreviewSink`].
+#[derive(Default)]
+pub struct SessionMetaAcc {
+    pub external_id: Option<String>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub model: Option<String>,
+    pub custom_title: Option<String>,
+    pub ai_title: Option<String>,
+    pub meta_title: Option<String>,
+    pub first_user_text: Option<String>,
+    pub created_at_ms: Option<u64>,
+    pub updated_at_ms: Option<u64>,
+    pub excluded: bool,
+}
+
+impl SessionMetaAcc {
+    pub fn observe_timestamp(&mut self, ts: u64) {
+        self.created_at_ms = Some(self.created_at_ms.map_or(ts, |prev| prev.min(ts)));
+        self.updated_at_ms = Some(self.updated_at_ms.map_or(ts, |prev| prev.max(ts)));
+    }
+
+    pub fn observe_meta(&mut self, meta: &LogMetaPatch) -> bool {
+        if meta.excluded {
+            self.excluded = true;
+            return false;
+        }
+        if self.external_id.is_none() {
+            self.external_id.clone_from(&meta.external_id);
+        }
+        if self.cwd.is_none() {
+            self.cwd.clone_from(&meta.cwd);
+        }
+        if self.git_branch.is_none() {
+            self.git_branch.clone_from(&meta.git_branch);
+        }
+        if let Some(model) = &meta.model {
+            self.model = Some(model.clone());
+        }
+        if let Some(title) = &meta.custom_title {
+            self.custom_title = Some(title.clone());
+        }
+        if let Some(title) = &meta.ai_title {
+            self.ai_title = Some(title.clone());
+        }
+        if self.meta_title.is_none() {
+            self.meta_title.clone_from(&meta.meta_title);
+        }
+
+        true
+    }
+
+    pub fn observe_user_text(&mut self, text: &str) {
+        if self.first_user_text.is_none() && !text.is_empty() {
+            self.first_user_text = Some(text.to_string());
+        }
+    }
+
+    pub fn first_user_title(&self) -> Option<String> {
+        self.first_user_text
+            .as_deref()
+            .map(|text| collapse_whitespace_truncated(text, 120))
+            .filter(|text| !text.is_empty())
+    }
+
+    pub fn preview_snippet(&self) -> Option<String> {
+        self.first_user_text
+            .as_deref()
+            .map(|text| collapse_whitespace_truncated(text, 180))
+            .filter(|text| !text.is_empty())
+    }
+}
+
+/// Shared summary sink across Claude, Codex, and Antigravity external session scans.
+#[derive(Default)]
+pub struct SummarySink {
+    pub meta: SessionMetaAcc,
+    pub primary_messages: u64,
+    pub legacy_messages: u64,
+    pub saw_any_message: bool,
+}
+
+impl SummarySink {
+    /// Applies decoded records, returning `false` if the session was marked excluded (e.g. subagent).
+    pub fn apply(&mut self, records: &[LogRecord], count_messages: bool) -> bool {
+        for rec in records {
+            match rec {
+                LogRecord::Timestamp(ts) => self.meta.observe_timestamp(*ts),
+                LogRecord::Meta(meta) => {
+                    if !self.meta.observe_meta(meta) {
+                        return false;
+                    }
+                }
+                LogRecord::UserMessage { channel, text, .. } if !text.is_empty() => {
+                    self.saw_any_message = true;
+                    self.meta.observe_user_text(text);
+                    if count_messages {
+                        self.bump_count(*channel);
+                    }
+                }
+                LogRecord::AssistantMessage { channel, text, .. } if !text.is_empty() => {
+                    self.saw_any_message = true;
+                    if count_messages {
+                        self.bump_count(*channel);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        true
+    }
+
+    pub fn message_count(&self) -> u64 {
+        if self.primary_messages > 0 {
+            self.primary_messages
+        } else {
+            self.legacy_messages
+        }
+    }
+
+    fn bump_count(&mut self, channel: LogChannel) {
+        match channel {
+            LogChannel::Primary => self.primary_messages += 1,
+            LogChannel::Legacy => self.legacy_messages += 1,
+        }
+    }
+}
+
+/// Bounded preview message accumulator for a single log channel.
+pub struct ExternalPreviewCollector {
+    max_messages: usize,
+    messages: Vec<ExternalChatPreviewMessage>,
+    total_messages: u64,
+    stopped_early: bool,
+}
+
+impl ExternalPreviewCollector {
+    pub fn new(max_messages: usize) -> Self {
+        Self {
+            max_messages,
+            messages: Vec::new(),
+            total_messages: 0,
+            stopped_early: false,
+        }
+    }
+
+    /// Records a preview message, returning `false` once `max_messages` is exceeded.
+    pub fn push(
+        &mut self,
+        role: ExternalChatPreviewRole,
+        text: &str,
+        timestamp_ms: Option<u64>,
+    ) -> bool {
+        self.total_messages += 1;
+
+        if self.messages.len() < self.max_messages {
+            self.messages.push(ExternalChatPreviewMessage {
+                role,
+                text: truncate_chars_ascii_ellipsis(text, MAX_PREVIEW_MESSAGE_CHARS),
+                timestamp_ms,
+            });
+            true
+        } else {
+            self.stopped_early = true;
+            false
+        }
+    }
+
+    pub fn total_messages(&self) -> u64 {
+        self.total_messages
+    }
+
+    pub fn stopped_early(&self) -> bool {
+        self.stopped_early
+    }
+
+    pub fn first_user_message(&self) -> Option<&str> {
+        self.messages
+            .iter()
+            .find(|msg| msg.role == ExternalChatPreviewRole::User)
+            .map(|msg| msg.text.as_str())
+    }
+
+    pub fn into_preview(
+        self,
+        source: ExternalChatSource,
+        external_chat_id: &ExternalChatId,
+        title: String,
+        cwd: Option<String>,
+    ) -> ExternalChatPreview {
+        ExternalChatPreview {
+            source,
+            external_chat_id: external_chat_id.clone(),
+            title,
+            cwd,
+            message_count: if self.stopped_early {
+                0
+            } else {
+                self.total_messages
+            },
+            truncated: self.stopped_early || self.total_messages > self.messages.len() as u64,
+            messages: self.messages,
+        }
+    }
+}
+
+/// Dual-channel preview sink shared across Claude, Codex, and Antigravity preview scans.
+pub struct PreviewSink {
+    pub meta: SessionMetaAcc,
+    pub primary: ExternalPreviewCollector,
+    pub legacy: ExternalPreviewCollector,
+}
+
+impl PreviewSink {
+    pub fn new(max_messages: usize) -> Self {
+        Self {
+            meta: SessionMetaAcc::default(),
+            primary: ExternalPreviewCollector::new(max_messages),
+            legacy: ExternalPreviewCollector::new(max_messages),
+        }
+    }
+
+    /// Applies decoded records, returning `false` when the preview cap has been reached.
+    pub fn apply(&mut self, records: &[LogRecord]) -> bool {
+        for rec in records {
+            match rec {
+                LogRecord::Timestamp(ts) => self.meta.observe_timestamp(*ts),
+                LogRecord::Meta(meta) => {
+                    let _ = self.meta.observe_meta(meta);
+                }
+                LogRecord::UserMessage {
+                    channel,
+                    text,
+                    timestamp_ms,
+                    ..
+                } if !text.is_empty() => {
+                    self.meta.observe_user_text(text);
+
+                    if !self.push_channel(
+                        *channel,
+                        ExternalChatPreviewRole::User,
+                        text,
+                        *timestamp_ms,
+                    ) {
+                        return false;
+                    }
+                }
+                LogRecord::AssistantMessage {
+                    channel,
+                    text,
+                    timestamp_ms,
+                    ..
+                } if !text.is_empty()
+                    && !self.push_channel(
+                        *channel,
+                        ExternalChatPreviewRole::Assistant,
+                        text,
+                        *timestamp_ms,
+                    ) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+
+        true
+    }
+
+    pub fn into_collector(self) -> ExternalPreviewCollector {
+        if self.primary.total_messages() > 0 {
+            self.primary
+        } else {
+            self.legacy
+        }
+    }
+
+    fn push_channel(
+        &mut self,
+        channel: LogChannel,
+        role: ExternalChatPreviewRole,
+        text: &str,
+        timestamp_ms: Option<u64>,
+    ) -> bool {
+        match channel {
+            LogChannel::Primary => self.primary.push(role, text, timestamp_ms),
+            LogChannel::Legacy => {
+                self.legacy.push(role, text, timestamp_ms) || self.primary.total_messages() > 0
+            }
+        }
+    }
+}
+
+/// Sink turning decoded `LogRecord`s into a live `LoadedSubagentHistory` (`TranscriptEvent`s +
+/// summary metadata patch) for Claude and Antigravity subagents.
+#[derive(Default)]
+pub struct SubagentHistorySink {
+    pub events: Vec<TranscriptEvent>,
+    pub observed_model: Option<String>,
+    pub latest_tokens: Option<u64>,
+    pub last_assistant_text: Option<String>,
+    pub last_send_message: Option<String>,
+}
+
+impl SubagentHistorySink {
+    pub fn apply(&mut self, records: impl IntoIterator<Item = LogRecord>) {
+        for rec in records {
+            match rec {
+                LogRecord::Meta(meta) => {
+                    if let Some(model) = meta.model {
+                        self.observed_model = Some(model);
+                    }
+                    if let Some(tokens) = meta.tokens {
+                        self.latest_tokens =
+                            Some(self.latest_tokens.map_or(tokens, |prev| prev.max(tokens)));
+                    }
+                    if let Some(msg) = meta.last_send_message {
+                        self.last_send_message = Some(msg);
+                    }
+                }
+                LogRecord::UserMessage {
+                    text,
+                    images,
+                    timestamp_ms,
+                    ..
+                } if !text.is_empty() || !images.is_empty() => {
+                    self.events.push(TranscriptEvent::UserMessage {
+                        text,
+                        images,
+                        created_at_ms: timestamp_ms,
+                    });
+                }
+                LogRecord::Thought { text, .. } if !text.is_empty() => {
+                    self.events.push(TranscriptEvent::ThoughtTextDelta(text));
+                }
+                LogRecord::AssistantMessage { text, images, .. } => {
+                    if !text.is_empty() {
+                        self.last_assistant_text = Some(text.clone());
+                        self.events.push(TranscriptEvent::AssistantTextDelta(text));
+                    }
+
+                    for img in images {
+                        self.events.push(TranscriptEvent::AssistantImage(img));
+                    }
+                }
+                LogRecord::ToolCall {
+                    call_id,
+                    name,
+                    title,
+                    tool_type,
+                    locations,
+                    input_text,
+                    ..
+                } => {
+                    self.events.push(TranscriptEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from(call_id),
+                        name,
+                        title,
+                        tool_kind: tool_type,
+                        status: ToolCallStatus::InProgress,
+                        locations,
+                        input_text,
+                    });
+                }
+                LogRecord::ToolResult(result) => {
+                    self.events
+                        .push(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                            tool_call_id: ToolCallId::from(result.call_id),
+                            name: result.name,
+                            title: None,
+                            tool_type: None,
+                            status: result.status,
+                            locations: Vec::new(),
+                            diffs: result.diffs,
+                            images: result.images,
+                            input_text: None,
+                            output_text: result.output_text,
+                            exit_code: result.exit_code,
+                        }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn into_loaded_history(
+        self,
+        subagent_id: &SubagentId,
+        base_descriptor: Option<SubagentDelta>,
+        max_preview_chars: usize,
+        refresh_if_non_terminal: bool,
+    ) -> Option<LoadedSubagentHistory> {
+        if self.events.is_empty()
+            && base_descriptor.is_none()
+            && self.observed_model.is_none()
+            && self.latest_tokens.is_none()
+        {
+            return None;
+        }
+
+        let last_msg = self
+            .last_assistant_text
+            .or(self.last_send_message)
+            .map(|text| truncate_chars(text.trim(), max_preview_chars));
+
+        let summary_patch = if let Some(mut delta) = base_descriptor {
+            delta.subagent_id = subagent_id.clone();
+            delta.has_transcript = Some(true);
+
+            if delta.model.is_none() {
+                delta.model = self.observed_model;
+            }
+            if let Some(tokens) = self.latest_tokens {
+                delta.tokens = Some(delta.tokens.map_or(tokens, |prev| prev.max(tokens)));
+            }
+            if delta.last_message.is_none() {
+                delta.last_message = last_msg;
+            }
+
+            Some(delta)
+        } else if self.observed_model.is_some()
+            || self.latest_tokens.is_some()
+            || last_msg.is_some()
+        {
+            Some(SubagentDelta {
+                subagent_id: subagent_id.clone(),
+                model: self.observed_model,
+                tokens: self.latest_tokens,
+                last_message: last_msg,
+                has_transcript: Some(true),
+                ..SubagentDelta::default()
+            })
+        } else {
+            None
+        };
+
+        let is_terminal = summary_patch
+            .as_ref()
+            .and_then(|d| d.status)
+            .is_some_and(|status| status.is_terminal());
+
+        Some(LoadedSubagentHistory {
+            events: self.events,
+            summary_patch,
+            refresh_on_reopen: refresh_if_non_terminal && !is_terminal,
+        })
+    }
+}

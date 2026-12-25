@@ -6,27 +6,27 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
-    normalize_chat_title,
+    ClientEvent, LoadedSubagentHistory, SubagentDelta, normalize_chat_title,
 };
 use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
-use nmd_agent_core::normalize_common::{
-    extract_tool_input_text, extract_tool_locations, extract_xml_tag, infer_tool_kind_and_title,
-    truncate_chars,
-};
+use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::{now_ms, parse_timestamp_ms};
 use nmd_agent_core::utils::extract_str_any;
 use nmd_base::FieldPatch;
-use nmd_base::id::{SubagentId, ToolCallId};
-use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
+use nmd_base::id::SubagentId;
+use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
+
+use crate::session_logs::antigravity::{
+    AgDecodeState, AgLogMode, decode_antigravity_record, extract_ag_timestamp_ms,
+};
+use crate::session_logs::{DecodeDetail, LogRecord, PlannerTailState, SubagentHistorySink};
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
 const MAX_DISCOVERED_SUBAGENTS: usize = 128;
 const MAX_DISCOVERY_DEPTH: usize = 4;
 const MAX_SUBAGENT_LOG_LINES: usize = 5_000;
 const MAX_PREVIEW_CHARS: usize = 4_000;
-const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
 const LOG_TAIL_ENRICH_BYTES: u64 = 64 * 1024;
 
 /// Reads an Antigravity session's generated title from `cache/conversation_metadata.json` or
@@ -301,23 +301,24 @@ impl AntigravitySubagentObserver {
     }
 }
 
-/// Fast scan returning pre-existing subagent IDs under `<ag_root>/brain/<parentId>/.system_generated/subagents/`.
-pub fn discover_antigravity_brain_subagent_ids(
-    roots: &[PathBuf],
-    parent_session_id: &str,
-) -> HashSet<String> {
+/// Breadth-first walker over `<ag_root>/brain/<parentId>/.system_generated/subagents/*.json`,
+/// bounded by `MAX_DISCOVERY_DEPTH` and `MAX_DISCOVERED_SUBAGENTS`.
+fn walk_antigravity_brain_subagents<F>(roots: &[PathBuf], parent_session_id: &str, mut visit: F)
+where
+    F: FnMut(&fs::DirEntry, Option<&SubagentId>, &mut HashSet<String>) -> Option<String>,
+{
     if !is_valid_antigravity_id(parent_session_id) {
-        return HashSet::new();
+        return;
     }
 
-    let mut ids = HashSet::new();
     let mut visited: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    let mut queue: VecDeque<(String, Option<SubagentId>, usize)> = VecDeque::new();
+    let mut discovered_count = 0usize;
     visited.insert(parent_session_id.to_string());
-    queue.push_back((parent_session_id.to_string(), 0));
+    queue.push_back((parent_session_id.to_string(), None, 0));
 
-    while let Some((current_parent, depth)) = queue.pop_front() {
-        if depth >= MAX_DISCOVERY_DEPTH || ids.len() >= MAX_DISCOVERED_SUBAGENTS {
+    while let Some((current_parent, parent_subagent_id, depth)) = queue.pop_front() {
+        if depth >= MAX_DISCOVERY_DEPTH || discovered_count >= MAX_DISCOVERED_SUBAGENTS {
             break;
         }
 
@@ -333,27 +334,42 @@ pub fn discover_antigravity_brain_subagent_ids(
             };
 
             for entry in entries.flatten() {
-                if ids.len() >= MAX_DISCOVERED_SUBAGENTS {
+                if discovered_count >= MAX_DISCOVERED_SUBAGENTS {
                     break;
                 }
-
-                let path = entry.path();
-
-                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                    continue;
-                }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                if !is_valid_antigravity_id(stem) || !visited.insert(stem.to_string()) {
+                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
                     continue;
                 }
 
-                ids.insert(stem.to_string());
-                queue.push_back((stem.to_string(), depth + 1));
+                if let Some(child_id) = visit(&entry, parent_subagent_id.as_ref(), &mut visited) {
+                    discovered_count += 1;
+                    let child_subagent_id = SubagentId::from(child_id.clone());
+                    queue.push_back((child_id, Some(child_subagent_id), depth + 1));
+                }
             }
         }
     }
+}
+
+/// Fast scan returning pre-existing subagent IDs under `<ag_root>/brain/<parentId>/.system_generated/subagents/`.
+pub fn discover_antigravity_brain_subagent_ids(
+    roots: &[PathBuf],
+    parent_session_id: &str,
+) -> HashSet<String> {
+    let mut ids = HashSet::new();
+
+    walk_antigravity_brain_subagents(roots, parent_session_id, |entry, _parent, visited| {
+        let path = entry.path();
+        let stem = path.file_stem()?.to_str()?;
+
+        if !is_valid_antigravity_id(stem) || !visited.insert(stem.to_string()) {
+            return None;
+        }
+
+        ids.insert(stem.to_string());
+
+        Some(stem.to_string())
+    });
 
     ids
 }
@@ -364,72 +380,30 @@ pub fn discover_antigravity_brain_subagents(
     roots: &[PathBuf],
     parent_session_id: &str,
 ) -> Vec<SubagentDelta> {
-    if !is_valid_antigravity_id(parent_session_id) {
-        return Vec::new();
-    }
-
     let mut deltas = Vec::new();
-    let mut visited: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<(String, Option<SubagentId>, usize)> = VecDeque::new();
-    visited.insert(parent_session_id.to_string());
-    queue.push_back((parent_session_id.to_string(), None, 0));
 
-    while let Some((current_parent, parent_subagent_id, depth)) = queue.pop_front() {
-        if depth >= MAX_DISCOVERY_DEPTH || deltas.len() >= MAX_DISCOVERED_SUBAGENTS {
-            break;
+    walk_antigravity_brain_subagents(roots, parent_session_id, |entry, parent, visited| {
+        let path = entry.path();
+        let meta = entry.metadata().ok()?;
+
+        if !meta.is_file() || meta.len() > MAX_DESCRIPTOR_BYTES {
+            return None;
         }
 
-        for root in roots {
-            let subagents_dir = root
-                .join("brain")
-                .join(&current_parent)
-                .join(".system_generated")
-                .join("subagents");
+        let raw = fs::read_to_string(&path).ok()?;
+        let parsed = serde_json::from_str::<Value>(&raw).ok()?;
+        let mut delta = parse_antigravity_descriptor(&parsed, &path, parent.cloned())?;
+        let child_id = delta.subagent_id.as_str().to_string();
 
-            let Ok(entries) = fs::read_dir(&subagents_dir) else {
-                continue;
-            };
-
-            for entry in entries.flatten() {
-                if deltas.len() >= MAX_DISCOVERED_SUBAGENTS {
-                    break;
-                }
-
-                let path = entry.path();
-
-                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                    continue;
-                }
-                let Ok(meta) = entry.metadata() else {
-                    continue;
-                };
-                if !meta.is_file() || meta.len() > MAX_DESCRIPTOR_BYTES {
-                    continue;
-                }
-                let Ok(raw) = fs::read_to_string(&path) else {
-                    continue;
-                };
-                let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-                    continue;
-                };
-                let Some(mut delta) =
-                    parse_antigravity_descriptor(&parsed, &path, parent_subagent_id.clone())
-                else {
-                    continue;
-                };
-
-                let child_id = delta.subagent_id.as_str().to_string();
-
-                if !is_valid_antigravity_id(&child_id) || !visited.insert(child_id.clone()) {
-                    continue;
-                }
-
-                enrich_delta_from_subagent_log(roots, &child_id, &mut delta);
-                queue.push_back((child_id, Some(delta.subagent_id.clone()), depth + 1));
-                deltas.push(delta);
-            }
+        if !is_valid_antigravity_id(&child_id) || !visited.insert(child_id.clone()) {
+            return None;
         }
-    }
+
+        enrich_delta_from_subagent_log(roots, &child_id, &mut delta);
+        deltas.push(delta);
+
+        Some(child_id)
+    });
 
     deltas
 }
@@ -450,15 +424,10 @@ pub fn load_antigravity_subagent_history(
 
     let descriptor = find_antigravity_descriptor(roots, parent_session_id, sid);
     let log_path = find_antigravity_brain_log(roots, sid);
-    let mut events = Vec::new();
-    let mut pending_fifo_tools: VecDeque<(String, String)> = VecDeque::new();
-    let mut tool_names_by_id: HashMap<String, String> = HashMap::new();
-    let mut observed_model: Option<String> = None;
-    let mut total_tokens: Option<u64> = None;
-    let mut last_assistant_text: Option<String> = None;
-    let mut last_send_message: Option<String> = None;
+    let mut decode_state = AgDecodeState::default();
+    let mut sink = SubagentHistorySink::default();
+    let mut records = Vec::new();
     let mut line_count: usize = 0;
-    let mut synthetic_tool_seq: u64 = 0;
 
     if let Some(ref path) = log_path {
         let _ = for_each_jsonl_line(path, None, |line, _| {
@@ -472,196 +441,28 @@ pub fn load_antigravity_subagent_history(
                 return true;
             };
 
-            let created_at_ms = record
-                .get("created_at")
-                .or_else(|| record.get("createdAt"))
-                .or_else(|| record.get("timestamp"))
-                .and_then(parse_timestamp_ms);
+            records.clear();
 
-            if let Some(model) = record
-                .get("model")
-                .or_else(|| record.get("metadata").and_then(|m| m.get("model")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty() && !val.eq_ignore_ascii_case("inherit"))
-            {
-                observed_model = Some(model.to_string());
-            }
+            decode_antigravity_record(
+                &record,
+                AgLogMode::Subagent,
+                DecodeDetail::Full,
+                &mut decode_state,
+                &mut records,
+            );
 
-            if let Some(tokens) = extract_ag_tokens(&record) {
-                total_tokens = Some(total_tokens.map_or(tokens, |prev| prev.max(tokens)));
-            }
-
-            let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
-
-            let source = record
-                .get("source")
-                .or_else(|| record.get("role"))
-                .or_else(|| record.get("author"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let is_tool_result = matches!(record_type, "GENERIC" | "TOOL_RESULT")
-                || matches!(source, "GENERIC" | "TOOL" | "tool");
-
-            let is_user_or_system = matches!(record_type, "USER_INPUT" | "SYSTEM_MESSAGE")
-                || matches!(source, "USER_EXPLICIT" | "USER" | "user" | "SYSTEM");
-            let is_model_turn = record_type == "PLANNER_RESPONSE"
-                || (!is_tool_result
-                    && !is_user_or_system
-                    && matches!(source, "MODEL" | "ASSISTANT" | "model" | "assistant"));
-
-            if is_tool_result {
-                let explicit_id = record
-                    .get("tool_call_id")
-                    .or_else(|| record.get("toolCallId"))
-                    .or_else(|| record.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|id| tool_names_by_id.contains_key(*id))
-                    .map(str::to_string);
-
-                let paired = if let Some(id) = explicit_id {
-                    let name = tool_names_by_id
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or_else(|| "tool".to_string());
-                    pending_fifo_tools.retain(|(pending_id, _)| pending_id != &id);
-                    Some((id, name))
-                } else {
-                    pending_fifo_tools.pop_front()
-                };
-
-                if let Some((call_id, name)) = paired {
-                    let output_text = extract_ag_generic_output(&record)
-                        .map(|val| truncate_chars(&val, MAX_TOOL_OUTPUT_CHARS));
-
-                    let is_error = record
-                        .get("is_error")
-                        .or_else(|| record.get("isError"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-
-                    events.push(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                        tool_call_id: ToolCallId::from(call_id),
-                        name: Some(name),
-                        title: None,
-                        tool_type: None,
-                        status: Some(if is_error {
-                            ToolCallStatus::Failed
-                        } else {
-                            ToolCallStatus::Completed
-                        }),
-                        locations: Vec::new(),
-                        diffs: Vec::new(),
-                        images: Vec::new(),
-                        input_text: None,
-                        output_text,
-                        exit_code: None,
-                    }));
-                }
-            } else if is_user_or_system {
-                if let Some(text) = extract_ag_user_text(&record) {
-                    events.push(TranscriptEvent::UserMessage {
-                        text,
-                        images: Vec::new(),
-                        created_at_ms,
-                    });
-                }
-            } else if is_model_turn {
-                if let Some(thought) = extract_ag_thought(&record) {
-                    events.push(TranscriptEvent::ThoughtTextDelta(thought));
-                }
-
-                if let Some(calls) = record
-                    .get("tool_calls")
-                    .or_else(|| record.get("toolCalls"))
-                    .and_then(Value::as_array)
-                {
-                    for call in calls {
-                        let Some(name) = call.get("name").and_then(Value::as_str) else {
-                            continue;
-                        };
-
-                        let normalized_args = call
-                            .get("args")
-                            .or_else(|| call.get("arguments"))
-                            .map(normalize_ag_tool_args);
-                        let args_ref = normalized_args.as_ref();
-
-                        if name == "send_message"
-                            && let Some(msg) = args_ref.and_then(Value::as_object).and_then(|obj| {
-                                extract_str_any(obj, &["Message", "message", "content"])
-                            })
-                        {
-                            last_send_message = Some(msg);
-                        }
-
-                        let call_id = call
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| {
-                                synthetic_tool_seq += 1;
-                                format!("ag-sub-tool-{synthetic_tool_seq}")
-                            });
-
-                        let (tool_kind, title) = infer_tool_kind_and_title(name, args_ref);
-                        let locations = extract_tool_locations(args_ref);
-                        tool_names_by_id.insert(call_id.clone(), name.to_string());
-                        pending_fifo_tools.push_back((call_id.clone(), name.to_string()));
-
-                        events.push(TranscriptEvent::ToolCallStarted {
-                            tool_call_id: ToolCallId::from(call_id),
-                            name: name.to_string(),
-                            title,
-                            tool_kind,
-                            status: ToolCallStatus::InProgress,
-                            locations,
-                            input_text: extract_tool_input_text(name, args_ref),
-                        });
-                    }
-                }
-
-                if let Some(text) = extract_ag_model_text(&record) {
-                    last_assistant_text = Some(text.clone());
-                    events.push(TranscriptEvent::AssistantTextDelta(text));
-                }
-            }
+            sink.apply(records.drain(..));
 
             true
         });
     }
 
-    if events.is_empty() && descriptor.is_none() {
+    if sink.events.is_empty() && descriptor.is_none() {
         return None;
     }
 
-    let mut summary_patch = descriptor.unwrap_or_else(|| SubagentDelta::new(subagent_id.clone()));
-    summary_patch.subagent_id = subagent_id.clone();
-    summary_patch.has_transcript = Some(true);
-
-    if summary_patch.model.is_none() {
-        summary_patch.model = observed_model;
-    }
-    if let Some(tokens) = total_tokens {
-        summary_patch.tokens = Some(summary_patch.tokens.map_or(tokens, |prev| prev.max(tokens)));
-    }
-
-    if summary_patch.last_message.is_none() {
-        summary_patch.last_message = last_assistant_text
-            .or(last_send_message)
-            .map(|text| truncate_chars(text.trim(), MAX_PREVIEW_CHARS));
-    }
-
-    let is_terminal = summary_patch
-        .status
-        .is_some_and(SubagentStatus::is_terminal);
-
-    Some(LoadedSubagentHistory {
-        events,
-        summary_patch: Some(summary_patch),
-        refresh_on_reopen: !is_terminal,
-    })
+    let base_descriptor = descriptor.unwrap_or_else(|| SubagentDelta::new(subagent_id.clone()));
+    sink.into_loaded_history(subagent_id, Some(base_descriptor), MAX_PREVIEW_CHARS, true)
 }
 
 pub(crate) fn find_antigravity_brain_log(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
@@ -825,11 +626,7 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
         if reader.read_line(&mut first_line).is_ok()
             && let Some(rec) = parse_jsonl_bytes(first_line.as_bytes())
         {
-            delta.started_at_ms = rec
-                .get("created_at")
-                .or_else(|| rec.get("createdAt"))
-                .or_else(|| rec.get("timestamp"))
-                .and_then(parse_timestamp_ms);
+            delta.started_at_ms = extract_ag_timestamp_ms(&rec);
         }
     }
 
@@ -854,13 +651,14 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
         &tail_buf[..]
     };
 
+    let mut decode_state = AgDecodeState::default();
+    let mut records = Vec::new();
     let mut last_model: Option<String> = None;
     let mut max_tokens: Option<u64> = None;
     let mut last_text: Option<String> = None;
     let mut last_send_msg: Option<String> = None;
     let mut last_ts: Option<u64> = None;
-    let mut last_planner_done_without_tools = false;
-    let mut last_record_running = false;
+    let mut tail_state = PlannerTailState::Reset;
 
     for raw_line in tail_slice.split(|&b| b == b'\n') {
         if raw_line.is_empty() {
@@ -870,68 +668,38 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
             continue;
         };
 
-        if let Some(ts) = rec
-            .get("created_at")
-            .or_else(|| rec.get("createdAt"))
-            .or_else(|| rec.get("timestamp"))
-            .and_then(parse_timestamp_ms)
-        {
-            last_ts = Some(ts);
-        }
+        records.clear();
 
-        if let Some(model) = rec
-            .get("model")
-            .or_else(|| rec.get("metadata").and_then(|m| m.get("model")))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty() && !val.eq_ignore_ascii_case("inherit"))
-        {
-            last_model = Some(model.to_string());
-        }
+        decode_antigravity_record(
+            &rec,
+            AgLogMode::Subagent,
+            DecodeDetail::SummaryOnly,
+            &mut decode_state,
+            &mut records,
+        );
 
-        if let Some(tokens) = extract_ag_tokens(&rec) {
-            max_tokens = Some(max_tokens.map_or(tokens, |prev| prev.max(tokens)));
-        }
-
-        let record_type = rec.get("type").and_then(Value::as_str).unwrap_or("");
-        let source = rec.get("source").and_then(Value::as_str).unwrap_or("");
-        let rec_status = rec.get("status").and_then(Value::as_str).unwrap_or("");
-        let is_tool_result =
-            matches!(record_type, "GENERIC" | "TOOL_RESULT") || source == "GENERIC";
-
-        if !is_tool_result && (record_type == "PLANNER_RESPONSE" || source == "MODEL") {
-            let tool_calls = rec
-                .get("tool_calls")
-                .or_else(|| rec.get("toolCalls"))
-                .and_then(Value::as_array);
-            let has_tools = tool_calls.is_some_and(|calls| !calls.is_empty());
-
-            if let Some(calls) = tool_calls {
-                for call in calls {
-                    if call.get("name").and_then(Value::as_str) == Some("send_message")
-                        && let Some(args) = call
-                            .get("args")
-                            .or_else(|| call.get("arguments"))
-                            .map(normalize_ag_tool_args)
-                        && let Some(msg) = args.as_object().and_then(|obj| {
-                            extract_str_any(obj, &["Message", "message", "content"])
-                        })
-                    {
-                        last_send_msg = Some(msg);
+        for item in &records {
+            match item {
+                LogRecord::Timestamp(ts) => last_ts = Some(*ts),
+                LogRecord::AssistantMessage { text, .. } if !text.is_empty() => {
+                    last_text = Some(text.clone());
+                }
+                LogRecord::Meta(meta) => {
+                    if let Some(model) = &meta.model {
+                        last_model = Some(model.clone());
+                    }
+                    if let Some(tokens) = meta.tokens {
+                        max_tokens = Some(max_tokens.map_or(tokens, |prev| prev.max(tokens)));
+                    }
+                    if let Some(msg) = &meta.last_send_message {
+                        last_send_msg = Some(msg.clone());
+                    }
+                    if let Some(state) = meta.planner_tail {
+                        tail_state = state;
                     }
                 }
+                _ => {}
             }
-
-            if let Some(text) = extract_ag_model_text(&rec) {
-                last_text = Some(text);
-            }
-
-            last_record_running = matches!(rec_status, "RUNNING" | "IN_PROGRESS" | "PENDING");
-            last_planner_done_without_tools =
-                !has_tools && matches!(rec_status, "DONE" | "COMPLETED" | "");
-        } else if is_tool_result {
-            last_planner_done_without_tools = false;
-            last_record_running = false;
         }
     }
 
@@ -949,10 +717,10 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
     }
 
     if matches!(delta.status, Some(SubagentStatus::Idle) | None) {
-        if last_record_running {
-            delta.status = Some(SubagentStatus::Running);
-        } else if last_planner_done_without_tools {
-            delta.status = Some(SubagentStatus::Completed);
+        match tail_state {
+            PlannerTailState::Running => delta.status = Some(SubagentStatus::Running),
+            PlannerTailState::DoneWithoutTools => delta.status = Some(SubagentStatus::Completed),
+            PlannerTailState::Reset => {}
         }
     }
 
@@ -1032,166 +800,11 @@ fn scan_conversation_id_in_text(text: &str) -> Option<String> {
     None
 }
 
-fn extract_ag_user_text(record: &Value) -> Option<String> {
-    let raw = record
-        .get("content")
-        .or_else(|| record.get("text"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())?;
-
-    if let Some(inner) = extract_xml_tag(raw, "USER_REQUEST") {
-        let clean = inner.trim();
-        if !clean.is_empty() {
-            return Some(clean.to_string());
-        }
-    }
-
-    if let Some(inner) = extract_xml_tag(raw, "SYSTEM_MESSAGE") {
-        let clean = inner.trim();
-
-        if let Some(idx) = clean.find("content=") {
-            let body = clean[idx + "content=".len()..].trim();
-            if !body.is_empty() {
-                return Some(body.to_string());
-            }
-        }
-
-        if !clean.is_empty() {
-            return Some(clean.to_string());
-        }
-    }
-
-    Some(raw.to_string())
-}
-
-fn normalize_ag_tool_args(args: &Value) -> Value {
-    let Some(map) = args.as_object() else {
-        return args.clone();
-    };
-
-    let mut out = Map::with_capacity(map.len());
-
-    for (key, val) in map {
-        let normalized = match val.as_str() {
-            Some(raw) if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 => {
-                serde_json::from_str::<String>(raw)
-                    .map(Value::String)
-                    .unwrap_or_else(|_| val.clone())
-            }
-            _ => val.clone(),
-        };
-
-        out.insert(key.clone(), normalized);
-    }
-
-    Value::Object(out)
-}
-
-fn extract_ag_model_text(record: &Value) -> Option<String> {
-    record
-        .get("content")
-        .or_else(|| record.get("text"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
-}
-
-fn extract_ag_thought(record: &Value) -> Option<String> {
-    record
-        .get("thinking")
-        .or_else(|| record.get("thought"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
-}
-
-fn extract_ag_generic_output(record: &Value) -> Option<String> {
-    if let Some(text) = record
-        .get("content")
-        .or_else(|| record.get("output"))
-        .or_else(|| record.get("text"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        return Some(text.to_string());
-    }
-
-    record
-        .get("output")
-        .filter(|val| !val.is_null())
-        .and_then(|val| serde_json::to_string(val).ok())
-}
-
-fn extract_ag_tokens(record: &Value) -> Option<u64> {
-    if let Some(usage) = record.get("usage").and_then(Value::as_object) {
-        if let Some(total) = usage
-            .get("total_tokens")
-            .or_else(|| usage.get("totalTokens"))
-            .and_then(Value::as_u64)
-            .filter(|&val| val > 0)
-        {
-            return Some(total);
-        }
-
-        let input = usage
-            .get("input_tokens")
-            .or_else(|| usage.get("prompt_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-
-        let output = usage
-            .get("output_tokens")
-            .or_else(|| usage.get("completion_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let sum = input.saturating_add(output);
-
-        if sum > 0 {
-            return Some(sum);
-        }
-    }
-
-    let top_input = record
-        .get("input_tokens")
-        .or_else(|| record.get("inputTokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let top_cache_read = record
-        .get("cache_read_tokens")
-        .or_else(|| record.get("cacheReadTokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let top_output = record
-        .get("output_tokens")
-        .or_else(|| record.get("outputTokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let top_sum = top_input
-        .saturating_add(top_cache_read)
-        .saturating_add(top_output);
-
-    if top_sum > 0 {
-        return Some(top_sum);
-    }
-
-    record
-        .get("token_count")
-        .or_else(|| record.get("tokenCount"))
-        .and_then(Value::as_u64)
-        .filter(|&val| val > 0)
-}
-
 #[cfg(test)]
 mod tests {
     use std::slice;
 
+    use nmd_agent_core::agent_client::TranscriptEvent;
     use serde_json::json;
     use tempfile::tempdir;
 

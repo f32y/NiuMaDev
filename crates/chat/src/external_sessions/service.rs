@@ -105,52 +105,76 @@ pub fn commit_external_scan_cache_updates(
     }
 }
 
-struct DiscoveredClaudeRoot {
-    provider_ids: Vec<ProviderId>,
-    files: Vec<(PathBuf, FileWatermark)>,
-}
-
-struct DiscoveredCodexRoot {
-    provider_ids: Vec<ProviderId>,
-    index_titles: HashMap<String, String>,
-    files: Vec<(PathBuf, FileWatermark)>,
-}
-
-struct DiscoveredAntigravityRoot {
-    provider_ids: Vec<ProviderId>,
-    cwd_index: AntigravityCwdIndex,
-    files: Vec<(PathBuf, FileWatermark)>,
-    db_only_summaries: Vec<ParsedExternalSummary>,
-}
-
-enum ParseJob {
-    Claude {
-        path: PathBuf,
-        watermark: FileWatermark,
-        provider_ids: Vec<ProviderId>,
-    },
+enum SourceRootData {
+    Claude,
     Codex {
-        path: PathBuf,
-        watermark: FileWatermark,
-        provider_ids: Vec<ProviderId>,
-        root_idx: usize,
+        index_titles: HashMap<String, String>,
     },
     Antigravity {
-        path: PathBuf,
-        watermark: FileWatermark,
-        provider_ids: Vec<ProviderId>,
-        root_idx: usize,
+        cwd_index: AntigravityCwdIndex,
+        db_only_summaries: Vec<ParsedExternalSummary>,
     },
 }
 
-impl ParseJob {
-    fn size_bytes(&self) -> u64 {
-        match self {
-            Self::Claude { watermark, .. }
-            | Self::Codex { watermark, .. }
-            | Self::Antigravity { watermark, .. } => watermark.size_bytes,
+struct DiscoveredSourceRoot {
+    provider_ids: Vec<ProviderId>,
+    files: Vec<(PathBuf, FileWatermark)>,
+    data: SourceRootData,
+}
+
+impl DiscoveredSourceRoot {
+    fn enrich_cached(&self, path: &Path, summary: &mut ParsedExternalSummary) -> bool {
+        match &self.data {
+            SourceRootData::Claude => false,
+            SourceRootData::Codex { index_titles } => {
+                if let Some(indexed) = index_titles.get(summary.external_chat_id.as_str())
+                    && summary.title != *indexed
+                {
+                    summary.title = indexed.clone();
+                    return true;
+                }
+
+                false
+            }
+            SourceRootData::Antigravity { cwd_index, .. } => {
+                if summary.cwd.is_none()
+                    && let Some(conv_id) = extract_antigravity_conv_id(path)
+                    && let Some(enriched) = cwd_index.resolve_cwd(
+                        &conv_id,
+                        summary.preview_snippet.as_deref(),
+                        Some(summary.created_at_ms),
+                    )
+                {
+                    summary.cwd = Some(enriched);
+                    return true;
+                }
+
+                false
+            }
         }
     }
+
+    fn parse_summary(
+        &self,
+        path: &Path,
+        watermark: FileWatermark,
+    ) -> Option<ParsedExternalSummary> {
+        match &self.data {
+            SourceRootData::Claude => parse_claude_summary(path, watermark),
+            SourceRootData::Codex { index_titles } => {
+                parse_codex_summary(path, watermark, index_titles)
+            }
+            SourceRootData::Antigravity { cwd_index, .. } => {
+                parse_antigravity_summary(path, watermark, cwd_index)
+            }
+        }
+    }
+}
+
+struct ParseJob {
+    path: PathBuf,
+    watermark: FileWatermark,
+    root_idx: usize,
 }
 
 fn scan_worker_count(job_count: usize) -> usize {
@@ -174,16 +198,14 @@ pub fn run_parallel_external_disk_scan(
     let scan_now = now_ms();
 
     // Stage 1: discover all three sources and load their metadata indices in parallel.
-    let (claude_roots, codex_roots, ag_roots) = thread::scope(|scope| {
+    let discovered_roots: Vec<DiscoveredSourceRoot> = thread::scope(|scope| {
         let claude_handle = scope.spawn(|| {
             resolve_claude_scan_roots(providers, roots_override)
                 .into_iter()
-                .map(|root| {
-                    let files = collect_claude_files(&root.path, max_files_per_source);
-                    DiscoveredClaudeRoot {
-                        provider_ids: root.provider_ids,
-                        files,
-                    }
+                .map(|root| DiscoveredSourceRoot {
+                    provider_ids: root.provider_ids,
+                    files: collect_claude_files(&root.path, max_files_per_source),
+                    data: SourceRootData::Claude,
                 })
                 .collect::<Vec<_>>()
         });
@@ -191,15 +213,12 @@ pub fn run_parallel_external_disk_scan(
         let codex_handle = scope.spawn(|| {
             resolve_codex_scan_roots(providers, roots_override)
                 .into_iter()
-                .map(|root| {
-                    let index_titles = load_codex_session_index(&root.path);
-                    let files = collect_codex_files(&root.path, max_files_per_source);
-
-                    DiscoveredCodexRoot {
-                        provider_ids: root.provider_ids,
-                        index_titles,
-                        files,
-                    }
+                .map(|root| DiscoveredSourceRoot {
+                    provider_ids: root.provider_ids,
+                    files: collect_codex_files(&root.path, max_files_per_source),
+                    data: SourceRootData::Codex {
+                        index_titles: load_codex_session_index(&root.path),
+                    },
                 })
                 .collect::<Vec<_>>()
         });
@@ -222,20 +241,23 @@ pub fn run_parallel_external_disk_scan(
                         max_files_per_source,
                     );
 
-                    DiscoveredAntigravityRoot {
+                    DiscoveredSourceRoot {
                         provider_ids: root.provider_ids,
-                        cwd_index,
                         files,
-                        db_only_summaries,
+                        data: SourceRootData::Antigravity {
+                            cwd_index,
+                            db_only_summaries,
+                        },
                     }
                 })
                 .collect::<Vec<_>>()
         });
 
-        let claude = claude_handle.join().unwrap_or_default();
-        let codex = codex_handle.join().unwrap_or_default();
-        let ag = ag_handle.join().unwrap_or_default();
-        (claude, codex, ag)
+        let mut roots = claude_handle.join().unwrap_or_default();
+        roots.extend(codex_handle.join().unwrap_or_default());
+        roots.extend(ag_handle.join().unwrap_or_default());
+
+        roots
     });
 
     let mut parsed_entries: Vec<(ParsedExternalSummary, Vec<ProviderId>)> = Vec::new();
@@ -243,28 +265,7 @@ pub fn run_parallel_external_disk_scan(
     let mut seen_paths: HashSet<String> = HashSet::new();
     let mut parse_jobs: Vec<ParseJob> = Vec::new();
 
-    for root in claude_roots {
-        for (path, watermark) in root.files {
-            let path_str = path.to_string_lossy().to_string();
-            seen_paths.insert(path_str.clone());
-
-            if let Some(summary) =
-                lookup_cached_summary(&snapshot.cache_by_path, &path_str, watermark)
-            {
-                if !summary.skipped {
-                    parsed_entries.push((summary, root.provider_ids.clone()));
-                }
-            } else {
-                parse_jobs.push(ParseJob::Claude {
-                    path,
-                    watermark,
-                    provider_ids: root.provider_ids.clone(),
-                });
-            }
-        }
-    }
-
-    for (root_idx, root) in codex_roots.iter().enumerate() {
+    for (root_idx, root) in discovered_roots.iter().enumerate() {
         for (path, watermark) in &root.files {
             let path_str = path.to_string_lossy().to_string();
             seen_paths.insert(path_str.clone());
@@ -272,85 +273,48 @@ pub fn run_parallel_external_disk_scan(
             if let Some(mut summary) =
                 lookup_cached_summary(&snapshot.cache_by_path, &path_str, *watermark)
             {
-                if let Some(indexed) = root.index_titles.get(summary.external_chat_id.as_str())
-                    && summary.title != *indexed
-                {
-                    summary.title = indexed.clone();
+                if root.enrich_cached(path, &mut summary) {
                     cache_upserts.push(summary_to_cache_record(&summary, scan_now));
                 }
-
                 if !summary.skipped {
                     parsed_entries.push((summary, root.provider_ids.clone()));
                 }
             } else {
-                parse_jobs.push(ParseJob::Codex {
+                parse_jobs.push(ParseJob {
                     path: path.clone(),
                     watermark: *watermark,
-                    provider_ids: root.provider_ids.clone(),
-                    root_idx,
-                });
-            }
-        }
-    }
-
-    for (root_idx, root) in ag_roots.iter().enumerate() {
-        for (path, watermark) in &root.files {
-            let path_str = path.to_string_lossy().to_string();
-            seen_paths.insert(path_str.clone());
-
-            if let Some(mut summary) =
-                lookup_cached_summary(&snapshot.cache_by_path, &path_str, *watermark)
-            {
-                if summary.cwd.is_none()
-                    && let Some(conv_id) = extract_antigravity_conv_id(path)
-                    && let Some(enriched) = root.cwd_index.resolve_cwd(
-                        &conv_id,
-                        summary.preview_snippet.as_deref(),
-                        Some(summary.created_at_ms),
-                    )
-                {
-                    summary.cwd = Some(enriched);
-                    cache_upserts.push(summary_to_cache_record(&summary, scan_now));
-                }
-
-                if !summary.skipped {
-                    parsed_entries.push((summary, root.provider_ids.clone()));
-                }
-            } else {
-                parse_jobs.push(ParseJob::Antigravity {
-                    path: path.clone(),
-                    watermark: *watermark,
-                    provider_ids: root.provider_ids.clone(),
                     root_idx,
                 });
             }
         }
 
-        for summary in &root.db_only_summaries {
-            parsed_entries.push((summary.clone(), root.provider_ids.clone()));
+        if let SourceRootData::Antigravity {
+            db_only_summaries, ..
+        } = &root.data
+        {
+            for summary in db_only_summaries {
+                parsed_entries.push((summary.clone(), root.provider_ids.clone()));
+            }
         }
     }
 
     // Stage 2: parse all cache-miss files concurrently using LPT work-stealing across CPU threads.
     if !parse_jobs.is_empty() {
-        parse_jobs.sort_by_key(|job| Reverse(job.size_bytes()));
+        parse_jobs.sort_by_key(|job| Reverse(job.watermark.size_bytes));
         let worker_count = scan_worker_count(parse_jobs.len());
         let next_idx = AtomicUsize::new(0);
         let jobs_ref = parse_jobs.as_slice();
-        let codex_ref = codex_roots.as_slice();
-        let ag_ref = ag_roots.as_slice();
+        let roots_ref = discovered_roots.as_slice();
+
+        let run_job = |job: &ParseJob| {
+            let root = &roots_ref[job.root_idx];
+            root.parse_summary(&job.path, job.watermark)
+                .map(|summary| (summary, root.provider_ids.clone()))
+        };
 
         let worker_results: Vec<Vec<(ParsedExternalSummary, Vec<ProviderId>)>> =
             if worker_count <= 1 {
-                let mut local = Vec::with_capacity(jobs_ref.len());
-
-                for job in jobs_ref {
-                    if let Some(parsed) = execute_parse_job(job, codex_ref, ag_ref) {
-                        local.push(parsed);
-                    }
-                }
-
-                vec![local]
+                vec![jobs_ref.iter().filter_map(run_job).collect()]
             } else {
                 thread::scope(|scope| {
                     let mut handles = Vec::with_capacity(worker_count);
@@ -365,10 +329,7 @@ pub fn run_parallel_external_disk_scan(
                                 if idx >= jobs_ref.len() {
                                     break;
                                 }
-
-                                if let Some(parsed) =
-                                    execute_parse_job(&jobs_ref[idx], codex_ref, ag_ref)
-                                {
+                                if let Some(parsed) = run_job(&jobs_ref[idx]) {
                                     local.push(parsed);
                                 }
                             }
@@ -460,34 +421,6 @@ pub fn run_parallel_external_disk_scan(
             stale_paths,
         },
     )
-}
-
-fn execute_parse_job(
-    job: &ParseJob,
-    codex_roots: &[DiscoveredCodexRoot],
-    ag_roots: &[DiscoveredAntigravityRoot],
-) -> Option<(ParsedExternalSummary, Vec<ProviderId>)> {
-    match job {
-        ParseJob::Claude {
-            path,
-            watermark,
-            provider_ids,
-        } => parse_claude_summary(path, *watermark).map(|summary| (summary, provider_ids.clone())),
-        ParseJob::Codex {
-            path,
-            watermark,
-            provider_ids,
-            root_idx,
-        } => parse_codex_summary(path, *watermark, &codex_roots[*root_idx].index_titles)
-            .map(|summary| (summary, provider_ids.clone())),
-        ParseJob::Antigravity {
-            path,
-            watermark,
-            provider_ids,
-            root_idx,
-        } => parse_antigravity_summary(path, *watermark, &ag_roots[*root_idx].cwd_index)
-            .map(|summary| (summary, provider_ids.clone())),
-    }
 }
 
 /// Scans Claude Code, Codex, and Antigravity local session stores across all configured provider

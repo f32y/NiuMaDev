@@ -3,6 +3,7 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nmd_agent_core::agent_client::InlineImageSource;
 use nmd_protocol::chat::BlobRef;
 use nmd_storage::blob_store::{
     BlobStore, MAX_IMAGE_BLOB_BYTES, is_supported_image_media_type, normalize_image_media_type,
@@ -25,6 +26,16 @@ impl<'a> ExternalImageImporter<'a> {
         Self {
             blobs,
             imported_count: 0,
+        }
+    }
+
+    pub fn import_source(&mut self, source: &InlineImageSource) -> Option<BlobRef> {
+        match source {
+            InlineImageSource::Base64 {
+                media_type,
+                base64_data,
+            } => self.import_base64(base64_data, media_type.as_deref()),
+            InlineImageSource::LocalFile { path } => self.import_local_path_or_uri(path),
         }
     }
 

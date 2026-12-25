@@ -3,23 +3,23 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
-    extract_inline_image_from_block,
+    ClientEvent, LoadedSubagentHistory, SubagentDelta, TranscriptEvent,
 };
 use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::provider_env::get_env_value;
 use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_base::FieldPatch;
-use nmd_base::id::{SubagentId, ToolCallId};
+use nmd_base::id::SubagentId;
 use nmd_platform::path::{resolve_home_dir as default_home_dir, resolve_home_dir_from_lookup};
-use nmd_protocol::chat::{SubagentOperation, SubagentStatus, ToolCallStatus};
+use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
 use serde_json::{Map, Value};
 
-use crate::claude::normalize::{
-    classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
-    extract_claude_tool_output, format_claude_tool_title, is_claude_subagent_tool_name,
+use crate::session_logs::claude::{
+    ClaudeDecodeState, ClaudeLogMode, decode_claude_record, extract_usage_total_tokens,
+    normalize_claude_model_name,
 };
+use crate::session_logs::{DecodeDetail, SubagentHistorySink};
 
 pub const PROVISIONAL_SUBAGENT_PREFIX: &str = "provisional:";
 const MAX_SUBAGENT_HISTORY_LINES: usize = 5_000;
@@ -923,11 +923,9 @@ pub fn parse_claude_subagent_jsonl(
     path: &Path,
     subagent_id: &SubagentId,
 ) -> Option<LoadedSubagentHistory> {
-    let mut events = Vec::new();
-    let mut tool_names_by_id: HashMap<String, String> = HashMap::new();
-    let mut observed_model: Option<String> = None;
-    let mut latest_tokens: Option<u64> = None;
-    let mut last_assistant_text: Option<String> = None;
+    let mut decode_state = ClaudeDecodeState::default();
+    let mut sink = SubagentHistorySink::default();
+    let mut records = Vec::new();
     let mut line_count: usize = 0;
 
     let _ = for_each_jsonl_line(path, None, |line, _| {
@@ -940,221 +938,23 @@ pub fn parse_claude_subagent_jsonl(
         let Some(record) = parse_jsonl_bytes(line) else {
             return true;
         };
-        if record.get("isMeta").and_then(Value::as_bool) == Some(true) {
-            return true;
-        }
 
-        let created_at_ms = record.get("timestamp").and_then(parse_timestamp_ms);
-        let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+        records.clear();
 
-        match record_type {
-            "user" => {
-                let tool_use_result = record
-                    .get("toolUseResult")
-                    .or_else(|| record.get("tool_use_result"));
+        decode_claude_record(
+            &record,
+            ClaudeLogMode::Subagent,
+            DecodeDetail::Full,
+            &mut decode_state,
+            &mut records,
+        );
 
-                if let Some(content) = record.get("message").and_then(|msg| msg.get("content")) {
-                    match content {
-                        Value::String(text) => {
-                            let trimmed = text.trim();
-
-                            if !trimmed.is_empty() {
-                                events.push(TranscriptEvent::UserMessage {
-                                    text: trimmed.to_string(),
-                                    images: Vec::new(),
-                                    created_at_ms,
-                                });
-                            }
-                        }
-                        Value::Array(blocks) => {
-                            let mut text_parts = Vec::new();
-                            let mut images = Vec::new();
-
-                            for block in blocks {
-                                let Some(obj) = block.as_object() else {
-                                    continue;
-                                };
-
-                                match obj.get("type").and_then(Value::as_str) {
-                                    Some("tool_result") => {
-                                        let Some(tool_id) =
-                                            obj.get("tool_use_id").and_then(Value::as_str)
-                                        else {
-                                            continue;
-                                        };
-
-                                        let tool_name = tool_names_by_id
-                                            .remove(tool_id)
-                                            .unwrap_or_else(|| "tool".to_string());
-
-                                        if is_claude_subagent_tool_name(&tool_name) {
-                                            continue;
-                                        }
-
-                                        let extracted = extract_claude_tool_output(
-                                            &tool_name,
-                                            obj.get("content"),
-                                            tool_use_result,
-                                        );
-
-                                        let is_error = obj
-                                            .get("is_error")
-                                            .and_then(Value::as_bool)
-                                            .unwrap_or(false);
-
-                                        events.push(TranscriptEvent::ToolCallUpdated(
-                                            ToolCallUpdateData {
-                                                tool_call_id: ToolCallId::from(tool_id),
-                                                name: Some(tool_name),
-                                                title: None,
-                                                tool_type: None,
-                                                status: Some(if is_error {
-                                                    ToolCallStatus::Failed
-                                                } else {
-                                                    ToolCallStatus::Completed
-                                                }),
-                                                locations: Vec::new(),
-                                                diffs: extracted.diffs,
-                                                images: extracted.images,
-                                                input_text: None,
-                                                output_text: extracted.output_text,
-                                                exit_code: extracted.exit_code,
-                                            },
-                                        ));
-                                    }
-                                    Some("text") => {
-                                        if let Some(text) = obj.get("text").and_then(Value::as_str)
-                                            && !text.trim().is_empty()
-                                        {
-                                            text_parts.push(text.trim().to_string());
-                                        }
-                                    }
-                                    Some("image") => {
-                                        if let Some(img) =
-                                            extract_inline_image_from_block(Some(block))
-                                        {
-                                            images.push(img);
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-
-                            if !text_parts.is_empty() || !images.is_empty() {
-                                events.push(TranscriptEvent::UserMessage {
-                                    text: text_parts.join("\n"),
-                                    images,
-                                    created_at_ms,
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            "assistant" => {
-                let Some(inner) = record.get("message").and_then(Value::as_object) else {
-                    return true;
-                };
-
-                if let Some(model) = inner
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .and_then(normalize_claude_model_name)
-                {
-                    observed_model = Some(model);
-                }
-
-                if let Some(tokens) = extract_usage_total_tokens(inner.get("usage")) {
-                    latest_tokens = Some(latest_tokens.map_or(tokens, |prev| prev.max(tokens)));
-                }
-                let Some(blocks) = inner.get("content").and_then(Value::as_array) else {
-                    return true;
-                };
-
-                for block in blocks {
-                    let Some(obj) = block.as_object() else {
-                        continue;
-                    };
-
-                    match obj.get("type").and_then(Value::as_str) {
-                        Some("thinking") => {
-                            if let Some(thinking) = obj.get("thinking").and_then(Value::as_str)
-                                && !thinking.is_empty()
-                            {
-                                events
-                                    .push(TranscriptEvent::ThoughtTextDelta(thinking.to_string()));
-                            }
-                        }
-                        Some("text") => {
-                            if let Some(text) = obj.get("text").and_then(Value::as_str)
-                                && !text.is_empty()
-                            {
-                                last_assistant_text = Some(text.to_string());
-                                events.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
-                            }
-                        }
-                        Some("image") => {
-                            if let Some(img) = extract_inline_image_from_block(Some(block)) {
-                                events.push(TranscriptEvent::AssistantImage(img));
-                            }
-                        }
-                        Some("tool_use") => {
-                            let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
-                                continue;
-                            };
-
-                            let tool_name =
-                                obj.get("name").and_then(Value::as_str).unwrap_or("tool");
-
-                            if is_claude_subagent_tool_name(tool_name) {
-                                continue;
-                            }
-
-                            let input = obj.get("input");
-                            tool_names_by_id.insert(tool_id.to_string(), tool_name.to_string());
-
-                            events.push(TranscriptEvent::ToolCallStarted {
-                                tool_call_id: ToolCallId::from(tool_id),
-                                name: tool_name.to_string(),
-                                title: format_claude_tool_title(tool_name, input),
-                                tool_kind: classify_claude_tool_kind(tool_name),
-                                status: ToolCallStatus::InProgress,
-                                locations: extract_claude_tool_locations(input),
-                                input_text: extract_claude_tool_input_text(tool_name, input),
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
+        sink.apply(records.drain(..));
 
         true
     });
 
-    if events.is_empty() && observed_model.is_none() && latest_tokens.is_none() {
-        return None;
-    }
-
-    let summary_patch =
-        (observed_model.is_some() || latest_tokens.is_some() || last_assistant_text.is_some())
-            .then(|| SubagentDelta {
-                subagent_id: subagent_id.clone(),
-                model: observed_model,
-                tokens: latest_tokens,
-                last_message: last_assistant_text
-                    .map(|text| truncate_chars(text.trim(), MAX_RESULT_PREVIEW_CHARS)),
-                has_transcript: Some(true),
-                ..SubagentDelta::default()
-            });
-
-    Some(LoadedSubagentHistory {
-        events,
-        summary_patch,
-        refresh_on_reopen: false,
-    })
+    sink.into_loaded_history(subagent_id, None, MAX_RESULT_PREVIEW_CHARS, false)
 }
 
 fn find_claude_subagent_jsonl(
@@ -1269,53 +1069,6 @@ fn map_claude_task_status(raw_status: &str, subtype: &str) -> Option<SubagentSta
     }
 
     SubagentStatus::parse_known(raw_status)
-}
-
-fn normalize_claude_model_name(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("inherit")
-        || trimmed.eq_ignore_ascii_case("<synthetic>")
-    {
-        return None;
-    }
-
-    Some(trimmed.to_string())
-}
-
-fn extract_usage_total_tokens(usage: Option<&Value>) -> Option<u64> {
-    let obj = usage?.as_object()?;
-
-    if let Some(total) = obj
-        .get("total_tokens")
-        .or_else(|| obj.get("totalTokens"))
-        .and_then(Value::as_u64)
-        .filter(|&val| val > 0)
-    {
-        return Some(total);
-    }
-
-    let input = obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-    let cache_creation = obj
-        .get("cache_creation_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let cache_read = obj
-        .get("cache_read_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output = obj
-        .get("output_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let sum = input
-        .saturating_add(cache_creation)
-        .saturating_add(cache_read)
-        .saturating_add(output);
-
-    (sum > 0).then_some(sum)
 }
 
 fn extract_subagent_result_text(

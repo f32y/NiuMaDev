@@ -4,27 +4,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nmd_agent_core::normalize_common::extract_xml_tag;
+use nmd_agent_backends::session_logs::antigravity::{
+    AgDecodeState, AgLogMode, ag_line_may_match_summary, decode_antigravity_record,
+};
+use nmd_agent_backends::session_logs::{DecodeDetail, PreviewSink, SummarySink};
 use nmd_base::id::ExternalChatId;
-use nmd_protocol::chat::{BlobRef, ToolCallStatus, TranscriptItem};
+use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{ExternalChatPreview, ExternalChatPreviewRole, ExternalChatSource};
+use nmd_protocol::workspace::{ExternalChatPreview, ExternalChatSource};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::external_db::read_antigravity_summaries_db;
 use serde_json::Value;
 
 use super::images::ExternalImageImporter;
 use super::jsonl::{
-    FileWatermark, JsonlScanPass, ScanControl, contains_bytes, for_each_jsonl_line,
-    for_each_jsonl_value, parse_jsonl_bytes, read_file_watermark, scan_jsonl_bounded,
-    watermark_from_metadata,
+    FileWatermark, JsonlScanPass, ScanControl, for_each_jsonl_line, for_each_jsonl_value,
+    parse_jsonl_bytes, read_file_watermark, scan_jsonl_bounded, watermark_from_metadata,
 };
 use super::paths::{
-    ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_uri_to_local_path,
-    infer_tool_kind_and_title, normalize_path_for_compare, parse_rfc3339_ms, parse_timestamp_ms,
-    single_line_truncate,
+    ParsedExternalSummary, file_uri_to_local_path, normalize_path_for_compare, parse_rfc3339_ms,
+    parse_timestamp_ms, single_line_truncate,
 };
-use super::replay::{ExternalPreviewCollector, ExternalReplayHydrator};
+use super::replay::DualChannelHydrator;
 
 const MAX_HISTORY_INDEX_LINES: usize = 5_000;
 const HISTORY_MATCH_WINDOW_MS: u64 = 2_000;
@@ -563,72 +564,6 @@ fn resolve_ag_compact_read_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn ag_line_may_match_summary(line: &[u8], need_model: bool) -> bool {
-    // Skip tool output (`GENERIC`), system, and checkpoint records before touching serde_json.
-    if contains_bytes(line, b"\"type\":\"GENERIC\"")
-        || contains_bytes(line, b"\"type\": \"GENERIC\"")
-        || contains_bytes(line, b"\"source\":\"SYSTEM\"")
-        || contains_bytes(line, b"\"source\": \"SYSTEM\"")
-        || contains_bytes(line, b"\"type\":\"CHECKPOINT\"")
-    {
-        return false;
-    }
-    if need_model && contains_bytes(line, b"\"model\"") {
-        return true;
-    }
-
-    // Pure tool-response lines without text fields never produce user/assistant preview messages.
-    if (contains_bytes(line, b"\"functionResponse\"") || contains_bytes(line, b"\"toolResults\""))
-        && !contains_bytes(line, b"\"text\"")
-        && !contains_bytes(line, b"\"message\"")
-    {
-        return false;
-    }
-
-    contains_bytes(line, b"\"USER")
-        || contains_bytes(line, b"\"user\"")
-        || contains_bytes(line, b"\"MODEL\"")
-        || contains_bytes(line, b"\"ASSISTANT\"")
-        || contains_bytes(line, b"\"model\"")
-        || contains_bytes(line, b"\"assistant\"")
-}
-
-#[derive(Default)]
-struct AgSummaryAcc {
-    first_user_prompt: Option<String>,
-    model: Option<String>,
-    message_count: u64,
-    saw_any_message: bool,
-    created_at_ms: Option<u64>,
-    updated_at_ms: Option<u64>,
-}
-
-fn apply_ag_summary_record(acc: &mut AgSummaryAcc, record: &Value, count_messages: bool) {
-    if let Some(ts) = extract_ag_timestamp_ms(record) {
-        acc.created_at_ms = Some(acc.created_at_ms.map_or(ts, |prev| prev.min(ts)));
-        acc.updated_at_ms = Some(acc.updated_at_ms.map_or(ts, |prev| prev.max(ts)));
-    }
-    if let Some(raw_model) = extract_ag_model(record) {
-        acc.model = Some(raw_model);
-    }
-
-    if let Some(user_text) = extract_ag_user_request(record) {
-        acc.saw_any_message = true;
-
-        if count_messages {
-            acc.message_count += 1;
-        }
-        if acc.first_user_prompt.is_none() {
-            acc.first_user_prompt = Some(user_text);
-        }
-    } else if extract_ag_assistant_text(record).is_some() {
-        acc.saw_any_message = true;
-        if count_messages {
-            acc.message_count += 1;
-        }
-    }
-}
-
 /// Extracts the conversation ID directory name from `<root>/brain/<convId>/.system_generated/logs/...`.
 pub fn extract_antigravity_conv_id(path: &Path) -> Option<String> {
     let logs_dir = path.parent()?;
@@ -668,69 +603,54 @@ pub fn parse_antigravity_summary(
     let read_path = resolve_ag_compact_read_path(path);
     let read_size =
         read_file_watermark(&read_path).map_or(watermark.size_bytes, |meta| meta.size_bytes);
-    let mut acc = AgSummaryAcc::default();
+    let mut state = AgDecodeState::default();
+    let mut sink = SummarySink::default();
+    let mut records = Vec::new();
 
-    scan_jsonl_bounded(&read_path, read_size, |line, bytes_read, pass| match pass {
-        JsonlScanPass::Full => {
-            if ag_line_may_match_summary(line, true)
-                && let Some(record) = parse_jsonl_bytes(line)
-            {
-                apply_ag_summary_record(&mut acc, &record, true);
-            }
+    scan_jsonl_bounded(&read_path, read_size, |line, bytes_read, pass| {
+        let need_model = pass != JsonlScanPass::Head || sink.meta.model.is_none();
 
-            ScanControl::Continue
+        if ag_line_may_match_summary(line, need_model)
+            && let Some(record) = parse_jsonl_bytes(line)
+        {
+            records.clear();
+
+            decode_antigravity_record(
+                &record,
+                AgLogMode::MainSession,
+                DecodeDetail::SummaryOnly,
+                &mut state,
+                &mut records,
+            );
+
+            sink.apply(&records, pass == JsonlScanPass::Full);
         }
-        JsonlScanPass::Head => {
-            if ag_line_may_match_summary(line, acc.model.is_none())
-                && let Some(record) = parse_jsonl_bytes(line)
-            {
-                apply_ag_summary_record(&mut acc, &record, false);
-            }
 
-            let have_head = acc.first_user_prompt.is_some()
-                && acc.created_at_ms.is_some()
-                && (acc.model.is_some() || bytes_read >= AG_HEAD_MODEL_BUDGET_BYTES);
-
-            if have_head {
-                ScanControl::StopPass
-            } else {
-                ScanControl::Continue
-            }
-        }
-        JsonlScanPass::Tail => {
-            if ag_line_may_match_summary(line, true)
-                && let Some(record) = parse_jsonl_bytes(line)
-            {
-                apply_ag_summary_record(&mut acc, &record, false);
-            }
-
+        if pass == JsonlScanPass::Head
+            && sink.meta.first_user_text.is_some()
+            && sink.meta.created_at_ms.is_some()
+            && (sink.meta.model.is_some() || bytes_read >= AG_HEAD_MODEL_BUDGET_BYTES)
+        {
+            ScanControl::StopPass
+        } else {
             ScanControl::Continue
         }
     });
 
     let cwd = cwd_index.resolve_cwd(
         &conv_id,
-        acc.first_user_prompt.as_deref(),
-        acc.created_at_ms,
+        sink.meta.first_user_text.as_deref(),
+        sink.meta.created_at_ms,
     );
 
     let title = cwd_index
         .resolve_title(&conv_id)
         .map(str::to_string)
-        .or_else(|| {
-            acc.first_user_prompt
-                .as_deref()
-                .map(|text| single_line_truncate(text, 120))
-                .filter(|text| !text.is_empty())
-        })
+        .or_else(|| sink.meta.first_user_title())
         .unwrap_or_else(|| "Antigravity Session".to_string());
 
-    let preview_snippet = acc
-        .first_user_prompt
-        .as_deref()
-        .map(|text| single_line_truncate(text, 180))
-        .filter(|text| !text.is_empty());
-
+    let preview_snippet = sink.meta.preview_snippet();
+    let message_count = sink.message_count();
     let fallback_ts = watermark.mtime_ms;
 
     Some(ParsedExternalSummary {
@@ -742,12 +662,12 @@ pub fn parse_antigravity_summary(
         cwd,
         title,
         preview_snippet,
-        model: acc.model,
+        model: sink.meta.model,
         git_branch: None,
-        message_count: acc.message_count,
-        created_at_ms: acc.created_at_ms.unwrap_or(fallback_ts),
-        updated_at_ms: acc.updated_at_ms.unwrap_or(fallback_ts),
-        skipped: !acc.saw_any_message,
+        message_count,
+        created_at_ms: sink.meta.created_at_ms.unwrap_or(fallback_ts),
+        updated_at_ms: sink.meta.updated_at_ms.unwrap_or(fallback_ts),
+        skipped: !sink.saw_any_message,
     })
 }
 
@@ -759,9 +679,9 @@ pub fn preview_antigravity_file(
     max_messages: usize,
 ) -> Option<ExternalChatPreview> {
     let read_path = resolve_ag_compact_read_path(path);
-    let mut first_user_prompt: Option<String> = None;
-    let mut created_at_ms: Option<u64> = None;
-    let mut preview = ExternalPreviewCollector::new(max_messages);
+    let mut state = AgDecodeState::default();
+    let mut sink = PreviewSink::new(max_messages);
+    let mut records = Vec::new();
 
     for_each_jsonl_line(&read_path, None, |line, _| {
         if !ag_line_may_match_summary(line, false) {
@@ -771,39 +691,34 @@ pub fn preview_antigravity_file(
             return true;
         };
 
-        let ts = extract_ag_timestamp_ms(&record);
+        records.clear();
 
-        if let Some(ts) = ts {
-            created_at_ms = Some(created_at_ms.map_or(ts, |prev| prev.min(ts)));
-        }
+        decode_antigravity_record(
+            &record,
+            AgLogMode::MainSession,
+            DecodeDetail::SummaryOnly,
+            &mut state,
+            &mut records,
+        );
 
-        if let Some(user_text) = extract_ag_user_request(&record) {
-            if first_user_prompt.is_none() {
-                first_user_prompt = Some(user_text.clone());
-            }
-            if !preview.push(ExternalChatPreviewRole::User, &user_text, ts) {
-                return false;
-            }
-        } else if let Some(asst_text) = extract_ag_assistant_text(&record)
-            && !preview.push(ExternalChatPreviewRole::Assistant, &asst_text, ts)
-        {
-            return false;
-        }
-
-        true
+        sink.apply(&records)
     })
     .ok()?;
 
     let conv_id = extract_antigravity_conv_id(path).unwrap_or_else(|| external_chat_id.to_string());
-    let cwd = cwd_index.resolve_cwd(&conv_id, first_user_prompt.as_deref(), created_at_ms);
 
-    let title = first_user_prompt
-        .as_deref()
-        .map(|text| single_line_truncate(text, 120))
-        .filter(|text| !text.is_empty())
+    let cwd = cwd_index.resolve_cwd(
+        &conv_id,
+        sink.meta.first_user_text.as_deref(),
+        sink.meta.created_at_ms,
+    );
+
+    let title = sink
+        .meta
+        .first_user_title()
         .unwrap_or_else(|| "Antigravity Session".to_string());
 
-    Some(preview.into_preview(
+    Some(sink.into_collector().into_preview(
         ExternalChatSource::Antigravity,
         external_chat_id,
         title,
@@ -814,396 +729,28 @@ pub fn preview_antigravity_file(
 /// Reconstructs transcript items (user/assistant messages, thoughts, tool calls, and media)
 /// from an Antigravity JSONL transcript.
 pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    let mut hydrator = ExternalReplayHydrator::new("ag");
+    let mut state = AgDecodeState::default();
+    let mut hydrator = DualChannelHydrator::new("ag");
     let mut image_importer = ExternalImageImporter::new(blobs);
+    let mut records = Vec::new();
 
     let _ = for_each_jsonl_value(path, |record| {
-        let created_at_ms = extract_ag_timestamp_ms(&record).unwrap_or(0);
+        records.clear();
 
-        if let Some(user_text) = extract_ag_user_request(&record) {
-            let attachments = import_ag_media_images(&record, &mut image_importer);
-            hydrator.push_user("user", user_text, attachments, created_at_ms);
-            return true;
-        }
+        decode_antigravity_record(
+            &record,
+            AgLogMode::MainSession,
+            DecodeDetail::Full,
+            &mut state,
+            &mut records,
+        );
 
-        if let Some(thought_text) = extract_ag_thought_text(&record) {
-            hydrator.push_thought(thought_text, created_at_ms);
-        }
-
-        for call in extract_ag_tool_calls(&record) {
-            let (tool_kind, title) = infer_tool_kind_and_title(&call.name, call.args.as_ref());
-            let input_text = extract_tool_input_text(&call.name, call.args.as_ref());
-            let locations = extract_tool_locations(call.args.as_ref());
-
-            hydrator.push_tool_call(
-                &call.id,
-                call.name,
-                title,
-                tool_kind,
-                locations,
-                input_text,
-                created_at_ms,
-            );
-        }
-
-        for result in extract_ag_tool_results(&record) {
-            let status = result.is_error.then_some(ToolCallStatus::Failed);
-            let output_text = (!result.output.is_empty()).then_some(result.output);
-
-            hydrator.apply_tool_result(
-                &result.call_id,
-                status,
-                output_text,
-                Vec::new(),
-                created_at_ms,
-            );
-        }
-
-        if let Some(asst_text) = extract_ag_assistant_text(&record) {
-            hydrator.push_assistant("asst", asst_text, None, None, created_at_ms);
-        }
+        hydrator.apply_records(records.drain(..), &mut image_importer);
 
         true
     });
 
     hydrator.into_items()
-}
-
-struct AgToolCall {
-    id: String,
-    name: String,
-    args: Option<Value>,
-}
-
-struct AgToolResult {
-    call_id: String,
-    output: String,
-    is_error: bool,
-}
-
-fn extract_ag_timestamp_ms(record: &Value) -> Option<u64> {
-    record
-        .get("timestamp")
-        .or_else(|| record.get("createdAt"))
-        .or_else(|| record.get("created_at"))
-        .and_then(parse_timestamp_ms)
-}
-
-fn extract_ag_model(record: &Value) -> Option<String> {
-    let raw = record
-        .get("model")
-        .or_else(|| record.get("metadata").and_then(|m| m.get("model")))
-        .and_then(Value::as_str)?;
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn ag_role_is_user(record: &Value) -> bool {
-    let role = record
-        .get("source")
-        .or_else(|| record.get("role"))
-        .or_else(|| record.get("author"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    matches!(role, "USER_EXPLICIT" | "USER" | "user")
-}
-
-fn ag_role_is_model(record: &Value) -> bool {
-    let role = record
-        .get("source")
-        .or_else(|| record.get("role"))
-        .or_else(|| record.get("author"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    matches!(role, "MODEL" | "ASSISTANT" | "model" | "assistant")
-}
-
-fn extract_ag_user_request(record: &Value) -> Option<String> {
-    if !ag_role_is_user(record) {
-        return None;
-    }
-
-    let step_type = record
-        .get("type")
-        .or_else(|| record.get("stepType"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    if !step_type.is_empty() && !matches!(step_type, "USER_INPUT" | "REQUEST" | "user_input") {
-        return None;
-    }
-
-    let raw_text = collect_ag_text_fields(record);
-
-    if raw_text.is_empty() {
-        return None;
-    }
-    if let Some(extracted) = extract_xml_tag(&raw_text, "USER_REQUEST") {
-        let trimmed = extracted.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_string());
-    }
-
-    let trimmed = raw_text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn extract_ag_assistant_text(record: &Value) -> Option<String> {
-    if !ag_role_is_model(record) {
-        return None;
-    }
-
-    let step_type = record
-        .get("type")
-        .or_else(|| record.get("stepType"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    if !step_type.is_empty()
-        && !matches!(
-            step_type,
-            "PLANNER_RESPONSE" | "RESPONSE" | "MODEL_RESPONSE" | "assistant"
-        )
-    {
-        return None;
-    }
-
-    let text = collect_ag_text_fields(record);
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn extract_ag_thought_text(record: &Value) -> Option<String> {
-    if !ag_role_is_model(record) {
-        return None;
-    }
-    if let Some(thought) = record
-        .get("thought")
-        .or_else(|| record.get("thinking"))
-        .and_then(Value::as_str)
-        && !thought.trim().is_empty()
-    {
-        return Some(thought.trim().to_string());
-    }
-
-    let parts = record
-        .get("parts")
-        .or_else(|| record.get("content").and_then(|c| c.get("parts")))
-        .and_then(Value::as_array)?;
-    let mut out = Vec::new();
-
-    for part in parts {
-        if part.get("thought").and_then(Value::as_bool) == Some(true)
-            && let Some(text) = part.get("text").and_then(Value::as_str)
-            && !text.trim().is_empty()
-        {
-            out.push(text.trim().to_string());
-        }
-    }
-
-    (!out.is_empty()).then(|| out.join("\n\n"))
-}
-
-fn extract_ag_tool_calls(record: &Value) -> Vec<AgToolCall> {
-    let mut calls = Vec::new();
-
-    if let Some(arr) = record
-        .get("tool_calls")
-        .or_else(|| record.get("toolCalls"))
-        .and_then(Value::as_array)
-    {
-        for call in arr {
-            if let Some(name) = call.get("name").and_then(Value::as_str) {
-                calls.push(AgToolCall {
-                    id: call
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    name: name.to_string(),
-                    args: call.get("args").or_else(|| call.get("arguments")).cloned(),
-                });
-            }
-        }
-    }
-
-    if let Some(parts) = record
-        .get("parts")
-        .or_else(|| record.get("content").and_then(|c| c.get("parts")))
-        .and_then(Value::as_array)
-    {
-        for part in parts {
-            if let Some(fc) = part.get("functionCall")
-                && let Some(name) = fc.get("name").and_then(Value::as_str)
-            {
-                calls.push(AgToolCall {
-                    id: fc
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    name: name.to_string(),
-                    args: fc.get("args").cloned(),
-                });
-            }
-        }
-    }
-
-    calls
-}
-
-fn extract_ag_tool_results(record: &Value) -> Vec<AgToolResult> {
-    let mut results = Vec::new();
-
-    if let Some(arr) = record.get("toolResults").and_then(Value::as_array) {
-        for entry in arr {
-            let call_id = entry
-                .get("id")
-                .or_else(|| entry.get("toolCallId"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-
-            if !call_id.is_empty() {
-                let output = entry
-                    .get("output")
-                    .or_else(|| entry.get("response"))
-                    .map(value_to_preview_string)
-                    .unwrap_or_default();
-
-                let is_error = entry
-                    .get("isError")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                results.push(AgToolResult {
-                    call_id: call_id.to_string(),
-                    output,
-                    is_error,
-                });
-            }
-        }
-    }
-
-    if let Some(parts) = record
-        .get("parts")
-        .or_else(|| record.get("content").and_then(|c| c.get("parts")))
-        .and_then(Value::as_array)
-    {
-        for part in parts {
-            if let Some(fr) = part.get("functionResponse") {
-                let call_id = fr.get("id").and_then(Value::as_str).unwrap_or_default();
-
-                if !call_id.is_empty() {
-                    let output = fr
-                        .get("response")
-                        .map(value_to_preview_string)
-                        .unwrap_or_default();
-                    let is_error = fr.get("response").and_then(|r| r.get("error")).is_some();
-
-                    results.push(AgToolResult {
-                        call_id: call_id.to_string(),
-                        output,
-                        is_error,
-                    });
-                }
-            }
-        }
-    }
-
-    results
-}
-
-fn value_to_preview_string(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Object(map) => {
-            if let Some(output) = map.get("output").and_then(Value::as_str) {
-                return output.to_string();
-            }
-            if let Some(error) = map.get("error").and_then(Value::as_str) {
-                return error.to_string();
-            }
-
-            value.to_string()
-        }
-        other => other.to_string(),
-    }
-}
-
-fn collect_ag_text_fields(record: &Value) -> String {
-    if let Some(text) = record
-        .get("text")
-        .or_else(|| record.get("response"))
-        .or_else(|| record.get("message"))
-        .and_then(Value::as_str)
-    {
-        return text.to_string();
-    }
-
-    if let Some(content) = record.get("content") {
-        if let Some(text) = content.as_str() {
-            return text.to_string();
-        }
-        if let Some(parts) = content.get("parts").and_then(Value::as_array) {
-            return join_non_thought_parts(parts);
-        }
-    }
-
-    if let Some(parts) = record.get("parts").and_then(Value::as_array) {
-        return join_non_thought_parts(parts);
-    }
-
-    String::new()
-}
-
-fn join_non_thought_parts(parts: &[Value]) -> String {
-    let mut out = Vec::new();
-
-    for part in parts {
-        if part.get("thought").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-
-        if let Some(text) = part.get("text").and_then(Value::as_str)
-            && !text.trim().is_empty()
-        {
-            out.push(text.to_string());
-        }
-    }
-
-    out.join("\n\n")
-}
-
-fn import_ag_media_images(
-    record: &Value,
-    importer: &mut ExternalImageImporter<'_>,
-) -> Vec<BlobRef> {
-    let mut blobs = Vec::new();
-
-    if let Some(media_arr) = record.get("media").and_then(Value::as_array) {
-        for entry in media_arr {
-            if let Some(data) = entry.get("data").and_then(Value::as_str) {
-                let mime = entry
-                    .get("mimeType")
-                    .or_else(|| entry.get("mediaType"))
-                    .and_then(Value::as_str);
-
-                if let Some(blob) = importer.import_base64(data, mime) {
-                    blobs.push(blob);
-                }
-            } else if let Some(uri) = entry
-                .get("uri")
-                .or_else(|| entry.get("path"))
-                .and_then(Value::as_str)
-                && let Some(blob) = importer.import_local_path_or_uri(uri)
-            {
-                blobs.push(blob);
-            }
-        }
-    }
-
-    blobs
 }
 
 fn normalize_prompt_key(raw: &str) -> String {
