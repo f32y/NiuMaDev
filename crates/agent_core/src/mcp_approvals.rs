@@ -12,6 +12,8 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 use tracing::warn;
 
+use crate::utils::{extract_str_any, extract_str_ref_any};
+
 const ACP_MCP_WRAPPER_TOOLS: &[&str] = &[
     "call_mcp_tool",
     "list_resources",
@@ -167,62 +169,29 @@ pub fn extract_mcp_target_from_acp_fields(
 }
 
 fn extract_acp_tool_name(fields: &Map<String, Value>) -> Option<String> {
-    for key in ["name", "toolName"] {
-        if let Some(val) = fields
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(val.to_string());
-        }
-    }
-
-    if let Some(meta) = fields.get("_meta").and_then(Value::as_object) {
-        for key in ["toolName", "name"] {
-            if let Some(val) = meta
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-            {
-                return Some(val.to_string());
-            }
-        }
-    }
-
-    None
+    extract_str_any(fields, &["name", "toolName"]).or_else(|| {
+        fields
+            .get("_meta")
+            .and_then(Value::as_object)
+            .and_then(|meta| extract_str_any(meta, &["toolName", "name"]))
+    })
 }
 
 fn extract_server_and_tool_from_object(
     obj: &Map<String, Value>,
 ) -> Option<(String, Option<String>)> {
-    let server = [
-        "ServerName",
-        "serverName",
-        "server_name",
-        "mcpServer",
-        "mcp_server",
-    ]
-    .into_iter()
-    .find_map(|key| {
-        obj.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string)
-    })?;
+    let server = extract_str_any(
+        obj,
+        &[
+            "ServerName",
+            "serverName",
+            "server_name",
+            "mcpServer",
+            "mcp_server",
+        ],
+    )?;
 
-    let tool = ["ToolName", "toolName", "tool_name"]
-        .into_iter()
-        .find_map(|key| {
-            obj.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string)
-        });
-
+    let tool = extract_str_any(obj, &["ToolName", "toolName", "tool_name"]);
     Some((server, tool))
 }
 
@@ -477,9 +446,9 @@ pub fn extract_mcp_input_summary_and_text(
             }
 
             if let Some(cmd) =
-                extract_str_from_keys(args, &["cmd", "command", "CommandLine", "commandLine"])
+                extract_str_ref_any(args, &["cmd", "command", "CommandLine", "commandLine"])
             {
-                let action = extract_str_from_keys(args, &["action"]);
+                let action = extract_str_ref_any(args, &["action"]);
 
                 let summary = match action {
                     Some(act) => format!(
@@ -505,7 +474,7 @@ pub fn extract_mcp_input_summary_and_text(
                 return (Some(summary), Some(input_text));
             }
 
-            if let Some(primary) = extract_str_from_keys(
+            if let Some(primary) = extract_str_ref_any(
                 args,
                 &[
                     "query",
@@ -570,7 +539,7 @@ pub fn extract_mcp_input_summary_and_text(
 /// Extracts a shell command string from a tool's raw JSON input object.
 pub fn extract_shell_command_input(raw_input: Option<&Value>) -> Option<String> {
     let obj = raw_input?.as_object()?;
-    let cmd = extract_str_from_keys(obj, &["CommandLine", "commandLine", "command", "cmd"])?;
+    let cmd = extract_str_ref_any(obj, &["CommandLine", "commandLine", "command", "cmd"])?;
     Some(truncate_chars_bounded(cmd, MAX_TOOL_INPUT_TEXT_CHARS))
 }
 
@@ -643,15 +612,6 @@ fn parse_maybe_json_value(val: &Value) -> Option<Value> {
     }
 }
 
-fn extract_str_from_keys<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| {
-        obj.get(*key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-    })
-}
-
 fn extract_batch_commands(args: &Map<String, Value>) -> Option<(String, String)> {
     let mut entries: Vec<(Option<&str>, &str)> = Vec::new();
 
@@ -665,9 +625,9 @@ fn extract_batch_commands(args: &Map<String, Value>) -> Option<(String, String)>
         for job in jobs {
             if let Some(obj) = job.as_object()
                 && let Some(cmd) =
-                    extract_str_from_keys(obj, &["cmd", "command", "CommandLine", "commandLine"])
+                    extract_str_ref_any(obj, &["cmd", "command", "CommandLine", "commandLine"])
             {
-                let id = extract_str_from_keys(obj, &["id"]);
+                let id = extract_str_ref_any(obj, &["id"]);
                 entries.push((id, cmd));
             }
         }

@@ -4992,8 +4992,10 @@ dependencies = [
 name = "nmd_html_render"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "nmd_base",
  "nmd_protocol",
+ "percent-encoding",
  "serde",
  "serde_json",
 ]
@@ -5275,6 +5277,7 @@ version = "0.1.0"
 dependencies = [
  "gpui_tokio",
  "hex",
+ "nmd_base",
  "nmd_protocol",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",

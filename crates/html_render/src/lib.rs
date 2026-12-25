@@ -3,12 +3,26 @@
 
 use std::fmt::Write as _;
 
+use memchr::memchr;
 use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{HtmlRenderId, is_valid_sha256_hex};
 use nmd_base::path::{starts_with_ignore_ascii_case, strip_ascii_prefix};
 use nmd_protocol::chat::{HTML_RENDER_MAX_TITLE_LENGTH, clamp_html_render_height_f64};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+/// Exact byte set matching JS `encodeURIComponent` unescaped characters.
+const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
 
 pub const HTML_RENDER_SCHEME: &str = "nmd-html";
 pub const HTML_RENDER_HOST: &str = "render";
@@ -478,140 +492,46 @@ fn is_safe_raster_data_url(src: &str) -> bool {
 /// `vmax`, `svmax`, `lvmax`, `dvmax`) in stylesheets, inline `style` attributes, or scripts so
 /// auto-sized inline frames cannot enter infinite growth loops.
 pub fn find_viewport_height_unit(html: &str) -> Option<String> {
-    let bytes = html.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let Some(rel) = memchr_lt(&bytes[i..]) else {
-            break;
-        };
-
-        let tag_start = i + rel;
-
-        if bytes[tag_start..].starts_with(b"<!--") {
-            if let Some(end_rel) = find_bytes(&bytes[tag_start + 4..], b"-->") {
-                i = tag_start + 4 + end_rel + 3;
-            } else {
-                break;
+    for token in HtmlScanner::new(html, false) {
+        match token {
+            HtmlToken::OpenTag { attrs, .. } => {
+                if let Some(found) = find_viewport_unit_in_tag_style_attr(attrs) {
+                    return Some(found);
+                }
             }
-
-            continue;
-        }
-        let Some((tag_name_start, tag_name_end, tag_close)) = scan_opening_tag(bytes, tag_start)
-        else {
-            i = tag_start + 1;
-            continue;
-        };
-
-        let tag_name = &html[tag_name_start..tag_name_end];
-        let attrs = &html[tag_name_end..tag_close];
-
-        let after_tag = if tag_close < bytes.len() {
-            tag_close + 1
-        } else {
-            bytes.len()
-        };
-
-        if let Some(found) = find_viewport_unit_in_tag_style_attr(attrs) {
-            return Some(found);
-        }
-
-        if tag_name.eq_ignore_ascii_case("style") {
-            let content_end = find_closing_tag(bytes, after_tag, "style").unwrap_or(bytes.len());
-            if let Some(found) = find_viewport_unit_in_css(&html[after_tag..content_end]) {
-                return Some(found);
+            HtmlToken::RawTextElement {
+                name,
+                attrs,
+                content,
+                ..
+            } => {
+                if let Some(found) = find_viewport_unit_in_tag_style_attr(attrs) {
+                    return Some(found);
+                }
+                if name.eq_ignore_ascii_case("style")
+                    && let Some(found) = find_viewport_unit_in_css(content)
+                {
+                    return Some(found);
+                }
+                if name.eq_ignore_ascii_case("script")
+                    && let Some(found) = find_viewport_unit_in_script(content)
+                {
+                    return Some(found);
+                }
             }
-            i = skip_past_tag_close(bytes, content_end);
-            continue;
+            HtmlToken::Comment { .. }
+            | HtmlToken::Plaintext { .. }
+            | HtmlToken::Template { .. } => {}
         }
-
-        if tag_name.eq_ignore_ascii_case("script") {
-            let content_end = find_closing_tag(bytes, after_tag, "script").unwrap_or(bytes.len());
-            if let Some(found) = find_viewport_unit_in_script(&html[after_tag..content_end]) {
-                return Some(found);
-            }
-            i = skip_past_tag_close(bytes, content_end);
-            continue;
-        }
-
-        i = after_tag;
     }
 
     None
 }
 
 fn find_viewport_unit_in_tag_style_attr(attrs: &str) -> Option<String> {
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-
-        if i >= bytes.len() || bytes[i] == b'/' {
-            break;
-        }
-
-        let name_start = i;
-
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'/' | b'>')
-        {
-            i += 1;
-        }
-
-        let name = &attrs[name_start..i];
-
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-
-        if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-
-            if i >= bytes.len() {
-                break;
-            }
-
-            let val_slice = if matches!(bytes[i], b'"' | b'\'') {
-                let quote = bytes[i];
-                let start = i + 1;
-                i = start;
-
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
-                }
-
-                let val = &attrs[start..i];
-
-                if i < bytes.len() {
-                    i += 1;
-                }
-
-                val
-            } else {
-                let start = i;
-                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                    i += 1;
-                }
-                &attrs[start..i]
-            };
-
-            if name.eq_ignore_ascii_case("style")
-                && let Some(found) = find_viewport_unit_in_css(val_slice)
-            {
-                return Some(found);
-            }
-        }
-    }
-
-    None
+    HtmlAttrIter::new(attrs)
+        .filter(|(name, _)| name.eq_ignore_ascii_case("style"))
+        .find_map(|(_, value)| value.and_then(find_viewport_unit_in_css))
 }
 
 fn find_viewport_unit_in_script(script: &str) -> Option<String> {
@@ -913,7 +833,7 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
     let scan = blank_non_markup(html);
     let markup = build_bootstrap_markup(&scan);
 
-    if let Some((_, _, head_close)) = find_opening_tag_named(&scan, "head") {
+    if let Some(head_close) = find_opening_tag_close(&scan, "head") {
         let at = (head_close + 1).min(html.len());
         let mut out = String::with_capacity(html.len() + markup.len());
         out.push_str(&html[..at]);
@@ -922,7 +842,7 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
         return out;
     }
 
-    if let Some((_, _, html_close)) = find_opening_tag_named(&scan, "html") {
+    if let Some(html_close) = find_opening_tag_close(&scan, "html") {
         let at = (html_close + 1).min(html.len());
         let mut out = String::with_capacity(html.len() + markup.len() + 13);
         out.push_str(&html[..at]);
@@ -955,64 +875,13 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
 }
 
 fn has_bootstrap_style_tag(html: &str) -> bool {
-    let bytes = html.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let Some(rel) = memchr_lt(&bytes[i..]) else {
-            break;
-        };
-
-        let pos = i + rel;
-
-        if bytes[pos..].starts_with(b"<!--") {
-            if let Some(end_rel) = find_bytes(&bytes[pos + 4..], b"-->") {
-                i = pos + 4 + end_rel + 3;
-            } else {
-                break;
-            }
-
-            continue;
-        }
-
-        if let Some((name_start, name_end, tag_close)) = scan_opening_tag(bytes, pos) {
-            let name = &html[name_start..name_end];
-            let after_tag = (tag_close + 1).min(bytes.len());
-
-            if name.eq_ignore_ascii_case("style") {
-                let attrs = &html[name_end..tag_close];
-
-                if has_attr_value(attrs, "id", "nmd-theme")
-                    || has_attr_value(attrs, "id", "nmt-theme")
-                {
-                    return true;
-                }
-
-                let content_end =
-                    find_closing_tag(bytes, after_tag, "style").unwrap_or(bytes.len());
-                i = skip_past_tag_close(bytes, content_end);
-
-                continue;
-            }
-
-            if name.eq_ignore_ascii_case("plaintext") {
-                break;
-            }
-
-            if is_raw_text_tag(name) {
-                let content_end = find_closing_tag(bytes, after_tag, name).unwrap_or(bytes.len());
-                i = skip_past_tag_close(bytes, content_end);
-                continue;
-            }
-
-            if name.eq_ignore_ascii_case("template") {
-                i = find_matching_template_end(bytes, after_tag);
-                continue;
-            }
-
-            i = after_tag;
-        } else {
-            i = pos + 1;
+    for token in HtmlScanner::new(html, true) {
+        if let HtmlToken::RawTextElement { name, attrs, .. } = token
+            && name.eq_ignore_ascii_case("style")
+            && (has_attr_value(attrs, "id", "nmd-theme")
+                || has_attr_value(attrs, "id", "nmt-theme"))
+        {
+            return true;
         }
     }
 
@@ -1150,82 +1019,236 @@ fn sanitize_css_var_value(value: &str) -> String {
 /// `noembed`, `noframes`, `noscript`, `plaintext`), and nested `<template>` blocks with equal-byte
 /// ASCII spaces so byte offsets into the original HTML remain exact.
 fn blank_non_markup(html: &str) -> String {
-    let bytes = html.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut i = 0;
+    let mut out = html.as_bytes().to_vec();
 
-    while i < bytes.len() {
-        let Some(rel) = memchr_lt(&bytes[i..]) else {
-            break;
+    for token in HtmlScanner::new(html, true) {
+        let range = match token {
+            HtmlToken::Comment { start, end }
+            | HtmlToken::RawTextElement { start, end, .. }
+            | HtmlToken::Plaintext { start, end }
+            | HtmlToken::Template { start, end } => start..end,
+            HtmlToken::OpenTag { .. } => continue,
         };
 
-        let start = i + rel;
-
-        if bytes[start..].starts_with(b"<!--") {
-            let end = find_bytes(&bytes[start + 4..], b"-->")
-                .map(|r| start + 4 + r + 3)
-                .unwrap_or(bytes.len());
-            out[start..end].fill(b' ');
-            i = end;
-            continue;
-        }
-
-        if let Some((name_start, name_end, tag_close)) = scan_opening_tag(bytes, start) {
-            let name = &html[name_start..name_end];
-
-            let after_tag = if tag_close < bytes.len() {
-                tag_close + 1
-            } else {
-                bytes.len()
-            };
-
-            if name.eq_ignore_ascii_case("plaintext") {
-                out[start..].fill(b' ');
-                break;
-            }
-
-            if is_raw_text_tag(name) {
-                let end = find_closing_tag(bytes, after_tag, name)
-                    .map(|close_start| skip_past_tag_close(bytes, close_start))
-                    .unwrap_or(bytes.len());
-                out[start..end].fill(b' ');
-                i = end;
-                continue;
-            }
-
-            if name.eq_ignore_ascii_case("template") {
-                let end = find_matching_template_end(bytes, after_tag);
-                out[start..end].fill(b' ');
-                i = end;
-                continue;
-            }
-
-            i = after_tag;
-        } else {
-            i = start + 1;
-        }
+        out[range].fill(b' ');
     }
 
     String::from_utf8(out).unwrap_or_else(|_| html.to_string())
 }
 
+enum HtmlToken<'a> {
+    Comment {
+        start: usize,
+        end: usize,
+    },
+    OpenTag {
+        name: &'a str,
+        attrs: &'a str,
+        close_gt: usize,
+    },
+    RawTextElement {
+        start: usize,
+        name: &'a str,
+        attrs: &'a str,
+        content: &'a str,
+        end: usize,
+    },
+    Plaintext {
+        start: usize,
+        end: usize,
+    },
+    Template {
+        start: usize,
+        end: usize,
+    },
+}
+
+struct HtmlScanner<'a> {
+    html: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    skip_non_markup: bool,
+}
+
+impl<'a> HtmlScanner<'a> {
+    fn new(html: &'a str, skip_non_markup: bool) -> Self {
+        Self {
+            html,
+            bytes: html.as_bytes(),
+            pos: 0,
+            skip_non_markup,
+        }
+    }
+}
+
+impl<'a> Iterator for HtmlScanner<'a> {
+    type Item = HtmlToken<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.pos < self.bytes.len() {
+            let rel = memchr(b'<', &self.bytes[self.pos..])?;
+            let start = self.pos + rel;
+
+            if self.bytes[start..].starts_with(b"<!--") {
+                let end = find_bytes(&self.bytes[start + 4..], b"-->")
+                    .map(|r| start + 4 + r + 3)
+                    .unwrap_or(self.bytes.len());
+                self.pos = end;
+                return Some(HtmlToken::Comment { start, end });
+            }
+
+            let Some((name_start, name_end, close_gt)) = scan_opening_tag(self.bytes, start) else {
+                self.pos = start + 1;
+                continue;
+            };
+
+            let name = &self.html[name_start..name_end];
+            let attrs = &self.html[name_end..close_gt];
+            let after_tag = (close_gt + 1).min(self.bytes.len());
+
+            if self.skip_non_markup && name.eq_ignore_ascii_case("plaintext") {
+                let end = self.bytes.len();
+                self.pos = end;
+                return Some(HtmlToken::Plaintext { start, end });
+            }
+
+            if self.skip_non_markup && name.eq_ignore_ascii_case("template") {
+                let end = find_matching_template_end(self.bytes, after_tag);
+                self.pos = end;
+                return Some(HtmlToken::Template { start, end });
+            }
+
+            let is_raw = if self.skip_non_markup {
+                is_raw_text_tag(name)
+            } else {
+                name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("script")
+            };
+
+            if is_raw {
+                let content_end =
+                    find_closing_tag(self.bytes, after_tag, name).unwrap_or(self.bytes.len());
+                let end = skip_past_tag_close(self.bytes, content_end);
+                self.pos = end;
+
+                return Some(HtmlToken::RawTextElement {
+                    start,
+                    name,
+                    attrs,
+                    content: &self.html[after_tag..content_end],
+                    end,
+                });
+            }
+
+            self.pos = after_tag;
+
+            return Some(HtmlToken::OpenTag {
+                name,
+                attrs,
+                close_gt,
+            });
+        }
+
+        None
+    }
+}
+
+struct HtmlAttrIter<'a> {
+    attrs: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> HtmlAttrIter<'a> {
+    fn new(attrs: &'a str) -> Self {
+        Self {
+            attrs,
+            bytes: attrs.as_bytes(),
+            pos: 0,
+        }
+    }
+}
+
+impl<'a> Iterator for HtmlAttrIter<'a> {
+    type Item = (&'a str, Option<&'a str>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut i = self.pos;
+
+        while i < self.bytes.len() && self.bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+
+        if i >= self.bytes.len() || self.bytes[i] == b'/' {
+            self.pos = self.bytes.len();
+            return None;
+        }
+
+        let name_start = i;
+
+        while i < self.bytes.len()
+            && !self.bytes[i].is_ascii_whitespace()
+            && !matches!(self.bytes[i], b'=' | b'/' | b'>')
+        {
+            i += 1;
+        }
+
+        let name = &self.attrs[name_start..i];
+
+        while i < self.bytes.len() && self.bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+
+        let mut value = None;
+
+        if i < self.bytes.len() && self.bytes[i] == b'=' {
+            i += 1;
+
+            while i < self.bytes.len() && self.bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+
+            if i < self.bytes.len() {
+                if matches!(self.bytes[i], b'"' | b'\'') {
+                    let quote = self.bytes[i];
+                    let start = i + 1;
+                    let end = memchr(quote, &self.bytes[start..])
+                        .map_or(self.bytes.len(), |rel| start + rel);
+                    value = Some(&self.attrs[start..end]);
+                    i = (end + 1).min(self.bytes.len());
+                } else {
+                    let start = i;
+
+                    while i < self.bytes.len()
+                        && !self.bytes[i].is_ascii_whitespace()
+                        && self.bytes[i] != b'>'
+                    {
+                        i += 1;
+                    }
+
+                    value = Some(&self.attrs[start..i]);
+                }
+            }
+        }
+
+        self.pos = i;
+
+        Some((name, value))
+    }
+}
+
 fn is_raw_text_tag(name: &str) -> bool {
-    name.eq_ignore_ascii_case("script")
-        || name.eq_ignore_ascii_case("style")
-        || name.eq_ignore_ascii_case("textarea")
-        || name.eq_ignore_ascii_case("title")
-        || name.eq_ignore_ascii_case("xmp")
-        || name.eq_ignore_ascii_case("iframe")
-        || name.eq_ignore_ascii_case("noembed")
-        || name.eq_ignore_ascii_case("noframes")
-        || name.eq_ignore_ascii_case("noscript")
+    [
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+    ]
+    .iter()
+    .any(|tag| name.eq_ignore_ascii_case(tag))
 }
 
 fn find_matching_template_end(bytes: &[u8], mut i: usize) -> usize {
     let mut depth = 1usize;
 
     while i < bytes.len() && depth > 0 {
-        let Some(rel) = memchr_lt(&bytes[i..]) else {
+        let Some(rel) = memchr(b'<', &bytes[i..]) else {
             return bytes.len();
         };
 
@@ -1253,25 +1276,13 @@ fn find_matching_template_end(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn find_opening_tag_named(scan: &str, target: &str) -> Option<(usize, usize, usize)> {
-    let bytes = scan.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let rel = memchr_lt(&bytes[i..])?;
-        let pos = i + rel;
-
-        if let Some((name_start, name_end, tag_close)) = scan_opening_tag(bytes, pos) {
-            if scan[name_start..name_end].eq_ignore_ascii_case(target) {
-                return Some((name_start, name_end, tag_close));
-            }
-            i = (tag_close + 1).min(bytes.len());
-        } else {
-            i = pos + 1;
+fn find_opening_tag_close(scan: &str, target: &str) -> Option<usize> {
+    HtmlScanner::new(scan, false).find_map(|token| match token {
+        HtmlToken::OpenTag { name, close_gt, .. } if name.eq_ignore_ascii_case(target) => {
+            Some(close_gt)
         }
-    }
-
-    None
+        _ => None,
+    })
 }
 
 fn find_leading_doctype_end(html: &str) -> Option<usize> {
@@ -1286,130 +1297,30 @@ fn find_leading_doctype_end(html: &str) -> Option<usize> {
         return None;
     }
 
-    let gt = bytes[i..].iter().position(|&b| b == b'>')?;
+    let gt = memchr(b'>', &bytes[i..])?;
     Some(i + gt + 1)
 }
 
 fn has_meta_charset(scan_prefix: &str) -> bool {
-    let bytes = scan_prefix.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let Some(rel) = memchr_lt(&bytes[i..]) else {
-            break;
-        };
-
-        let pos = i + rel;
-
-        if let Some((name_start, name_end, tag_close)) = scan_opening_tag(bytes, pos) {
-            if scan_prefix[name_start..name_end].eq_ignore_ascii_case("meta")
-                && scan_prefix[name_end..tag_close]
-                    .to_ascii_lowercase()
-                    .contains("charset")
-            {
-                return true;
-            }
-
-            i = (tag_close + 1).min(bytes.len());
-        } else {
-            i = pos + 1;
-        }
-    }
-
-    false
+    HtmlScanner::new(scan_prefix, false).any(|token| {
+        matches!(token, HtmlToken::OpenTag { name, attrs, .. }
+            if name.eq_ignore_ascii_case("meta")
+                && attrs.to_ascii_lowercase().contains("charset"))
+    })
 }
 
 fn has_viewport_meta(scan: &str) -> bool {
-    let bytes = scan.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let Some(rel) = memchr_lt(&bytes[i..]) else {
-            break;
-        };
-
-        let pos = i + rel;
-
-        if let Some((name_start, name_end, tag_close)) = scan_opening_tag(bytes, pos) {
-            if scan[name_start..name_end].eq_ignore_ascii_case("meta")
-                && has_attr_value(&scan[name_end..tag_close], "name", "viewport")
-            {
-                return true;
-            }
-
-            i = (tag_close + 1).min(bytes.len());
-        } else {
-            i = pos + 1;
-        }
-    }
-
-    false
+    HtmlScanner::new(scan, false).any(|token| {
+        matches!(token, HtmlToken::OpenTag { name, attrs, .. }
+            if name.eq_ignore_ascii_case("meta")
+                && has_attr_value(attrs, "name", "viewport"))
+    })
 }
 
 fn has_attr_value(attrs: &str, target_name: &str, target_value: &str) -> bool {
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-
-        if i >= bytes.len() || bytes[i] == b'/' {
-            break;
-        }
-
-        let name_start = i;
-
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'/' | b'>')
-        {
-            i += 1;
-        }
-
-        let name = &attrs[name_start..i];
-
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-
-        let mut value = "";
-
-        if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-
-            if i < bytes.len() {
-                if matches!(bytes[i], b'"' | b'\'') {
-                    let quote = bytes[i];
-                    let start = i + 1;
-                    i = start;
-
-                    while i < bytes.len() && bytes[i] != quote {
-                        i += 1;
-                    }
-
-                    value = &attrs[start..i];
-
-                    if i < bytes.len() {
-                        i += 1;
-                    }
-                } else {
-                    let start = i;
-                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                        i += 1;
-                    }
-                    value = &attrs[start..i];
-                }
-            }
-        }
-
+    for (name, value) in HtmlAttrIter::new(attrs) {
         if name.eq_ignore_ascii_case(target_name) {
-            return value.eq_ignore_ascii_case(target_value);
+            return value.unwrap_or("").eq_ignore_ascii_case(target_value);
         }
     }
 
@@ -1506,7 +1417,7 @@ fn find_closing_tag(bytes: &[u8], mut i: usize, target: &str) -> Option<usize> {
     let target_bytes = target.as_bytes();
 
     while i < bytes.len() {
-        let rel = memchr_lt(&bytes[i..])?;
+        let rel = memchr(b'<', &bytes[i..])?;
         let pos = i + rel;
 
         if bytes.get(pos + 1) == Some(&b'/')
@@ -1527,14 +1438,7 @@ fn skip_past_tag_close(bytes: &[u8], pos: usize) -> usize {
         return bytes.len();
     }
 
-    bytes[pos..]
-        .iter()
-        .position(|&b| b == b'>')
-        .map_or(bytes.len(), |rel| pos + rel + 1)
-}
-
-fn memchr_lt(bytes: &[u8]) -> Option<usize> {
-    bytes.iter().position(|&b| b == b'<')
+    memchr(b'>', &bytes[pos..]).map_or(bytes.len(), |rel| pos + rel + 1)
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1542,26 +1446,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn percent_encode_uri_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-
-    let mut out = String::with_capacity(input.len() + input.len() / 3);
-
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-        {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
-        }
-    }
-
-    out
+    utf8_percent_encode(input, URI_COMPONENT_ENCODE_SET).to_string()
 }
 
 fn escape_json_for_inline_js(json: &str) -> String {

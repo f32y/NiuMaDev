@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::env;
 
+use nmd_base::id::is_valid_sha256_hex;
 use nmd_protocol::state::UpdateChannel;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -204,8 +205,7 @@ pub fn validate_release_page_url(raw: Option<&str>, tag: &str, policy: &UpdatePo
 
 /// Returns `true` when `digest` is a 64-character hexadecimal SHA-256 string.
 pub fn is_valid_sha256(digest: &str) -> bool {
-    let trimmed = digest.trim();
-    trimmed.len() == 64 && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit())
+    is_valid_sha256_hex(digest.trim())
 }
 
 /// Parses a semantic version string, allowing an optional leading `v`.
