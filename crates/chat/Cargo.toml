@@ -13,17 +13,12 @@ path = "src/lib.rs"
 workspace = true
 
 [features]
-test-support = ["nmd_agent_spi/test-support"]
+test-support = ["nmd_agent_backends/test-support", "nmd_agent_spi/test-support"]
 
 [dependencies]
-agent-client-protocol.workspace = true
 base64.workspace = true
-bytes.workspace = true
-chrono.workspace = true
-futures.workspace = true
 gpui_tokio.workspace = true
-hex.workspace = true
-http.workspace = true
+nmd_agent_backends.workspace = true
 nmd_agent_spi.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
@@ -35,19 +30,16 @@ nmd_provider_telemetry.workspace = true
 nmd_storage.workspace = true
 nmd_workspace_ops.workspace = true
 parking_lot.workspace = true
-reqwest.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
-tokio-tungstenite.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true
-url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+agent-client-protocol.workspace = true
 nmd_chat = { path = ".", features = ["test-support"] }
 nmd_storage = { workspace = true, features = ["test-support"] }
 rmcp.workspace = true
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true

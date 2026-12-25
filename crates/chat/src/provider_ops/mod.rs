@@ -1,3 +1,6 @@
+pub use nmd_agent_backends::claude::normalize::claude_models_to_discovered;
+pub use nmd_agent_backends::codex::normalize::codex_models_to_discovered;
+pub use nmd_agent_backends::dsh::normalize::dsh_catalog_to_discovered;
 pub use nmd_agent_spi::provider_env::{
     EffectiveProviderEnv, PendingChatOptions, antigravity_args_have_endpoint,
     antigravity_endpoint_from_args, apply_driver_dir_env, apply_env_overrides_and_unsets,
@@ -23,33 +26,3 @@ mod probe;
 
 #[cfg(test)]
 mod tests;
-
-use nmd_protocol::provider::DiscoveredProviderModel;
-
-use crate::claude::normalize::{ClaudeModelDescriptor, claude_models_to_normalized};
-use crate::codex::normalize::{CodexModelDescriptor, codex_models_to_normalized};
-use crate::dsh::normalize::{DshModelCatalog, dsh_catalog_to_normalized};
-use crate::normalize_common::discovered_models_from_normalized;
-
-/// Converts Claude Code model descriptors into normalized `DiscoveredProviderModel` entries,
-/// preserving each model's own supported effort levels.
-pub fn claude_models_to_discovered(
-    models: &[ClaudeModelDescriptor],
-    current_model: Option<&str>,
-) -> Vec<DiscoveredProviderModel> {
-    let active_slug = current_model.map(str::trim).filter(|val| !val.is_empty());
-    let normalized = claude_models_to_normalized(models, active_slug);
-    discovered_models_from_normalized(&normalized, "Effort", false)
-}
-
-/// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
-pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<DiscoveredProviderModel> {
-    let normalized = codex_models_to_normalized(models);
-    discovered_models_from_normalized(&normalized, "Reasoning effort", false)
-}
-
-/// Converts a DeepSeek Harness model catalog into normalized `DiscoveredProviderModel` entries.
-pub fn dsh_catalog_to_discovered(catalog: &DshModelCatalog) -> Vec<DiscoveredProviderModel> {
-    let normalized = dsh_catalog_to_normalized(catalog, true);
-    discovered_models_from_normalized(&normalized, "Reasoning effort", true)
-}
