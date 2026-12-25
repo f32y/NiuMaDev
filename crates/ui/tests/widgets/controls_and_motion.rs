@@ -2,9 +2,9 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Render,
-    SharedString, Styled, TestAppContext, VisualTestContext, Window, WindowAppearance, div, px,
-    size,
+    Bounds, Context, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement,
+    Pixels, Render, SharedString, Styled, TestAppContext, VisualTestContext, Window,
+    WindowAppearance, WindowHandle, div, px, size,
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Checkbox, CollapsibleReveal, FileIcon, FileIconId, Radio,
@@ -12,6 +12,117 @@ use nmd_ui::{
     ValueStepper, clear_file_icon_cache, dismiss_active_select, has_active_select, is_select_open,
     render_rotating_chevron,
 };
+
+fn init_light_window<V: Render + 'static>(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+) -> (WindowHandle<V>, VisualTestContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+    let window = cx.open_window(size(px(width), px(height)), build);
+    let visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.run_until_parked();
+    (window, visual_cx)
+}
+
+fn update_view<V: Render + 'static>(
+    window: WindowHandle<V>,
+    visual_cx: &mut VisualTestContext,
+    mutate: impl FnOnce(&mut V, &mut Context<V>),
+) {
+    window
+        .update(visual_cx, |view, _window, cx| {
+            mutate(view, cx);
+            cx.notify();
+        })
+        .expect("update test view");
+
+    visual_cx.run_until_parked();
+}
+
+fn step_frame(visual_cx: &mut VisualTestContext, ms: u64) -> usize {
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(ms));
+    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+    frames
+}
+
+fn settle_frames(visual_cx: &mut VisualTestContext, step_ms: u64, steps: usize) {
+    for _ in 0..steps {
+        let _ = step_frame(visual_cx, step_ms);
+    }
+}
+
+fn assert_idle_frames(visual_cx: &mut VisualTestContext, msg: &str) {
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "{msg}"
+    );
+}
+
+fn bounds_x(visual_cx: &mut VisualTestContext, selector: &'static str) -> f32 {
+    f32::from(
+        visual_cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
+            .origin
+            .x,
+    )
+}
+
+fn bounds_h(visual_cx: &mut VisualTestContext, selector: &'static str) -> f32 {
+    f32::from(
+        visual_cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
+            .size
+            .height,
+    )
+}
+
+fn click_bounds(visual_cx: &mut VisualTestContext, bounds: Bounds<Pixels>) {
+    let center = bounds.center();
+    visual_cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+}
+
+fn assert_spring_forward<V: Render + 'static>(
+    window: WindowHandle<V>,
+    visual_cx: &mut VisualTestContext,
+    timings_ms: (u64, u64),
+    trigger: impl FnOnce(&mut V, &mut Context<V>),
+    check_mid: impl FnOnce(&mut VisualTestContext),
+    check_settled: impl FnOnce(&mut VisualTestContext),
+) {
+    update_view(window, visual_cx, trigger);
+    let mid_frames = step_frame(visual_cx, timings_ms.0);
+    assert!(
+        mid_frames > 0,
+        "active spring should schedule animation frames"
+    );
+    check_mid(visual_cx);
+
+    let _ = step_frame(visual_cx, timings_ms.1);
+    assert_idle_frames(visual_cx, "settled spring must not schedule idle frames");
+    check_settled(visual_cx);
+}
+
+fn assert_spring_reduced<V: Render + 'static>(
+    window: WindowHandle<V>,
+    visual_cx: &mut VisualTestContext,
+    trigger: impl FnOnce(&mut V, &mut Context<V>),
+    check: impl FnOnce(&mut VisualTestContext),
+) {
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+    update_view(window, visual_cx, trigger);
+    assert_idle_frames(visual_cx, "reduce_motion must skip animation frames");
+    check(visual_cx);
+}
 
 struct ToggleSpringTestView {
     checked: bool,
@@ -27,106 +138,45 @@ impl Render for ToggleSpringTestView {
 
 #[gpui::test]
 fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let window = cx.open_window(size(px(200.0), px(100.0)), |_window, _cx| {
+    let (window, mut visual_cx) = init_light_window(cx, 200.0, 100.0, |_, _| {
         ToggleSpringTestView { checked: false }
     });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
+    let off_x = bounds_x(&mut visual_cx, "toggle-switch-thumb");
 
-    let off_x = f32::from(
-        visual_cx
-            .debug_bounds("toggle-switch-thumb")
-            .expect("thumb bounds")
-            .origin
-            .x,
+    assert_spring_forward(
+        window,
+        &mut visual_cx,
+        (45, 500),
+        |view, _| view.checked = true,
+        |vcx| {
+            let mid_x = bounds_x(vcx, "toggle-switch-thumb");
+            assert!(
+                mid_x > off_x + 1.0 && mid_x < off_x + 15.0,
+                "toggle thumb should animate mid-flight between {off_x} and {}, got {mid_x}",
+                off_x + 16.0
+            );
+        },
+        |vcx| {
+            let on_x = bounds_x(vcx, "toggle-switch-thumb");
+            assert!(
+                (on_x - (off_x + 16.0)).abs() < 0.5,
+                "toggle thumb should settle at {}, got {on_x}",
+                off_x + 16.0
+            );
+        },
     );
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.checked = true;
-            cx.notify();
-        })
-        .expect("toggle on");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(45));
-    let frame_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        frame_callbacks > 0,
-        "active toggle spring should schedule animation frames"
-    );
-
-    let mid_x = f32::from(
-        visual_cx
-            .debug_bounds("toggle-switch-thumb")
-            .expect("mid-flight thumb bounds")
-            .origin
-            .x,
-    );
-
-    assert!(
-        mid_x > off_x + 1.0 && mid_x < off_x + 15.0,
-        "toggle thumb should animate mid-flight between {off_x} and {}, got {mid_x}",
-        off_x + 16.0
-    );
-
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(500));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    assert_eq!(
-        settled_callbacks, 0,
-        "settled toggle spring must not schedule idle frames"
-    );
-
-    let on_x = f32::from(
-        visual_cx
-            .debug_bounds("toggle-switch-thumb")
-            .expect("settled thumb bounds")
-            .origin
-            .x,
-    );
-
-    assert!(
-        (on_x - (off_x + 16.0)).abs() < 0.5,
-        "toggle thumb should settle at {}, got {on_x}",
-        off_x + 16.0
-    );
-
-    // Enabling reduce_motion snaps directly to the target without intermediate motion.
-    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.checked = false;
-            cx.notify();
-        })
-        .expect("toggle off under reduce_motion");
-
-    visual_cx.run_until_parked();
-    let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    assert_eq!(
-        reduced_callbacks, 0,
-        "reduce_motion must skip animation frames"
-    );
-
-    let snapped_x = f32::from(
-        visual_cx
-            .debug_bounds("toggle-switch-thumb")
-            .expect("snapped thumb bounds")
-            .origin
-            .x,
-    );
-
-    assert!(
-        (snapped_x - off_x).abs() < 0.5,
-        "reduce_motion should snap thumb back to {off_x}, got {snapped_x}"
+    assert_spring_reduced(
+        window,
+        &mut visual_cx,
+        |view, _| view.checked = false,
+        |vcx| {
+            let snapped_x = bounds_x(vcx, "toggle-switch-thumb");
+            assert!(
+                (snapped_x - off_x).abs() < 0.5,
+                "reduce_motion should snap thumb back to {off_x}, got {snapped_x}"
+            );
+        },
     );
 }
 
@@ -144,99 +194,42 @@ impl Render for CheckboxSpringTestView {
 
 #[gpui::test]
 fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let window = cx.open_window(size(px(260.0), px(100.0)), |_window, _cx| {
+    let (window, mut visual_cx) = init_light_window(cx, 260.0, 100.0, |_, _| {
         CheckboxSpringTestView { checked: false }
     });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
     assert!(visual_cx.debug_bounds("checkbox-mark").is_none());
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
+    assert_idle_frames(&mut visual_cx, "initial Checkbox must start settled");
+
+    // Check forward draw-in, then reverse uncheck, then reduce_motion re-check.
+    assert_spring_forward(
+        window,
+        &mut visual_cx,
+        (36, 450),
+        |view, _| view.checked = true,
+        |vcx| {
+            assert!(
+                vcx.debug_bounds("checkbox-mark").is_some(),
+                "vector checkmark should appear while drawing in"
+            );
+        },
+        |vcx| assert!(vcx.debug_bounds("checkbox-mark").is_some()),
     );
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.checked = true;
-            cx.notify();
-        })
-        .expect("check checkbox");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(36));
-
-    let check_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        check_frames > 0,
-        "checking Checkbox should schedule spring animation frames"
-    );
-    assert!(
-        visual_cx.debug_bounds("checkbox-mark").is_some(),
-        "vector checkmark should appear while drawing in"
+    assert_spring_forward(
+        window,
+        &mut visual_cx,
+        (36, 450),
+        |view, _| view.checked = false,
+        |_vcx| {},
+        |vcx| assert!(vcx.debug_bounds("checkbox-mark").is_none()),
     );
 
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(450));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "settled Checkbox must not schedule idle frames"
+    assert_spring_reduced(
+        window,
+        &mut visual_cx,
+        |view, _| view.checked = true,
+        |vcx| assert!(vcx.debug_bounds("checkbox-mark").is_some()),
     );
-    assert!(visual_cx.debug_bounds("checkbox-mark").is_some());
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.checked = false;
-            cx.notify();
-        })
-        .expect("uncheck checkbox");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(36));
-    let uncheck_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        uncheck_frames > 0,
-        "unchecking Checkbox should schedule reverse spring frames"
-    );
-
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(450));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
-    assert!(visual_cx.debug_bounds("checkbox-mark").is_none());
-    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.checked = true;
-            cx.notify();
-        })
-        .expect("check under reduce_motion");
-
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "reduce_motion must skip Checkbox animation frames"
-    );
-    assert!(visual_cx.debug_bounds("checkbox-mark").is_some());
 }
 
 struct RadioSpringTestView {
@@ -256,63 +249,25 @@ impl Render for RadioSpringTestView {
 
 #[gpui::test]
 fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let window = cx.open_window(size(px(320.0), px(100.0)), |_window, _cx| {
-        RadioSpringTestView { selected: 0 }
-    });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    let (window, mut visual_cx) =
+        init_light_window(cx, 320.0, 100.0, |_, _| RadioSpringTestView { selected: 0 });
+    assert_idle_frames(&mut visual_cx, "initial Radio must start settled");
     assert!(visual_cx.debug_bounds("radio-dot").is_some());
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.selected = 1;
-            cx.notify();
-        })
-        .expect("select second radio");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(36));
-    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        frames > 0,
-        "switching Radio selection should schedule dot spring frames"
+    assert_spring_forward(
+        window,
+        &mut visual_cx,
+        (36, 450),
+        |view, _| view.selected = 1,
+        |_vcx| {},
+        |_vcx| {},
     );
 
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(450));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "settled Radio controls must not schedule idle frames"
-    );
-
-    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.selected = 0;
-            cx.notify();
-        })
-        .expect("switch radio under reduce_motion");
-
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "reduce_motion must skip Radio animation frames"
+    assert_spring_reduced(
+        window,
+        &mut visual_cx,
+        |view, _| view.selected = 0,
+        |_vcx| {},
     );
 }
 
@@ -335,115 +290,84 @@ impl Render for SegmentedSpringTestView {
 
 #[gpui::test]
 fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let window = cx.open_window(size(px(360.0), px(100.0)), |_window, _cx| {
+    let (window, mut visual_cx) = init_light_window(cx, 360.0, 100.0, |_, _| {
         SegmentedSpringTestView { selected: 0 }
     });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "initial SegmentedControl mount must start settled"
+    assert_idle_frames(
+        &mut visual_cx,
+        "initial SegmentedControl mount must start settled",
     );
 
     let initial_pill = visual_cx
         .debug_bounds("segmented-pill:anim-seg")
         .expect("initial segmented pill bounds");
-    let x0 = f32::from(initial_pill.origin.x);
-    let w0 = f32::from(initial_pill.size.width);
+    let (x0, w0) = (
+        f32::from(initial_pill.origin.x),
+        f32::from(initial_pill.size.width),
+    );
+    let mid_x_cell = Cell::new(0.0f32);
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.selected = 1;
-            cx.notify();
-        })
-        .expect("select second segment");
+    assert_spring_forward(
+        window,
+        &mut visual_cx,
+        (40, 450),
+        |view, _| view.selected = 1,
+        |vcx| {
+            let mid_pill = vcx
+                .debug_bounds("segmented-pill:anim-seg")
+                .expect("mid-flight segmented pill bounds");
+            let mid_x = f32::from(mid_pill.origin.x);
+            let mid_w = f32::from(mid_pill.size.width);
+            mid_x_cell.set(mid_x);
 
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(40));
-    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        frames > 0,
-        "switching SegmentedControl should schedule sliding pill frames"
+            assert!(
+                mid_x > x0 + 2.0,
+                "pill x should slide right mid-flight: x0={x0}, mid_x={mid_x}"
+            );
+            assert!(
+                mid_w > w0 + 2.0,
+                "pill width should expand mid-flight for wider label: w0={w0}, mid_w={mid_w}"
+            );
+        },
+        |vcx| {
+            let settled_pill = vcx
+                .debug_bounds("segmented-pill:anim-seg")
+                .expect("settled segmented pill bounds");
+            let x1 = f32::from(settled_pill.origin.x);
+            let w1 = f32::from(settled_pill.size.width);
+
+            assert!(
+                x1 > mid_x_cell.get(),
+                "pill should finish sliding past mid_x={} to x1={x1}",
+                mid_x_cell.get()
+            );
+            assert!(
+                w1 > w0 + 10.0,
+                "pill should match wider Cmd+Enter segment: w0={w0}, w1={w1}"
+            );
+        },
     );
 
-    let mid_pill = visual_cx
-        .debug_bounds("segmented-pill:anim-seg")
-        .expect("mid-flight segmented pill bounds");
-    let mid_x = f32::from(mid_pill.origin.x);
-    let mid_w = f32::from(mid_pill.size.width);
+    assert_spring_reduced(
+        window,
+        &mut visual_cx,
+        |view, _| view.selected = 0,
+        |vcx| {
+            let snapped_pill = vcx
+                .debug_bounds("segmented-pill:anim-seg")
+                .expect("snapped segmented pill bounds");
 
-    assert!(
-        mid_x > x0 + 2.0,
-        "pill x should slide right mid-flight: x0={x0}, mid_x={mid_x}"
-    );
-    assert!(
-        mid_w > w0 + 2.0,
-        "pill width should expand mid-flight for wider label: w0={w0}, mid_w={mid_w}"
-    );
-
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(450));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "settled SegmentedControl must not schedule idle frames"
-    );
-
-    let settled_pill = visual_cx
-        .debug_bounds("segmented-pill:anim-seg")
-        .expect("settled segmented pill bounds");
-    let x1 = f32::from(settled_pill.origin.x);
-    let w1 = f32::from(settled_pill.size.width);
-
-    assert!(
-        x1 > mid_x,
-        "pill should finish sliding past mid_x={mid_x} to x1={x1}"
-    );
-    assert!(
-        w1 > w0 + 10.0,
-        "pill should match wider Cmd+Enter segment: w0={w0}, w1={w1}"
-    );
-
-    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.selected = 0;
-            cx.notify();
-        })
-        .expect("switch segment under reduce_motion");
-
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "reduce_motion must skip SegmentedControl animation frames"
-    );
-
-    let snapped_pill = visual_cx
-        .debug_bounds("segmented-pill:anim-seg")
-        .expect("snapped segmented pill bounds");
-
-    assert!(
-        (f32::from(snapped_pill.origin.x) - x0).abs() < 0.5,
-        "reduce_motion must snap pill x back to {x0}, got {:?}",
-        snapped_pill.origin.x
-    );
-    assert!(
-        (f32::from(snapped_pill.size.width) - w0).abs() < 0.5,
-        "reduce_motion must snap pill width back to {w0}, got {:?}",
-        snapped_pill.size.width
+            assert!(
+                (f32::from(snapped_pill.origin.x) - x0).abs() < 0.5,
+                "reduce_motion must snap pill x back to {x0}, got {:?}",
+                snapped_pill.origin.x
+            );
+            assert!(
+                (f32::from(snapped_pill.size.width) - w0).abs() < 0.5,
+                "reduce_motion must snap pill width back to {w0}, got {:?}",
+                snapped_pill.size.width
+            );
+        },
     );
 }
 
@@ -475,6 +399,7 @@ fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut 
     let window = cx.add_window(|_window, _cx| SegmentedStableWidthView { selected: 0 });
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     visual_cx.run_until_parked();
+
     let item0_before = visual_cx
         .debug_bounds("segmented-item:stable-seg:0")
         .expect("item 0 bounds before toggle");
@@ -482,14 +407,8 @@ fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut 
         .debug_bounds("segmented-item:stable-seg:1")
         .expect("item 1 bounds before toggle");
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.selected = 1;
-            cx.notify();
-        })
-        .expect("toggle segmented selection");
+    update_view(window, &mut visual_cx, |view, _| view.selected = 1);
 
-    visual_cx.run_until_parked();
     let item0_after = visual_cx
         .debug_bounds("segmented-item:stable-seg:0")
         .expect("item 0 bounds after toggle");
@@ -562,49 +481,24 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
     visual_cx.run_until_parked();
     assert!(visual_cx.debug_bounds("reveal-test-wrapper").is_none());
 
-    // Open: starts at 0px height and animates smoothly to 120px.
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
+    let toggle = |vcx: &mut VisualTestContext| {
+        update_view(window, vcx, |view, cx| {
             view.disclosure.toggle(
                 SharedString::from("section-1"),
                 |v| &mut v.disclosure,
                 |_v, _key, _cx| {},
                 cx,
             );
+        });
+    };
 
-            cx.notify();
-        })
-        .expect("open collapsible");
-
-    visual_cx.run_until_parked();
-
-    let h0 = f32::from(
-        visual_cx
-            .debug_bounds("reveal-test-wrapper")
-            .expect("frame 0 wrapper bounds")
-            .size
-            .height,
-    );
+    // Open: starts at 0px height and animates smoothly to 120px.
+    toggle(&mut visual_cx);
+    let h0 = bounds_h(&mut visual_cx, "reveal-test-wrapper");
     assert!(h0 <= 0.5, "open transition must start from 0px, got {h0}");
 
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(60));
-    let enter_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        enter_callbacks > 0,
-        "opening collapsible must schedule spring frames"
-    );
-
-    let mid_h = f32::from(
-        visual_cx
-            .debug_bounds("reveal-test-wrapper")
-            .expect("mid-expand wrapper bounds")
-            .size
-            .height,
-    );
-
+    assert!(step_frame(&mut visual_cx, 60) > 0);
+    let mid_h = bounds_h(&mut visual_cx, "reveal-test-wrapper");
     assert!(
         mid_h > 5.0 && mid_h < 115.0,
         "mid-expand height should be strictly between 0 and 120, got {mid_h}"
@@ -614,184 +508,56 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         "body should be painted once reveal opens"
     );
 
-    // Advance until settled open.
-    for _ in 0..8 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(45));
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    }
-
-    let settled_h = f32::from(
-        visual_cx
-            .debug_bounds("reveal-test-wrapper")
-            .expect("settled wrapper bounds")
-            .size
-            .height,
-    );
-
+    settle_frames(&mut visual_cx, 45, 8);
+    let settled_h = bounds_h(&mut visual_cx, "reveal-test-wrapper");
     assert!(
         (settled_h - 120.0).abs() < 1.0,
         "settled height must equal natural 120px, got {settled_h}"
     );
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "settled reveal must not schedule idle frames"
+    assert_idle_frames(
+        &mut visual_cx,
+        "settled reveal must not schedule idle frames",
     );
 
-    // Close: stays mounted mid-exit while height shrinks, then reverses smoothly on rapid reopen.
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.disclosure.toggle(
-                SharedString::from("section-1"),
-                |v| &mut v.disclosure,
-                |_v, _key, _cx| {},
-                cx,
-            );
-
-            cx.notify();
-        })
-        .expect("close collapsible");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(48));
-    let exit_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(exit_callbacks > 0);
-
-    let closing_h = f32::from(
-        visual_cx
-            .debug_bounds("reveal-test-wrapper")
-            .expect("closing wrapper bounds")
-            .size
-            .height,
-    );
-
+    // Close mid-flight, then rapidly reopen to cancel unmount and restore 120px.
+    toggle(&mut visual_cx);
+    assert!(step_frame(&mut visual_cx, 48) > 0);
+    let closing_h = bounds_h(&mut visual_cx, "reveal-test-wrapper");
     assert!(
         closing_h > 2.0 && closing_h < 115.0,
         "mid-collapse height should shrink smoothly, got {closing_h}"
     );
 
-    // Rapid reopen mid-collapse cancels unmount and restores full height.
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.disclosure.toggle(
-                SharedString::from("section-1"),
-                |v| &mut v.disclosure,
-                |_v, _key, _cx| {},
-                cx,
-            );
-
-            cx.notify();
-        })
-        .expect("reopen mid-collapse");
-
-    visual_cx.run_until_parked();
-
-    for _ in 0..8 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(45));
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    }
-
-    let reopened_h = f32::from(
-        visual_cx
-            .debug_bounds("reveal-test-wrapper")
-            .expect("reopened wrapper bounds")
-            .size
-            .height,
-    );
-
+    toggle(&mut visual_cx);
+    settle_frames(&mut visual_cx, 45, 8);
+    let reopened_h = bounds_h(&mut visual_cx, "reveal-test-wrapper");
     assert!(
         (reopened_h - 120.0).abs() < 1.0,
         "reopened height must return to 120px, got {reopened_h}"
     );
 
     // Close cleanly and wait past EXIT_DURATION so the body unmounts.
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.disclosure.toggle(
-                SharedString::from("section-1"),
-                |v| &mut v.disclosure,
-                |_v, _key, _cx| {},
-                cx,
-            );
-
-            cx.notify();
-        })
-        .expect("close cleanly");
-
-    visual_cx.run_until_parked();
-
-    for _ in 0..8 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(45));
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    }
-
+    toggle(&mut visual_cx);
+    settle_frames(&mut visual_cx, 45, 8);
     assert!(
         visual_cx.debug_bounds("reveal-test-wrapper").is_none(),
         "collapsed reveal subtree must unmount after EXIT_DURATION"
     );
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "settled collapsed reveal and chevron must not schedule idle frames"
+    assert_idle_frames(
+        &mut visual_cx,
+        "settled collapsed reveal and chevron must not schedule idle frames",
     );
 
     // Under reduce_motion, open and close snap immediately without frames or exit timers.
     visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.disclosure.toggle(
-                SharedString::from("section-1"),
-                |v| &mut v.disclosure,
-                |_v, _key, _cx| {},
-                cx,
-            );
-
-            cx.notify();
-        })
-        .expect("open under reduce_motion");
-
-    visual_cx.run_until_parked();
-
-    let snapped_h = f32::from(
-        visual_cx
-            .debug_bounds("reveal-test-wrapper")
-            .expect("snapped open bounds")
-            .size
-            .height,
-    );
-    assert!((snapped_h - 120.0).abs() < 1.0);
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
+    toggle(&mut visual_cx);
+    assert!((bounds_h(&mut visual_cx, "reveal-test-wrapper") - 120.0).abs() < 1.0);
+    assert_idle_frames(
+        &mut visual_cx,
+        "reduce_motion open must not schedule frames",
     );
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.disclosure.toggle(
-                SharedString::from("section-1"),
-                |v| &mut v.disclosure,
-                |_v, _key, _cx| {},
-                cx,
-            );
-
-            cx.notify();
-        })
-        .expect("close under reduce_motion");
-
-    visual_cx.run_until_parked();
+    toggle(&mut visual_cx);
     assert!(
         visual_cx.debug_bounds("reveal-test-wrapper").is_none(),
         "reduce_motion close must unmount immediately"
@@ -843,11 +609,8 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
         .debug_bounds("test-stepper-inc")
         .expect("inc button bounds");
 
-    // Click `+` twice at the exact same screen coordinate: the second click must still hit `+`.
-    let inc_center = inc_before.center();
-    visual_cx.simulate_mouse_down(inc_center, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(inc_center, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    // Click `+` twice at the same screen coordinate: the second click must still hit `+`.
+    click_bounds(visual_cx, inc_before);
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 15);
 
     let reset_bounds = visual_cx
@@ -863,16 +626,11 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
     assert!((dec_after.origin.x - dec_before.origin.x).abs() < px(0.5));
     assert!((inc_after.origin.x - inc_before.origin.x).abs() < px(0.5));
 
-    visual_cx.simulate_mouse_down(inc_center, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(inc_center, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    click_bounds(visual_cx, inc_before);
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 16);
 
     // Clicking reset restores the default and hides the reset button again.
-    let reset_center = reset_bounds.center();
-    visual_cx.simulate_mouse_down(reset_center, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(reset_center, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    click_bounds(visual_cx, reset_bounds);
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 14);
     assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
 }
@@ -996,16 +754,10 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
         }
     }
 
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
-    let window = cx.open_window(size(px(640.0), px(360.0)), |_window, _cx| {
-        AutoSelectHarness {
-            first: "alpha",
-            second: 0,
-        }
+    let (window, mut visual_cx) = init_light_window(cx, 640.0, 360.0, |_, _| AutoSelectHarness {
+        first: "alpha",
+        second: 0,
     });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
 
     assert!(visual_cx.read(|cx| !has_active_select(cx)));
     assert!(
@@ -1014,12 +766,16 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
             .is_none()
     );
 
+    let mouse_down = |vcx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing bounds for {selector}"));
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+    };
+
     // Open first select by clicking its trigger.
-    let trigger_a = visual_cx
-        .debug_bounds("auto-select-a")
-        .expect("trigger a bounds");
-    visual_cx.simulate_mouse_down(trigger_a.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    mouse_down(&mut visual_cx, "auto-select-a");
     assert!(visual_cx.read(|cx| is_select_open("auto-select-a", cx)));
     assert!(
         visual_cx
@@ -1028,11 +784,7 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
     );
 
     // Select option 1 ("beta") -> updates value and closes menu.
-    let item_a1 = visual_cx
-        .debug_bounds("select-item:auto-select-a:1")
-        .expect("option 1 bounds");
-    visual_cx.simulate_mouse_down(item_a1.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    mouse_down(&mut visual_cx, "select-item:auto-select-a:1");
 
     assert_eq!(
         window
@@ -1043,21 +795,15 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
     assert!(visual_cx.read(|cx| !has_active_select(cx)));
 
     // Open select A, then open select B -> A closes automatically and only B is active.
-    visual_cx.simulate_mouse_down(trigger_a.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    mouse_down(&mut visual_cx, "auto-select-a");
     assert!(visual_cx.read(|cx| is_select_open("auto-select-a", cx)));
 
-    let trigger_b = visual_cx
-        .debug_bounds("auto-select-b")
-        .expect("trigger b bounds");
-    visual_cx.simulate_mouse_down(trigger_b.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    mouse_down(&mut visual_cx, "auto-select-b");
     assert!(visual_cx.read(|cx| !is_select_open("auto-select-a", cx)));
     assert!(visual_cx.read(|cx| is_select_open("auto-select-b", cx)));
 
     // Programmatic dismiss (e.g. Escape key) closes active select and returns true once.
-    let dismissed = visual_cx.update(|_window, cx| dismiss_active_select(cx));
-    assert!(dismissed);
+    assert!(visual_cx.update(|_window, cx| dismiss_active_select(cx)));
     assert!(visual_cx.read(|cx| !has_active_select(cx)));
     assert!(!visual_cx.update(|_window, cx| dismiss_active_select(cx)));
 

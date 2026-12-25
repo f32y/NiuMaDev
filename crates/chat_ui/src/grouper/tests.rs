@@ -1,30 +1,247 @@
 use std::rc::Rc;
+use std::slice::from_ref;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_base::id::{ChatId, HtmlRenderId, ToolCallId, TranscriptItemId};
+use nmd_chat_core::{
+    AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, async_question_item_id,
+    format_assistant_reply_preview, format_async_question_reply_message,
+};
 use nmd_protocol::chat::{
-    AssistantMessageItem, HtmlRenderRef, PlanStep, PlanStepStatus, ThoughtItem, ToolCallItem,
+    AssistantMessageItem, AsyncQuestionAttachment, HtmlRenderRef, PlanStep, PlanStepStatus,
+    QuestionAnswerOutcome, QuestionField, QuestionFieldType, ThoughtItem, ToolCallItem,
     ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation, TranscriptItem,
     TurnOutcome, TurnStatusItem, UserMessageItem,
 };
 
 use super::{
-    ForkBannerInfo, GrouperUpdate, PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep,
+    AssistantParseJob, AssistantRow, ForkBannerInfo, GrouperUpdate, PreparedRow,
+    PreparsedHistoryItems, TranscriptGrouper, WorkGroupRow, WorkStep, preparse_transcript_markdown,
 };
 use crate::diff_stats::compute_tool_diff_summary;
+use crate::markdown::MarkdownBlock;
+
+pub(crate) fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
+    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: ts,
+    }))
+}
+
+pub(crate) fn assistant_item(
+    id: &str,
+    turn: u32,
+    text: &str,
+    streaming: bool,
+    ts: u64,
+) -> TranscriptItem {
+    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        images: None,
+        async_questions: None,
+        streaming,
+        created_at_ms: ts,
+    }))
+}
+
+fn thought_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> TranscriptItem {
+    TranscriptItem::Thought(Box::new(ThoughtItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        streaming,
+        created_at_ms: ts,
+    }))
+}
+
+pub(crate) fn tool_item(
+    id: &str,
+    turn: u32,
+    ty: ToolCallType,
+    status: ToolCallStatus,
+    title: &str,
+    diffs: Option<Vec<ToolDiff>>,
+    ts: u64,
+) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(format!("tc-{id}")),
+        name: title.to_string(),
+        title: title.to_string(),
+        tool_type: ty,
+        status,
+        locations: vec![ToolLocation {
+            path: "src/main.rs".to_string(),
+            line: Some(12),
+        }],
+        diffs,
+        images: None,
+        html_render: None,
+        input_text: None,
+        output_text: Some("ok\n".to_string()),
+        exit_code: Some(0),
+        created_at_ms: ts,
+    }))
+}
+
+fn meta_tool_item(id: &str, turn: u32, name: &str, title: &str, ts: u64) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(id),
+        name: name.to_string(),
+        title: title.to_string(),
+        tool_type: ToolCallType::Other,
+        status: ToolCallStatus::Completed,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render: None,
+        input_text: None,
+        output_text: None,
+        exit_code: None,
+        created_at_ms: ts,
+    }))
+}
+
+fn html_tool_item(
+    id: &str,
+    turn: u32,
+    status: ToolCallStatus,
+    name: &str,
+    html_render: Option<HtmlRenderRef>,
+    output_text: Option<String>,
+    ts: u64,
+) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(format!("tc-{id}")),
+        name: name.to_string(),
+        title: name.to_string(),
+        tool_type: ToolCallType::Other,
+        status,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render,
+        input_text: None,
+        output_text,
+        exit_code: Some(0),
+        created_at_ms: ts,
+    }))
+}
+
+fn turn_status_with_plan(
+    id: &str,
+    turn: u32,
+    status: TurnOutcome,
+    started_at_ms: u64,
+    ended_at_ms: u64,
+    plan: Option<Vec<PlanStep>>,
+) -> TranscriptItem {
+    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        status,
+        started_at_ms,
+        ended_at_ms,
+        duration_ms: ended_at_ms.saturating_sub(started_at_ms),
+        plan,
+        created_at_ms: ended_at_ms,
+    }))
+}
+
+fn turn_status_span(
+    id: &str,
+    turn: u32,
+    status: TurnOutcome,
+    started_at_ms: u64,
+    ended_at_ms: u64,
+) -> TranscriptItem {
+    turn_status_with_plan(id, turn, status, started_at_ms, ended_at_ms, None)
+}
+
+fn turn_status_item(id: &str, turn: u32, status: TurnOutcome, ts: u64) -> TranscriptItem {
+    turn_status_with_plan(id, turn, status, ts.saturating_sub(1_000), ts, None)
+}
+
+fn plan_step(content: &str, status: PlanStepStatus) -> PlanStep {
+    PlanStep {
+        content: content.to_string(),
+        status,
+        priority: None,
+    }
+}
+
+fn async_reply_item(
+    id: &str,
+    turn: u32,
+    msg_id: &str,
+    question: &str,
+    answer: &str,
+    ts: u64,
+) -> TranscriptItem {
+    let text = format_async_question_reply_message(&[AsyncQuestionReplyEntry {
+        question_item_id: async_question_item_id(msg_id, 0),
+        question: question.to_string(),
+        answer: answer.to_string(),
+    }]);
+    user_item(id, turn, &text, ts)
+}
+
+fn fork_info(parent_id: &ChatId, item_id: &str) -> ForkBannerInfo {
+    ForkBannerInfo {
+        parent_chat_id: parent_id.clone(),
+        parent_title: Some(SharedString::from("Parent Chat")),
+        parent_available: true,
+        forked_from_turn: Some(1),
+        forked_from_item_id: Some(TranscriptItemId::from(item_id)),
+    }
+}
+
+fn find_work_group(grouper: &TranscriptGrouper, turn: u32) -> &WorkGroupRow {
+    grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) if wg.turn == turn => Some(wg),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected WorkGroup for turn {turn}"))
+}
+
+fn find_assistant(grouper: &TranscriptGrouper) -> &AssistantRow {
+    grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::AssistantMarkdown(asst) => Some(asst),
+            _ => None,
+        })
+        .expect("AssistantMarkdown row present")
+}
+
+fn row_pos(grouper: &TranscriptGrouper, pred: impl Fn(&PreparedRow) -> bool, label: &str) -> usize {
+    grouper
+        .rows()
+        .iter()
+        .position(|row| pred(row.as_ref()))
+        .unwrap_or_else(|| panic!("missing row: {label}"))
+}
 
 #[test]
 fn fast_update_streaming_thought_updates_tail_work_group_and_falls_back_on_headline_change() {
     let mut grouper = TranscriptGrouper::new();
-
-    let user = TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from("u-1"),
-        turn: 1,
-        text: "Check it".to_string(),
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: 1_000,
-    }));
+    let user = user_item("u-1", 1, "Check it", 1_000);
 
     let mut thought = ThoughtItem {
         id: TranscriptItemId::from("t-1"),
@@ -34,10 +251,7 @@ fn fast_update_streaming_thought_updates_tail_work_group_and_falls_back_on_headl
         created_at_ms: 1_100,
     };
 
-    let items = vec![
-        user.clone(),
-        TranscriptItem::Thought(Box::new(thought.clone())),
-    ];
+    let items = vec![user, TranscriptItem::Thought(Box::new(thought.clone()))];
     let _ = grouper.reconcile(&items, &[], true);
     assert_eq!(grouper.len(), 2);
 
@@ -74,30 +288,15 @@ fn fast_update_streaming_thought_updates_tail_work_group_and_falls_back_on_headl
 
 #[test]
 fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
-    use std::rc::Rc;
-
-    use nmd_protocol::chat::AssistantMessageItem;
-
-    use super::preparse_transcript_markdown;
-
     let mut items = vec![
-        TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from("u-1"),
-            turn: 1,
-            text: "First question".to_string(),
-            attachments: Vec::new(),
-            references: None,
-            created_at_ms: 1_000,
-        })),
-        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-            id: TranscriptItemId::from("a-1"),
-            turn: 1,
-            text: "# Heading\n\nSettled **markdown** reply.".to_string(),
-            images: None,
-            async_questions: None,
-            streaming: false,
-            created_at_ms: 1_100,
-        })),
+        user_item("u-1", 1, "First question", 1_000),
+        assistant_item(
+            "a-1",
+            1,
+            "# Heading\n\nSettled **markdown** reply.",
+            false,
+            1_100,
+        ),
     ];
     let mut preparsed = preparse_transcript_markdown(&items);
 
@@ -122,15 +321,7 @@ fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
     let first_user_row = Rc::clone(&grouper.rows()[0]);
     let first_assistant_row = Rc::clone(&grouper.rows()[1]);
 
-    items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from("u-2"),
-        turn: 2,
-        text: "Follow up".to_string(),
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: 2_000,
-    })));
-
+    items.push(user_item("u-2", 2, "Follow up", 2_000));
     versions.push(30u64);
 
     let _ = grouper.reconcile_with_versions_and_preparsed(
@@ -150,29 +341,13 @@ fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
 
 #[test]
 fn replacing_one_of_two_async_replies_with_plain_text_evicts_its_cached_answer() {
-    use nmd_chat_core::{
-        AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
-    };
-
-    let reply = |id: &str| {
-        TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from(id),
-            turn: 1,
-            text: format_async_question_reply_message(&[AsyncQuestionReplyEntry {
-                question_item_id: async_question_item_id(id, 0),
-                question: "Which?".into(),
-                answer: id.into(),
-            }]),
-            attachments: Vec::new(),
-            references: None,
-            created_at_ms: 1,
-        }))
-    };
-    let mut items = [reply("first"), reply("second")];
+    let mut items = [
+        async_reply_item("first", 1, "first", "Which?", "first", 1),
+        async_reply_item("second", 1, "second", "Which?", "second", 1),
+    ];
 
     let mut grouper = TranscriptGrouper::new();
     grouper.reconcile(&items, &[], false);
-
     assert!(matches!(
         grouper.rows()[0].as_ref(),
         PreparedRow::QuestionAnswer(_)
@@ -194,16 +369,6 @@ fn replacing_one_of_two_async_replies_with_plain_text_evicts_its_cached_answer()
 
 #[test]
 fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered() {
-    use std::slice::from_ref;
-
-    use nmd_chat_core::{
-        AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
-    };
-    use nmd_protocol::chat::{
-        AssistantMessageItem, AsyncQuestionAttachment, QuestionAnswerOutcome, QuestionField,
-        QuestionFieldType,
-    };
-
     let mut grouper = TranscriptGrouper::new();
 
     let question_msg = TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
@@ -234,16 +399,7 @@ fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered()
     }));
     let _ = grouper.reconcile(from_ref(&question_msg), &[], false);
 
-    let initial_asst = grouper
-        .rows()
-        .iter()
-        .find_map(|row| match row.as_ref() {
-            PreparedRow::AssistantMarkdown(asst) => Some(asst),
-            _ => None,
-        })
-        .expect("AssistantMarkdown row present");
-
-    let aq = initial_asst
+    let aq = find_assistant(&grouper)
         .async_questions
         .as_ref()
         .expect("async questions meta");
@@ -251,33 +407,18 @@ fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered()
     assert_eq!(aq.question_count, 1);
     assert!(!aq.answered);
 
-    let reply_text = format_async_question_reply_message(&[AsyncQuestionReplyEntry {
-        question_item_id: async_question_item_id("codex-call-1", 0),
-        question: "Which environment?".to_string(),
-        answer: "Staging".to_string(),
-    }]);
-
-    let reply_msg = TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from("u-reply"),
-        turn: 2,
-        text: reply_text,
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: 2_000,
-    }));
+    let reply_msg = async_reply_item(
+        "u-reply",
+        2,
+        "codex-call-1",
+        "Which environment?",
+        "Staging",
+        2_000,
+    );
     let _ = grouper.reconcile(&[question_msg, reply_msg], &[], false);
 
-    let updated_asst = grouper
-        .rows()
-        .iter()
-        .find_map(|row| match row.as_ref() {
-            PreparedRow::AssistantMarkdown(asst) => Some(asst),
-            _ => None,
-        })
-        .expect("updated AssistantMarkdown row present");
-
     assert!(
-        updated_asst
+        find_assistant(&grouper)
             .async_questions
             .as_ref()
             .expect("async questions meta")
@@ -301,14 +442,6 @@ fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered()
 
 #[test]
 fn assistant_parse_job_reuses_stable_prefix_and_handles_preview_and_footnotes() {
-    use std::sync::Arc;
-
-    use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview};
-    use nmd_protocol::chat::AssistantMessageItem;
-
-    use super::AssistantParseJob;
-    use crate::markdown::MarkdownBlock;
-
     let mut msg = AssistantMessageItem {
         id: TranscriptItemId::from("a-stream"),
         turn: 1,
@@ -389,23 +522,8 @@ fn assistant_parse_job_reuses_stable_prefix_and_handles_preview_and_footnotes() 
 
 #[test]
 fn sealed_preparsed_batch_skips_digest_while_enforcing_range_and_unpaired_safety() {
-    use nmd_protocol::chat::AssistantMessageItem;
-
-    use super::{PreparsedHistoryItems, preparse_transcript_markdown};
-
-    let older = vec![TranscriptItem::AssistantMessage(Box::new(
-        AssistantMessageItem {
-            id: TranscriptItemId::from("a-1"),
-            turn: 1,
-            text: "aaaa".to_string(),
-            images: None,
-            async_questions: None,
-            streaming: false,
-            created_at_ms: 1_000,
-        },
-    ))];
-    let sealed = PreparsedHistoryItems::new(older);
-    let (items, mut preparsed) = sealed.into_parts();
+    let older = vec![assistant_item("a-1", 1, "aaaa", false, 1_000)];
+    let (items, mut preparsed) = PreparsedHistoryItems::new(older).into_parts();
 
     assert!(
         preparsed
@@ -446,29 +564,10 @@ fn sealed_preparsed_batch_skips_digest_while_enforcing_range_and_unpaired_safety
 
 #[test]
 fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok() {
-    use nmd_chat_core::{
-        AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
-    };
-
-    use super::PreparsedHistoryItems;
-
-    let reply_item = |id: &str, msg_id: &str| {
-        TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from(id),
-            turn: 1,
-            text: format_async_question_reply_message(&[AsyncQuestionReplyEntry {
-                question_item_id: async_question_item_id(msg_id, 0),
-                question: "Pick?".to_string(),
-                answer: "Option A".to_string(),
-            }]),
-            attachments: Vec::new(),
-            references: None,
-            created_at_ms: 1_000,
-        }))
-    };
-
-    let sealed =
-        PreparsedHistoryItems::new(vec![reply_item("r-1", "m-1"), reply_item("r-2", "m-2")]);
+    let sealed = PreparsedHistoryItems::new(vec![
+        async_reply_item("r-1", 1, "m-1", "Pick?", "Option A", 1_000),
+        async_reply_item("r-2", 1, "m-2", "Pick?", "Option A", 1_000),
+    ]);
     let (items, mut preparsed) = sealed.into_parts();
     assert_eq!(preparsed.async_user_replies.len(), 2);
 
@@ -515,136 +614,6 @@ fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok
     assert_eq!(grouper.async_reply_cache.len(), 1);
     assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
     assert!(!grouper.answered_async_index.is_message_answered("m-2", 1));
-}
-
-pub(crate) fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
-    TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: ts,
-    }))
-}
-
-pub(crate) fn assistant_item(
-    id: &str,
-    turn: u32,
-    text: &str,
-    streaming: bool,
-    ts: u64,
-) -> TranscriptItem {
-    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        images: None,
-        async_questions: None,
-        streaming,
-        created_at_ms: ts,
-    }))
-}
-
-fn thought_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> TranscriptItem {
-    TranscriptItem::Thought(Box::new(ThoughtItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        streaming,
-        created_at_ms: ts,
-    }))
-}
-
-pub(crate) fn tool_item(
-    id: &str,
-    turn: u32,
-    ty: ToolCallType,
-    status: ToolCallStatus,
-    title: &str,
-    diffs: Option<Vec<ToolDiff>>,
-    ts: u64,
-) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(format!("tc-{id}")),
-        name: title.to_string(),
-        title: title.to_string(),
-        tool_type: ty,
-        status,
-        locations: vec![ToolLocation {
-            path: "src/main.rs".to_string(),
-            line: Some(12),
-        }],
-        diffs,
-        images: None,
-        html_render: None,
-        input_text: None,
-        output_text: Some("ok\n".to_string()),
-        exit_code: Some(0),
-        created_at_ms: ts,
-    }))
-}
-
-fn turn_status_span(
-    id: &str,
-    turn: u32,
-    status: TurnOutcome,
-    started_at_ms: u64,
-    ended_at_ms: u64,
-) -> TranscriptItem {
-    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        status,
-        started_at_ms,
-        ended_at_ms,
-        duration_ms: ended_at_ms.saturating_sub(started_at_ms),
-        plan: None,
-        created_at_ms: ended_at_ms,
-    }))
-}
-
-fn turn_status_item(id: &str, turn: u32, status: TurnOutcome, ts: u64) -> TranscriptItem {
-    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        status,
-        started_at_ms: ts.saturating_sub(1_000),
-        ended_at_ms: ts,
-        duration_ms: 1_000,
-        plan: None,
-        created_at_ms: ts,
-    }))
-}
-
-fn html_tool_item(
-    id: &str,
-    turn: u32,
-    status: ToolCallStatus,
-    name: &str,
-    html_render: Option<HtmlRenderRef>,
-    output_text: Option<String>,
-    ts: u64,
-) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(format!("tc-{id}")),
-        name: name.to_string(),
-        title: name.to_string(),
-        tool_type: ToolCallType::Other,
-        status,
-        locations: Vec::new(),
-        diffs: None,
-        images: None,
-        html_render,
-        input_text: None,
-        output_text,
-        exit_code: Some(0),
-        created_at_ms: ts,
-    }))
 }
 
 #[test]
@@ -696,16 +665,8 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
     assert_eq!(stats.deleted, 1);
 
     let plan = vec![
-        PlanStep {
-            content: "Inspect files".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Apply patch".to_string(),
-            status: PlanStepStatus::InProgress,
-            priority: None,
-        },
+        plan_step("Inspect files", PlanStepStatus::Completed),
+        plan_step("Apply patch", PlanStepStatus::InProgress),
     ];
 
     let items = vec![
@@ -768,65 +729,23 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
     let mut grouper = TranscriptGrouper::new();
 
     let plan = vec![
-        PlanStep {
-            content: "Build approval cards".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Add inline task card".to_string(),
-            status: PlanStepStatus::InProgress,
-            priority: None,
-        },
-        PlanStep {
-            content: "Run verification suite".to_string(),
-            status: PlanStepStatus::Pending,
-            priority: None,
-        },
+        plan_step("Build approval cards", PlanStepStatus::Completed),
+        plan_step("Add inline task card", PlanStepStatus::InProgress),
+        plan_step("Run verification suite", PlanStepStatus::Pending),
     ];
-
-    let update_focus_tool = TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from("tc-focus"),
-        turn: 2,
-        tool_call_id: ToolCallId::from("tc-focus"),
-        name: "update_focus".to_string(),
-        title: "Adding Waiting approval state and bridge APIs".to_string(),
-        tool_type: ToolCallType::Other,
-        status: ToolCallStatus::Completed,
-        locations: Vec::new(),
-        diffs: None,
-        images: None,
-        html_render: None,
-        input_text: None,
-        output_text: None,
-        exit_code: None,
-        created_at_ms: 2100,
-    }));
-
-    let update_steps_tool = TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from("tc-steps"),
-        turn: 2,
-        tool_call_id: ToolCallId::from("tc-steps"),
-        name: "update_steps".to_string(),
-        title: "Update steps".to_string(),
-        tool_type: ToolCallType::Other,
-        status: ToolCallStatus::Completed,
-        locations: Vec::new(),
-        diffs: None,
-        images: None,
-        html_render: None,
-        input_text: None,
-        output_text: None,
-        exit_code: None,
-        created_at_ms: 2150,
-    }));
 
     let items = vec![
         user_item("u1", 1, "First prompt", 1000),
         assistant_item("a1", 1, "First reply", false, 1200),
         user_item("u2", 2, "Second prompt", 2000),
-        update_focus_tool,
-        update_steps_tool,
+        meta_tool_item(
+            "tc-focus",
+            2,
+            "update_focus",
+            "Adding Waiting approval state and bridge APIs",
+            2100,
+        ),
+        meta_tool_item("tc-steps", 2, "update_steps", "Update steps", 2150),
         tool_item(
             "t-read",
             2,
@@ -851,11 +770,11 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
     assert_eq!(plan_cards.len(), 1, "only latest turn must render PlanCard");
     assert_eq!(plan_cards[0].1, 2, "PlanCard must belong to latest turn");
 
-    let user2_idx = grouper
-        .rows()
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
-        .expect("turn 2 user row");
+    let user2_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
+        "turn 2 user row",
+    );
 
     assert_eq!(
         plan_cards[0].0,
@@ -863,15 +782,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         "PlanCard must sit directly below latest user message"
     );
 
-    let work = grouper
-        .rows()
-        .iter()
-        .find_map(|row| match row.as_ref() {
-            PreparedRow::WorkGroup(wg) if wg.turn == 2 => Some(wg),
-            _ => None,
-        })
-        .expect("turn 2 work group");
-
+    let work = find_work_group(&grouper, 2);
     assert_eq!(
         work.focus_label.as_ref(),
         "Adding Waiting approval state and bridge APIs"
@@ -898,30 +809,15 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         ),
     ];
     grouper.reconcile(&fallback_items, &plan, true);
+    assert_eq!(
+        find_work_group(&grouper, 2).focus_label.as_ref(),
+        "Add inline task card"
+    );
 
-    let fallback_work = grouper
-        .rows()
-        .iter()
-        .find_map(|row| match row.as_ref() {
-            PreparedRow::WorkGroup(wg) if wg.turn == 2 => Some(wg),
-            _ => None,
-        })
-        .expect("fallback turn 2 work group");
-    assert_eq!(fallback_work.focus_label.as_ref(), "Add inline task card");
-
-    // While the turn is still active, all-Completed steps keep the live PlanCard mounted
-    // until the turn settles.
+    // While the turn is still active, all-Completed steps keep the live PlanCard mounted.
     let all_done_plan = vec![
-        PlanStep {
-            content: "Build approval cards".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Add inline task card".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
+        plan_step("Build approval cards", PlanStepStatus::Completed),
+        plan_step("Add inline task card", PlanStepStatus::Completed),
     ];
     grouper.reconcile(&fallback_items, &all_done_plan, true);
 
@@ -937,16 +833,14 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
     let mut settled_items = fallback_items;
     settled_items.push(assistant_item("a2-final", 2, "Done!", false, 2300));
 
-    settled_items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from("ts2"),
-        turn: 2,
-        status: TurnOutcome::Completed,
-        started_at_ms: 2000,
-        ended_at_ms: 2400,
-        duration_ms: 400,
-        plan: Some(all_done_plan.clone()),
-        created_at_ms: 2400,
-    })));
+    settled_items.push(turn_status_with_plan(
+        "ts2",
+        2,
+        TurnOutcome::Completed,
+        2000,
+        2400,
+        Some(all_done_plan.clone()),
+    ));
 
     grouper.reconcile(&settled_items, &all_done_plan, false);
 
@@ -958,14 +852,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         "live PlanCard must collapse once the turn settles"
     );
 
-    let done_work = grouper
-        .rows()
-        .iter()
-        .find_map(|row| match row.as_ref() {
-            PreparedRow::WorkGroup(wg) if wg.turn == 2 => Some(wg),
-            _ => None,
-        })
-        .expect("done turn 2 work group");
+    let done_work = find_work_group(&grouper, 2);
     assert_eq!(done_work.plan_total, 2);
     assert_eq!(done_work.plan_completed, 2);
     assert_eq!(done_work.plan_steps.len(), 2);
@@ -974,18 +861,9 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
 #[test]
 fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_last_work_chip() {
     let mut grouper = TranscriptGrouper::new();
-
     let plan = vec![
-        PlanStep {
-            content: "Inspect code".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Apply fix".to_string(),
-            status: PlanStepStatus::InProgress,
-            priority: None,
-        },
+        plan_step("Inspect code", PlanStepStatus::Completed),
+        plan_step("Apply fix", PlanStepStatus::InProgress),
     ];
 
     // Stage 1: [User, WorkGroup_1] -> PlanCard sits above active WorkGroup_1.
@@ -1016,8 +894,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         PreparedRow::WorkGroup(_)
     ));
 
-    // Stage 2: WorkGroup_1 finishes and Assistant_1 streams -> PlanCard moves below WorkGroup_1
-    // and stays above Assistant_1.
+    // Stage 2: WorkGroup_1 finishes and Assistant_1 streams -> PlanCard moves between them.
     if let TranscriptItem::ToolCall(tc) = &mut items[1] {
         tc.status = ToolCallStatus::Completed;
     }
@@ -1045,8 +922,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         PreparedRow::AssistantMarkdown(_)
     ));
 
-    // Stage 3: Assistant_1 finishes and WorkGroup_2 starts -> PlanCard advances below Assistant_1
-    // and stays above active WorkGroup_2.
+    // Stage 3: Assistant_1 finishes and WorkGroup_2 starts -> PlanCard advances above WorkGroup_2.
     if let TranscriptItem::AssistantMessage(msg) = &mut items[2] {
         msg.streaming = false;
     }
@@ -1080,8 +956,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         PreparedRow::WorkGroup(_)
     ));
 
-    // Stage 4: WorkGroup_2 finishes and final Assistant_2 streams with all steps Completed ->
-    // PlanCard moves between WorkGroup_2 and Assistant_2.
+    // Stage 4: WorkGroup_2 finishes and final Assistant_2 streams with all steps Completed.
     if let TranscriptItem::ToolCall(tc) = &mut items[3] {
         tc.status = ToolCallStatus::Completed;
     }
@@ -1095,16 +970,8 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
     ));
 
     let done_plan = vec![
-        PlanStep {
-            content: "Inspect code".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Apply fix".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
+        plan_step("Inspect code", PlanStepStatus::Completed),
+        plan_step("Apply fix", PlanStepStatus::Completed),
     ];
     grouper.reconcile(&items, &done_plan, true);
 
@@ -1126,16 +993,14 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         msg.streaming = false;
     }
 
-    items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from("ts1"),
-        turn: 1,
-        status: TurnOutcome::Completed,
-        started_at_ms: 1000,
-        ended_at_ms: 1500,
-        duration_ms: 500,
-        plan: Some(done_plan.clone()),
-        created_at_ms: 1500,
-    })));
+    items.push(turn_status_with_plan(
+        "ts1",
+        1,
+        TurnOutcome::Completed,
+        1000,
+        1500,
+        Some(done_plan.clone()),
+    ));
 
     grouper.reconcile(&items, &done_plan, false);
 
@@ -1165,47 +1030,37 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
     assert_eq!(work_groups[1].plan_completed, 2);
     assert_eq!(work_groups[1].plan_total, 2);
 
-    // Stage 6: Turn 2 settles with a plan but no WorkGroup -> standalone PlanChip above Assistant_3,
-    // while Turn 1 retains its WorkGroup chip.
-    let turn2_plan = vec![PlanStep {
-        content: "Answer directly".to_string(),
-        status: PlanStepStatus::Completed,
-        priority: None,
-    }];
-
+    // Stage 6: Turn 2 settles with a plan but no WorkGroup -> standalone PlanChip above Assistant_3.
+    let turn2_plan = vec![plan_step("Answer directly", PlanStepStatus::Completed)];
     items.push(user_item("u2", 2, "Quick question", 2000));
     items.push(assistant_item("a3", 2, "Direct answer.", false, 2100));
 
-    items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from("ts2"),
-        turn: 2,
-        status: TurnOutcome::Completed,
-        started_at_ms: 2000,
-        ended_at_ms: 2200,
-        duration_ms: 200,
-        plan: Some(turn2_plan.clone()),
-        created_at_ms: 2200,
-    })));
+    items.push(turn_status_with_plan(
+        "ts2",
+        2,
+        TurnOutcome::Completed,
+        2000,
+        2200,
+        Some(turn2_plan.clone()),
+    ));
 
     grouper.reconcile(&items, &turn2_plan, false);
 
-    let chip_pos = grouper
-        .rows()
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::PlanChip(chip) if chip.turn == 2))
-        .expect("standalone PlanChip for settled turn without WorkGroup");
+    let chip_pos = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::PlanChip(chip) if chip.turn == 2),
+        "standalone PlanChip for settled turn without WorkGroup",
+    );
 
     assert!(matches!(
         grouper.rows()[chip_pos + 1].as_ref(),
         PreparedRow::AssistantMarkdown(msg) if msg.turn == 2
     ));
     assert!(
-        grouper.rows().iter().any(|row| {
-            matches!(
-                row.as_ref(),
-                PreparedRow::WorkGroup(wg) if wg.turn == 1 && wg.plan_steps.len() == 2
-            )
-        }),
+        grouper.rows().iter().any(|row| matches!(
+            row.as_ref(),
+            PreparedRow::WorkGroup(wg) if wg.turn == 1 && wg.plan_steps.len() == 2
+        )),
         "Turn 1 must retain its settled plan chip after Turn 2 completes"
     );
 }
@@ -1213,50 +1068,6 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
 #[test]
 fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persisted_history() {
     let mut grouper = TranscriptGrouper::new();
-
-    let trailing_in_progress_plan = vec![
-        PlanStep {
-            content: "Check references".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Fix CI token permissions".to_string(),
-            status: PlanStepStatus::InProgress,
-            priority: None,
-        },
-    ];
-
-    let cancelled_plan = vec![
-        PlanStep {
-            content: "Check references".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Deploy worker".to_string(),
-            status: PlanStepStatus::InProgress,
-            priority: None,
-        },
-    ];
-
-    let paused_plan = vec![
-        PlanStep {
-            content: "Step 1".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Step 2".to_string(),
-            status: PlanStepStatus::InProgress,
-            priority: None,
-        },
-        PlanStep {
-            content: "Step 3".to_string(),
-            status: PlanStepStatus::Pending,
-            priority: None,
-        },
-    ];
 
     let items = vec![
         // Turn 1: persisted Completed turn with trailing InProgress -> settles to 2/2.
@@ -1271,16 +1082,17 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
             1100,
         ),
         assistant_item("a1", 1, "All done.", false, 1200),
-        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("ts1"),
-            turn: 1,
-            status: TurnOutcome::Completed,
-            started_at_ms: 1000,
-            ended_at_ms: 1300,
-            duration_ms: 300,
-            plan: Some(trailing_in_progress_plan),
-            created_at_ms: 1300,
-        })),
+        turn_status_with_plan(
+            "ts1",
+            1,
+            TurnOutcome::Completed,
+            1000,
+            1300,
+            Some(vec![
+                plan_step("Check references", PlanStepStatus::Completed),
+                plan_step("Fix CI token permissions", PlanStepStatus::InProgress),
+            ]),
+        ),
         // Turn 2: persisted Cancelled turn with trailing InProgress -> stays 1/2.
         user_item("u2", 2, "Deploy", 2000),
         tool_item(
@@ -1292,16 +1104,17 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
             None,
             2100,
         ),
-        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("ts2"),
-            turn: 2,
-            status: TurnOutcome::Cancelled,
-            started_at_ms: 2000,
-            ended_at_ms: 2200,
-            duration_ms: 200,
-            plan: Some(cancelled_plan),
-            created_at_ms: 2200,
-        })),
+        turn_status_with_plan(
+            "ts2",
+            2,
+            TurnOutcome::Cancelled,
+            2000,
+            2200,
+            Some(vec![
+                plan_step("Check references", PlanStepStatus::Completed),
+                plan_step("Deploy worker", PlanStepStatus::InProgress),
+            ]),
+        ),
         // Turn 3: persisted Completed turn with remaining Pending step -> stays 1/3.
         user_item("u3", 3, "Multi-step", 3000),
         tool_item(
@@ -1314,46 +1127,35 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
             3100,
         ),
         assistant_item("a3", 3, "Need input before step 3.", false, 3200),
-        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("ts3"),
-            turn: 3,
-            status: TurnOutcome::Completed,
-            started_at_ms: 3000,
-            ended_at_ms: 3300,
-            duration_ms: 300,
-            plan: Some(paused_plan),
-            created_at_ms: 3300,
-        })),
+        turn_status_with_plan(
+            "ts3",
+            3,
+            TurnOutcome::Completed,
+            3000,
+            3300,
+            Some(vec![
+                plan_step("Step 1", PlanStepStatus::Completed),
+                plan_step("Step 2", PlanStepStatus::InProgress),
+                plan_step("Step 3", PlanStepStatus::Pending),
+            ]),
+        ),
     ];
     grouper.reconcile(&items, &[], false);
 
-    let wg_for = |turn: u32| -> &WorkGroupRow {
-        grouper
-            .rows()
-            .iter()
-            .find_map(|row| match row.as_ref() {
-                PreparedRow::WorkGroup(wg) if wg.turn == turn => Some(wg),
-                _ => None,
-            })
-            .expect("work group for turn")
-    };
-    let wg1 = wg_for(1);
-
-    assert_eq!(wg1.plan_completed, 2);
-    assert_eq!(wg1.plan_total, 2);
+    let wg1 = find_work_group(&grouper, 1);
+    assert_eq!((wg1.plan_completed, wg1.plan_total), (2, 2));
     assert!(
         wg1.plan_steps
             .iter()
             .all(|step| step.status == PlanStepStatus::Completed)
     );
 
-    let wg2 = wg_for(2);
-    assert_eq!(wg2.plan_completed, 1);
-    assert_eq!(wg2.plan_total, 2);
+    let wg2 = find_work_group(&grouper, 2);
+    assert_eq!((wg2.plan_completed, wg2.plan_total), (1, 2));
     assert_eq!(wg2.plan_steps[1].status, PlanStepStatus::InProgress);
-    let wg3 = wg_for(3);
-    assert_eq!(wg3.plan_completed, 1);
-    assert_eq!(wg3.plan_total, 3);
+
+    let wg3 = find_work_group(&grouper, 3);
+    assert_eq!((wg3.plan_completed, wg3.plan_total), (1, 3));
     assert_eq!(wg3.plan_steps[1].status, PlanStepStatus::InProgress);
     assert_eq!(wg3.plan_steps[2].status, PlanStepStatus::Pending);
 }
@@ -1361,6 +1163,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
 #[test]
 fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     let parent_id = ChatId::from("parent-chat");
+    let mut grouper = TranscriptGrouper::new();
 
     // 1. Fork point on TurnStatus places ForkBoundary after TurnFooter(1) and before new turns.
     let items_with_status = vec![
@@ -1372,31 +1175,30 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         turn_status_item("s2", 2, TurnOutcome::Completed, 6_000),
     ];
 
-    let fork_info = ForkBannerInfo {
-        parent_chat_id: parent_id.clone(),
-        parent_title: Some(SharedString::from("Parent Chat")),
-        parent_available: true,
-        forked_from_turn: Some(1),
-        forked_from_item_id: Some(TranscriptItemId::from("s1")),
-    };
+    let info_s1 = fork_info(&parent_id, "s1");
+    grouper.reconcile_with_context(&items_with_status, &[], None, &[], false, Some(&info_s1));
+    assert!(matches!(
+        grouper.rows()[0].as_ref(),
+        PreparedRow::ForkBanner(_)
+    ));
 
-    let mut grouper = TranscriptGrouper::new();
-    grouper.reconcile_with_context(&items_with_status, &[], None, &[], false, Some(&fork_info));
-    let rows = grouper.rows();
-    assert!(matches!(rows[0].as_ref(), PreparedRow::ForkBanner(_)));
+    let footer_1_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::TurnFooter(f) if f.turn == 1),
+        "turn 1 footer",
+    );
 
-    let footer_1_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
-        .expect("turn 1 footer");
-    let boundary_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
-        .expect("fork boundary");
-    let user_2_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
-        .expect("turn 2 user");
+    let boundary_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::ForkBoundary(_)),
+        "fork boundary",
+    );
+
+    let user_2_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
+        "turn 2 user",
+    );
 
     assert_eq!(boundary_idx, footer_1_idx + 1);
     assert_eq!(user_2_idx, boundary_idx + 1);
@@ -1416,13 +1218,7 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         created_at_ms: 4_000,
     };
 
-    let fork_on_assistant = ForkBannerInfo {
-        parent_chat_id: parent_id.clone(),
-        parent_title: Some(SharedString::from("Parent Chat")),
-        parent_available: true,
-        forked_from_turn: Some(1),
-        forked_from_item_id: Some(TranscriptItemId::from("a1")),
-    };
+    let info_a1 = fork_info(&parent_id, "a1");
 
     grouper.reconcile_with_context(
         &inherited_only,
@@ -1430,23 +1226,26 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         None,
         &[],
         false,
-        Some(&fork_on_assistant),
+        Some(&info_a1),
     );
 
-    let rows = grouper.rows();
-    let footer_1_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
-        .expect("turn 1 footer");
+    let footer_1_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::TurnFooter(f) if f.turn == 1),
+        "turn 1 footer",
+    );
 
-    let boundary_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
-        .expect("fork boundary");
-    let pending_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
-        .expect("pending user");
+    let boundary_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::ForkBoundary(_)),
+        "fork boundary",
+    );
+
+    let pending_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
+        "pending user",
+    );
 
     assert_eq!(boundary_idx, footer_1_idx + 1);
     assert_eq!(pending_idx, boundary_idx + 1);
@@ -1466,51 +1265,33 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         user_item("u2", 2, "Next step", 3_000),
     ];
 
-    let fork_on_tool = ForkBannerInfo {
-        parent_chat_id: parent_id.clone(),
-        parent_title: Some(SharedString::from("Parent Chat")),
-        parent_available: true,
-        forked_from_turn: Some(1),
-        forked_from_item_id: Some(TranscriptItemId::from("t1")),
-    };
+    let info_t1 = fork_info(&parent_id, "t1");
+    grouper.reconcile_with_context(&work_group_items, &[], None, &[], false, Some(&info_t1));
 
-    grouper.reconcile_with_context(
-        &work_group_items,
-        &[],
-        None,
-        &[],
-        false,
-        Some(&fork_on_tool),
+    let work_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::WorkGroup(w) if w.turn == 1),
+        "turn 1 work group",
     );
 
-    let rows = grouper.rows();
-    let work_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(w) if w.turn == 1))
-        .expect("turn 1 work group");
+    let boundary_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::ForkBoundary(_)),
+        "fork boundary after work group",
+    );
 
-    let boundary_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
-        .expect("fork boundary after work group");
-    let user_2_idx = rows
-        .iter()
-        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
-        .expect("turn 2 user");
+    let user_2_idx = row_pos(
+        &grouper,
+        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
+        "turn 2 user",
+    );
 
     assert!(boundary_idx > work_idx);
     assert!(boundary_idx < user_2_idx);
 
     // 4. Missing boundary item omits ForkBoundary while keeping ForkBanner at index 0.
-    let fork_unloaded = ForkBannerInfo {
-        parent_chat_id: parent_id,
-        parent_title: Some(SharedString::from("Parent Chat")),
-        parent_available: true,
-        forked_from_turn: Some(1),
-        forked_from_item_id: Some(TranscriptItemId::from("unloaded-item")),
-    };
-    grouper.reconcile_with_context(&inherited_only, &[], None, &[], false, Some(&fork_unloaded));
-
+    let info_unloaded = fork_info(&parent_id, "unloaded-item");
+    grouper.reconcile_with_context(&inherited_only, &[], None, &[], false, Some(&info_unloaded));
     assert!(matches!(
         grouper.rows()[0].as_ref(),
         PreparedRow::ForkBanner(_)
@@ -1523,7 +1304,7 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     );
 
     // 5. Empty forked chat keeps grouper empty so ChatView renders empty state with top banner.
-    grouper.reconcile_with_context(&[], &[], None, &[], false, Some(&fork_unloaded));
+    grouper.reconcile_with_context(&[], &[], None, &[], false, Some(&info_unloaded));
     assert!(grouper.is_empty());
 }
 
@@ -1533,87 +1314,63 @@ fn work_group_extracts_and_deduplicates_html_renders_from_completed_tools_only()
     let id_b = HtmlRenderId::from("b".repeat(64));
     let id_failed = HtmlRenderId::from("f".repeat(64));
 
-    let completed_explicit = html_tool_item(
-        "t1",
-        1,
-        ToolCallStatus::Completed,
-        "html_render",
-        Some(HtmlRenderRef {
-            render_id: id_a.clone(),
-            title: "Revenue Chart".to_string(),
-            height: 360,
-            byte_length: 2048,
-        }),
-        None,
-        1000,
-    );
-
-    let completed_duplicate = html_tool_item(
-        "t2",
-        1,
-        ToolCallStatus::Completed,
-        "html_render",
-        Some(HtmlRenderRef {
-            render_id: id_a.clone(),
-            title: "Duplicate".to_string(),
-            height: 360,
-            byte_length: 2048,
-        }),
-        None,
-        1100,
-    );
-
-    let completed_json_fallback = html_tool_item(
-        "t3",
-        1,
-        ToolCallStatus::Completed,
-        "mcp__niumadev_ui__html_render",
-        None,
-        Some(format!(
-            r#"{{"htmlRender":{{"renderId":"{}","title":"Fallback Card","height":420,"byteLength":4096}}}}"#,
-            id_b.as_str()
-        )),
-        1200,
-    );
-
-    let failed_render = html_tool_item(
-        "t4",
-        1,
-        ToolCallStatus::Failed,
-        "html_render",
-        Some(HtmlRenderRef {
-            render_id: id_failed,
-            title: "Should Ignore".to_string(),
-            height: 300,
-            byte_length: 100,
-        }),
-        None,
-        1300,
-    );
+    let make_ref = |id: HtmlRenderId, title: &str, height: u32, byte_length: u64| HtmlRenderRef {
+        render_id: id,
+        title: title.to_string(),
+        height,
+        byte_length,
+    };
 
     let mut grouper = TranscriptGrouper::new();
 
     grouper.reconcile(
         &[
             user_item("u1", 1, "Render charts", 900),
-            completed_explicit,
-            completed_duplicate,
-            completed_json_fallback,
-            failed_render,
+            html_tool_item(
+                "t1",
+                1,
+                ToolCallStatus::Completed,
+                "html_render",
+                Some(make_ref(id_a.clone(), "Revenue Chart", 360, 2048)),
+                None,
+                1000,
+            ),
+            html_tool_item(
+                "t2",
+                1,
+                ToolCallStatus::Completed,
+                "html_render",
+                Some(make_ref(id_a.clone(), "Duplicate", 360, 2048)),
+                None,
+                1100,
+            ),
+            html_tool_item(
+                "t3",
+                1,
+                ToolCallStatus::Completed,
+                "mcp__niumadev_ui__html_render",
+                None,
+                Some(format!(
+                    r#"{{"htmlRender":{{"renderId":"{}","title":"Fallback Card","height":420,"byteLength":4096}}}}"#,
+                    id_b.as_str()
+                )),
+                1200,
+            ),
+            html_tool_item(
+                "t4",
+                1,
+                ToolCallStatus::Failed,
+                "html_render",
+                Some(make_ref(id_failed, "Should Ignore", 300, 100)),
+                None,
+                1300,
+            ),
         ],
         &[],
         false,
     );
 
-    let wg = grouper
-        .rows()
-        .iter()
-        .find_map(|row| match row.as_ref() {
-            PreparedRow::WorkGroup(wg) => Some(wg),
-            _ => None,
-        })
-        .expect("work group row");
-
+    let wg = find_work_group(&grouper, 1);
     assert_eq!(wg.html_renders.len(), 2);
     assert_eq!(wg.html_renders[0].render_id, id_a);
     assert_eq!(wg.html_renders[0].title, "Revenue Chart");

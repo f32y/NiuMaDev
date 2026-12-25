@@ -4,80 +4,212 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nmd_base::FieldPatch;
 use nmd_base::id::WorkspaceId;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::workspace::WorkspaceType;
+use nmd_relay_server::auth::sha256_hex;
+use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
-    PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
+    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, RemoteTransportError,
+    pair_with_uri,
 };
 use nmd_remote_core::protocol::{
-    RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch,
-    RemoteHostInfo,
+    REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteErrorCode, RemoteEvent,
+    RemoteHostConfigPatch, RemoteHostHello, RemoteHostInfo, RemoteRelayStatus,
+    RemoteResponseResult,
+};
+use nmd_remote_core::{
+    DeviceKey, FrameReassembler, FrameType, NoiseHandshake, PairingUri, Preface, PrefaceType,
+    build_noise_prologue, decode_frame, encode_frames,
 };
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use nmd_storage::records::WorkspaceConfig;
-use tempfile::tempdir;
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+use serde_json::json;
+use tempfile::{TempDir, tempdir};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
+use wtransport::tls::Sha256Digest;
+use wtransport::{ClientConfig, Endpoint, RecvStream, SendStream};
 
-#[tokio::test]
-async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
-    let dir = tempdir().unwrap();
-    let db = Database::open_in_memory().unwrap();
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
-    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+fn free_loopback_port() -> u16 {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
 
-    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-        db,
-        Arc::clone(&blobs),
-        Arc::clone(&html_renders),
-    ))
-    .await
-    .unwrap();
-    let providers = runtime.ensure_default_providers().await.unwrap();
-    let provider = providers.first().cloned().unwrap();
+struct TestRemoteHost {
+    dir: TempDir,
+    html_renders: Arc<HtmlRenderStore>,
+    runtime: Arc<ChatRuntime>,
+    host: RemoteHostService,
+}
 
-    let workspace = WorkspaceConfig {
-        id: WorkspaceId::from("ws-1"),
-        name: "Demo Repo".to_string(),
-        root_path: dir.path().to_string_lossy().into_owned(),
-        additional_dirs: Vec::new(),
-        trust_policy: None,
-        default_provider_id: Some(provider.id.clone()),
-        workspace_type: WorkspaceType::Standard,
-        bot_id: None,
-        temporary: false,
-        pinned: false,
-        created_at_ms: 100,
-        updated_at_ms: 100,
-    };
-    runtime.upsert_workspace(&workspace, Some(0)).await.unwrap();
+impl TestRemoteHost {
+    async fn start() -> Self {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+        let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
-    let chat = runtime
-        .create_local_chat(
-            &workspace.id,
-            &provider,
-            workspace.root_path.clone(),
-            Some("Test Remote Chat".to_string()),
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+            db,
+            Arc::clone(&blobs),
+            Arc::clone(&html_renders),
+        ))
+        .await
+        .unwrap();
+
+        let host = RemoteHostService::start_with_options(
+            Arc::clone(&runtime),
+            "3.0.0-test".to_string(),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            false,
         )
         .await
         .unwrap();
 
-    // Start host bound to loopback on test port with mDNS disabled.
-    let host = RemoteHostService::start_with_options(
-        Arc::clone(&runtime),
-        "3.0.0-test".to_string(),
-        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        false,
-    )
-    .await
-    .unwrap();
+        Self {
+            dir,
+            html_renders,
+            runtime,
+            host,
+        }
+    }
 
-    let status = host
+    async fn seed_workspace_and_chat(
+        &self,
+        ws_id: &str,
+        ws_name: &str,
+        chat_title: &str,
+    ) -> ChatRecord {
+        let provider = self
+            .runtime
+            .ensure_default_providers()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from(ws_id),
+            name: ws_name.to_string(),
+            root_path: self.dir.path().to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: Some(provider.id.clone()),
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+
+        self.runtime
+            .upsert_workspace(&workspace, Some(0))
+            .await
+            .unwrap();
+
+        self.runtime
+            .create_local_chat(
+                &workspace.id,
+                &provider,
+                workspace.root_path,
+                Some(chat_title.to_string()),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn pair_client(
+        &self,
+        secret_key: [u8; 32],
+        device_name: &str,
+        pairing_uri: &str,
+    ) -> (
+        DeviceKey,
+        ClientIdentityMeta,
+        Arc<PairedHostStore>,
+        PairedHostRecord,
+    ) {
+        let client_secrets =
+            ClientSecretStore::open_with_key(self.dir.path().join("mobile"), secret_key).unwrap();
+        let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
+        let client_key = client_store.load_or_create_device_key().unwrap();
+
+        let identity = ClientIdentityMeta {
+            device_name: device_name.to_string(),
+            platform: RemoteDevicePlatform::Ios,
+            app_version: "3.0.0".to_string(),
+        };
+
+        let paired = pair_with_uri(&client_key, &identity, pairing_uri)
+            .await
+            .unwrap();
+        client_store.upsert(paired.clone()).unwrap();
+
+        (client_key, identity, client_store, paired)
+    }
+
+    fn spawn_client(
+        paired: &PairedHostRecord,
+        client_key: DeviceKey,
+        identity: ClientIdentityMeta,
+        client_store: Arc<PairedHostStore>,
+        network_pref: NetworkPreference,
+    ) -> (RemoteHostClient, broadcast::Receiver<ClientHostEvent>) {
+        let (events_tx, events_rx) = broadcast::channel(64);
+
+        let client = RemoteHostClient::spawn(
+            paired.host_id.clone(),
+            client_key,
+            identity,
+            client_store,
+            network_pref,
+            events_tx,
+        );
+
+        (client, events_rx)
+    }
+}
+
+async fn wait_client_state(
+    events_rx: &mut broadcast::Receiver<ClientHostEvent>,
+    mut predicate: impl FnMut(&HostConnectionState) -> bool,
+    label: &str,
+) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ClientHostEvent::StateChanged { state, .. }) = events_rx.recv().await
+                && predicate(&state)
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect(label);
+}
+
+#[tokio::test]
+async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-1", "Demo Repo", "Test Remote Chat")
+        .await;
+
+    let status = env
+        .host
         .update_config(RemoteHostConfigPatch {
             enabled: Some(true),
             device_name: Some("Loopback Mac".to_string()),
@@ -91,58 +223,35 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert!(status.enabled);
     assert_eq!(status.lan_addresses.len(), 1);
 
-    let pairing = host.start_pairing().await.unwrap();
+    let pairing = env.host.start_pairing().await.unwrap();
     assert!(pairing.pairing_uri.starts_with("nmd://pair?v=3&"));
 
-    // Client pairs using `nmd://pair?v=3&...`.
-    let client_secrets =
-        ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x55u8; 32]).unwrap();
-    let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
-    let client_key = client_store.load_or_create_device_key().unwrap();
-
-    let identity = ClientIdentityMeta {
-        device_name: "Test iPhone".to_string(),
-        platform: RemoteDevicePlatform::Ios,
-        app_version: "3.0.0".to_string(),
-    };
-
-    let paired_record = pair_with_uri(&client_key, &identity, &pairing.pairing_uri)
-        .await
-        .unwrap();
-    assert_eq!(paired_record.host_id, host.host_id());
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x55u8; 32], "Test iPhone", &pairing.pairing_uri)
+        .await;
+    assert_eq!(paired_record.host_id, env.host.host_id());
     assert_eq!(paired_record.host_name, "Loopback Mac");
-    client_store.upsert(paired_record.clone()).unwrap();
 
-    // Connect persistent client and wait for Online over LAN.
-    let (events_tx, mut events_rx) = broadcast::channel(64);
-
-    let client = RemoteHostClient::spawn(
-        paired_record.host_id.clone(),
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
         client_key.clone(),
         identity,
-        Arc::clone(&client_store),
+        client_store,
         NetworkPreference::Auto,
-        events_tx,
     );
 
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(ClientHostEvent::StateChanged {
-                state: HostConnectionState::Online { path },
-                ..
-            }) = events_rx.recv().await
-            {
-                assert_eq!(path, RemoteConnectionPath::Lan);
-                break;
-            }
-        }
-    })
-    .await
-    .expect("client reached online");
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "client reached online",
+    )
+    .await;
 
     // Verify HostInfo RPC returns workspace, providers (without secrets), and chat.
-    let info_val = client.request(RemoteCommand::HostInfo).await.unwrap();
-    let info: RemoteHostInfo = serde_json::from_value(info_val).unwrap();
+    let info: RemoteHostInfo =
+        serde_json::from_value(client.request(RemoteCommand::HostInfo).await.unwrap()).unwrap();
     assert_eq!(info.host_name, "Loopback Mac");
     assert_eq!(info.workspaces.len(), 1);
     assert!(!info.providers.is_empty());
@@ -158,7 +267,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         .unwrap();
 
     assert_eq!(
-        runtime
+        env.runtime
             .get_chat(&chat.chat_id)
             .await
             .unwrap()
@@ -180,7 +289,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert_eq!(meta.media_type, "image/png");
 
     // Verify HTML Render binary download.
-    let html_ref = html_renders.put("<h1>Hello v3</h1>").unwrap();
+    let html_ref = env.html_renders.put("<h1>Hello v3</h1>").unwrap();
     let (html_bytes, html_meta) = client
         .download_html_render(html_ref.render_id)
         .await
@@ -189,33 +298,31 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert!(html_meta.media_type.contains("text/html"));
 
     // Revoke device on host and assert client disconnects with Refused.
-    assert!(host.revoke_device(&client_key.device_id()).await.unwrap());
+    assert!(
+        env.host
+            .revoke_device(&client_key.device_id())
+            .await
+            .unwrap()
+    );
 
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(ClientHostEvent::StateChanged {
-                state: HostConnectionState::Refused,
-                ..
-            }) = events_rx.recv().await
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("client observed revocation");
+    wait_client_state(
+        &mut events_rx,
+        |st| matches!(st, HostConnectionState::Refused),
+        "client observed revocation",
+    )
+    .await;
 
     client.shutdown();
-    host.shutdown();
+    env.host.shutdown();
 }
 
-async fn wt_send_msg(send: &mut wtransport::SendStream, payload: &[u8]) {
+async fn wt_send_msg(send: &mut SendStream, payload: &[u8]) {
     let len = (payload.len() as u32).to_le_bytes();
     send.write_all(&len).await.unwrap();
     send.write_all(payload).await.unwrap();
 }
 
-async fn wt_recv_msg(recv: &mut wtransport::RecvStream) -> Vec<u8> {
+async fn wt_recv_msg(recv: &mut RecvStream) -> Vec<u8> {
     let mut len_buf = [0u8; 4];
     recv.read_exact(&mut len_buf).await.unwrap();
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -226,42 +333,10 @@ async fn wt_recv_msg(recv: &mut wtransport::RecvStream) -> Vec<u8> {
 
 #[tokio::test]
 async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use nmd_remote_core::protocol::{
-        REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteControlMessage, RemoteEvent,
-        RemoteHostHello, RemoteResponseResult,
-    };
-    use nmd_remote_core::{
-        DeviceKey, FrameReassembler, FrameType, NoiseHandshake, PairingUri, Preface,
-        build_noise_prologue, decode_frame, encode_frames,
-    };
-    use wtransport::tls::Sha256Digest;
-    use wtransport::{ClientConfig, Endpoint};
+    let env = TestRemoteHost::start().await;
 
-    let dir = tempdir().unwrap();
-    let db = Database::open_in_memory().unwrap();
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
-    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
-
-    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-        db,
-        Arc::clone(&blobs),
-        Arc::clone(&html_renders),
-    ))
-    .await
-    .unwrap();
-
-    let host = RemoteHostService::start_with_options(
-        Arc::clone(&runtime),
-        "3.0.0-test".to_string(),
-        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        false,
-    )
-    .await
-    .unwrap();
-
-    let status = host
+    let status = env
+        .host
         .update_config(RemoteHostConfigPatch {
             enabled: Some(true),
             device_name: Some("WT Host".to_string()),
@@ -274,8 +349,11 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     assert!(status.lan_wt_active);
     assert_eq!(status.lan_wt_cert_hashes.len(), 1);
 
-    let wt_addr = host.bound_lan_wt_addr().expect("WebTransport UDP bound");
-    let pairing = host.start_pairing().await.unwrap();
+    let wt_addr = env
+        .host
+        .bound_lan_wt_addr()
+        .expect("WebTransport UDP bound");
+    let pairing = env.host.start_pairing().await.unwrap();
     let web_url = pairing
         .web_pairing_url
         .as_deref()
@@ -298,6 +376,14 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     let url = format!("https://127.0.0.1:{}/v3", wt_addr.port());
     let web_key = DeviceKey::generate().unwrap();
 
+    let web_hello = |hello_ms| RemoteClientHello {
+        device_name: "Chrome on Windows".to_string(),
+        platform: RemoteDevicePlatform::Web,
+        app_version: "3.0.0-web".to_string(),
+        protocol_version: REMOTE_PROTOCOL_MAJOR,
+        hello_ms,
+    };
+
     // 1. Pair over WebTransport using Noise IKpsk1 + RemoteDevicePlatform::Web.
     {
         let conn = wt_client.connect(&url).await.unwrap();
@@ -306,8 +392,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         wt_send_msg(&mut send, &offer).await;
         let answer_raw = wt_recv_msg(&mut recv).await;
         let answer = Preface::decode(&answer_raw).unwrap().encode();
-        let prologue =
-            build_noise_prologue(nmd_remote_core::PrefaceType::Pairing, &offer, &answer).unwrap();
+        let prologue = build_noise_prologue(PrefaceType::Pairing, &offer, &answer).unwrap();
 
         let mut hs = NoiseHandshake::initiator_ikpsk1(
             &web_key,
@@ -317,16 +402,8 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         )
         .unwrap();
 
-        let client_hello = RemoteClientHello {
-            device_name: "Chrome on Windows".to_string(),
-            platform: RemoteDevicePlatform::Web,
-            app_version: "3.0.0-web".to_string(),
-            protocol_version: REMOTE_PROTOCOL_MAJOR,
-            hello_ms: 1000,
-        };
-
         let msg1 = hs
-            .write_message(&serde_json::to_vec(&client_hello).unwrap())
+            .write_message(&serde_json::to_vec(&web_hello(1000)).unwrap())
             .unwrap();
         wt_send_msg(&mut send, &msg1).await;
         let msg2 = wt_recv_msg(&mut recv).await;
@@ -344,21 +421,12 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         wt_send_msg(&mut send, &offer).await;
         let answer_raw = wt_recv_msg(&mut recv).await;
         let answer = Preface::decode(&answer_raw).unwrap().encode();
-        let prologue =
-            build_noise_prologue(nmd_remote_core::PrefaceType::Channel, &offer, &answer).unwrap();
+        let prologue = build_noise_prologue(PrefaceType::Channel, &offer, &answer).unwrap();
         let mut hs =
             NoiseHandshake::initiator_ik(&web_key, &parsed.host_public_key, &prologue).unwrap();
 
-        let client_hello = RemoteClientHello {
-            device_name: "Chrome on Windows".to_string(),
-            platform: RemoteDevicePlatform::Web,
-            app_version: "3.0.0-web".to_string(),
-            protocol_version: REMOTE_PROTOCOL_MAJOR,
-            hello_ms: 2000,
-        };
-
         let msg1 = hs
-            .write_message(&serde_json::to_vec(&client_hello).unwrap())
+            .write_message(&serde_json::to_vec(&web_hello(2000)).unwrap())
             .unwrap();
         wt_send_msg(&mut send, &msg1).await;
         let msg2 = wt_recv_msg(&mut recv).await;
@@ -381,7 +449,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         ));
 
         // Verify host status reports Web platform and 1 active connection.
-        let live_status = host.status().await;
+        let live_status = env.host.status().await;
 
         let web_entry = live_status
             .paired_devices
@@ -405,8 +473,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         )
         .unwrap()
         {
-            let ct = transport.encrypt(&frame).unwrap();
-            wt_send_msg(&mut send, &ct).await;
+            wt_send_msg(&mut send, &transport.encrypt(&frame).unwrap()).await;
         }
 
         let resp_ct = wt_recv_msg(&mut recv).await;
@@ -426,44 +493,17 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         ));
     }
 
-    host.shutdown();
+    env.host.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port() {
-    let dir = tempdir().unwrap();
-    let db = Database::open_in_memory().unwrap();
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
-    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+    let env = TestRemoteHost::start().await;
+    let port_a = free_loopback_port();
+    let port_b = free_loopback_port();
 
-    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-        db,
-        Arc::clone(&blobs),
-        Arc::clone(&html_renders),
-    ))
-    .await
-    .unwrap();
-
-    let host = RemoteHostService::start_with_options(
-        Arc::clone(&runtime),
-        "3.0.0-test".to_string(),
-        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        false,
-    )
-    .await
-    .unwrap();
-
-    let port_a = {
-        let sock = TcpListener::bind("127.0.0.1:0").unwrap();
-        sock.local_addr().unwrap().port()
-    };
-
-    let port_b = {
-        let sock = TcpListener::bind("127.0.0.1:0").unwrap();
-        sock.local_addr().unwrap().port()
-    };
-
-    let status = host
+    let status = env
+        .host
         .update_config(RemoteHostConfigPatch {
             enabled: Some(true),
             device_name: Some("Rebind Mac".to_string()),
@@ -475,13 +515,17 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
         .await
         .unwrap();
 
+    let assert_bound = |port: Option<u16>| {
+        assert_eq!(env.host.bound_lan_addr().map(|a| a.port()), port);
+        assert_eq!(env.host.bound_lan_wt_addr().map(|a| a.port()), port);
+    };
     assert_eq!(status.lan_port, port_a);
-    assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
-    assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+    assert_bound(Some(port_a));
 
     // Unrelated config updates must not tear down or shift the bound LAN TCP/UDP port.
     for i in 0..5 {
-        let updated = host
+        let updated = env
+            .host
             .update_config(RemoteHostConfigPatch {
                 device_name: Some(format!("Rebind Mac {i}")),
                 web_app_url: FieldPatch::Set(format!("https://example.test/{i}")),
@@ -490,62 +534,42 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
             .await
             .unwrap();
         assert_eq!(updated.lan_port, port_a);
-        assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
-        assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+        assert_bound(Some(port_a));
     }
 
     // Rapidly toggling LAN off/on must cleanly await TCP & WebTransport teardown before rebinding.
     for _ in 0..5 {
-        host.update_config(RemoteHostConfigPatch {
-            lan_enabled: Some(false),
-            ..RemoteHostConfigPatch::default()
-        })
-        .await
-        .unwrap();
+        for enabled in [false, true] {
+            env.host
+                .update_config(RemoteHostConfigPatch {
+                    lan_enabled: Some(enabled),
+                    ..RemoteHostConfigPatch::default()
+                })
+                .await
+                .unwrap();
 
-        assert_eq!(host.bound_lan_addr(), None);
-        assert_eq!(host.bound_lan_wt_addr(), None);
-
-        host.update_config(RemoteHostConfigPatch {
-            lan_enabled: Some(true),
-            ..RemoteHostConfigPatch::default()
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
-        assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+            assert_bound(enabled.then_some(port_a));
+        }
     }
 
     // Switching ports and immediately switching back must rebind port_a cleanly.
-    host.update_config(RemoteHostConfigPatch {
-        lan_port: Some(port_b),
-        ..RemoteHostConfigPatch::default()
-    })
-    .await
-    .unwrap();
+    for port in [port_b, port_a] {
+        env.host
+            .update_config(RemoteHostConfigPatch {
+                lan_port: Some(port),
+                ..RemoteHostConfigPatch::default()
+            })
+            .await
+            .unwrap();
 
-    assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_b));
-    assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_b));
+        assert_bound(Some(port));
+    }
 
-    host.update_config(RemoteHostConfigPatch {
-        lan_port: Some(port_a),
-        ..RemoteHostConfigPatch::default()
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
-    assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
-    host.shutdown();
+    env.host.shutdown();
 }
 
 #[tokio::test]
 async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
-    use nmd_relay_server::auth::sha256_hex;
-    use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
-    use nmd_remote_core::protocol::RemoteRelayStatus;
-
     const ACCESS_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     let keys_json = format!(r#"{{"alice":"{}"}}"#, sha256_hex(ACCESS_KEY.as_bytes()));
@@ -573,45 +597,26 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     let primary_url = format!("http://{}", primary_relay.local_addr());
     let fallback_url = format!("http://{}", fallback_relay.local_addr());
 
-    let dir = tempdir().unwrap();
-    let db = Database::open_in_memory().unwrap();
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
-    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+    let env = TestRemoteHost::start().await;
 
-    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-        db,
-        Arc::clone(&blobs),
-        Arc::clone(&html_renders),
-    ))
-    .await
-    .unwrap();
-
-    let host = RemoteHostService::start_with_options(
-        Arc::clone(&runtime),
-        "3.0.0-test".to_string(),
-        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        false,
-    )
-    .await
-    .unwrap();
-
-    host.update_config(RemoteHostConfigPatch {
-        enabled: Some(true),
-        device_name: Some("Dual Relay Host".to_string()),
-        lan_enabled: Some(false),
-        lan_announce: Some(false),
-        relay_url: FieldPatch::Set(primary_url.clone()),
-        relay_fallback_url: FieldPatch::Set(fallback_url.clone()),
-        relay_access_key: FieldPatch::Set(ACCESS_KEY.to_string()),
-        ..RemoteHostConfigPatch::default()
-    })
-    .await
-    .unwrap();
+    env.host
+        .update_config(RemoteHostConfigPatch {
+            enabled: Some(true),
+            device_name: Some("Dual Relay Host".to_string()),
+            lan_enabled: Some(false),
+            lan_announce: Some(false),
+            relay_url: FieldPatch::Set(primary_url.clone()),
+            relay_fallback_url: FieldPatch::Set(fallback_url.clone()),
+            relay_access_key: FieldPatch::Set(ACCESS_KEY.to_string()),
+            ..RemoteHostConfigPatch::default()
+        })
+        .await
+        .unwrap();
 
     // Wait for both primary and fallback control sockets to connect.
     timeout(Duration::from_secs(5), async {
         loop {
-            let st = host.status().await;
+            let st = env.host.status().await;
 
             if st.relay.status == RemoteRelayStatus::Connected
                 && st.relay.fallback_status == RemoteRelayStatus::Connected
@@ -625,22 +630,12 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     .await
     .expect("both relays reached Connected");
 
-    let pairing = host.start_pairing().await.unwrap();
+    let pairing = env.host.start_pairing().await.unwrap();
     assert!(pairing.pairing_uri.contains("&rf="));
-    let client_secrets =
-        ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x77u8; 32]).unwrap();
-    let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
-    let client_key = client_store.load_or_create_device_key().unwrap();
 
-    let identity = ClientIdentityMeta {
-        device_name: "Dual Relay Client".to_string(),
-        platform: RemoteDevicePlatform::Ios,
-        app_version: "3.0.0".to_string(),
-    };
-
-    let paired_record = pair_with_uri(&client_key, &identity, &pairing.pairing_uri)
-        .await
-        .unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x77u8; 32], "Dual Relay Client", &pairing.pairing_uri)
+        .await;
 
     assert_eq!(
         paired_record
@@ -651,195 +646,107 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
         vec![primary_url.as_str(), fallback_url.as_str()]
     );
 
-    client_store.upsert(paired_record.clone()).unwrap();
-
-    // Shut down primary relay BEFORE connecting persistent client -> client must seamlessly
-    // fail over to the fallback relay and complete HostInfo RPC.
+    // Shut down primary relay before connecting persistent client -> client fails over to fallback.
     primary_relay.shutdown().await;
-    let (events_tx, mut events_rx) = broadcast::channel(64);
 
-    let client = RemoteHostClient::spawn(
-        paired_record.host_id.clone(),
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
         client_key,
         identity,
-        Arc::clone(&client_store),
+        client_store,
         NetworkPreference::RelayOnly,
-        events_tx,
     );
 
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(ClientHostEvent::StateChanged {
-                state: HostConnectionState::Online { path },
-                ..
-            }) = events_rx.recv().await
-            {
-                assert_eq!(path, RemoteConnectionPath::Relay);
-                break;
-            }
-        }
-    })
-    .await
-    .expect("client failed over to fallback relay");
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Relay)
+        },
+        "client failed over to fallback relay",
+    )
+    .await;
 
-    let info_val = client.request(RemoteCommand::HostInfo).await.unwrap();
-    let info: RemoteHostInfo = serde_json::from_value(info_val).unwrap();
+    let info: RemoteHostInfo =
+        serde_json::from_value(client.request(RemoteCommand::HostInfo).await.unwrap()).unwrap();
     assert_eq!(info.host_name, "Dual Relay Host");
     drop(client);
-    host.shutdown();
+    env.host.shutdown();
     fallback_relay.shutdown().await;
 }
 
 #[tokio::test]
 async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
-    use nmd_remote::RemoteTransportError;
-    use nmd_remote_core::protocol::RemoteErrorCode;
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-q-rpc", "Queue RPC", "Queue V3 Chat")
+        .await;
+    let port = free_loopback_port();
 
-    let dir = tempdir().unwrap();
-    let db = Database::open_in_memory().unwrap();
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
-    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
-
-    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-        db,
-        Arc::clone(&blobs),
-        Arc::clone(&html_renders),
-    ))
-    .await
-    .unwrap();
-
-    let provider = runtime
-        .ensure_default_providers()
-        .await
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-
-    let workspace = WorkspaceConfig {
-        id: WorkspaceId::from("ws-q-rpc"),
-        name: "Queue RPC".to_string(),
-        root_path: dir.path().to_string_lossy().into_owned(),
-        additional_dirs: Vec::new(),
-        trust_policy: None,
-        default_provider_id: Some(provider.id.clone()),
-        workspace_type: WorkspaceType::Standard,
-        bot_id: None,
-        temporary: false,
-        pinned: false,
-        created_at_ms: 100,
-        updated_at_ms: 100,
-    };
-    runtime.upsert_workspace(&workspace, Some(0)).await.unwrap();
-
-    let chat = runtime
-        .create_local_chat(
-            &workspace.id,
-            &provider,
-            workspace.root_path.clone(),
-            Some("Queue V3 Chat".to_string()),
-        )
+    env.host
+        .update_config(RemoteHostConfigPatch {
+            enabled: Some(true),
+            device_name: Some("Queue Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigPatch::default()
+        })
         .await
         .unwrap();
 
-    let port = {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired) = env
+        .pair_client([0x77u8; 32], "Queue Client", &pairing.pairing_uri)
+        .await;
 
-    let host = RemoteHostService::start_with_options(
-        Arc::clone(&runtime),
-        "3.0.0-test".to_string(),
-        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        false,
-    )
-    .await
-    .unwrap();
-
-    host.update_config(RemoteHostConfigPatch {
-        enabled: Some(true),
-        device_name: Some("Queue Host".to_string()),
-        lan_enabled: Some(true),
-        lan_port: Some(port),
-        lan_announce: Some(false),
-        ..RemoteHostConfigPatch::default()
-    })
-    .await
-    .unwrap();
-
-    let pairing = host.start_pairing().await.unwrap();
-    let client_secrets =
-        ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x77u8; 32]).unwrap();
-    let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
-    let client_key = client_store.load_or_create_device_key().unwrap();
-
-    let identity = ClientIdentityMeta {
-        device_name: "Queue Client".to_string(),
-        platform: RemoteDevicePlatform::Ios,
-        app_version: "3.0.0".to_string(),
-    };
-
-    let paired = pair_with_uri(&client_key, &identity, &pairing.pairing_uri)
-        .await
-        .unwrap();
-    client_store.upsert(paired.clone()).unwrap();
-    let (events_tx, mut events_rx) = broadcast::channel(64);
-
-    let client = RemoteHostClient::spawn(
-        paired.host_id.clone(),
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired,
         client_key,
         identity,
-        Arc::clone(&client_store),
+        client_store,
         NetworkPreference::Auto,
-        events_tx,
     );
 
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(ClientHostEvent::StateChanged {
-                state: HostConnectionState::Online { .. },
-                ..
-            }) = events_rx.recv().await
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("client online");
+    wait_client_state(
+        &mut events_rx,
+        |st| matches!(st, HostConnectionState::Online { .. }),
+        "client online",
+    )
+    .await;
 
-    // 1. Inactive chat: QueueUpdate / QueueReorder / QueueSetEditing(Some) / Pause / Resume / Clear / Remove / Steer
-    //    must surface NotFound via chat_err, while QueueSetEditing(None) returns {"updated": true}.
+    let cid = chat.chat_id;
+
+    // 1. Inactive chat: queue mutations return NotFound, while QueueSetEditing(None) succeeds.
     for cmd in [
         RemoteCommand::QueueUpdate {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             item_id: "i1".into(),
             text: "hi".into(),
         },
         RemoteCommand::QueueReorder {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             item_id: "i1".into(),
             target_index: 0,
         },
         RemoteCommand::QueueSetEditing {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             item_id: Some("i1".into()),
         },
         RemoteCommand::QueueRemove {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             item_id: "i1".into(),
         },
         RemoteCommand::QueuePause {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
         },
         RemoteCommand::QueueResume {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
         },
         RemoteCommand::QueueClear {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
         },
         RemoteCommand::QueueSteer {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             item_id: "i1".into(),
         },
     ] {
@@ -850,20 +757,21 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
         ));
     }
 
-    let cleared_inactive = client
-        .request(RemoteCommand::QueueSetEditing {
-            chat_id: chat.chat_id.clone(),
-            item_id: None,
-        })
-        .await
-        .expect("QueueSetEditing(None) returns updated:true");
-    assert_eq!(cleared_inactive, serde_json::json!({ "updated": true }));
+    assert_eq!(
+        client
+            .request(RemoteCommand::QueueSetEditing {
+                chat_id: cid.clone(),
+                item_id: None,
+            })
+            .await
+            .expect("QueueSetEditing(None) returns updated:true"),
+        json!({ "updated": true })
+    );
 
-    // 2. After ChatAttach, verify InvalidRequest on empty update, missing-item booleans,
-    //    reorder fallback, pause/resume/clear ok, and steer error on hibernated chat.
+    // 2. After ChatAttach, verify validation errors, missing-item booleans, and queue actions.
     client
         .request(RemoteCommand::ChatAttach {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             page_size: Some(20),
             since_revision: None,
         })
@@ -872,7 +780,7 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
 
     let empty_err = client
         .request(RemoteCommand::QueueUpdate {
-            chat_id: chat.chat_id.clone(),
+            chat_id: cid.clone(),
             item_id: "i1".into(),
             text: "   ".into(),
         })
@@ -884,97 +792,72 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
         RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::BadRequest
     ));
 
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueUpdate {
-                chat_id: chat.chat_id.clone(),
+    let expected_responses = [
+        (
+            RemoteCommand::QueueUpdate {
+                chat_id: cid.clone(),
                 item_id: "missing".into(),
                 text: "valid".into(),
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "updated": false })
-    );
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueReorder {
-                chat_id: chat.chat_id.clone(),
+            },
+            json!({ "updated": false }),
+        ),
+        (
+            RemoteCommand::QueueReorder {
+                chat_id: cid.clone(),
                 item_id: "missing".into(),
                 target_index: 2,
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "moved": false })
-    );
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueSetEditing {
-                chat_id: chat.chat_id.clone(),
+            },
+            json!({ "moved": false }),
+        ),
+        (
+            RemoteCommand::QueueSetEditing {
+                chat_id: cid.clone(),
                 item_id: Some("missing".into()),
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "updated": false })
-    );
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueSetEditing {
-                chat_id: chat.chat_id.clone(),
+            },
+            json!({ "updated": false }),
+        ),
+        (
+            RemoteCommand::QueueSetEditing {
+                chat_id: cid.clone(),
                 item_id: None,
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "updated": true })
-    );
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueRemove {
-                chat_id: chat.chat_id.clone(),
+            },
+            json!({ "updated": true }),
+        ),
+        (
+            RemoteCommand::QueueRemove {
+                chat_id: cid.clone(),
                 item_id: "missing".into(),
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "removed": false })
-    );
+            },
+            json!({ "removed": false }),
+        ),
+        (
+            RemoteCommand::QueuePause {
+                chat_id: cid.clone(),
+            },
+            json!({ "ok": true }),
+        ),
+        (
+            RemoteCommand::QueueResume {
+                chat_id: cid.clone(),
+            },
+            json!({ "ok": true }),
+        ),
+        (
+            RemoteCommand::QueueClear {
+                chat_id: cid.clone(),
+            },
+            json!({ "ok": true }),
+        ),
+    ];
 
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueuePause {
-                chat_id: chat.chat_id.clone(),
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "ok": true })
-    );
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueResume {
-                chat_id: chat.chat_id.clone(),
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "ok": true })
-    );
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueClear {
-                chat_id: chat.chat_id.clone(),
-            })
-            .await
-            .unwrap(),
-        serde_json::json!({ "ok": true })
-    );
+    for (cmd, expected) in expected_responses {
+        assert_eq!(client.request(cmd).await.unwrap(), expected);
+    }
 
     assert!(
         client
             .request(RemoteCommand::QueueSteer {
-                chat_id: chat.chat_id.clone(),
+                chat_id: cid,
                 item_id: "i1".into(),
             })
             .await
@@ -982,5 +865,5 @@ async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
     );
 
     client.shutdown();
-    host.shutdown();
+    env.host.shutdown();
 }
