@@ -22,7 +22,7 @@ use tokio::time::timeout;
 use crate::error::ChatError;
 
 /// Parameters for running a headless short-lived CLI probe with bounded output pipes.
-pub(crate) struct BoundedCommandSpec<'a> {
+pub struct BoundedCommandSpec<'a> {
     pub label: &'a str,
     pub executable: PathBuf,
     pub args: Vec<String>,
@@ -34,14 +34,14 @@ pub(crate) struct BoundedCommandSpec<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BoundedCommandOutput {
+pub struct BoundedCommandOutput {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: Option<i32>,
 }
 
 #[derive(Debug)]
-pub(crate) enum BoundedCommandError {
+pub enum BoundedCommandError {
     NotFound,
     Failed(ChatError),
 }
@@ -105,7 +105,7 @@ impl Drop for ChildTreeGuard {
 
 /// Runs a headless CLI probe with Windows shim resolution, no-window creation flags, process-tree
 /// cleanup on timeout/cancel, and bounded stdout/stderr pipes.
-pub(crate) async fn run_bounded_command(
+pub async fn run_bounded_command(
     spec: BoundedCommandSpec<'_>,
 ) -> Result<BoundedCommandOutput, BoundedCommandError> {
     let label = spec.label;
@@ -204,10 +204,7 @@ pub(crate) async fn run_bounded_command(
 }
 
 /// Returns the first non-empty trimmed string slice found for any key in `keys`.
-pub(crate) fn extract_str_ref_any<'a>(
-    obj: &'a Map<String, Value>,
-    keys: &[&str],
-) -> Option<&'a str> {
+pub fn extract_str_ref_any<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
     for key in keys {
         if let Some(val) = obj
             .get(*key)
@@ -223,13 +220,13 @@ pub(crate) fn extract_str_ref_any<'a>(
 }
 
 /// Returns the first non-empty trimmed string value found for any key in `keys`.
-pub(crate) fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+pub fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     extract_str_ref_any(obj, keys).map(str::to_string)
 }
 
 /// Extracts a JSON object from CLI stdout, tolerating leading/trailing banners, warnings,
 /// NDJSON lines, or multi-line pretty-printed payloads.
-pub(crate) fn parse_embedded_json_object(stdout: &str) -> Option<Map<String, Value>> {
+pub fn parse_embedded_json_object(stdout: &str) -> Option<Map<String, Value>> {
     let trimmed = stdout.trim();
 
     if trimmed.is_empty() {

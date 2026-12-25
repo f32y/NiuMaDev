@@ -8,36 +8,10 @@ use nmd_protocol::provider::{
 };
 use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings};
 
-use crate::claude::normalize::{ClaudeModelDescriptor, claude_models_to_normalized};
-use crate::codex::normalize::{CodexModelDescriptor, codex_models_to_normalized};
 use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
-use crate::dsh::normalize::{DSH_CUSTOM_PROVIDER_ID, DshModelCatalog, dsh_catalog_to_normalized};
-use crate::normalize_common::discovered_models_from_normalized;
-use crate::provider_ops::provider_has_custom_endpoint;
+use crate::normalize_common::DSH_CUSTOM_PROVIDER_ID;
+use crate::provider_env::provider_has_custom_endpoint;
 use crate::thought_level_memory::is_thought_level_option_id;
-
-/// Converts Claude Code model descriptors into normalized `DiscoveredProviderModel` entries,
-/// preserving each model's own supported effort levels.
-pub fn claude_models_to_discovered(
-    models: &[ClaudeModelDescriptor],
-    current_model: Option<&str>,
-) -> Vec<DiscoveredProviderModel> {
-    let active_slug = current_model.map(str::trim).filter(|val| !val.is_empty());
-    let normalized = claude_models_to_normalized(models, active_slug);
-    discovered_models_from_normalized(&normalized, "Effort", false)
-}
-
-/// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
-pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<DiscoveredProviderModel> {
-    let normalized = codex_models_to_normalized(models);
-    discovered_models_from_normalized(&normalized, "Reasoning effort", false)
-}
-
-/// Converts a DeepSeek Harness model catalog into normalized `DiscoveredProviderModel` entries.
-pub fn dsh_catalog_to_discovered(catalog: &DshModelCatalog) -> Vec<DiscoveredProviderModel> {
-    let normalized = dsh_catalog_to_normalized(catalog, true);
-    discovered_models_from_normalized(&normalized, "Reasoning effort", true)
-}
 
 /// Extracts a single `thought_level` `ModelOptionDescriptor` from live `ChatConfigOption` slots.
 pub fn extract_thought_descriptor_from_config_options(
@@ -275,7 +249,7 @@ pub fn resolve_effective_thought_option(
 }
 
 /// Finds the first non-empty thought-level select descriptor on a discovered model entry.
-pub(crate) fn find_discovered_thought_option<'a>(
+pub fn find_discovered_thought_option<'a>(
     discovered_models: &'a [DiscoveredProviderModel],
     model_slug: &str,
 ) -> Option<(&'a str, &'a str, Option<&'a str>, &'a [ModelOptionChoice])> {

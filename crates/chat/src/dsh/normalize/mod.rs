@@ -5,6 +5,12 @@ pub use self::launch::*;
 pub use self::tools::*;
 pub use self::waterfall::*;
 pub use crate::drivers::DSH_DEFAULT_COMMAND;
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::normalize_common::DSH_DEFAULT_PACKAGE;
+pub use crate::normalize_common::{
+    DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_CUSTOM_PROVIDER_ID, DSH_DEFAULT_MODE_ID,
+    DSH_DEFAULT_PROVIDER_ID, DSH_PLAN_MODE_ID,
+};
 
 pub(crate) use self::catalog::dsh_catalog_to_normalized;
 
@@ -29,16 +35,6 @@ use crate::agent_client::{
     extract_inline_image_from_block,
 };
 use crate::normalize_common::{contains_any_ascii_ci, json_u64};
-
-pub const DSH_PLAN_MODE_ID: &str = "plan";
-pub const DSH_BYPASS_MODE_ID: &str = "danger-full-access";
-pub const DSH_DEFAULT_MODE_ID: &str = "workspace-write";
-pub const DSH_CUSTOM_MODE_ID: &str = "custom";
-pub const DSH_DEFAULT_PROVIDER_ID: &str = "deepseek-official";
-pub const DSH_CUSTOM_PROVIDER_ID: &str = "niumadev-custom";
-
-#[cfg(any(test, feature = "test-support"))]
-pub const DSH_DEFAULT_PACKAGE: &str = "@deepseek-ai/dsh@0.2.2-rc.5";
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 256 * 1024;
 const MAX_SERVER_NAME_LEN: usize = 32;

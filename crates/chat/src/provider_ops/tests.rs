@@ -4,6 +4,9 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
+use nmd_agent_spi::provider_env::{
+    build_command_preview_for_platform, parse_shell_args_for_platform,
+};
 use nmd_base::id::ProviderId;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{
@@ -60,7 +63,7 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
     );
 
     assert_eq!(
-        super::shell::parse_shell_args_for_platform(
+        parse_shell_args_for_platform(
             r#"C:\Tools\agy --config C:\Users\alice\cfg \\server\share\bin --dir=/a\ b"#,
             true,
         ),
@@ -74,7 +77,7 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
     );
 
     assert_eq!(
-        super::shell::parse_shell_args_for_platform(r"echo a\\b --dir=/a\ b", false),
+        parse_shell_args_for_platform(r"echo a\\b --dir=/a\ b", false),
         vec!["echo", r"a\b", "--dir=/a b"]
     );
 
@@ -265,8 +268,7 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
         Some("/tmp/claude-cfg")
     );
 
-    let posix_preview =
-        super::shell::build_command_preview_for_platform(&provider, &global_redacted, false);
+    let posix_preview = build_command_preview_for_platform(&provider, &global_redacted, false);
     assert!(posix_preview.contains("env -u DROP_ME"));
     assert!(posix_preview.contains("ANTHROPIC_API_KEY=***"));
     assert!(posix_preview.contains("SHARED_TOKEN=***"));
@@ -274,8 +276,7 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert!(posix_preview.contains("--allow-dangerously-skip-permissions"));
     assert!(posix_preview.contains("--verbose"));
 
-    let windows_preview =
-        super::shell::build_command_preview_for_platform(&provider, &global_redacted, true);
+    let windows_preview = build_command_preview_for_platform(&provider, &global_redacted, true);
     assert!(windows_preview.contains("Remove-Item Env:DROP_ME"));
     assert!(!windows_preview.contains("env -u"));
     assert!(windows_preview.contains("$env:ANTHROPIC_API_KEY=***"));
@@ -283,6 +284,7 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert!(!windows_preview.contains("sk-ant-999"));
     assert!(windows_preview.contains("--allow-dangerously-skip-permissions"));
     assert!(windows_preview.contains("--verbose"));
+
     let host_preview = build_command_preview(&provider, &global_redacted);
 
     if cfg!(windows) {

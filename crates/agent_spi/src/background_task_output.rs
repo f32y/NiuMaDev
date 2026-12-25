@@ -12,7 +12,7 @@ use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot,
 };
 
-use crate::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
+use crate::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 use crate::drivers::all_drivers;
 
 pub const MAX_BG_TASK_LOG_BYTES: usize = 256 * 1024;

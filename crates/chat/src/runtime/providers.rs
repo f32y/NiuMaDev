@@ -1,5 +1,7 @@
 //! Provider CRUD, secret encryption, pool invalidation, status probing, model discovery, and defaults.
 
+pub use nmd_agent_spi::drivers::default_builtin_providers;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::sync::Arc;
@@ -11,11 +13,7 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelDiscoveryOutcome, ModelDiscoverySource, ProviderStatusSnapshot,
     ProviderType,
 };
-use nmd_storage::provider::{
-    AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID, BUILTIN_CLAUDE_CODE_PROVIDER_ID,
-    BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID, ClaudeProviderOptions,
-    CodexProviderOptions, DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
-};
+use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
 use tokio::runtime::Handle as TokioHandle;
 use tracing::warn;
@@ -794,89 +792,4 @@ pub fn ensure_default_providers_in_db(
     })?;
 
     Ok(defaults)
-}
-
-pub fn default_builtin_providers() -> Vec<ProviderConfig> {
-    vec![
-        ProviderConfig {
-            id: ProviderId::from(BUILTIN_ANTIGRAVITY_PROVIDER_ID),
-            name: "Antigravity".to_string(),
-            icon: "antigravity".to_string(),
-            accent_color: Some("#2f75c3".to_string()),
-            enabled: true,
-            is_builtin: true,
-            options: ProviderOptions::Antigravity(AntigravityProviderOptions {
-                binary_path: String::new(),
-                allow_bypass_permissions: true,
-                auto_allow_mcp_in_auto_mode: false,
-                extra_args: Vec::new(),
-                debug_log: false,
-                custom_api: None,
-            }),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: None,
-            sort_order: 0,
-        },
-        ProviderConfig {
-            id: ProviderId::from(BUILTIN_CLAUDE_CODE_PROVIDER_ID),
-            name: "Claude Code".to_string(),
-            icon: "claudecode".to_string(),
-            accent_color: Some("#d97706".to_string()),
-            enabled: true,
-            is_builtin: true,
-            options: ProviderOptions::Claude(ClaudeProviderOptions {
-                binary_path: String::new(),
-                config_dir: String::new(),
-                allow_bypass_permissions: true,
-                extra_args: Vec::new(),
-                debug_log: false,
-                custom_api: None,
-            }),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: None,
-            sort_order: 1,
-        },
-        ProviderConfig {
-            id: ProviderId::from(BUILTIN_CODEX_PROVIDER_ID),
-            name: "Codex".to_string(),
-            icon: "codex".to_string(),
-            accent_color: Some("#10b981".to_string()),
-            enabled: true,
-            is_builtin: true,
-            options: ProviderOptions::Codex(CodexProviderOptions {
-                binary_path: String::new(),
-                home_path: String::new(),
-                allow_bypass_permissions: true,
-                extra_args: Vec::new(),
-                debug_log: false,
-                custom_api: None,
-            }),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: None,
-            sort_order: 2,
-        },
-        ProviderConfig {
-            id: ProviderId::from(BUILTIN_DSH_PROVIDER_ID),
-            name: "DeepSeek".to_string(),
-            icon: "deepseek".to_string(),
-            accent_color: Some("#6366f1".to_string()),
-            enabled: true,
-            is_builtin: true,
-            options: ProviderOptions::Dsh(DshProviderOptions {
-                binary_path: String::new(),
-                home_path: String::new(),
-                allow_bypass_permissions: true,
-                extra_args: Vec::new(),
-                debug_log: false,
-                custom_api: None,
-            }),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: None,
-            sort_order: 3,
-        },
-    ]
 }

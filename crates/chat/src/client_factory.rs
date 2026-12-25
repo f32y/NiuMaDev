@@ -1,5 +1,7 @@
 //! Agent client factory trait, default multi-driver spawner, and ACP/provider launch builders.
 
+pub use nmd_agent_spi::agent_client::ClientIdentity;
+
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -175,27 +177,6 @@ pub trait AgentClientFactory: Send + Sync {
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClientIdentity {
-    pub name: String,
-    pub version: String,
-}
-
-impl ClientIdentity {
-    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            version: version.into(),
-        }
-    }
-}
-
-impl Default for ClientIdentity {
-    fn default() -> Self {
-        Self::new("NiuMaDev", "0.0.0")
     }
 }
 

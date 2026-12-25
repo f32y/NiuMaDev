@@ -19,18 +19,18 @@ use crate::error::ChatError;
 
 /// Pool key exposing its owning provider so a `SharedBackendPool` can filter or invalidate
 /// servers by provider ID.
-pub(crate) trait HasProviderId {
+pub trait HasProviderId {
     fn provider_id(&self) -> &ProviderId;
 }
 
 /// Shared backend server managed by `SharedBackendPool`.
-pub(crate) trait PooledServer: Send + Sync {
+pub trait PooledServer: Send + Sync {
     fn shutdown_pooled(&self) -> BoxFuture<'_, ()>;
 }
 
 /// Generic cache of shared multiplexed backend servers keyed by launch/environment config,
 /// supporting provider-scoped invalidation and graceful shutdown outside the map lock.
-pub(crate) struct SharedBackendPool<K, S> {
+pub struct SharedBackendPool<K, S> {
     servers: Mutex<HashMap<K, Arc<S>>>,
 }
 
@@ -41,13 +41,13 @@ impl<K, S> Default for SharedBackendPool<K, S> {
 }
 
 impl<K, S> SharedBackendPool<K, S> {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             servers: Mutex::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn acquire_or_insert_with(&self, key: K, create: impl FnOnce(&K) -> Arc<S>) -> Arc<S>
+    pub fn acquire_or_insert_with(&self, key: K, create: impl FnOnce(&K) -> Arc<S>) -> Arc<S>
     where
         K: Eq + Hash,
     {
@@ -63,11 +63,15 @@ impl<K, S> SharedBackendPool<K, S> {
         server
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.servers.lock().len()
     }
 
-    pub(crate) fn servers_for_provider(&self, provider_id: &ProviderId) -> Vec<Arc<S>>
+    pub fn is_empty(&self) -> bool {
+        self.servers.lock().is_empty()
+    }
+
+    pub fn servers_for_provider(&self, provider_id: &ProviderId) -> Vec<Arc<S>>
     where
         K: HasProviderId,
     {
@@ -80,7 +84,7 @@ impl<K, S> SharedBackendPool<K, S> {
     }
 
     /// Removes and shuts down pooled servers matching `provider_id` (or all servers when `None`).
-    pub(crate) async fn invalidate(&self, provider_id: Option<&ProviderId>)
+    pub async fn invalidate(&self, provider_id: Option<&ProviderId>)
     where
         K: Eq + Hash + Clone + HasProviderId,
         S: PooledServer,
@@ -104,7 +108,7 @@ impl<K, S> SharedBackendPool<K, S> {
         }
     }
 
-    pub(crate) async fn shutdown(&self)
+    pub async fn shutdown(&self)
     where
         S: PooledServer,
     {
@@ -122,7 +126,7 @@ impl<K, S> SharedBackendPool<K, S> {
 }
 
 /// Outcome of connecting and handshaking a shared multiplexed backend process.
-pub(crate) enum BootstrapOutcome<Running, Ready> {
+pub enum BootstrapOutcome<Running, Ready> {
     /// Backend process is live and ready to multiplex requests and events.
     Running { running: Running, ready: Ready },
     /// Handshake returned a non-running state (such as auth required) after tearing down
@@ -130,20 +134,18 @@ pub(crate) enum BootstrapOutcome<Running, Ready> {
     NotStarted(Ready),
 }
 
-pub(crate) type BootstrapResult<Running, Ready> =
-    Result<BootstrapOutcome<Running, Ready>, ChatError>;
+pub type BootstrapResult<Running, Ready> = Result<BootstrapOutcome<Running, Ready>, ChatError>;
 
-pub(crate) type BootstrapFuture<Running, Ready> =
-    BoxFuture<'static, BootstrapResult<Running, Ready>>;
+pub type BootstrapFuture<Running, Ready> = BoxFuture<'static, BootstrapResult<Running, Ready>>;
 
 /// Action requested by a protocol after handling one incoming backend event.
-pub(crate) enum ProtocolEventOutcome {
+pub enum ProtocolEventOutcome {
     Continue { snapshot_dirty: bool },
     Closed { reason: String },
 }
 
 /// Cloneable sender letting protocol handlers dispatch follow-up route updates back to the actor.
-pub(crate) struct RouteDispatcher<P: MultiplexedProtocol> {
+pub struct RouteDispatcher<P: MultiplexedProtocol> {
     cmd_tx: mpsc::UnboundedSender<HostCommand<P>>,
 }
 
@@ -156,13 +158,13 @@ impl<P: MultiplexedProtocol> Clone for RouteDispatcher<P> {
 }
 
 impl<P: MultiplexedProtocol> RouteDispatcher<P> {
-    pub(crate) fn send(&self, cmd: P::RouteCmd) {
+    pub fn send(&self, cmd: P::RouteCmd) {
         let _ = self.cmd_tx.send(HostCommand::Route(cmd));
     }
 }
 
 /// Protocol specialization plugged into the single-owner [`MultiplexedBackendHost`] Tokio actor.
-pub(crate) trait MultiplexedProtocol: Send + Sync + Sized + 'static {
+pub trait MultiplexedProtocol: Send + Sync + Sized + 'static {
     type Config: Clone + Send + Sync + 'static;
 
     type Running: Send + 'static;
@@ -227,11 +229,11 @@ pub(crate) trait MultiplexedProtocol: Send + Sync + Sized + 'static {
 
 /// Lock-free state snapshot published by [`MultiplexedBackendHost`] over `tokio::sync::watch`.
 #[derive(Clone)]
-pub(crate) struct HostSnapshot<S> {
-    pub(crate) is_running: bool,
-    pub(crate) is_disposed: bool,
-    pub(crate) process_tracker: Option<ProcessTracker>,
-    pub(crate) protocol: S,
+pub struct HostSnapshot<S> {
+    pub is_running: bool,
+    pub is_disposed: bool,
+    pub process_tracker: Option<ProcessTracker>,
+    pub protocol: S,
 }
 
 impl<S: Default> Default for HostSnapshot<S> {
@@ -279,7 +281,7 @@ enum ActorPhase<P: MultiplexedProtocol> {
 /// Single-owner Tokio actor managing one shared multiplexed backend server: cold-start
 /// deduplication, subscriber lifecycle, idle teardown, event routing, and lock-free `watch`
 /// snapshots.
-pub(crate) struct MultiplexedBackendHost<P: MultiplexedProtocol> {
+pub struct MultiplexedBackendHost<P: MultiplexedProtocol> {
     cmd_tx: mpsc::UnboundedSender<HostCommand<P>>,
     status_rx: watch::Receiver<HostSnapshot<P::Snapshot>>,
     next_subscriber_id: AtomicU64,
@@ -288,7 +290,7 @@ pub(crate) struct MultiplexedBackendHost<P: MultiplexedProtocol> {
 }
 
 impl<P: MultiplexedProtocol> MultiplexedBackendHost<P> {
-    pub(crate) fn new(protocol: Arc<P>, config: P::Config) -> Self {
+    pub fn new(protocol: Arc<P>, config: P::Config) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (status_tx, status_rx) = watch::channel(HostSnapshot::<P::Snapshot>::default());
         let subscriber_count = Arc::new(AtomicUsize::new(0));
@@ -326,29 +328,28 @@ impl<P: MultiplexedProtocol> MultiplexedBackendHost<P> {
         }
     }
 
-    pub(crate) fn active_subscriber_count(&self) -> usize {
+    pub fn active_subscriber_count(&self) -> usize {
         self.subscriber_count.load(Ordering::Acquire)
     }
 
-    pub(crate) fn is_running(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         self.status_rx.borrow().is_running
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_disposed(&self) -> bool {
+    pub fn is_disposed(&self) -> bool {
         self.status_rx.borrow().is_disposed
     }
 
-    pub(crate) fn process_tracker(&self) -> Option<ProcessTracker> {
+    pub fn process_tracker(&self) -> Option<ProcessTracker> {
         self.status_rx.borrow().process_tracker.clone()
     }
 
-    pub(crate) fn read_snapshot<R>(&self, f: impl FnOnce(&P::Snapshot) -> R) -> R {
+    pub fn read_snapshot<R>(&self, f: impl FnOnce(&P::Snapshot) -> R) -> R {
         let guard = self.status_rx.borrow();
         f(&guard.protocol)
     }
 
-    pub(crate) fn attach_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<P::Message>) {
+    pub fn attach_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<P::Message>) {
         if self.status_rx.borrow().is_disposed {
             let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
             let (_tx, rx) = mpsc::unbounded_channel();
@@ -366,7 +367,7 @@ impl<P: MultiplexedProtocol> MultiplexedBackendHost<P> {
         (id, rx)
     }
 
-    pub(crate) fn detach_subscriber(&self, subscriber_id: u64) {
+    pub fn detach_subscriber(&self, subscriber_id: u64) {
         let _ = self
             .subscriber_count
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -375,11 +376,11 @@ impl<P: MultiplexedProtocol> MultiplexedBackendHost<P> {
         let _ = self.cmd_tx.send(HostCommand::Detach { subscriber_id });
     }
 
-    pub(crate) fn send_route(&self, cmd: P::RouteCmd) {
+    pub fn send_route(&self, cmd: P::RouteCmd) {
         let _ = self.cmd_tx.send(HostCommand::Route(cmd));
     }
 
-    pub(crate) async fn ensure_ready(&self) -> Result<P::Ready, ChatError> {
+    pub async fn ensure_ready(&self) -> Result<P::Ready, ChatError> {
         self.ensure_actor_started();
         let (reply_tx, reply_rx) = oneshot::channel();
 
@@ -396,7 +397,7 @@ impl<P: MultiplexedProtocol> MultiplexedBackendHost<P> {
             .unwrap_or_else(|_| Err(ChatError::not_ready(P::SHUTDOWN_MESSAGE)))
     }
 
-    pub(crate) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         self.ensure_actor_started();
         let (reply_tx, reply_rx) = oneshot::channel();
 

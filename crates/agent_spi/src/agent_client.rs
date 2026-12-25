@@ -923,3 +923,24 @@ pub trait AgentClient: Send + Sync {
 }
 
 pub type SharedAgentClient = Arc<dyn AgentClient>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientIdentity {
+    pub name: String,
+    pub version: String,
+}
+
+impl ClientIdentity {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+}
+
+impl Default for ClientIdentity {
+    fn default() -> Self {
+        Self::new("NiuMaDev", "0.0.0")
+    }
+}

@@ -9,6 +9,7 @@ use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
+use url::Url;
 
 use crate::drivers::driver_for_kind;
 
@@ -330,4 +331,34 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
     ];
 
     KEYWORDS.iter().any(|needle| upper.contains(needle)) || upper.ends_with("_KEY")
+}
+
+/// Normalizes a raw user-provided base URL string, stripping trailing slashes and verifying
+/// that it uses `http` or `https`.
+pub fn normalize_http_base_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+
+    if trimmed.is_empty() {
+        return Err("Custom API endpoint URL is empty".to_string());
+    }
+
+    let parsed =
+        Url::parse(trimmed).map_err(|err| format!("Invalid custom API endpoint URL: {err}"))?;
+
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Unsupported custom API endpoint scheme '{}'; expected http or https",
+            parsed.scheme()
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err("Custom API endpoint URL is missing a host".to_string());
+    }
+
+    Ok(parsed)
+}
+
+/// Normalizes a raw custom base URL for external consumers such as DSH Cordis patches.
+pub fn validate_custom_endpoint_url(raw: &str) -> Option<Url> {
+    normalize_http_base_url(raw).ok()
 }

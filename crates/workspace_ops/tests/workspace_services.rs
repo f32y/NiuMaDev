@@ -5,16 +5,6 @@ use std::time::Duration;
 use std::{fs, slice};
 
 use nmd_base::id::WorkspaceId;
-use nmd_chat::workspace::{
-    ExternalMcpSource, GitBranchReader, McpImportConflictStrategy, TrustWriteOutcome,
-    WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileIndexOptions,
-    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
-    discover_external_mcp_configs, grant_antigravity_workspace_trust, grant_claude_workspace_trust,
-    grant_codex_workspace_trust, import_mcp_servers_into_db, is_too_broad_to_pre_trust,
-    is_unc_path, parse_codex_mcp_toml, parse_git_head_content, parse_mcp_config_json,
-    prepare_workspace_pre_trust, resolve_effective_mcp_servers, scan_workspace_repo_scripts,
-    strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
-};
 use nmd_protocol::chat::FileReferenceType;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::trust::{
@@ -26,6 +16,16 @@ use nmd_storage::Database;
 use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
 use nmd_storage::records::WorkspaceConfig;
 use nmd_storage::secret_cipher::SecretCipher;
+use nmd_workspace_ops::{
+    ExternalMcpSource, GitBranchReader, McpImportConflictStrategy, TrustWriteOutcome,
+    WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileIndexOptions,
+    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
+    discover_external_mcp_configs, grant_antigravity_workspace_trust, grant_claude_workspace_trust,
+    grant_codex_workspace_trust, import_mcp_servers_into_db, is_too_broad_to_pre_trust,
+    is_unc_path, parse_codex_mcp_toml, parse_git_head_content, parse_mcp_config_json,
+    prepare_workspace_pre_trust, resolve_effective_mcp_servers, scan_workspace_repo_scripts,
+    strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
+};
 use serde_json::Value;
 use tempfile::TempDir;
 

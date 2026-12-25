@@ -1,0 +1,41 @@
+[package]
+name = "nmd_agent_spi"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nmd_agent_spi"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+futures.workspace = true
+nmd_base.workspace = true
+nmd_chat_core.workspace = true
+nmd_platform.workspace = true
+nmd_protocol.workspace = true
+nmd_storage.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys.workspace = true

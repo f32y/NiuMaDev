@@ -4,6 +4,9 @@ pub use self::catalog::*;
 pub use self::interactions::*;
 pub use self::skills::*;
 pub use self::subagent::*;
+pub use crate::normalize_common::{
+    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE,
+};
 
 pub(crate) use self::catalog::codex_models_to_normalized;
 
@@ -28,10 +31,6 @@ use crate::mcp_approvals::format_mcp_tool_display;
 use crate::normalize_common::{
     contains_any_ascii_ci, json_u64, truncate_chars, truncate_single_line,
 };
-
-pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
-pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
-pub const CODEX_BYPASS_PERMISSIONS_FLAG: &str = "--dangerously-bypass-approvals-and-sandbox";
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;

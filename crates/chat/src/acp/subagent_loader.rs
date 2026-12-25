@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::env;
+pub use nmd_agent_spi::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
-use nmd_platform::path::resolve_home_dir_from_lookup;
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
 use serde_json::{Map, Value};
 
@@ -16,11 +16,9 @@ use crate::agent_client::{
 };
 use crate::external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use crate::external_sessions::paths::{
-    default_home_dir, extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
-    parse_timestamp_ms,
+    extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title, parse_timestamp_ms,
 };
 use crate::normalize_common::{extract_xml_tag, truncate_chars};
-use crate::provider_ops::get_env_value;
 use crate::time::now_ms;
 use crate::utils::extract_str_any;
 
@@ -31,46 +29,6 @@ const MAX_SUBAGENT_LOG_LINES: usize = 5_000;
 const MAX_PREVIEW_CHARS: usize = 4_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
 const LOG_TAIL_ENRICH_BYTES: u64 = 64 * 1024;
-
-/// Returns candidate Antigravity data roots (both CLI and Desktop directories).
-pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-
-    let mut push_unique = |path: PathBuf| {
-        if !roots.iter().any(|existing| existing == &path) {
-            roots.push(path);
-        }
-    };
-
-    for key in ["AG_HOME", "ANTIGRAVITY_HOME"] {
-        if let Some(val) = get_env_value(env_overrides, key)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            push_unique(PathBuf::from(val));
-        }
-
-        if let Ok(val) = env::var(key)
-            && !val.trim().is_empty()
-        {
-            push_unique(PathBuf::from(val.trim()));
-        }
-    }
-
-    if let Some(home_path) =
-        resolve_home_dir_from_lookup(|key| get_env_value(env_overrides, key).map(str::to_string))
-    {
-        push_unique(home_path.join(".gemini").join("antigravity-cli"));
-        push_unique(home_path.join(".gemini").join("antigravity"));
-    }
-
-    if let Some(home) = default_home_dir() {
-        push_unique(home.join(".gemini").join("antigravity-cli"));
-        push_unique(home.join(".gemini").join("antigravity"));
-    }
-
-    roots
-}
 
 /// Reads an Antigravity session's generated title from `cache/conversation_metadata.json` or
 /// `conversations/<id>.meta` as a fallback when the CLI does not emit ACP `session_info_update`.
@@ -126,15 +84,6 @@ fn extract_antigravity_non_placeholder_title(value: &Value) -> Option<String> {
     }
 
     Some(clean)
-}
-
-pub fn is_valid_antigravity_id(id: &str) -> bool {
-    let len = id.len();
-    len > 0
-        && len <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 #[derive(Clone, Debug, Default)]

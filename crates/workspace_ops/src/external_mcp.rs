@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nmd_agent_spi::error::ChatError;
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_storage::DbWrite;
 use nmd_storage::mcp::{
@@ -13,8 +14,6 @@ use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item};
 use uuid::Uuid;
-
-use crate::error::ChatError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExternalMcpSource {

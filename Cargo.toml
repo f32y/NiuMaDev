@@ -7,6 +7,7 @@ publish = false
 [workspace]
 resolver = "3"
 members = [
+    "crates/agent_spi",
     "crates/app",
     "crates/app_core",
     "crates/base",
@@ -31,17 +32,20 @@ members = [
     "crates/ui",
     "crates/updater",
     "crates/web_core",
+    "crates/workspace_ops",
     "third_party/gpui_tokio",
     "third_party/libghostty-vt-sys",
     "tools/readability",
     "tools/uniffi-bindgen",
 ]
 default-members = [
+    "crates/agent_spi",
     "crates/app",
 ]
 
 [workspace.dependencies]
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
+nmd_agent_spi = { path = "crates/agent_spi" }
 nmd_app_core = { path = "crates/app_core" }
 nmd_base = { path = "crates/base" }
 nmd_bot = { path = "crates/bot" }
@@ -61,6 +65,7 @@ nmd_terminal = { path = "crates/terminal" }
 nmd_terminal_ui = { path = "crates/terminal_ui" }
 nmd_ui = { path = "crates/ui" }
 nmd_updater = { path = "crates/updater" }
+nmd_workspace_ops = { path = "crates/workspace_ops" }
 
 # customized fork
 gpui_tokio = { path = "third_party/gpui_tokio", default-features = false }

@@ -1,3 +1,7 @@
+pub use self::presets::*;
+
+mod presets;
+
 use std::collections::BTreeMap;
 
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
@@ -15,7 +19,7 @@ use uuid::Uuid;
 use crate::drivers::is_elevated_permission_mode;
 
 /// Shared ASCII case-insensitive substring check used by provider auth-error detectors.
-pub(crate) fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
+pub fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
     if text.trim().is_empty() {
         return false;
     }
@@ -26,7 +30,7 @@ pub(crate) fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
 
 /// Maps common lowercased tool names across Claude, DSH, and external session logs into
 /// `ToolCallType`, returning `None` for provider-specific or unrecognized tool names.
-pub(crate) fn classify_common_tool_name(lower: &str) -> Option<ToolCallType> {
+pub fn classify_common_tool_name(lower: &str) -> Option<ToolCallType> {
     match lower {
         "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item"
         | "notebookread" => Some(ToolCallType::Read),
@@ -57,7 +61,7 @@ pub(crate) fn classify_common_tool_name(lower: &str) -> Option<ToolCallType> {
 
 /// Extracts deduplicated file paths and optional positive line numbers from a structured tool
 /// input JSON object.
-pub(crate) fn extract_tool_locations_from_object(
+pub fn extract_tool_locations_from_object(
     obj: &Map<String, Value>,
     path_keys: &[&str],
     line_keys: &[&str],
@@ -95,7 +99,7 @@ pub(crate) fn extract_tool_locations_from_object(
 }
 
 /// Parses a non-negative JSON integer or finite non-negative float (rounded) into `u64`.
-pub(crate) fn json_u64(value: Option<&Value>) -> Option<u64> {
+pub fn json_u64(value: Option<&Value>) -> Option<u64> {
     let raw = value?;
 
     if let Some(int) = raw.as_u64() {
@@ -108,7 +112,7 @@ pub(crate) fn json_u64(value: Option<&Value>) -> Option<u64> {
 }
 
 /// Extracts the substring inside `<tag>...</tag>`, if present.
-pub(crate) fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+pub fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = text.find(&open)? + open.len();
@@ -118,7 +122,7 @@ pub(crate) fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 
 /// Converts a static `(value, name, description)` preset slice into `ConfigSelectOption`s,
 /// tagging elevated-permission modes automatically.
-pub(crate) fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<ConfigSelectOption> {
+pub fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<ConfigSelectOption> {
     presets
         .iter()
         .map(|(value, name, desc)| {
@@ -131,7 +135,7 @@ pub(crate) fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<Config
 
 /// Provider-agnostic model entry used to derive both live `ChatConfigOption` slots and
 /// settings `DiscoveredProviderModel` catalogs without duplicating mode/model/effort assembly.
-pub(crate) struct NormalizedModelEntry {
+pub struct NormalizedModelEntry {
     pub slug: String,
     pub display_name: String,
     pub description: Option<String>,
@@ -141,7 +145,7 @@ pub(crate) struct NormalizedModelEntry {
 }
 
 /// Inputs for building the standard `mode` + `model` + `thought_level` chat config options.
-pub(crate) struct StandardConfigSpec<'a> {
+pub struct StandardConfigSpec<'a> {
     pub current_mode: String,
     pub mode_choices: Vec<ConfigSelectOption>,
     pub models: Vec<NormalizedModelEntry>,
@@ -153,7 +157,7 @@ pub(crate) struct StandardConfigSpec<'a> {
 }
 
 /// Converts raw thought/reasoning effort identifiers into labeled `ConfigSelectOption`s.
-pub(crate) fn effort_options_from_levels(levels: &[String]) -> Vec<ConfigSelectOption> {
+pub fn effort_options_from_levels(levels: &[String]) -> Vec<ConfigSelectOption> {
     levels
         .iter()
         .map(|lvl| {
@@ -165,7 +169,7 @@ pub(crate) fn effort_options_from_levels(levels: &[String]) -> Vec<ConfigSelectO
 
 /// Builds the standard `mode`, `model`, and `thought_level` chat config options shared across
 /// Claude, Codex, and DSH providers.
-pub(crate) fn build_standard_config_options(spec: StandardConfigSpec<'_>) -> Vec<ChatConfigOption> {
+pub fn build_standard_config_options(spec: StandardConfigSpec<'_>) -> Vec<ChatConfigOption> {
     let mut options = vec![ChatConfigOption::select(
         "mode",
         "Mode",
@@ -262,7 +266,7 @@ pub(crate) fn build_standard_config_options(spec: StandardConfigSpec<'_>) -> Vec
 }
 
 /// Converts normalized model catalog entries into settings `DiscoveredProviderModel` items.
-pub(crate) fn discovered_models_from_normalized(
+pub fn discovered_models_from_normalized(
     models: &[NormalizedModelEntry],
     effort_label: &str,
     include_effort_descriptions: bool,
@@ -309,7 +313,7 @@ pub(crate) fn discovered_models_from_normalized(
 
 /// Builds a `thought_level` select `ChatConfigOption` from provider-supplied choices, ensuring
 /// any custom `current_effort` is represented in the list.
-pub(crate) fn build_effort_config_option(
+pub fn build_effort_config_option(
     display_name: &str,
     mut choices: Vec<ConfigSelectOption>,
     current_effort: Option<&str>,
@@ -347,7 +351,7 @@ pub(crate) fn build_effort_config_option(
 }
 
 /// Normalized MCP elicitation request parsed from Claude or Codex payloads.
-pub(crate) enum ParsedMcpElicitation {
+pub enum ParsedMcpElicitation {
     Form(QuestionPrompt),
     Url(UrlPrompt),
     Unsupported,
@@ -355,7 +359,7 @@ pub(crate) enum ParsedMcpElicitation {
 
 /// Parses an MCP elicitation request object (`mode = "url" | "form"`) shared across Claude and
 /// Codex protocol adapters.
-pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedMcpElicitation {
+pub fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedMcpElicitation {
     let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("form");
 
     let message = obj
@@ -424,19 +428,19 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
 }
 
 /// Truncates `text` to at most `max_chars` Unicode scalar values without splitting UTF-8 code points.
-pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     truncate_chars_plain(text, max_chars)
 }
 
 /// Collapses contiguous whitespace (including newlines) into single spaces and truncates to
 /// `max_chars` Unicode scalar values for single-line tool titles and labels.
-pub(crate) fn truncate_single_line(text: &str, max_chars: usize) -> String {
+pub fn truncate_single_line(text: &str, max_chars: usize) -> String {
     collapse_whitespace_truncated(text, max_chars)
 }
 
 /// Validates that `url` uses `http://` or `https://` and extracts a non-empty host suitable
 /// for displaying in URL elicitation prompts.
-pub(crate) fn validate_http_url_host(url: &str) -> Option<String> {
+pub fn validate_http_url_host(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
@@ -458,7 +462,7 @@ pub(crate) fn validate_http_url_host(url: &str) -> Option<String> {
 
 /// Parses an MCP/ACP/Claude/Codex JSON Schema `object` (`properties`, `required`, `enum`,
 /// `enumNames`, `oneOf`, `anyOf`, `default`, length/item bounds) into normalized `QuestionField`s.
-pub(crate) fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField> {
+pub fn parse_json_schema_form_fields(schema: &Value) -> Vec<QuestionField> {
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return Vec::new();
     };

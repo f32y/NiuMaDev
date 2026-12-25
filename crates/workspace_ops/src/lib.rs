@@ -26,7 +26,7 @@ pub use trust::{
     should_pre_trust_workspace, strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
 
-pub(crate) mod external_mcp;
-pub(crate) mod file_index;
-pub(crate) mod git_branch;
-pub(crate) mod trust;
+mod external_mcp;
+mod file_index;
+mod git_branch;
+mod trust;

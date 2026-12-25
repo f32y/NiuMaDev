@@ -1,5 +1,7 @@
 //! Codex mode presets, sandbox policies, model discovery parsing, and config option builders.
 
+pub use crate::normalize_common::{CODEX_MODE_PRESETS, CodexModePreset};
+
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use serde_json::{Value, json};
 
@@ -8,65 +10,6 @@ use crate::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
     effort_options_from_levels,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CodexModePreset {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
-    pub approval_policy: &'static str,
-    pub approvals_reviewer: &'static str,
-    pub sandbox_mode: &'static str,
-    pub collaboration_mode: &'static str,
-}
-
-pub const CODEX_MODE_PRESETS: &[CodexModePreset] = &[
-    CodexModePreset {
-        id: "auto",
-        name: "Auto",
-        description: "Workspace-write sandbox with automatic approval review for safe actions.",
-        approval_policy: "on-request",
-        approvals_reviewer: "auto_review",
-        sandbox_mode: "workspace-write",
-        collaboration_mode: "default",
-    },
-    CodexModePreset {
-        id: "ask",
-        name: "Ask",
-        description: "Workspace-write sandbox that asks you before escalated actions.",
-        approval_policy: "on-request",
-        approvals_reviewer: "user",
-        sandbox_mode: "workspace-write",
-        collaboration_mode: "default",
-    },
-    CodexModePreset {
-        id: "read-only",
-        name: "Read-only",
-        description: "Read-only sandbox without file edits or unrestricted shell writes.",
-        approval_policy: "on-request",
-        approvals_reviewer: "user",
-        sandbox_mode: "read-only",
-        collaboration_mode: "default",
-    },
-    CodexModePreset {
-        id: "plan",
-        name: "Plan",
-        description: "Collaborative planning mode to design changes before execution.",
-        approval_policy: "on-request",
-        approvals_reviewer: "auto_review",
-        sandbox_mode: "workspace-write",
-        collaboration_mode: "plan",
-    },
-    CodexModePreset {
-        id: CODEX_FULL_ACCESS_UI_MODE,
-        name: "Full access",
-        description: "Bypass sandbox and approval prompts.",
-        approval_policy: "never",
-        approvals_reviewer: "user",
-        sandbox_mode: "danger-full-access",
-        collaboration_mode: "default",
-    },
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexModelDescriptor {

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
+use nmd_base::id::ProviderId;
 use nmd_platform::login_env::get_env_value;
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
 use nmd_protocol::chat::{
@@ -12,24 +13,28 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    DshProviderOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities, ProviderConfig,
-    ProviderDirFieldSpec, ProviderMetadata, ProviderOptions,
+    AcpProviderOptions, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
+    BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
+    ClaudeProviderOptions, CodexProviderOptions, DshProviderOptions, ProviderAuthGuidanceTemplate,
+    ProviderCapabilities, ProviderConfig, ProviderDirFieldSpec, ProviderMetadata, ProviderOptions,
 };
 
 use crate::agent_client::ClientSessionPolicy;
 use crate::background_task_output::resolve_antigravity_task_log_path;
-use crate::claude::normalize::{CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS};
-use crate::codex::normalize::{
-    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
+use crate::normalize_common::{
+    CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS, CODEX_BYPASS_PERMISSIONS_FLAG,
+    CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS, DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID,
+    DSH_PLAN_MODE_ID, build_dsh_web_cli_args, ensure_npx_yes_arg, options_from_presets,
+    parse_dsh_command_line,
 };
-use crate::dsh::normalize::{
-    DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, build_dsh_web_cli_args,
-    ensure_npx_yes_arg, parse_dsh_command_line,
-};
-use crate::normalize_common::options_from_presets;
-use crate::provider_ops::{antigravity_args_have_endpoint, set_env_key};
-use crate::workspace::AgentTrustPreset;
+use crate::provider_env::{antigravity_args_have_endpoint, set_env_key};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AgentTrustPreset {
+    Antigravity,
+    Claude,
+    Codex,
+}
 
 pub const DSH_DEFAULT_COMMAND: &str = "npx @deepseek-ai/dsh@0.2.2-rc.5";
 
@@ -1131,6 +1136,91 @@ fn format_cli_login_command(binary_path: &str, default_bin: &str, subcommand: &s
     } else {
         format!("{executable} {subcommand}")
     }
+}
+
+pub fn default_builtin_providers() -> Vec<ProviderConfig> {
+    vec![
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_ANTIGRAVITY_PROVIDER_ID),
+            name: "Antigravity".to_string(),
+            icon: "antigravity".to_string(),
+            accent_color: Some("#2f75c3".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+                binary_path: String::new(),
+                allow_bypass_permissions: true,
+                auto_allow_mcp_in_auto_mode: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        },
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_CLAUDE_CODE_PROVIDER_ID),
+            name: "Claude Code".to_string(),
+            icon: "claudecode".to_string(),
+            accent_color: Some("#d97706".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Claude(ClaudeProviderOptions {
+                binary_path: String::new(),
+                config_dir: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 1,
+        },
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_CODEX_PROVIDER_ID),
+            name: "Codex".to_string(),
+            icon: "codex".to_string(),
+            accent_color: Some("#10b981".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Codex(CodexProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 2,
+        },
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_DSH_PROVIDER_ID),
+            name: "DeepSeek".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: Some("#6366f1".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Dsh(DshProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 3,
+        },
+    ]
 }
 
 #[cfg(test)]

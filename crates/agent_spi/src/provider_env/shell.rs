@@ -28,7 +28,7 @@ pub fn build_command_preview_from_parts(
     build_command_preview_parts_for_platform(options, provider_env, global_env, cfg!(windows))
 }
 
-pub(super) fn build_command_preview_for_platform(
+pub fn build_command_preview_for_platform(
     provider: &ProviderConfig,
     global_env: &[ProviderEnvVar],
     windows_shell: bool,
@@ -173,7 +173,7 @@ pub fn parse_shell_args(raw: &str) -> Vec<String> {
     parse_shell_args_for_platform(raw, cfg!(windows))
 }
 
-pub(super) fn parse_shell_args_for_platform(raw: &str, windows_paths: bool) -> Vec<String> {
+pub fn parse_shell_args_for_platform(raw: &str, windows_paths: bool) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut in_token = false;

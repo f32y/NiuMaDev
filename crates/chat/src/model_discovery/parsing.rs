@@ -1,5 +1,7 @@
 //! Strict JSON capability parsers and URL builders for custom-endpoint model discovery.
 
+pub(crate) use nmd_agent_spi::provider_env::normalize_http_base_url;
+
 use std::collections::HashSet;
 
 use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor};
@@ -434,31 +436,6 @@ pub(crate) fn is_non_chat_openai_model(slug: &str, obj: &Map<String, Value>) -> 
         || bare.ends_with("-tts")
         || bare.ends_with("-transcribe")
         || bare.contains("-transcribe-")
-}
-
-/// Normalizes a raw user-provided base URL string, stripping trailing slashes and verifying
-/// that it uses `http` or `https`.
-pub(crate) fn normalize_http_base_url(raw: &str) -> Result<Url, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-
-    if trimmed.is_empty() {
-        return Err("Custom API endpoint URL is empty".to_string());
-    }
-
-    let parsed =
-        Url::parse(trimmed).map_err(|err| format!("Invalid custom API endpoint URL: {err}"))?;
-
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!(
-            "Unsupported custom API endpoint scheme '{}'; expected http or https",
-            parsed.scheme()
-        ));
-    }
-    if parsed.host_str().is_none() {
-        return Err("Custom API endpoint URL is missing a host".to_string());
-    }
-
-    Ok(parsed)
 }
 
 fn last_non_empty_path_segment(url: &Url) -> Option<&str> {

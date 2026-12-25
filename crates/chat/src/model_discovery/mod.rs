@@ -1,5 +1,7 @@
 //! Direct HTTP model and thought-level discovery against provider custom API endpoints.
 
+pub use nmd_agent_spi::provider_env::validate_custom_endpoint_url;
+
 mod parsing;
 mod protocols;
 
@@ -365,9 +367,4 @@ pub(crate) async fn read_capped_json_body(
             "Endpoint returned non-JSON response for model list".to_string(),
         )
     })
-}
-
-/// Normalizes a raw custom base URL for external consumers such as DSH Cordis patches.
-pub(crate) fn validate_custom_endpoint_url(raw: &str) -> Option<Url> {
-    normalize_http_base_url(raw).ok()
 }

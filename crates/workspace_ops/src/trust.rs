@@ -1,3 +1,4 @@
+pub use nmd_agent_spi::drivers::AgentTrustPreset;
 pub use nmd_base::path::strip_windows_verbatim_prefix;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -7,6 +8,8 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
+use nmd_agent_spi::drivers::driver_for_kind;
+use nmd_agent_spi::provider_env::get_env_value;
 use nmd_base::id::WorkspaceId;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_platform::path::{
@@ -25,9 +28,6 @@ use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 use tracing::warn;
 
-use crate::drivers::driver_for_kind;
-use crate::provider_ops::get_env_value;
-
 pub const WORKSPACE_PRETRUST_TARGET_KEY: &str = "workspace-pretrust-scripts";
 pub const MAX_APPROVED_SCRIPT_HASHES: usize = 20;
 pub const MAX_INSPECTED_FILE_BYTES: usize = 256 * 1024;
@@ -44,13 +44,6 @@ pub const REPO_SENSITIVE_RELATIVE_PATHS: &[&str] = &[
     ".gemini/settings.json",
     ".gemini/antigravity/settings.json",
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AgentTrustPreset {
-    Antigravity,
-    Claude,
-    Codex,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrustWriteOutcome {

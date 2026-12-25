@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, CreateChatRequest, ResumeChatRequest};
-use nmd_chat::test_support::{ScriptedAgentClient, TurnScript};
+use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
 use nmd_protocol::chat::{ChatPhase, TranscriptItem, TurnOutcome};
 use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
 

@@ -14,13 +14,12 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::env::{
-    apply_driver_dir_env, apply_resolved_env, remove_env_key, resolve_effective_provider_env,
-    set_env_key,
+use super::{
+    apply_driver_dir_env, apply_resolved_env, parse_shell_args, remove_env_key,
+    resolve_effective_provider_env, resolve_provider_command, set_env_key,
 };
-use super::shell::{parse_shell_args, resolve_provider_command};
 use crate::drivers::{ACP_PRESETS, DSH_DEFAULT_COMMAND};
-use crate::dsh::normalize::{
+use crate::normalize_common::{
     ensure_npx_yes_arg, extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
 use crate::time::now_ms;

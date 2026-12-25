@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::agent_client::ClientEvent;
 
 /// Tracks cancellable in-flight permission, question, or URL prompts keyed by driver request ID.
-pub(crate) struct PendingInteractionMap<K> {
+pub struct PendingInteractionMap<K> {
     cancels: HashMap<K, oneshot::Sender<()>>,
 }
 
@@ -20,27 +20,27 @@ impl<K> Default for PendingInteractionMap<K> {
 }
 
 impl<K> PendingInteractionMap<K> {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             cancels: HashMap::new(),
         }
     }
 
-    pub(crate) fn insert(&mut self, key: K, cancel_tx: oneshot::Sender<()>)
+    pub fn insert(&mut self, key: K, cancel_tx: oneshot::Sender<()>)
     where
         K: Eq + Hash,
     {
         self.cancels.insert(key, cancel_tx);
     }
 
-    pub(crate) fn remove(&mut self, key: &K)
+    pub fn remove(&mut self, key: &K)
     where
         K: Eq + Hash,
     {
         self.cancels.remove(key);
     }
 
-    pub(crate) fn cancel(&mut self, key: &K) -> bool
+    pub fn cancel(&mut self, key: &K) -> bool
     where
         K: Eq + Hash,
     {
@@ -52,7 +52,7 @@ impl<K> PendingInteractionMap<K> {
         }
     }
 
-    pub(crate) fn cancel_all(&mut self) {
+    pub fn cancel_all(&mut self) {
         for (_, cancel_tx) in self.cancels.drain() {
             let _ = cancel_tx.send(());
         }
@@ -62,7 +62,7 @@ impl<K> PendingInteractionMap<K> {
 /// Bridges one driver interactive request (permission, question, or URL elicitation) to
 /// `ClientEvent`, registering cancellation in `PendingInteractionMap` and delivering the
 /// resulting decision via `reply` (synchronously when the event channel is already closed).
-pub(crate) fn bridge_cancellable_interaction<S, K, D, FMap, FEvent, FReply>(
+pub fn bridge_cancellable_interaction<S, K, D, FMap, FEvent, FReply>(
     state: &Arc<Mutex<S>>,
     map_mut: FMap,
     key: K,
@@ -118,7 +118,7 @@ pub(crate) fn bridge_cancellable_interaction<S, K, D, FMap, FEvent, FReply>(
 
 /// Async variant of `bridge_cancellable_interaction` for drivers whose reply path awaits an
 /// asynchronous transport call (such as DSH `$events/result`).
-pub(crate) fn bridge_cancellable_interaction_async<S, K, D, FMap, FEvent, FReply, Fut>(
+pub fn bridge_cancellable_interaction_async<S, K, D, FMap, FEvent, FReply, Fut>(
     state: &Arc<Mutex<S>>,
     map_mut: FMap,
     key: K,
