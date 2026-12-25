@@ -89,6 +89,14 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
+      - id: windows-check
+        name: Cross-check changed Windows crates
+        entry: python3 tools/hooks/pre_commit.py windows-check
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
       - id: commit-msg
         name: Validate commit message format
         entry: python3 tools/hooks/commit_msg.py

@@ -582,8 +582,13 @@ def check_clippy() -> int:
     return failed
 
 
-def check_macos() -> int:
-    if sys.platform == "darwin":
+def run_cross_platform_check(
+    *,
+    native_sys_platform: str,
+    script_name: str,
+    check_name: str,
+) -> int:
+    if sys.platform == native_sys_platform:
         return 0
 
     top_proc = run_cmd(["git", "rev-parse", "--show-toplevel"])
@@ -592,7 +597,7 @@ def check_macos() -> int:
         if top_proc.returncode == 0
         else os.getcwd()
     )
-    script_path = os.path.join(repo_root, "scripts", "check-macos.py")
+    script_path = os.path.join(repo_root, "scripts", script_name)
     proc = run_cmd(
         [
             sys.executable,
@@ -611,8 +616,24 @@ def check_macos() -> int:
         line for line in output.splitlines() if CLIPPY_ERROR_RE.search(line)
     ]
     reported = "\n".join(error_lines) if error_lines else output
-    sys.stderr.write(f"pre-commit: macos-check errors\n\n{reported}\n\n")
+    sys.stderr.write(f"pre-commit: {check_name} errors\n\n{reported}\n\n")
     return 1
+
+
+def check_macos() -> int:
+    return run_cross_platform_check(
+        native_sys_platform="darwin",
+        script_name="check-macos.py",
+        check_name="macos-check",
+    )
+
+
+def check_windows() -> int:
+    return run_cross_platform_check(
+        native_sys_platform="win32",
+        script_name="check-windows.py",
+        check_name="windows-check",
+    )
 
 
 CHECKS = {
@@ -625,6 +646,7 @@ CHECKS = {
     "readability": check_readability,
     "clippy": check_clippy,
     "macos-check": check_macos,
+    "windows-check": check_windows,
 }
 
 
