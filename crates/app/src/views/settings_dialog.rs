@@ -24,7 +24,7 @@ use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
     OVERLAY_PRIORITY_DIALOG, ScrollArea, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, Theme, UiSize, UiTone, ensure_system_fonts_loaded,
+    SettingRow, Theme, UiSize, UiTone, dismiss_active_select, ensure_system_fonts_loaded,
 };
 #[cfg(windows)]
 use nmd_ui::{Disableable, ToggleSwitch};
@@ -176,7 +176,6 @@ pub(crate) struct SettingsDialog {
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
-    frame_rate_select_open: bool,
     applied_settings_request_seq: u64,
     was_open: bool,
     #[cfg(windows)]
@@ -335,7 +334,6 @@ impl SettingsDialog {
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
-            frame_rate_select_open: false,
             applied_settings_request_seq: 0,
             was_open: false,
             #[cfg(windows)]
@@ -418,7 +416,7 @@ impl SettingsDialog {
     }
 
     fn close_all_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        self.frame_rate_select_open = false;
+        dismiss_active_select(cx);
 
         // The appearance panel commits font inputs on close. Hidden inputs can predate a zoom.
         if self.section == SettingsSection::Appearance {
@@ -429,17 +427,6 @@ impl SettingsDialog {
         self.shortcuts_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
         self.workspaces_panel
-            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
-        self.terminal_panel
-            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
-
-        self.sessions_panel
-            .update(cx, |panel, cx| panel.close_popovers(cx));
-        self.chat_recap_panel
-            .update(cx, |panel, cx| panel.close_popovers(cx));
-        self.token_stats_panel
-            .update(cx, |panel, cx| panel.close_popovers(cx));
-        self.mcp_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
     }
 
@@ -597,11 +584,6 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn chat_recap_panel_for_test(&self) -> &Entity<ChatRecapSettingsPanel> {
         &self.chat_recap_panel
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_frame_rate_select_open_for_test(&self) -> bool {
-        self.frame_rate_select_open
     }
 
     #[cfg(test)]
@@ -946,21 +928,14 @@ impl SettingsDialog {
             ))
             .row(
                 SettingRow::new(tr!(cx, "settings.frame_rate_limit")).control(
-                    Select::new(
+                    Select::auto(
                         "settings-frame-rate-select",
                         frame_rate_options,
                         selected_frame_rate_index,
-                        self.frame_rate_select_open,
                     )
                     .align(SelectAlign::Right)
                     .min_width(px(164.0))
                     .priority(OVERLAY_PRIORITY_DIALOG + 5)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        if this.frame_rate_select_open != open {
-                            this.frame_rate_select_open = open;
-                            cx.notify();
-                        }
-                    }))
                     .on_select(cx.listener(
                         |this, &index: &usize, _window, cx| {
                             if let Some(&limit) = FrameRateLimit::ALL.get(index) {
@@ -1467,42 +1442,27 @@ impl Render for SettingsDialog {
             .open(is_open)
             .body(shell)
             .on_escape(move |_window, cx| {
-                self_entity.update(cx, |this, cx| {
-                    if this.frame_rate_select_open {
-                        this.frame_rate_select_open = false;
-                        cx.notify();
-                        return true;
-                    }
+                if dismiss_active_select(cx) {
+                    return true;
+                }
 
-                    match this.section {
-                        SettingsSection::Appearance => {
-                            this.appearance_panel.update(cx, |panel, cx| {
-                                panel.has_active_submodal(cx) && panel.dismiss_active_submodal(cx)
-                            })
-                        }
-                        SettingsSection::Shortcuts => {
-                            this.shortcuts_panel.update(cx, |panel, cx| {
-                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                            })
-                        }
-                        SettingsSection::Workspaces => {
-                            this.workspaces_panel.update(cx, |panel, cx| {
-                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                            })
-                        }
-                        SettingsSection::Terminal => this.terminal_panel.update(cx, |panel, cx| {
-                            panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                        }),
-                        SettingsSection::Providers => {
-                            this.providers_panel.update(cx, |panel, cx| {
-                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                            })
-                        }
-                        SettingsSection::Mcp => this.mcp_panel.update(cx, |panel, cx| {
-                            panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                        }),
-                        _ => false,
-                    }
+                self_entity.update(cx, |this, cx| match this.section {
+                    SettingsSection::Appearance => this.appearance_panel.update(cx, |panel, cx| {
+                        panel.has_active_submodal(cx) && panel.dismiss_active_submodal(cx)
+                    }),
+                    SettingsSection::Shortcuts => this.shortcuts_panel.update(cx, |panel, cx| {
+                        panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                    }),
+                    SettingsSection::Workspaces => this.workspaces_panel.update(cx, |panel, cx| {
+                        panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                    }),
+                    SettingsSection::Providers => this.providers_panel.update(cx, |panel, cx| {
+                        panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                    }),
+                    SettingsSection::Mcp => this.mcp_panel.update(cx, |panel, cx| {
+                        panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                    }),
+                    _ => false,
                 })
             })
             .on_close(move |_window, cx| {

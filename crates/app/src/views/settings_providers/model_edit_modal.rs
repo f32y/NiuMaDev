@@ -53,7 +53,6 @@ pub(super) struct ModelEditDialog {
     thought_mode: ModelThoughtPolicyMode,
     pub(super) custom_levels: Vec<ThoughtLevelOption>,
     default_level: Option<String>,
-    default_level_select_open: bool,
     custom_value_input: Entity<TextInputView>,
     custom_label_input: Entity<TextInputView>,
     custom_add_error: Option<SharedString>,
@@ -182,7 +181,6 @@ impl ProvidersSettingsPanel {
             thought_mode,
             custom_levels,
             default_level,
-            default_level_select_open: false,
             custom_value_input,
             custom_label_input,
             custom_add_error: None,
@@ -379,7 +377,6 @@ impl ProvidersSettingsPanel {
 
                 if dialog.thought_mode != next_mode {
                     dialog.thought_mode = next_mode;
-                    dialog.default_level_select_open = false;
                     dialog.custom_add_error = None;
 
                     if next_mode == ModelThoughtPolicyMode::Custom
@@ -848,30 +845,24 @@ impl ProvidersSettingsPanel {
                             .child(tr!(cx, "providers_page.model_default_effort_label")),
                     )
                     .child(
-                        Select::new(
+                        Select::auto(
                             "edit-model-default-effort",
                             default_options,
                             selected_default_idx,
-                            dialog.default_level_select_open,
                         )
                         .align(SelectAlign::Left)
                         .min_width(px(220.0))
                         .priority(PROVIDERS_SUBMODAL_PRIORITY + 5)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal
-                                && dialog.default_level_select_open != open
-                            {
-                                dialog.default_level_select_open = open;
-                                cx.notify();
-                            }
-                        }))
                         .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, _cx| {
+                            move |this, &idx: &usize, _window, cx| {
                                 if let Some(ProvidersSubmodal::EditModel(dialog)) =
                                     &mut this.submodal
                                 {
-                                    dialog.default_level =
-                                        default_values.get(idx).cloned().flatten();
+                                    let next = default_values.get(idx).cloned().flatten();
+                                    if dialog.default_level != next {
+                                        dialog.default_level = next;
+                                        cx.notify();
+                                    }
                                 }
                             },
                         )),

@@ -20,7 +20,7 @@ use nmd_ui::{
 
 use super::super::settings_helpers::eq_trimmed_ascii_lower;
 use super::helpers::{collect_provider_effort_choices, compact_row_icon_button};
-use super::{ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
+use super::{PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
 use crate::app_state::ProviderModelNotice;
 
 pub(super) struct ResolvedModelRow {
@@ -153,14 +153,9 @@ impl ProvidersSettingsPanel {
             if current != chosen {
                 current.clone_from(chosen);
                 draft.models_rev = draft.models_rev.wrapping_add(1);
-
-                self.active_select = None;
                 self.save_discrete_provider_change(cx);
-                return;
             }
         }
-
-        self.set_active_select(None, cx);
     }
 
     pub(super) fn mutate_model_settings(
@@ -426,9 +421,6 @@ impl ProvidersSettingsPanel {
             return div().into_any_element();
         };
 
-        let model_select_open = self.active_select == Some(ActiveSelectMenu::Model);
-        let effort_select_open = self.active_select == Some(ActiveSelectMenu::Effort);
-
         let defaults_row = div()
             .debug_selector(|| "provider-model-defaults-row".to_string())
             .flex()
@@ -456,18 +448,14 @@ impl ProvidersSettingsPanel {
                             .child(tr!(cx, "providers_page.default_model")),
                     )
                     .child(
-                        Select::new(
+                        Select::auto(
                             "provider-default-model",
                             cache.model_select_options.clone(),
                             cache.selected_model_index,
-                            model_select_open,
                         )
                         .align(SelectAlign::Left)
                         .min_width(px(200.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_active_select(open.then_some(ActiveSelectMenu::Model), cx);
-                        }))
                         .on_select(cx.listener(
                             |this, &index: &usize, _window, cx| {
                                 if let Some(chosen) = this
@@ -500,18 +488,14 @@ impl ProvidersSettingsPanel {
                             .child(tr!(cx, "providers_page.default_effort")),
                     )
                     .child(
-                        Select::new(
+                        Select::auto(
                             "provider-default-effort",
                             cache.effort_options.clone(),
                             cache.selected_effort_index,
-                            effort_select_open,
                         )
                         .align(SelectAlign::Right)
                         .min_width(px(164.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_active_select(open.then_some(ActiveSelectMenu::Effort), cx);
-                        }))
                         .on_select(cx.listener(
                             |this, &index: &usize, _window, cx| {
                                 if let Some(chosen) = this

@@ -22,7 +22,7 @@ use nmd_ui::FontSelect;
 use nmd_ui::{
     ActiveTheme, Button, IconName, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption,
     SettingGroup, SettingRow, TextInputEvent, TextInputView, ThemeContrast, UiSize,
-    ensure_system_fonts_loaded, parse_css_color,
+    dismiss_active_select, ensure_system_fonts_loaded, parse_css_color,
 };
 
 use self::custom_themes_section::CustomThemesSection;
@@ -48,15 +48,6 @@ const ACCENT_PRESETS: &[(&str, &str)] = &[
     ("#F43F5E", "settings.accent_rose"),
     ("#06B6D4", "settings.accent_cyan"),
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenAppearanceSelect {
-    LightTheme,
-    DarkTheme,
-    AccentColor,
-    CodeTheme,
-    DiffPalette,
-}
 
 #[derive(Clone, Copy, PartialEq)]
 struct AppearanceSwatchThemeKey {
@@ -92,7 +83,6 @@ pub(crate) struct AppearanceSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     focus_handle: FocusHandle,
-    open_select: Option<OpenAppearanceSelect>,
     custom_accent_open: bool,
     accent_hex_input: Entity<TextInputView>,
     last_synced_accent: Option<String>,
@@ -160,11 +150,9 @@ impl AppearanceSettingsPanel {
             TextInputEvent::Changed(_) => cx.notify(),
         });
 
-        let typography_sub = cx.subscribe(&typography, |this, _section, event, cx| match event {
+        let typography_sub = cx.subscribe(&typography, |_this, _section, event, cx| match event {
             TypographySectionEvent::FontSelectOpened => {
-                if this.open_select.take().is_some() {
-                    cx.notify();
-                }
+                dismiss_active_select(cx);
             }
         });
 
@@ -175,7 +163,6 @@ impl AppearanceSettingsPanel {
             store,
             overlays,
             focus_handle: cx.focus_handle(),
-            open_select: None,
             custom_accent_open: false,
             accent_hex_input,
             last_synced_accent: initial_accent,
@@ -246,16 +233,14 @@ impl AppearanceSettingsPanel {
         self.terminal_appearance
             .update(cx, |section, cx| section.close_transient_popovers(cx));
 
-        if self.open_select.is_some() || self.custom_accent_open {
-            self.open_select = None;
+        if self.custom_accent_open {
             self.custom_accent_open = false;
             cx.notify();
         }
     }
 
     pub fn has_active_submodal(&self, cx: &Context<Self>) -> bool {
-        self.open_select.is_some()
-            || self.custom_accent_open
+        self.custom_accent_open
             || self.typography.read(cx).has_active_submodal(cx)
             || self.custom_themes.read(cx).has_active_submodal()
             || self.terminal_appearance.read(cx).has_active_submodal(cx)
@@ -266,10 +251,6 @@ impl AppearanceSettingsPanel {
             .typography
             .update(cx, |section, cx| section.dismiss_active_submodal(cx))
         {
-            return true;
-        }
-        if self.open_select.take().is_some() {
-            cx.notify();
             return true;
         }
 
@@ -290,43 +271,27 @@ impl AppearanceSettingsPanel {
             .update(cx, |section, cx| section.dismiss_active_submodal(cx))
     }
 
-    fn set_open_select(&mut self, target: Option<OpenAppearanceSelect>, cx: &mut Context<Self>) {
-        if self.open_select == target {
-            return;
-        }
-        if target.is_some() {
-            self.typography
-                .update(cx, |section, cx| section.close_font_selects(cx));
-        }
-
-        self.open_select = target;
-        cx.notify();
-    }
-
     fn render_appearance_select(
         &self,
         id: &'static str,
-        select_kind: OpenAppearanceSelect,
         options: Vec<SelectOption>,
         selected_index: usize,
         on_select: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Select {
-        Select::new(
-            id,
-            options,
-            selected_index,
-            self.open_select == Some(select_kind),
-        )
-        .align(SelectAlign::Right)
-        .min_width(px(176.0))
-        .priority(APPEARANCE_SELECT_PRIORITY)
-        .on_open_change(cx.listener(move |this, &open: &bool, _window, cx| {
-            this.set_open_select(open.then_some(select_kind), cx);
-        }))
-        .on_select(cx.listener(move |this, &index: &usize, window, cx| {
-            on_select(this, index, window, cx);
-        }))
+        Select::auto(id, options, selected_index)
+            .align(SelectAlign::Right)
+            .min_width(px(176.0))
+            .priority(APPEARANCE_SELECT_PRIORITY)
+            .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                if open {
+                    this.typography
+                        .update(cx, |section, cx| section.close_font_selects(cx));
+                }
+            }))
+            .on_select(cx.listener(move |this, &index: &usize, window, cx| {
+                on_select(this, index, window, cx);
+            }))
     }
 
     fn apply_custom_accent(&mut self, cx: &mut Context<Self>) {
@@ -596,7 +561,6 @@ impl AppearanceSettingsPanel {
         let accent_select = self
             .render_appearance_select(
                 "settings-accent-select",
-                OpenAppearanceSelect::AccentColor,
                 cache.accent_options.clone(),
                 cache.selected_accent_index,
                 move |this, index, window, cx| {
@@ -693,7 +657,6 @@ impl AppearanceSettingsPanel {
             .row(SettingRow::new(tr!(cx, "settings.light_theme")).control(
                 self.render_appearance_select(
                     "settings-light-theme-select",
-                    OpenAppearanceSelect::LightTheme,
                     cache.light_theme_options.clone(),
                     cache.light_index,
                     move |this, index, _window, cx| {
@@ -713,7 +676,6 @@ impl AppearanceSettingsPanel {
             .row(SettingRow::new(tr!(cx, "settings.dark_theme")).control(
                 self.render_appearance_select(
                     "settings-dark-theme-select",
-                    OpenAppearanceSelect::DarkTheme,
                     cache.dark_theme_options.clone(),
                     cache.dark_index,
                     move |this, index, _window, cx| {
@@ -766,7 +728,6 @@ impl AppearanceSettingsPanel {
             .row(SettingRow::new(tr!(cx, "settings.code_theme")).control(
                 self.render_appearance_select(
                     "settings-code-theme-select",
-                    OpenAppearanceSelect::CodeTheme,
                     cache.code_theme_options.clone(),
                     cache.code_theme_index,
                     move |this, index, _window, cx| {
@@ -786,7 +747,6 @@ impl AppearanceSettingsPanel {
             .row(SettingRow::new(tr!(cx, "settings.diff_palette")).control(
                 self.render_appearance_select(
                     "settings-diff-palette-select",
-                    OpenAppearanceSelect::DiffPalette,
                     cache.diff_palette_options.clone(),
                     diff_palette_index,
                     move |this, index, _window, cx| {

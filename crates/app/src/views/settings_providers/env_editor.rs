@@ -13,14 +13,14 @@ use nmd_storage::provider::{ProviderEnvVar, is_valid_provider_env_name};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, Disableable, Icon, IconButton, IconName,
     ModalDialog, Select, SelectAlign, SelectOption, Selectable, TextAreaView, TextInputEvent,
-    TextInputView, ToastTone, UiSize, UiTone,
+    TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select,
 };
 use uuid::Uuid;
 
 use super::helpers::quick_add_env_presets;
 use super::{
-    ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, PROVIDERS_SUBMODAL_PRIORITY,
-    ProvidersSettingsPanel, ProvidersSubmodal,
+    PROVIDERS_SELECT_PRIORITY, PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel,
+    ProvidersSubmodal,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,9 +463,7 @@ impl ProvidersSettingsPanel {
         row_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.active_select == Some(ActiveSelectMenu::EnvRowType(target, row_id.to_string())) {
-            self.active_select = None;
-        }
+        dismiss_active_select(cx);
         if let Some(list) = self.env_list_mut(target) {
             list.rows.retain(|row| row.id != row_id);
         }
@@ -921,8 +919,6 @@ impl ProvidersSettingsPanel {
                 })
                 .collect();
 
-            let preset_select_open =
-                self.active_select == Some(ActiveSelectMenu::EnvPreset(target));
             let preset_add_debug = format!("env-preset-add-{target:?}");
 
             Some(
@@ -937,22 +933,15 @@ impl ProvidersSettingsPanel {
                             .child(tr!(cx, "providers_page.env_quick_add")),
                     )
                     .child(
-                        Select::new(
+                        Select::auto(
                             format!("env-preset-select-{target:?}"),
                             preset_options,
                             clamped_preset_index,
-                            preset_select_open,
                         )
                         .align(SelectAlign::Left)
                         .min_width(px(240.0))
                         .menu_width(px(300.0))
                         .priority(PROVIDERS_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(move |this, &open: &bool, _window, cx| {
-                            this.set_active_select(
-                                open.then_some(ActiveSelectMenu::EnvPreset(target)),
-                                cx,
-                            );
-                        }))
                         .on_select(cx.listener(
                             move |this, &index: &usize, _window, cx| {
                                 this.set_selected_env_preset_index(target, index, cx);
@@ -973,7 +962,7 @@ impl ProvidersSettingsPanel {
                                 .disabled(selected_already_added)
                                 .on_click(cx.listener(
                                     move |this, _event, _window, cx| {
-                                        this.active_select = None;
+                                        dismiss_active_select(cx);
                                         this.add_selected_env_preset(target, cx);
                                     },
                                 )),
@@ -1062,13 +1051,10 @@ impl ProvidersSettingsPanel {
                 let has_typed_value = !row.value_input.read(cx).text().is_empty();
 
                 let id_enable = row_id.clone();
-                let id_type_open = row_id.clone();
                 let id_type_select = row_id.clone();
                 let id_secret = row_id.clone();
                 let id_reveal = row_id.clone();
                 let id_remove = row_id.clone();
-                let type_select_open = self.active_select
-                    == Some(ActiveSelectMenu::EnvRowType(target, row_id.clone()));
                 let type_options = vec![
                     SelectOption::with_description(set_label.clone(), set_desc.clone()),
                     SelectOption::with_description(unset_label.clone(), unset_desc.clone()),
@@ -1132,29 +1118,15 @@ impl ProvidersSettingsPanel {
                             .w(px(92.0))
                             .flex_shrink_0()
                             .child(
-                                Select::new(
+                                Select::auto(
                                     SharedString::from(format!("env-type-{row_id}")),
                                     type_options,
                                     usize::from(row.unset),
-                                    type_select_open,
                                 )
                                 .align(SelectAlign::Left)
                                 .min_width(px(92.0))
                                 .menu_width(px(236.0))
                                 .priority(PROVIDERS_SELECT_PRIORITY)
-                                .on_open_change(cx.listener(
-                                    move |this, &open: &bool, _window, cx| {
-                                        this.set_active_select(
-                                            open.then(|| {
-                                                ActiveSelectMenu::EnvRowType(
-                                                    target,
-                                                    id_type_open.clone(),
-                                                )
-                                            }),
-                                            cx,
-                                        );
-                                    },
-                                ))
                                 .on_select(cx.listener(
                                     move |this, &selected: &usize, _window, cx| {
                                         this.set_env_row_unset(

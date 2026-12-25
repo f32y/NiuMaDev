@@ -45,13 +45,6 @@ enum McpScopeFilter {
     Workspace(WorkspaceId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenMcpSelect {
-    EditorWorkspace,
-    ImportScope,
-    IdleShutdown,
-}
-
 enum McpVerifyState {
     Verifying,
     Done(McpVerifyOutcome),
@@ -61,7 +54,6 @@ pub(crate) struct McpSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     scope_filter: McpScopeFilter,
-    open_select: Option<OpenMcpSelect>,
     verify_states: HashMap<McpServerId, McpVerifyState>,
     editor_open: bool,
     editing_id: Option<McpServerId>,
@@ -250,7 +242,6 @@ impl McpSettingsPanel {
             store,
             overlays,
             scope_filter: McpScopeFilter::All,
-            open_select: None,
             verify_states: HashMap::new(),
             editor_open: false,
             editing_id: None,
@@ -308,23 +299,11 @@ impl McpSettingsPanel {
         self.refresh_discovered(cx);
     }
 
-    pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.open_select.is_some() {
-            self.open_select = None;
-            cx.notify();
-        }
-    }
-
     pub fn has_active_submodal(&self) -> bool {
-        self.open_select.is_some() || self.editor_open || self.import_open
+        self.editor_open || self.import_open
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.open_select.take().is_some() {
-            cx.notify();
-            return true;
-        }
-
         if self.editor_open {
             self.editor_open = false;
             self.editor_error = None;
@@ -370,7 +349,6 @@ impl McpSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         self.import_open = false;
-        self.open_select = None;
         self.editor_open = true;
         self.editor_error = None;
 
@@ -845,27 +823,17 @@ impl McpSettingsPanel {
             if !ws_options.is_empty() {
                 group = group.row(
                     SettingRow::new(tr!(cx, "mcp.field_workspace")).control(
-                        Select::new(
-                            "mcp-editor-workspace-select",
-                            ws_options,
-                            selected_ws,
-                            self.open_select == Some(OpenMcpSelect::EditorWorkspace),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(180.0))
-                        .priority(MCP_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            let next = open.then_some(OpenMcpSelect::EditorWorkspace);
-                            if this.open_select != next {
-                                this.open_select = next;
-                                cx.notify();
-                            }
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, _cx| {
-                                this.editor_workspace_id = ws_ids.get(idx).cloned();
-                            },
-                        )),
+                        Select::auto("mcp-editor-workspace-select", ws_options, selected_ws)
+                            .align(SelectAlign::Right)
+                            .min_width(px(180.0))
+                            .priority(MCP_SELECT_PRIORITY)
+                            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
+                                let next = ws_ids.get(idx).cloned();
+                                if this.editor_workspace_id != next {
+                                    this.editor_workspace_id = next;
+                                    cx.notify();
+                                }
+                            })),
                     ),
                 );
             }
@@ -1144,27 +1112,17 @@ impl McpSettingsPanel {
                 SettingRow::new(tr!(cx, "mcp.paste_json"))
                     .stacked()
                     .header_action(
-                        Select::new(
-                            "mcp-import-scope-select",
-                            scope_options,
-                            selected_scope,
-                            self.open_select == Some(OpenMcpSelect::ImportScope),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(150.0))
-                        .priority(MCP_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            let next = open.then_some(OpenMcpSelect::ImportScope);
-                            if this.open_select != next {
-                                this.open_select = next;
-                                cx.notify();
-                            }
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, _cx| {
-                                this.import_workspace_id = scope_ids.get(idx).cloned().flatten();
-                            },
-                        )),
+                        Select::auto("mcp-import-scope-select", scope_options, selected_scope)
+                            .align(SelectAlign::Right)
+                            .min_width(px(150.0))
+                            .priority(MCP_SELECT_PRIORITY)
+                            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
+                                let next = scope_ids.get(idx).cloned().flatten();
+                                if this.import_workspace_id != next {
+                                    this.import_workspace_id = next;
+                                    cx.notify();
+                                }
+                            })),
                     )
                     .control(
                         div()
@@ -1478,35 +1436,17 @@ impl Render for McpSettingsPanel {
             SettingRow::new(tr!(cx, "mcp.idle_shutdown_label"))
                 .description(tr!(cx, "mcp.idle_shutdown_desc"))
                 .control(
-                    Select::new(
-                        "mcp-idle-shutdown-select",
-                        idle_options,
-                        selected_idle_idx,
-                        self.open_select == Some(OpenMcpSelect::IdleShutdown),
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(150.0))
-                    .priority(MCP_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        let next = open.then_some(OpenMcpSelect::IdleShutdown);
-                        if this.open_select != next {
-                            this.open_select = next;
-                            cx.notify();
-                        }
-                    }))
-                    .on_select(cx.listener(
-                        |this, &idx: &usize, _window, cx| {
-                            this.open_select = None;
-
+                    Select::auto("mcp-idle-shutdown-select", idle_options, selected_idle_idx)
+                        .align(SelectAlign::Right)
+                        .min_width(px(150.0))
+                        .priority(MCP_SELECT_PRIORITY)
+                        .on_select(cx.listener(|this, &idx: &usize, _window, cx| {
                             if let Some(&policy) = McpSharedIdleShutdown::ALL.get(idx) {
                                 this.store.update(cx, |store, cx| {
                                     store.set_mcp_shared_idle_shutdown(policy, cx);
                                 });
                             }
-
-                            cx.notify();
-                        },
-                    )),
+                        })),
                 ),
         );
 

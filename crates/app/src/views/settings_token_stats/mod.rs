@@ -53,7 +53,6 @@ pub(crate) struct TokenStatsSettingsPanel {
     last_revision: u64,
     range_days: u32,
     selected_agent: String,
-    agent_select_open: bool,
     hidden_chart_series: DailySeriesSet,
     sessions_expanded: bool,
     cached_view_model: Option<(CachedViewModelKey, TokenStatsViewModel)>,
@@ -96,7 +95,6 @@ impl TokenStatsSettingsPanel {
             last_revision: initial_rev,
             range_days: TOKEN_USAGE_DEFAULT_RANGE_DAYS,
             selected_agent: "all".to_string(),
-            agent_select_open: false,
             hidden_chart_series: DailySeriesSet::default(),
             sessions_expanded: false,
             cached_view_model: None,
@@ -123,14 +121,6 @@ impl TokenStatsSettingsPanel {
 
     pub(crate) fn on_deactivated(&mut self) {
         self.active = false;
-        self.agent_select_open = false;
-    }
-
-    pub(crate) fn close_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.agent_select_open {
-            self.agent_select_open = false;
-            cx.notify();
-        }
     }
 
     fn trigger_force_refresh(&mut self, cx: &mut Context<Self>) {
@@ -267,33 +257,19 @@ impl Render for TokenStatsSettingsPanel {
             .unwrap_or(0);
         let agent_values_for_select = agent_values;
 
-        let agent_select = Select::new(
+        let agent_select = Select::auto(
             "token-stats-agent-select",
             agent_options,
             selected_agent_idx,
-            self.agent_select_open,
         )
         .align(SelectAlign::Right)
         .min_width(px(148.0))
         .priority(OVERLAY_PRIORITY_DIALOG + 5)
-        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-            if this.agent_select_open != open {
-                this.agent_select_open = open;
-                cx.notify();
-            }
-        }))
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            let mut changed = this.agent_select_open;
-            this.agent_select_open = false;
-
             if let Some(value) = agent_values_for_select.get(idx)
                 && this.selected_agent != *value
             {
                 this.selected_agent = value.clone();
-                changed = true;
-            }
-
-            if changed {
                 cx.notify();
             }
         }));

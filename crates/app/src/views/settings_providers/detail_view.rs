@@ -22,8 +22,7 @@ use super::helpers::{
     render_verify_banner, section_block,
 };
 use super::{
-    ACP_ICON_OPTIONS, ActiveSelectMenu, ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal,
-    RailSelection,
+    ACP_ICON_OPTIONS, ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
@@ -514,7 +513,6 @@ impl ProvidersSettingsPanel {
 
         let (protocol_values, protocol_options) =
             build_api_protocol_select_options(&draft.base.options, cx);
-        let protocol_select_open = self.active_select == Some(ActiveSelectMenu::ApiProtocol);
 
         group = group.row(
             SettingRow::new(tr!(cx, "providers_page.custom_api_protocol")).control(
@@ -525,19 +523,9 @@ impl ProvidersSettingsPanel {
                         protocol_values,
                         protocol_options,
                         &draft.base.options.custom_api_protocol(),
-                        protocol_select_open,
                         px(184.0),
-                        cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_active_select(
-                                open.then_some(ActiveSelectMenu::ApiProtocol),
-                                cx,
-                            );
-                        }),
                         cx.listener(|this, &chosen: &Option<ProviderApiProtocol>, _window, cx| {
-                            let was_open = this.active_select.take().is_some();
-                            if !this.set_draft_api_protocol(chosen, cx) && was_open {
-                                cx.notify();
-                            }
+                            this.set_draft_api_protocol(chosen, cx);
                         }),
                     )),
             ),
@@ -655,8 +643,6 @@ impl ProvidersSettingsPanel {
                 .any(|choice| choice.value == val && choice.is_elevated_permission)
         });
 
-        let perm_select_open = self.active_select == Some(ActiveSelectMenu::Permission);
-
         group = group.row(
             SettingRow::new(tr!(cx, "providers_page.default_permission")).control(
                 value_select(
@@ -664,11 +650,7 @@ impl ProvidersSettingsPanel {
                     perm_values,
                     perm_options,
                     &effective_default_mode,
-                    perm_select_open,
                     px(164.0),
-                    cx.listener(|this, &open: &bool, _window, cx| {
-                        this.set_active_select(open.then_some(ActiveSelectMenu::Permission), cx);
-                    }),
                     cx.listener(|this, chosen: &Option<String>, _window, cx| {
                         this.select_model_default(
                             chosen,

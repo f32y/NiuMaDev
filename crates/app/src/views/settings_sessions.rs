@@ -23,7 +23,7 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
     OVERLAY_PRIORITY_DIALOG, Scrollbar, Select, SelectAlign, SelectOption, Spinner, TextInputEvent,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone, dismiss_active_select,
 };
 
 use super::ShellOverlayState;
@@ -57,12 +57,6 @@ impl SourceFilter {
             Self::Acp => candidate.source == ExternalChatSource::Acp,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenSessionsSelect {
-    Workspace,
-    Provider,
 }
 
 struct CandidateSearchText {
@@ -139,7 +133,6 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     chosen_provider_by_kind: [Option<ProviderId>; 5],
     tombstone_count: u64,
     tombstone_refresh_gen: u64,
-    open_select: Option<OpenSessionsSelect>,
     list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -277,7 +270,6 @@ impl ExternalSessionsSettingsPanel {
             chosen_provider_by_kind: Default::default(),
             tombstone_count: 0,
             tombstone_refresh_gen: 0,
-            open_select: None,
             list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             _subscriptions: vec![search_sub, store_sub, theme_sub, locale_sub],
@@ -318,7 +310,7 @@ impl ExternalSessionsSettingsPanel {
         };
 
         if !entering && self.target_workspace_id == resolved_ws {
-            self.close_popovers(cx);
+            dismiss_active_select(cx);
             return;
         }
 
@@ -330,14 +322,8 @@ impl ExternalSessionsSettingsPanel {
         }
 
         self.target_workspace_id = resolved_ws;
-        self.open_select = None;
+        dismiss_active_select(cx);
         self.trigger_disk_scan(cx);
-    }
-
-    pub fn close_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.open_select.take().is_some() {
-            cx.notify();
-        }
     }
 
     fn current_workspace(&self, cx: &App) -> Option<WorkspaceConfig> {
@@ -655,13 +641,13 @@ impl ExternalSessionsSettingsPanel {
 
     fn select_candidate(&mut self, key: CandidateKey, cx: &mut Context<Self>) {
         let started_preview = self.ensure_preview_loaded(&key, cx);
-        let closed_menu = self.open_select.take().is_some();
+        dismiss_active_select(cx);
         let changed = self.selected_key.as_ref() != Some(&key);
 
         if changed {
             self.selected_key = Some(key);
         }
-        if changed || closed_menu || started_preview {
+        if changed || started_preview {
             cx.notify();
         }
     }
@@ -988,28 +974,16 @@ impl ExternalSessionsSettingsPanel {
             .unwrap_or(0);
         let workspace_ids: Vec<_> = workspaces.iter().map(|ws| ws.id.clone()).collect();
 
-        let ws_select = Select::new(
-            "external-sessions-workspace-select",
-            ws_options,
-            ws_idx,
-            self.open_select == Some(OpenSessionsSelect::Workspace),
-        )
-        .align(SelectAlign::Left)
-        .compact(true)
-        .priority(SESSIONS_SELECT_PRIORITY)
-        .min_width(px(176.0))
-        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-            let next = open.then_some(OpenSessionsSelect::Workspace);
-            if this.open_select != next {
-                this.open_select = next;
-                cx.notify();
-            }
-        }))
-        .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            if let Some(id) = workspace_ids.get(idx) {
-                this.activate(Some(id.clone()), false, cx);
-            }
-        }));
+        let ws_select = Select::auto("external-sessions-workspace-select", ws_options, ws_idx)
+            .align(SelectAlign::Left)
+            .compact(true)
+            .priority(SESSIONS_SELECT_PRIORITY)
+            .min_width(px(176.0))
+            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
+                if let Some(id) = workspace_ids.get(idx) {
+                    this.activate(Some(id.clone()), false, cx);
+                }
+            }));
 
         let all_folders_cb = div()
             .debug_selector(|| "external-sessions-all-folders-toggle".to_string())
@@ -1912,29 +1886,25 @@ impl ExternalSessionsSettingsPanel {
                             .child(tr!(cx, "external_sessions.target_provider")),
                     )
                     .child(
-                        Select::new(
+                        Select::auto(
                             "external-sessions-provider-select",
                             provider_options,
                             selected_idx,
-                            self.open_select == Some(OpenSessionsSelect::Provider),
                         )
                         .align(SelectAlign::Left)
                         .open_upward(true)
                         .compact(true)
                         .priority(SESSIONS_SELECT_PRIORITY)
                         .min_width(px(150.0))
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            let next = open.then_some(OpenSessionsSelect::Provider);
-                            if this.open_select != next {
-                                this.open_select = next;
-                                cx.notify();
-                            }
-                        }))
                         .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, _cx| {
+                            move |this, &idx: &usize, _window, cx| {
                                 if let Some(provider) = matching_clone.get(idx) {
-                                    this.chosen_provider_by_kind[provider_kind_index(ty)] =
-                                        Some(provider.id.clone());
+                                    let slot =
+                                        &mut this.chosen_provider_by_kind[provider_kind_index(ty)];
+                                    if slot.as_ref() != Some(&provider.id) {
+                                        *slot = Some(provider.id.clone());
+                                        cx.notify();
+                                    }
                                 }
                             },
                         )),
@@ -2141,9 +2111,7 @@ mod tests {
         });
 
         panel.update(cx, |p, cx| {
-            p.open_select = Some(OpenSessionsSelect::Workspace);
             p.activate(Some(first.clone()), false, cx);
-            assert_eq!(p.open_select, None);
         });
 
         assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
@@ -2202,13 +2170,5 @@ mod tests {
         assert_eq!(count.get(), 1);
         panel.update(cx, |p, cx| p.select_candidate(key.clone(), cx));
         assert_eq!(count.get(), 1);
-
-        panel.update(cx, |p, cx| {
-            p.open_select = Some(OpenSessionsSelect::Provider);
-            p.select_candidate(key, cx);
-            assert!(p.open_select.is_none());
-        });
-
-        assert_eq!(count.get(), 2);
     }
 }

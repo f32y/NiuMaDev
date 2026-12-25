@@ -27,7 +27,7 @@ use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
     IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
     SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme,
-    ToastTone, UiSize, UiTone, ValueStepper, parse_css_color,
+    ToastTone, UiSize, UiTone, ValueStepper, dismiss_active_select, parse_css_color,
 };
 use uuid::Uuid;
 
@@ -40,7 +40,7 @@ const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
 const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenSchemeSelect {
+enum SchemeSlot {
     Light,
     Dark,
 }
@@ -291,7 +291,6 @@ pub(crate) struct TerminalAppearanceSection {
     overlays: Entity<ShellOverlayState>,
     font_select: Entity<FontSelect>,
     font_preview_override: Option<FontChoice>,
-    open_select: Option<OpenSchemeSelect>,
     schemes_cache: Option<TerminalSchemesCache>,
     last_terminal_prefs_revision: u64,
     import_open: bool,
@@ -375,8 +374,8 @@ impl TerminalAppearanceSection {
                     }
                 }
                 FontSelectEvent::OpenChanged(open) => {
-                    if *open && this.open_select.take().is_some() {
-                        cx.notify();
+                    if *open {
+                        dismiss_active_select(cx);
                     }
                 }
             },
@@ -390,7 +389,6 @@ impl TerminalAppearanceSection {
             overlays,
             font_select,
             font_preview_override: None,
-            open_select: None,
             schemes_cache: None,
             last_terminal_prefs_revision,
             import_open: false,
@@ -428,19 +426,12 @@ impl TerminalAppearanceSection {
     }
 
     pub fn has_active_submodal(&self, cx: &App) -> bool {
-        self.open_select.is_some()
-            || self.font_select.read(cx).is_open()
-            || self.import_open
-            || self.editor.is_some()
+        self.font_select.read(cx).is_open() || self.import_open || self.editor.is_some()
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.font_select.read(cx).is_open() {
             self.font_select.update(cx, |picker, cx| picker.close(cx));
-            return true;
-        }
-        if self.open_select.take().is_some() {
-            cx.notify();
             return true;
         }
         if self.editor.take().is_some() {
@@ -461,9 +452,6 @@ impl TerminalAppearanceSection {
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         if self.font_select.read(cx).is_open() {
             self.font_select.update(cx, |picker, cx| picker.close(cx));
-        }
-        if self.open_select.take().is_some() {
-            cx.notify();
         }
     }
 
@@ -535,14 +523,14 @@ impl TerminalAppearanceSection {
     fn open_new_scheme_editor(&mut self, cx: &mut Context<Self>) {
         let base = self.active_preview_scheme(cx);
         self.import_open = false;
-        self.open_select = None;
+        dismiss_active_select(cx);
         self.editor = Some(SchemeEditorState::open(&base, None, cx));
         cx.notify();
     }
 
     fn open_edit_scheme_editor(&mut self, scheme: &TerminalColorScheme, cx: &mut Context<Self>) {
         self.import_open = false;
-        self.open_select = None;
+        dismiss_active_select(cx);
         self.editor = Some(SchemeEditorState::open(scheme, Some(scheme.id.clone()), cx));
         cx.notify();
     }
@@ -1167,18 +1155,16 @@ impl TerminalAppearanceSection {
         };
 
         let build_scheme_select = |id: &'static str,
-                                   slot: OpenSchemeSelect,
+                                   slot: SchemeSlot,
                                    selected_idx: usize,
                                    options: Vec<SelectOption>| {
-            Select::new(id, options, selected_idx, self.open_select == Some(slot))
+            Select::auto(id, options, selected_idx)
                 .align(SelectAlign::Right)
                 .min_width(px(196.0))
                 .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
-                .on_open_change(cx.listener(move |this, open: &bool, _window, cx| {
-                    let next = (*open).then_some(slot);
-                    if this.open_select != next {
-                        this.open_select = next;
-                        cx.notify();
+                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                    if open && this.font_select.read(cx).is_open() {
+                        this.font_select.update(cx, |picker, cx| picker.close(cx));
                     }
                 }))
                 .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
@@ -1189,8 +1175,8 @@ impl TerminalAppearanceSection {
                         .cloned()
                     {
                         patch_terminal_prefs(&this.store, cx, |p| match slot {
-                            OpenSchemeSelect::Light => p.light_scheme_id = Some(scheme_id),
-                            OpenSchemeSelect::Dark => p.dark_scheme_id = Some(scheme_id),
+                            SchemeSlot::Light => p.light_scheme_id = Some(scheme_id),
+                            SchemeSlot::Dark => p.dark_scheme_id = Some(scheme_id),
                         });
                     }
                 }))
@@ -1198,14 +1184,14 @@ impl TerminalAppearanceSection {
 
         let light_select = build_scheme_select(
             "settings-terminal-light-scheme",
-            OpenSchemeSelect::Light,
+            SchemeSlot::Light,
             cache.light_selected_idx,
             cache.scheme_options.clone(),
         );
 
         let dark_select = build_scheme_select(
             "settings-terminal-dark-scheme",
-            OpenSchemeSelect::Dark,
+            SchemeSlot::Dark,
             cache.dark_selected_idx,
             cache.scheme_options.clone(),
         );

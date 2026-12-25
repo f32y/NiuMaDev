@@ -53,7 +53,9 @@ pub use crate::scroll_area::{
 };
 pub use crate::scrollbar::{ListScrollbarView, SCROLLBAR_TRACK_WIDTH, Scrollbar};
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
-pub use crate::select::{Select, SelectAlign, SelectOption};
+pub use crate::select::{
+    Select, SelectAlign, SelectOption, dismiss_active_select, has_active_select, is_select_open,
+};
 pub use crate::setting_group::{SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::shortcut::{
@@ -153,5 +155,6 @@ pub fn init(cx: &mut App, appearance: WindowAppearance) {
     Theme::init(cx, appearance);
     UiLabels::init(cx);
     cx.set_global(font_select::SystemFontCatalogStore::default());
+    cx.set_global(select::ActiveAutoSelect::default());
     bind_input_keys(cx);
 }

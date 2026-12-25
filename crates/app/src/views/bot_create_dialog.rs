@@ -11,7 +11,7 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::BotRecordPatch;
 use nmd_ui::{
     ActiveTheme, Button, Disableable, IconName, ModalDialog, Select, SelectAlign, SelectOption,
-    TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone,
+    TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone, dismiss_active_select,
 };
 
 use super::settings_helpers::OverlayToastExt;
@@ -27,7 +27,6 @@ pub(crate) struct BotFormDialog {
     model_input: Entity<TextInputView>,
     specialty_input: Entity<TextAreaView>,
     selected_provider_id: Option<ProviderId>,
-    provider_select_open: bool,
     submitting: bool,
     open: bool,
     _subscriptions: Vec<Subscription>,
@@ -95,7 +94,6 @@ impl BotFormDialog {
             model_input,
             specialty_input,
             selected_provider_id: None,
-            provider_select_open: false,
             submitting: false,
             open: false,
             _subscriptions: vec![name_sub, emoji_sub, model_sub, theme_sub, locale_sub],
@@ -106,7 +104,7 @@ impl BotFormDialog {
         if self.open != open {
             self.open = open;
             if !open {
-                self.provider_select_open = false;
+                dismiss_active_select(cx);
             }
             cx.notify();
         }
@@ -120,7 +118,7 @@ impl BotFormDialog {
     ) {
         self.open = true;
         self.submitting = false;
-        self.provider_select_open = false;
+        dismiss_active_select(cx);
         self.editing_bot_id = bot_id.clone();
 
         let (name, emoji, model, provider_id) = {
@@ -229,7 +227,7 @@ impl BotFormDialog {
         let runtime = self.store.read(cx).runtime().clone();
         let provider_cfg = self.store.read(cx).provider_by_id(&provider_id).cloned();
         self.submitting = true;
-        self.provider_select_open = false;
+        dismiss_active_select(cx);
         cx.notify();
 
         if let Some(bot_id) = self.editing_bot_id.clone() {
@@ -359,7 +357,6 @@ impl Render for BotFormDialog {
         let overlays_cancel = self.overlays.clone();
         let this_submit = cx.entity().clone();
         let this_select = cx.entity().clone();
-        let this_open = cx.entity().clone();
 
         let providers = self.available_providers(cx);
 
@@ -444,31 +441,19 @@ impl Render for BotFormDialog {
                             .child(tr!(cx, "bot.provider_label")),
                     )
                     .child(
-                        Select::new(
-                            "bot-form-provider-select",
-                            select_options,
-                            selected_idx,
-                            self.provider_select_open,
-                        )
-                        .align(SelectAlign::Left)
-                        .min_width(px(260.0))
-                        .on_open_change(move |&open, _window, cx| {
-                            this_open.update(cx, |this, cx| {
-                                if this.provider_select_open != open {
-                                    this.provider_select_open = open;
-                                    cx.notify();
+                        Select::auto("bot-form-provider-select", select_options, selected_idx)
+                            .align(SelectAlign::Left)
+                            .min_width(px(260.0))
+                            .on_select(move |&idx, _window, cx| {
+                                if let Some(pid) = provider_ids.get(idx).cloned() {
+                                    this_select.update(cx, |this, cx| {
+                                        if this.selected_provider_id.as_ref() != Some(&pid) {
+                                            this.selected_provider_id = Some(pid);
+                                            cx.notify();
+                                        }
+                                    });
                                 }
-                            });
-                        })
-                        .on_select(move |&idx, _window, cx| {
-                            if let Some(pid) = provider_ids.get(idx).cloned() {
-                                this_select.update(cx, |this, cx| {
-                                    this.selected_provider_id = Some(pid);
-                                    this.provider_select_open = false;
-                                    cx.notify();
-                                });
-                            }
-                        }),
+                            }),
                     ),
             )
             .child(
@@ -534,6 +519,7 @@ impl Render for BotFormDialog {
                             }),
                     ),
             )
+            .on_escape(|_window, cx| dismiss_active_select(cx))
             .on_close(move |_window, cx| {
                 overlays_close.update(cx, |overlays, cx| {
                     overlays.dismiss_dialogs(cx);

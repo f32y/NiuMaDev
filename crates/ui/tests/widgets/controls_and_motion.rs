@@ -8,7 +8,8 @@ use gpui::{
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Checkbox, CollapsibleReveal, FileIcon, FileIconId, Radio,
-    SegmentOption, SegmentedControl, SettingRow, ToggleSwitch, ValueStepper, clear_file_icon_cache,
+    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, ToggleSwitch,
+    ValueStepper, clear_file_icon_cache, dismiss_active_select, has_active_select, is_select_open,
     render_rotating_chevron,
 };
 
@@ -940,4 +941,135 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
     );
 
     second_cx.update(|_window, cx| clear_file_icon_cache(cx));
+}
+
+#[gpui::test]
+fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut TestAppContext) {
+    struct AutoSelectHarness {
+        first: &'static str,
+        second: usize,
+    }
+
+    impl Render for AutoSelectHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(24.0))
+                .size_full()
+                .p(px(20.0))
+                .child(
+                    Select::for_value(
+                        "auto-select-a",
+                        vec!["alpha", "beta", "gamma"],
+                        vec![
+                            SelectOption::new("Alpha"),
+                            SelectOption::new("Beta"),
+                            SelectOption::new("Gamma"),
+                        ],
+                        &self.first,
+                        cx.listener(|this, &next: &&'static str, _window, cx| {
+                            if this.first != next {
+                                this.first = next;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .align(SelectAlign::Left),
+                )
+                .child(
+                    Select::auto(
+                        "auto-select-b",
+                        vec![SelectOption::new("One"), SelectOption::new("Two")],
+                        self.second,
+                    )
+                    .align(SelectAlign::Left)
+                    .on_select(cx.listener(
+                        |this, &idx: &usize, _window, cx| {
+                            if this.second != idx {
+                                this.second = idx;
+                                cx.notify();
+                            }
+                        },
+                    )),
+                )
+        }
+    }
+
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let window = cx.open_window(size(px(640.0), px(360.0)), |_window, _cx| {
+        AutoSelectHarness {
+            first: "alpha",
+            second: 0,
+        }
+    });
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.read(|cx| !has_active_select(cx)));
+    assert!(
+        visual_cx
+            .debug_bounds("select-menu:auto-select-a")
+            .is_none()
+    );
+
+    // Open first select by clicking its trigger.
+    let trigger_a = visual_cx
+        .debug_bounds("auto-select-a")
+        .expect("trigger a bounds");
+    visual_cx.simulate_mouse_down(trigger_a.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+    assert!(visual_cx.read(|cx| is_select_open("auto-select-a", cx)));
+    assert!(
+        visual_cx
+            .debug_bounds("select-menu:auto-select-a")
+            .is_some()
+    );
+
+    // Select option 1 ("beta") -> updates value and closes menu.
+    let item_a1 = visual_cx
+        .debug_bounds("select-item:auto-select-a:1")
+        .expect("option 1 bounds");
+    visual_cx.simulate_mouse_down(item_a1.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.first)
+            .expect("read first"),
+        "beta"
+    );
+    assert!(visual_cx.read(|cx| !has_active_select(cx)));
+
+    // Open select A, then open select B -> A closes automatically and only B is active.
+    visual_cx.simulate_mouse_down(trigger_a.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+    assert!(visual_cx.read(|cx| is_select_open("auto-select-a", cx)));
+
+    let trigger_b = visual_cx
+        .debug_bounds("auto-select-b")
+        .expect("trigger b bounds");
+    visual_cx.simulate_mouse_down(trigger_b.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+    assert!(visual_cx.read(|cx| !is_select_open("auto-select-a", cx)));
+    assert!(visual_cx.read(|cx| is_select_open("auto-select-b", cx)));
+
+    // Programmatic dismiss (e.g. Escape key) closes active select and returns true once.
+    let dismissed = visual_cx.update(|_window, cx| dismiss_active_select(cx));
+    assert!(dismissed);
+    assert!(visual_cx.read(|cx| !has_active_select(cx)));
+    assert!(!visual_cx.update(|_window, cx| dismiss_active_select(cx)));
+
+    // Wait for exit animation to unmount the menu cleanly.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(200));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("select-menu:auto-select-b")
+            .is_none()
+    );
 }

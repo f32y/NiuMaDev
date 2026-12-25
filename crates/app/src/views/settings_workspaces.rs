@@ -13,7 +13,7 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
     RailSectionLabel, SelectOption, SettingGroup, SettingRow, TextInputEvent, TextInputView,
-    UiSize, UiTone, tooltip_text,
+    UiSize, UiTone, dismiss_active_select, tooltip_text,
 };
 
 use super::ShellOverlayState;
@@ -30,11 +30,6 @@ enum WorkspaceRailSelection {
     GlobalDefaults,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenWorkspaceSelect {
-    Provider,
-}
-
 pub(crate) struct WorkspacesSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -42,7 +37,6 @@ pub(crate) struct WorkspacesSettingsPanel {
     had_workspaces: bool,
     rail_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
-    open_select: Option<OpenWorkspaceSelect>,
     renaming: bool,
     rename_input: Entity<TextInputView>,
     _subscriptions: Vec<Subscription>,
@@ -92,7 +86,6 @@ impl WorkspacesSettingsPanel {
             had_workspaces,
             rail_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
-            open_select: None,
             renaming: false,
             rename_input,
             _subscriptions: subscriptions,
@@ -108,23 +101,17 @@ impl WorkspacesSettingsPanel {
     }
 
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.open_select.is_some() || self.renaming {
-            self.open_select = None;
+        if self.renaming {
             self.renaming = false;
             cx.notify();
         }
     }
 
     pub fn has_active_submodal(&self) -> bool {
-        self.open_select.is_some() || self.renaming
+        self.renaming
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.open_select.take().is_some() {
-            cx.notify();
-            return true;
-        }
-
         if self.renaming {
             self.renaming = false;
             cx.notify();
@@ -140,38 +127,53 @@ impl WorkspacesSettingsPanel {
     }
 
     fn reconcile_selection(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
-        let store_ref = store.read(cx);
-        let workspaces = store_ref.workspaces();
-        let has_workspaces_now = !workspaces.is_empty();
+        let (next_selection, had_workspaces, dismiss_select) = {
+            let store_ref = store.read(cx);
+            let workspaces = store_ref.workspaces();
+            let has_workspaces_now = !workspaces.is_empty();
 
-        match &self.selection {
-            WorkspaceRailSelection::Workspace(selected_id) => {
-                if !workspaces.iter().any(|ws| &ws.id == selected_id) {
-                    self.open_select = None;
-                    self.renaming = false;
+            let (next_sel, dismiss) = match &self.selection {
+                WorkspaceRailSelection::Workspace(selected_id) => {
+                    if !workspaces.iter().any(|ws| &ws.id == selected_id) {
+                        let fallback = store_ref
+                            .active_workspace_id()
+                            .cloned()
+                            .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
+                            .map(WorkspaceRailSelection::Workspace)
+                            .unwrap_or(WorkspaceRailSelection::GlobalDefaults);
 
-                    self.selection = store_ref
-                        .active_workspace_id()
-                        .cloned()
-                        .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
-                        .map(WorkspaceRailSelection::Workspace)
-                        .unwrap_or(WorkspaceRailSelection::GlobalDefaults);
+                        (Some(fallback), true)
+                    } else {
+                        (None, false)
+                    }
                 }
-            }
-            WorkspaceRailSelection::GlobalDefaults => {
-                if !self.had_workspaces
-                    && has_workspaces_now
-                    && let Some(first_id) = store_ref
-                        .active_workspace_id()
-                        .cloned()
-                        .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
-                {
-                    self.selection = WorkspaceRailSelection::Workspace(first_id);
+                WorkspaceRailSelection::GlobalDefaults => {
+                    if !self.had_workspaces
+                        && has_workspaces_now
+                        && let Some(first_id) = store_ref
+                            .active_workspace_id()
+                            .cloned()
+                            .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
+                    {
+                        (Some(WorkspaceRailSelection::Workspace(first_id)), false)
+                    } else {
+                        (None, false)
+                    }
                 }
-            }
+            };
+
+            (next_sel, has_workspaces_now, dismiss)
+        };
+
+        if dismiss_select {
+            dismiss_active_select(cx);
+            self.renaming = false;
+        }
+        if let Some(next_sel) = next_selection {
+            self.selection = next_sel;
         }
 
-        self.had_workspaces = has_workspaces_now;
+        self.had_workspaces = had_workspaces;
     }
 
     pub(crate) fn select_workspace(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
@@ -182,7 +184,7 @@ impl WorkspacesSettingsPanel {
         }
 
         self.selection = next;
-        self.open_select = None;
+        dismiss_active_select(cx);
         self.renaming = false;
         self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
@@ -194,7 +196,7 @@ impl WorkspacesSettingsPanel {
         }
 
         self.selection = WorkspaceRailSelection::GlobalDefaults;
-        self.open_select = None;
+        dismiss_active_select(cx);
         self.renaming = false;
         self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
@@ -213,7 +215,7 @@ impl WorkspacesSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_select = None;
+        dismiss_active_select(cx);
         self.renaming = true;
         let current_name = workspace.name.clone();
         self.rename_input.update(cx, |input, cx| {
@@ -607,15 +609,7 @@ impl WorkspacesSettingsPanel {
                         provider_values,
                         provider_options,
                         &ws.default_provider_id,
-                        self.open_select == Some(OpenWorkspaceSelect::Provider),
                         px(176.0),
-                        cx.listener(|this, &open: &bool, _window, cx| {
-                            let next = open.then_some(OpenWorkspaceSelect::Provider);
-                            if this.open_select != next {
-                                this.open_select = next;
-                                cx.notify();
-                            }
-                        }),
                         cx.listener(
                             move |this, next_provider: &Option<ProviderId>, _window, cx| {
                                 this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
@@ -927,11 +921,6 @@ impl Render for WorkspacesSettingsPanel {
         .rail_scroll_id("workspaces-rail-scroll")
         .detail_scroll_id("workspaces-detail-scroll")
         .detail_padding(px(20.0), px(18.0))
-        .on_detail_mouse_down(cx.listener(|this, _event, _window, cx| {
-            if this.open_select.take().is_some() {
-                cx.notify();
-            }
-        }))
     }
 }
 
@@ -941,8 +930,8 @@ mod tests {
     use std::fs;
     use std::rc::Rc;
 
-    use gpui::TestAppContext;
-    use nmd_ui::ToastTone;
+    use gpui::{Modifiers, MouseButton, TestAppContext};
+    use nmd_ui::{ToastTone, has_active_select, is_select_open};
     use tempfile::TempDir;
 
     use super::*;
@@ -1049,16 +1038,20 @@ mod tests {
         );
 
         // Leaving Workspaces closes transient popovers/rename; returning keeps selection clean.
-        panel.update(visual_cx, |p, _| {
-            p.open_select = Some(OpenWorkspaceSelect::Provider);
-        });
+        let trigger = visual_cx
+            .debug_bounds("settings-ws-provider")
+            .expect("workspace provider select trigger");
+        visual_cx.simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::none());
+        visual_cx.run_until_parked();
+        assert!(visual_cx.read(|cx| is_select_open("settings-ws-provider", cx)));
+
         settings_dialog.update(visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::General, cx);
         });
         visual_cx.run_until_parked();
+        assert!(!visual_cx.read(has_active_select));
         panel.read_with(visual_cx, |p, _| {
             assert!(!p.renaming);
-            assert!(p.open_select.is_none());
         });
 
         settings_dialog.update(visual_cx, |dlg, cx| {

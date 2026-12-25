@@ -123,7 +123,6 @@ pub(super) struct AddProviderWizard {
     pub(super) dir_input: Entity<TextInputView>,
     pub(super) api_endpoint_input: Entity<TextInputView>,
     pub(super) api_protocol: Option<ProviderApiProtocol>,
-    pub(super) api_protocol_open: bool,
     pub(super) api_key_input: Entity<TextInputView>,
     pub(super) args_input: Entity<TextInputView>,
     pub(super) verifying: bool,
@@ -219,7 +218,6 @@ impl ProvidersSettingsPanel {
                 dir_input,
                 api_endpoint_input,
                 api_protocol: None,
-                api_protocol_open: false,
                 api_key_input,
                 args_input,
                 verifying: false,
@@ -264,7 +262,6 @@ impl ProvidersSettingsPanel {
             wizard.template = Some(template);
             wizard.step = WizardStep::Configure;
             wizard.api_protocol = None;
-            wizard.api_protocol_open = false;
             wizard.verifying = false;
             wizard.verify_result = None;
             wizard
@@ -753,31 +750,21 @@ impl ProvidersSettingsPanel {
                     .position(|val| *val == wizard.api_protocol)
                     .unwrap_or(0);
 
-                let protocol_select = Select::new(
+                let protocol_select = Select::auto(
                     "wizard-api-protocol-select",
                     protocol_options,
                     selected_protocol_index,
-                    wizard.api_protocol_open,
                 )
                 .align(SelectAlign::Left)
                 .min_width(px(220.0))
                 .priority(PROVIDERS_SUBMODAL_PRIORITY + 2)
-                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                    if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut this.submodal
-                        && wizard.api_protocol_open != open
-                    {
-                        wizard.api_protocol_open = open;
-                        cx.notify();
-                    }
-                }))
                 .on_select(cx.listener(
                     move |this, &index: &usize, _window, cx| {
                         let chosen = protocol_values.get(index).copied().flatten();
 
                         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut this.submodal
-                            && (wizard.api_protocol_open || wizard.api_protocol != chosen)
+                            && wizard.api_protocol != chosen
                         {
-                            wizard.api_protocol_open = false;
                             wizard.api_protocol = chosen;
                             cx.notify();
                         }

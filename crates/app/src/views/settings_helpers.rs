@@ -243,33 +243,19 @@ pub(super) fn pref_toggle_row(
     )
 }
 
-/// Builds a right-aligned settings `Select` backed by parallel typed values and `SelectOption`s.
-#[allow(clippy::too_many_arguments)]
+/// Builds a right-aligned settings `Select::for_value` backed by parallel typed values and options.
 pub(super) fn value_select<T: PartialEq + 'static>(
     id: &'static str,
     values: Vec<T>,
     options: Vec<SelectOption>,
     current: &T,
-    open: bool,
     min_width: Pixels,
-    on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> Select {
-    let selected = values
-        .iter()
-        .position(|value| value == current)
-        .unwrap_or(0);
-
-    Select::new(id, options, selected, open)
+    Select::for_value(id, values, options, current, on_select)
         .align(SelectAlign::Right)
         .min_width(min_width)
         .priority(SETTINGS_SELECT_PRIORITY)
-        .on_open_change(on_open_change)
-        .on_select(move |&index, window, cx| {
-            if let Some(value) = values.get(index) {
-                on_select(value, window, cx);
-            }
-        })
 }
 
 /// Creates a rounded-rectangle `TextInputView` initialized with `placeholder` and `value`.

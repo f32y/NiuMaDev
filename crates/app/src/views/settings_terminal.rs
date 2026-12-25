@@ -24,7 +24,7 @@ use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
     RailItem, SelectOption, SettingGroup, SettingRow, TextInputView, Theme, ToggleSwitch, UiSize,
-    UiTone, parse_css_color,
+    UiTone, dismiss_active_select, parse_css_color,
 };
 use uuid::Uuid;
 
@@ -175,7 +175,6 @@ pub(crate) struct TerminalSettingsPanel {
     overlays: Entity<ShellOverlayState>,
     selected_profile_id: Option<TerminalProfileId>,
     draft: Option<ProfileDraft>,
-    scheme_select_open: bool,
     scheme_cache: Option<ProfileSchemeSelectCache>,
     scanning: bool,
     rail_scroll: ScrollHandle,
@@ -214,7 +213,6 @@ impl TerminalSettingsPanel {
             overlays,
             selected_profile_id,
             draft,
-            scheme_select_open: false,
             scheme_cache: None,
             scanning: false,
             rail_scroll: ScrollHandle::new(),
@@ -227,27 +225,6 @@ impl TerminalSettingsPanel {
         let store = self.store.clone();
         self.reconcile_selection(&store, cx);
         cx.notify();
-    }
-
-    pub fn has_active_submodal(&self) -> bool {
-        self.scheme_select_open
-    }
-
-    pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.scheme_select_open {
-            self.scheme_select_open = false;
-            cx.notify();
-            return true;
-        }
-
-        false
-    }
-
-    pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.scheme_select_open {
-            self.scheme_select_open = false;
-            cx.notify();
-        }
     }
 
     #[cfg(test)]
@@ -284,13 +261,14 @@ impl TerminalSettingsPanel {
     }
 
     fn select_profile(&mut self, profile_id: TerminalProfileId, cx: &mut Context<Self>) {
+        dismiss_active_select(cx);
+
         if self.selected_profile_id.as_ref() == Some(&profile_id)
             && self
                 .draft
                 .as_ref()
                 .is_some_and(|draft| draft.profile_id == profile_id)
         {
-            self.close_transient_popovers(cx);
             return;
         }
 
@@ -302,12 +280,9 @@ impl TerminalSettingsPanel {
             .find(|p| p.id == profile_id);
 
         if let Some(profile) = profile {
-            self.scheme_select_open = false;
             self.selected_profile_id = Some(profile.id.clone());
             self.draft = Some(ProfileDraft::from_profile(&profile, cx));
             cx.notify();
-        } else {
-            self.close_transient_popovers(cx);
         }
     }
 
@@ -358,7 +333,7 @@ impl TerminalSettingsPanel {
         patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
         self.selected_profile_id = Some(profile.id.clone());
         self.draft = Some(ProfileDraft::from_profile(&profile, cx));
-        self.scheme_select_open = false;
+        dismiss_active_select(cx);
         cx.notify();
     }
 
@@ -917,22 +892,13 @@ impl TerminalSettingsPanel {
                 scheme_values,
                 scheme_options,
                 &draft.color_scheme_id,
-                self.scheme_select_open,
                 px(196.0),
-                cx.listener(|this, &open: &bool, _window, cx| {
-                    if this.scheme_select_open != open {
-                        this.scheme_select_open = open;
-                        cx.notify();
-                    }
-                }),
                 cx.listener(|this, next_val: &Option<String>, _window, cx| {
-                    if let Some(d) = this.draft.as_mut() {
-                        let changed = d.color_scheme_id != *next_val || this.scheme_select_open;
+                    if let Some(d) = this.draft.as_mut()
+                        && d.color_scheme_id != *next_val
+                    {
                         d.color_scheme_id.clone_from(next_val);
-                        this.scheme_select_open = false;
-                        if changed {
-                            cx.notify();
-                        }
+                        cx.notify();
                     }
                 }),
             );
@@ -1272,9 +1238,7 @@ mod tests {
             name.update(cx, |input, cx| input.set_value("Unsaved", cx));
             draft.icon = TerminalProfileIcon::Fish;
             draft.push_env_row("KEY".into(), "VALUE".into(), cx);
-            p.scheme_select_open = true;
             p.select_profile(id.clone(), cx);
-            assert!(!p.scheme_select_open);
 
             let draft = p.draft.as_ref().unwrap();
             assert_eq!(draft.name_input.entity_id(), name.entity_id());
@@ -1387,7 +1351,6 @@ mod tests {
             draft
                 .cwd_input
                 .update(cx, |input, cx| input.set_value("/initial/cwd", cx));
-            p.scheme_select_open = true;
 
             (
                 draft.profile_id.clone(),
@@ -1403,7 +1366,6 @@ mod tests {
         visual_cx.run_until_parked();
 
         panel.read_with(visual_cx, |p, cx| {
-            assert!(!p.scheme_select_open);
             assert_eq!(
                 p.draft.as_ref().unwrap().name_input.read(cx).text(),
                 "Unsaved Profile"

@@ -20,8 +20,8 @@ use nmd_ui::{
     PromptCaretIndicator, Radio, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign,
     SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot,
     SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
-    ToastTone, ToastViewport, ToggleSwitch, UiTone, primary_shortcut_label, tooltip_text,
-    tooltip_with_shortcut,
+    ToastTone, ToastViewport, ToggleSwitch, UiTone, dismiss_active_select, primary_shortcut_label,
+    tooltip_text, tooltip_with_shortcut,
 };
 
 use super::INSET_MARGIN;
@@ -34,11 +34,6 @@ const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#F59E0B", "Amber"),
     ("#F43F5E", "Rose"),
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActiveSelect {
-    GalleryPermission,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveDialog {
@@ -60,7 +55,6 @@ pub(crate) struct ContentView {
     password_input: Entity<TextInputView>,
     prompt_area: Entity<TextAreaView>,
     tokio_ready: bool,
-    open_select: AnimatedPresence<ActiveSelect>,
     open_dialog: AnimatedPresence<ActiveDialog>,
     context_menu: AnimatedPresence<GalleryMenuAnchor>,
     toast_cycle: usize,
@@ -123,7 +117,7 @@ impl ContentView {
             )
         };
 
-        let state_sub = cx.observe(&store, move |this, store, cx| {
+        let state_sub = cx.observe(&store, move |_this, store, cx| {
             let s = store.read(cx);
             let next_state = (
                 s.active_surface() == ActiveSurface::Gallery,
@@ -145,7 +139,7 @@ impl ContentView {
                 SendShortcut::Enter => SubmitShortcut::Enter,
             };
 
-            this.open_select.close_immediately(cx);
+            dismiss_active_select(cx);
             prompt_area_for_state.update(cx, |area, cx| {
                 area.set_submit_shortcut(shortcut, cx);
             });
@@ -190,7 +184,6 @@ impl ContentView {
             password_input,
             prompt_area,
             tokio_ready: false,
-            open_select: AnimatedPresence::closed(),
             open_dialog: AnimatedPresence::closed(),
             context_menu: AnimatedPresence::closed(),
             toast_cycle: 0,
@@ -258,23 +251,6 @@ impl ContentView {
         self.push_toast(tone, title, Some(SharedString::new_static(desc)), cx);
     }
 
-    fn set_open_select(&mut self, target: ActiveSelect, open: bool, cx: &mut Context<Self>) {
-        if open {
-            self.open_select.open(target, cx);
-            self.context_menu.close_immediately(cx);
-        } else if self
-            .open_select
-            .current()
-            .is_some_and(|(current, _)| *current == target)
-        {
-            self.open_select.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.open_select,
-                cx,
-            );
-        }
-    }
-
     fn render_gallery(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let collapsible_open = self.gallery_collapsible_open;
@@ -283,11 +259,6 @@ impl ContentView {
         let segment_idx = self.gallery_segment;
         let radio_idx = self.gallery_radio_index;
         let select_idx = self.gallery_select_index;
-
-        let (select_mounted, select_open) = match self.open_select.current() {
-            Some((ActiveSelect::GalleryPermission, is_open)) => (true, is_open),
-            _ => (false, false),
-        };
 
         let volume = self.volume_percent;
         let mut provider_grid = div().flex().flex_wrap().gap(px(8.0));
@@ -444,7 +415,7 @@ impl ContentView {
                                                 |this, event: &MouseDownEvent, _window, cx| {
                                                     cx.stop_propagation();
 
-                                                    this.open_select.close_immediately(cx);
+                                                    dismiss_active_select(cx);
 
                                                     this.context_menu.open(
                                                         GalleryMenuAnchor::Cursor(
@@ -461,7 +432,7 @@ impl ContentView {
                                 .open(self.context_menu.is_open())
                                 .on_open(move |bounds, _window, cx| {
                                     this_menu.update(cx, |this, cx| {
-                                        this.open_select.close_immediately(cx);
+                                        dismiss_active_select(cx);
                                         this.context_menu
                                             .open(GalleryMenuAnchor::Button(bounds), cx);
                                     });
@@ -746,20 +717,16 @@ impl ContentView {
                             .gap(px(14.0))
                             .pt(px(12.0))
                             .child(
-                                Select::new(
+                                Select::auto(
                                     "gallery-permission-select",
                                     permission_options(),
                                     select_idx,
-                                    select_open,
                                 )
-                                .mounted(select_mounted)
                                 .align(SelectAlign::Left)
-                                .on_open_change(cx.listener(|this, &open, _window, cx| {
-                                    this.set_open_select(
-                                        ActiveSelect::GalleryPermission,
-                                        open,
-                                        cx,
-                                    );
+                                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                                    if open {
+                                        this.context_menu.close_immediately(cx);
+                                    }
                                 }))
                                 .on_select(cx.listener(|this, &index, _window, cx| {
                                     this.gallery_select_index = index;

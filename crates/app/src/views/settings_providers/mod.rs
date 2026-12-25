@@ -31,6 +31,7 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, ToastTone,
+    dismiss_active_select,
 };
 
 use self::env_editor::{EnvDraftList, EnvEditorTarget, GlobalEnvDraft, PasteEnvDialog};
@@ -72,16 +73,6 @@ const ACP_ICON_OPTIONS: &[(&str, ProviderLogo)] = &[
 enum RailSelection {
     Provider(ProviderId),
     GlobalEnv,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ActiveSelectMenu {
-    ApiProtocol,
-    Permission,
-    Model,
-    Effort,
-    EnvPreset(EnvEditorTarget),
-    EnvRowType(EnvEditorTarget, String),
 }
 
 struct ProviderDraft {
@@ -138,7 +129,6 @@ pub(crate) struct ProvidersSettingsPanel {
     models_cache: Option<ModelsSectionCache>,
     command_preview_cache: Option<CommandPreviewCache>,
     global_env_draft: GlobalEnvDraft,
-    active_select: Option<ActiveSelectMenu>,
     submodal: Option<ProvidersSubmodal>,
     probing_all: bool,
     has_probed_once: bool,
@@ -293,7 +283,6 @@ impl ProvidersSettingsPanel {
                 env: EnvDraftList::new(Vec::new()),
                 last_saved: Vec::new(),
             },
-            active_select: None,
             submodal: None,
             probing_all: false,
             has_probed_once: false,
@@ -333,14 +322,10 @@ impl ProvidersSettingsPanel {
     }
 
     pub fn has_active_submodal(&self) -> bool {
-        self.submodal.is_some() || self.active_select.is_some()
+        self.submodal.is_some()
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.active_select.take().is_some() {
-            cx.notify();
-            return true;
-        }
         if self.submodal.take().is_some() {
             cx.notify();
             return true;
@@ -677,7 +662,7 @@ impl ProvidersSettingsPanel {
             return;
         };
 
-        self.active_select = None;
+        dismiss_active_select(cx);
         self.selection = RailSelection::Provider(provider_id);
         self.provider_draft = Some(self.build_provider_draft(provider, cx));
         cx.notify();
@@ -689,7 +674,7 @@ impl ProvidersSettingsPanel {
         }
 
         self.flush_pending_saves(cx);
-        self.active_select = None;
+        dismiss_active_select(cx);
         self.selection = RailSelection::GlobalEnv;
 
         if !self.global_env_draft.env.dirty {
@@ -757,13 +742,6 @@ impl ProvidersSettingsPanel {
                 }
             });
         });
-    }
-
-    fn set_active_select(&mut self, next: Option<ActiveSelectMenu>, cx: &mut Context<Self>) {
-        if self.active_select != next {
-            self.active_select = next;
-            cx.notify();
-        }
     }
 
     fn select_cache_ttl(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1581,12 +1559,7 @@ impl Render for ProvidersSettingsPanel {
         .rail_width(px(224.0))
         .rail_scroll_id("providers-rail-scroll")
         .detail_scroll_id("providers-detail-scroll")
-        .detail_padding(px(20.0), px(18.0))
-        .on_detail_mouse_down(cx.listener(|this, _event, _window, cx| {
-            if this.active_select.take().is_some() {
-                cx.notify();
-            }
-        }));
+        .detail_padding(px(20.0), px(18.0));
 
         if let Some(submodal) = self.render_submodal(cx) {
             layout = layout.overlay(submodal);
@@ -1656,14 +1629,6 @@ mod tests {
         assert_eq!(count.get(), 0);
 
         panel.update(cx, |p, cx| {
-            p.active_select = Some(ActiveSelectMenu::Permission);
-            p.select_model_default(&None, |s| &mut s.default_mode, cx);
-            assert!(p.active_select.is_none());
-        });
-
-        assert_eq!(count.get(), 1);
-
-        panel.update(cx, |p, cx| {
             p.select_model_default(&Some("auto".into()), |s| &mut s.default_mode, cx);
 
             let models = p
@@ -1677,7 +1642,7 @@ mod tests {
             assert_eq!(models.default_mode.as_deref(), Some("auto"));
         });
 
-        assert_eq!(count.get(), 2);
+        assert_eq!(count.get(), 1);
     }
 
     #[test]

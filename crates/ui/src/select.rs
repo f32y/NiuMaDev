@@ -1,15 +1,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, CursorStyle, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, svg,
+    Anchor, AnyElement, AnyView, App, CursorStyle, Div, ElementId, Entity, FontWeight, Global,
+    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div,
+    point, px, svg,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
-use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
+use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::popover_surface_div;
 use crate::styled_ext::Disableable;
 use crate::theme::ActiveTheme;
@@ -127,14 +128,127 @@ impl SelectOption {
     }
 }
 
+#[derive(Default)]
+struct UncontrolledSelectState {
+    presence: AnimatedPresence<()>,
+}
+
+#[derive(Default)]
+pub(crate) struct ActiveAutoSelect {
+    active: Option<(SharedString, WeakEntity<UncontrolledSelectState>)>,
+}
+
+impl Global for ActiveAutoSelect {}
+
+/// Returns whether any uncontrolled `Select::auto` dropdown is currently open.
+pub fn has_active_select(cx: &App) -> bool {
+    cx.try_global::<ActiveAutoSelect>()
+        .and_then(|slot| slot.active.as_ref())
+        .and_then(|(_, weak)| weak.upgrade())
+        .is_some_and(|entity| entity.read(cx).presence.is_open())
+}
+
+/// Returns whether the uncontrolled `Select::auto` with the given `id` is currently open.
+pub fn is_select_open(id: &str, cx: &App) -> bool {
+    cx.try_global::<ActiveAutoSelect>()
+        .and_then(|slot| slot.active.as_ref())
+        .filter(|(active_id, _)| active_id.as_ref() == id)
+        .and_then(|(_, weak)| weak.upgrade())
+        .is_some_and(|entity| entity.read(cx).presence.is_open())
+}
+
+/// Closes whichever uncontrolled `Select::auto` dropdown is open, returning `true` if one was closed.
+pub fn dismiss_active_select(cx: &mut App) -> bool {
+    let active = cx
+        .try_global::<ActiveAutoSelect>()
+        .and_then(|slot| slot.active.as_ref())
+        .map(|(_, weak)| weak.clone());
+
+    let Some(weak) = active else {
+        return false;
+    };
+
+    cx.default_global::<ActiveAutoSelect>().active = None;
+
+    let Some(entity) = weak.upgrade() else {
+        return false;
+    };
+
+    entity.update(cx, |state, cx| {
+        if !state.presence.is_open() {
+            return false;
+        }
+
+        state.presence.close(
+            OverlayMotion::POPOVER_EXIT_DURATION,
+            |state| &mut state.presence,
+            cx,
+        );
+
+        true
+    })
+}
+
+fn open_auto_select(id: SharedString, state: &Entity<UncontrolledSelectState>, cx: &mut App) {
+    let previous = cx
+        .default_global::<ActiveAutoSelect>()
+        .active
+        .replace((id, state.downgrade()));
+
+    if let Some((_, prev_weak)) = previous
+        && let Some(prev_entity) = prev_weak.upgrade()
+        && prev_entity.entity_id() != state.entity_id()
+    {
+        prev_entity.update(cx, |prev, cx| {
+            prev.presence.close(
+                OverlayMotion::POPOVER_EXIT_DURATION,
+                |prev| &mut prev.presence,
+                cx,
+            );
+        });
+    }
+
+    state.update(cx, |state, cx| {
+        state.presence.open((), cx);
+    });
+}
+
+fn close_auto_select(state: &Entity<UncontrolledSelectState>, cx: &mut App) {
+    let target_id = state.entity_id();
+
+    if cx.has_global::<ActiveAutoSelect>() {
+        let slot = cx.default_global::<ActiveAutoSelect>();
+
+        if slot
+            .active
+            .as_ref()
+            .is_some_and(|(_, weak)| weak.entity_id() == target_id)
+        {
+            slot.active = None;
+        }
+    }
+
+    state.update(cx, |state, cx| {
+        state.presence.close(
+            OverlayMotion::POPOVER_EXIT_DURATION,
+            |state| &mut state.presence,
+            cx,
+        );
+    });
+}
+
+enum SelectOpenMode {
+    Controlled { open: bool, mounted: Option<bool> },
+    Auto,
+}
+
 /// Capsule pill dropdown with a floating rounded option sheet supporting descriptions and checkmarks.
 #[derive(IntoElement)]
 pub struct Select {
     id: SharedString,
     options: Vec<SelectOption>,
     selected_index: usize,
-    open: bool,
-    mounted: Option<bool>,
+    mode: SelectOpenMode,
     disabled: bool,
     align: SelectAlign,
     compact: bool,
@@ -156,12 +270,57 @@ impl Select {
         selected_index: usize,
         open: bool,
     ) -> Self {
+        Self::with_mode(
+            id,
+            options,
+            selected_index,
+            SelectOpenMode::Controlled {
+                open,
+                mounted: None,
+            },
+        )
+    }
+
+    /// Creates a self-managed dropdown whose open/close presence lives in GPUI keyed window state.
+    pub fn auto(
+        id: impl Into<SharedString>,
+        options: Vec<SelectOption>,
+        selected_index: usize,
+    ) -> Self {
+        Self::with_mode(id, options, selected_index, SelectOpenMode::Auto)
+    }
+
+    /// Creates a self-managed dropdown backed by parallel typed `values` and `options`.
+    pub fn for_value<T: PartialEq + 'static>(
+        id: impl Into<SharedString>,
+        values: Vec<T>,
+        options: Vec<SelectOption>,
+        current: &T,
+        on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let selected_index = values
+            .iter()
+            .position(|value| value == current)
+            .unwrap_or(0);
+
+        Self::auto(id, options, selected_index).on_select(move |&index, window, cx| {
+            if let Some(value) = values.get(index) {
+                on_select(value, window, cx);
+            }
+        })
+    }
+
+    fn with_mode(
+        id: impl Into<SharedString>,
+        options: Vec<SelectOption>,
+        selected_index: usize,
+        mode: SelectOpenMode,
+    ) -> Self {
         Self {
             id: id.into(),
             options,
             selected_index,
-            open,
-            mounted: None,
+            mode,
             disabled: false,
             align: SelectAlign::Right,
             compact: false,
@@ -233,7 +392,14 @@ impl Select {
     }
 
     pub fn mounted(mut self, mounted: bool) -> Self {
-        self.mounted = Some(mounted);
+        if let SelectOpenMode::Controlled {
+            mounted: ref mut slot,
+            ..
+        } = self.mode
+        {
+            *slot = Some(mounted);
+        }
+
         self
     }
 
@@ -264,7 +430,42 @@ impl Disableable for Select {
 }
 
 impl RenderOnce for Select {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (is_open, is_mounted, on_open_change) = match self.mode {
+            SelectOpenMode::Controlled { open, mounted } => {
+                (open, mounted.unwrap_or(open), self.on_open_change)
+            }
+            SelectOpenMode::Auto => {
+                let state = window.use_keyed_state(
+                    (ElementId::from(self.id.clone()), "select-auto-state"),
+                    cx,
+                    |_window, _cx| UncontrolledSelectState::default(),
+                );
+
+                let (open, mounted) = {
+                    let guard = state.read(cx);
+                    (guard.presence.is_open(), guard.presence.is_mounted())
+                };
+
+                let select_id = self.id.clone();
+                let user_handler = self.on_open_change;
+
+                let auto_handler: OpenChangeHandler = Rc::new(move |&next_open, window, cx| {
+                    if next_open {
+                        open_auto_select(select_id.clone(), &state, cx);
+                    } else {
+                        close_auto_select(&state, cx);
+                    }
+
+                    if let Some(handler) = &user_handler {
+                        handler(&next_open, window, cx);
+                    }
+                });
+
+                (open, mounted, Some(auto_handler))
+            }
+        };
+
         let theme = cx.theme();
 
         let selected_label = self
@@ -280,12 +481,12 @@ impl RenderOnce for Select {
         };
 
         let trigger_bg = if self.compact {
-            if self.open {
+            if is_open {
                 theme.bg_control
             } else {
                 Hsla::transparent_black()
             }
-        } else if self.open {
+        } else if is_open {
             theme.bg_control_hover
         } else {
             theme.bg_control
@@ -389,9 +590,7 @@ impl RenderOnce for Select {
         } else {
             trigger = trigger.cursor_pointer().hover(move |s| s.bg(hover_bg));
 
-            if !self.open
-                && let Some(on_open_change) = self.on_open_change.as_ref().map(Rc::clone)
-            {
+            if !is_open && let Some(on_open_change) = on_open_change.as_ref().map(Rc::clone) {
                 trigger = trigger.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                     cx.stop_propagation();
                     on_open_change(&true, window, cx);
@@ -405,7 +604,6 @@ impl RenderOnce for Select {
             SelectAlign::Right => root.items_end(),
         };
         root = root.child(trigger);
-        let is_mounted = self.mounted.unwrap_or(self.open);
 
         if is_mounted && !self.disabled {
             let menu_min_width = self.menu_width.unwrap_or_else(|| {
@@ -417,22 +615,24 @@ impl RenderOnce for Select {
             });
 
             let row_hover_bg = theme.bg_control;
+            let menu_debug_id = self.id.clone();
 
             let mut menu = popover_surface_div(theme)
+                .debug_selector(move || format!("select-menu:{menu_debug_id}"))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
                 .min_w(menu_min_width)
                 .p(px(5.0));
 
-            if self.open {
+            if is_open {
                 menu = menu
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                         cx.stop_propagation();
                     });
 
-                if let Some(on_dismiss) = self.on_open_change.as_ref().map(Rc::clone) {
+                if let Some(on_dismiss) = on_open_change.as_ref().map(Rc::clone) {
                     menu = menu.on_mouse_down_out(move |_event, window, cx| {
                         on_dismiss(&false, window, cx);
                     });
@@ -442,7 +642,7 @@ impl RenderOnce for Select {
             for (index, option) in self.options.into_iter().enumerate() {
                 let is_selected = index == self.selected_index;
                 let on_select = self.on_select.as_ref().map(Rc::clone);
-                let on_close = self.on_open_change.as_ref().map(Rc::clone);
+                let on_close = on_open_change.as_ref().map(Rc::clone);
 
                 let label_color = if option.warn_highlight {
                     theme.warn
@@ -505,8 +705,11 @@ impl RenderOnce for Select {
                     );
                 }
 
+                let item_debug_id = self.id.clone();
+
                 let mut item = div()
                     .id((self.id.clone(), index))
+                    .debug_selector(move || format!("select-item:{item_debug_id}:{index}"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -526,7 +729,7 @@ impl RenderOnce for Select {
                     item = item.hover(move |s| s.bg(row_hover_bg)).child(trailing);
                 }
 
-                if self.open {
+                if is_open {
                     item = item.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                         cx.stop_propagation();
 
@@ -557,7 +760,7 @@ impl RenderOnce for Select {
 
             let animated_menu = overlay_surface_transition(
                 (ElementId::from(self.id), "select-sheet"),
-                self.open,
+                is_open,
                 OverlayMotion::popover(pivot, anim_offset_y),
                 menu,
             );

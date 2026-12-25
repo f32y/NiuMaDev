@@ -70,8 +70,6 @@ pub(crate) struct ChatRecapSettingsPanel {
     workspace_filter: Option<WorkspaceId>,
     include_bots: bool,
     chart_mode: RecapChartMode,
-    harness_select_open: bool,
-    workspace_select_open: bool,
     sessions_expanded: bool,
     snapshot: Option<ChatRecapSnapshot>,
     snapshot_seq: u64,
@@ -111,8 +109,6 @@ impl ChatRecapSettingsPanel {
             workspace_filter: None,
             include_bots: false,
             chart_mode: RecapChartMode::Activity,
-            harness_select_open: false,
-            workspace_select_open: false,
             sessions_expanded: false,
             snapshot: None,
             snapshot_seq: 0,
@@ -141,18 +137,8 @@ impl ChatRecapSettingsPanel {
 
     pub(crate) fn on_deactivated(&mut self) {
         self.active = false;
-        self.harness_select_open = false;
-        self.workspace_select_open = false;
         self.backfill_poll_task = None;
         self.request_seq = self.request_seq.wrapping_add(1);
-    }
-
-    pub(crate) fn close_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.harness_select_open || self.workspace_select_open {
-            self.harness_select_open = false;
-            self.workspace_select_open = false;
-            cx.notify();
-        }
     }
 
     #[cfg(test)]
@@ -523,36 +509,21 @@ impl Render for ChatRecapSettingsPanel {
             .position(|k| k == &self.harness_filter)
             .unwrap_or(0);
 
-        let harness_select = Select::new(
+        let harness_select = Select::auto(
             "chat-recap-harness-select",
             harness_options,
             selected_harness_idx,
-            self.harness_select_open,
         )
         .align(SelectAlign::Left)
         .min_width(px(142.0))
         .priority(OVERLAY_PRIORITY_DIALOG + 5)
-        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-            if this.harness_select_open != open {
-                this.harness_select_open = open;
-                if open {
-                    this.workspace_select_open = false;
-                }
-                cx.notify();
-            }
-        }))
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            let was_open = this.harness_select_open;
-            this.harness_select_open = false;
-
             if let Some(next) = harness_keys.get(idx).cloned()
                 && this.harness_filter != next
             {
                 this.harness_filter = next;
                 this.sessions_expanded = false;
                 this.reload(cx);
-            } else if was_open {
-                cx.notify();
             }
         }));
 
@@ -573,38 +544,19 @@ impl Render for ChatRecapSettingsPanel {
             .position(|k| k == &self.workspace_filter)
             .unwrap_or(0);
 
-        let ws_select = Select::new(
-            "chat-recap-workspace-select",
-            ws_options,
-            selected_ws_idx,
-            self.workspace_select_open,
-        )
-        .align(SelectAlign::Left)
-        .min_width(px(142.0))
-        .priority(OVERLAY_PRIORITY_DIALOG + 5)
-        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-            if this.workspace_select_open != open {
-                this.workspace_select_open = open;
-                if open {
-                    this.harness_select_open = false;
+        let ws_select = Select::auto("chat-recap-workspace-select", ws_options, selected_ws_idx)
+            .align(SelectAlign::Left)
+            .min_width(px(142.0))
+            .priority(OVERLAY_PRIORITY_DIALOG + 5)
+            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
+                if let Some(next) = ws_keys.get(idx).cloned()
+                    && this.workspace_filter != next
+                {
+                    this.workspace_filter = next;
+                    this.sessions_expanded = false;
+                    this.reload(cx);
                 }
-                cx.notify();
-            }
-        }))
-        .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            let was_open = this.workspace_select_open;
-            this.workspace_select_open = false;
-
-            if let Some(next) = ws_keys.get(idx).cloned()
-                && this.workspace_filter != next
-            {
-                this.workspace_filter = next;
-                this.sessions_expanded = false;
-                this.reload(cx);
-            } else if was_open {
-                cx.notify();
-            }
-        }));
+            }));
 
         let bots_toggle_bg = if self.include_bots {
             theme.accent.opacity(0.14)

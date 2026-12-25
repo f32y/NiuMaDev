@@ -44,7 +44,6 @@ impl BotPanelView {
                     })
                     .on_click(cx.listener(|this, _ev, _window, cx| {
                         this.show_new_automation_form = !this.show_new_automation_form;
-                        this.new_auto_preset_open = false;
                         cx.notify();
                     })),
             ),
@@ -74,7 +73,6 @@ impl BotPanelView {
 
     fn render_new_automation_form(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let this_open = cx.entity().clone();
         let this_select = cx.entity().clone();
         let preset_options: Vec<SelectOption> = AutomationPresetChoice::ALL
             .iter()
@@ -105,27 +103,20 @@ impl BotPanelView {
                             .child(tr!(cx, "bot.automation_schedule_label")),
                     )
                     .child(
-                        Select::new(
+                        Select::auto(
                             "bot-auto-preset-select",
                             preset_options,
                             self.new_auto_preset.index(),
-                            self.new_auto_preset_open,
                         )
                         .compact(true)
                         .align(SelectAlign::Right)
-                        .on_open_change(move |&open, _window, cx| {
-                            this_open.update(cx, |this, cx| {
-                                if this.new_auto_preset_open != open {
-                                    this.new_auto_preset_open = open;
-                                    cx.notify();
-                                }
-                            });
-                        })
                         .on_select(move |&idx, _window, cx| {
                             this_select.update(cx, |this, cx| {
-                                this.new_auto_preset = AutomationPresetChoice::from_index(idx);
-                                this.new_auto_preset_open = false;
-                                cx.notify();
+                                let next = AutomationPresetChoice::from_index(idx);
+                                if this.new_auto_preset != next {
+                                    this.new_auto_preset = next;
+                                    cx.notify();
+                                }
                             });
                         }),
                     ),

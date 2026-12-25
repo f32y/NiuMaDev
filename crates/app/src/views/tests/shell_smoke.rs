@@ -27,7 +27,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::{LocalePreference, StatusBarItemId, ThemePreference};
-use nmd_ui::{ActiveTheme, OverlayMotion};
+use nmd_ui::{ActiveTheme, OverlayMotion, is_select_open};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
@@ -704,12 +704,12 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     });
     visual_cx.run_until_parked();
     click_debug(visual_cx, "settings-frame-rate-select");
-    assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
+    assert!(visual_cx.read(|cx| is_select_open("settings-frame-rate-select", cx)));
 
     // Escape closes the dropdown without dismissing the Settings modal.
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
-    assert!(!settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
+    assert!(!visual_cx.read(|cx| is_select_open("settings-frame-rate-select", cx)));
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
 
     // Verify all explicit FPS options update backend coalescing and persist cleanly.
