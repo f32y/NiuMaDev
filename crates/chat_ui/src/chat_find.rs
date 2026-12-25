@@ -608,49 +608,15 @@ pub(crate) fn compute_find_index(
             }
 
             let full_hits = full_ranges.len();
+            let mut preview_hl = None;
+            let mut preview_hits_threshold: Option<usize> = None;
+            let mut expand_code_key: Option<&SharedString> = None;
+            let mut expand_work: Option<(&SharedString, &SharedString)> = None;
 
             match &seg.expand {
-                FindSegmentExpandType::None => {
-                    entries.insert(
-                        seg.key,
-                        SegmentFindHighlights {
-                            full_ranges: full_ranges.into_boxed_slice(),
-                            preview: None,
-                        },
-                    );
-
-                    for match_in_segment in 0..full_hits {
-                        matches.push(ChatFindMatch {
-                            row_index: row.row_index,
-                            row_key: row.row_key.clone(),
-                            segment_key: seg.key,
-                            match_in_segment,
-                            expand_code_block: None,
-                            expand_work_group: None,
-                            expand_semantic_group: None,
-                        });
-                    }
-                }
+                FindSegmentExpandType::None => {}
                 FindSegmentExpandType::CodeOrTable(key) => {
-                    entries.insert(
-                        seg.key,
-                        SegmentFindHighlights {
-                            full_ranges: full_ranges.into_boxed_slice(),
-                            preview: None,
-                        },
-                    );
-
-                    for match_in_segment in 0..full_hits {
-                        matches.push(ChatFindMatch {
-                            row_index: row.row_index,
-                            row_key: row.row_key.clone(),
-                            segment_key: seg.key,
-                            match_in_segment,
-                            expand_code_block: Some(key.clone()),
-                            expand_work_group: None,
-                            expand_semantic_group: None,
-                        });
-                    }
+                    expand_code_key = Some(key);
                 }
                 FindSegmentExpandType::CollapsedCode {
                     key,
@@ -663,33 +629,12 @@ pub(crate) fn compute_find_index(
                         .unwrap_or_else(|| seg.text.clone());
                     let preview_ranges =
                         find_substring_ranges_with_needle(preview_text.as_ref(), needle);
-                    let preview_hits = preview_ranges.len();
-
-                    entries.insert(
-                        seg.key,
-                        SegmentFindHighlights {
-                            full_ranges: full_ranges.into_boxed_slice(),
-                            preview: Some(PreviewFindHighlights {
-                                ranges: preview_ranges.into_boxed_slice(),
-                                base_match_index: 0,
-                            }),
-                        },
-                    );
-
-                    for match_in_segment in 0..full_hits {
-                        let expand_code_block =
-                            (match_in_segment >= preview_hits).then(|| key.clone());
-
-                        matches.push(ChatFindMatch {
-                            row_index: row.row_index,
-                            row_key: row.row_key.clone(),
-                            segment_key: seg.key,
-                            match_in_segment,
-                            expand_code_block,
-                            expand_work_group: None,
-                            expand_semantic_group: None,
-                        });
-                    }
+                    preview_hits_threshold = Some(preview_ranges.len());
+                    expand_code_key = Some(key);
+                    preview_hl = Some(PreviewFindHighlights {
+                        ranges: preview_ranges.into_boxed_slice(),
+                        base_match_index: 0,
+                    });
                 }
                 FindSegmentExpandType::StreamingCodePreview {
                     preview,
@@ -699,7 +644,7 @@ pub(crate) fn compute_find_index(
                         build_streaming_code_tail_preview(seg.text.as_ref(), *line_count)
                     });
 
-                    let preview_hl = tail_text.as_ref().map(|tail| {
+                    preview_hl = tail_text.as_ref().map(|tail| {
                         let tail_start = seg.text.len().saturating_sub(tail.len());
 
                         if seg.text.as_bytes().ends_with(tail.as_bytes()) {
@@ -726,51 +671,37 @@ pub(crate) fn compute_find_index(
                             }
                         }
                     });
-
-                    entries.insert(
-                        seg.key,
-                        SegmentFindHighlights {
-                            full_ranges: full_ranges.into_boxed_slice(),
-                            preview: preview_hl,
-                        },
-                    );
-
-                    for match_in_segment in 0..full_hits {
-                        matches.push(ChatFindMatch {
-                            row_index: row.row_index,
-                            row_key: row.row_key.clone(),
-                            segment_key: seg.key,
-                            match_in_segment,
-                            expand_code_block: None,
-                            expand_work_group: None,
-                            expand_semantic_group: None,
-                        });
-                    }
                 }
                 FindSegmentExpandType::WorkGroup {
                     work_key,
                     semantic_group_id,
                 } => {
-                    entries.insert(
-                        seg.key,
-                        SegmentFindHighlights {
-                            full_ranges: full_ranges.into_boxed_slice(),
-                            preview: None,
-                        },
-                    );
-
-                    for match_in_segment in 0..full_hits {
-                        matches.push(ChatFindMatch {
-                            row_index: row.row_index,
-                            row_key: row.row_key.clone(),
-                            segment_key: seg.key,
-                            match_in_segment,
-                            expand_code_block: None,
-                            expand_work_group: Some(work_key.clone()),
-                            expand_semantic_group: Some(semantic_group_id.clone()),
-                        });
-                    }
+                    expand_work = Some((work_key, semantic_group_id));
                 }
+            }
+
+            entries.insert(
+                seg.key,
+                SegmentFindHighlights {
+                    full_ranges: full_ranges.into_boxed_slice(),
+                    preview: preview_hl,
+                },
+            );
+
+            for match_in_segment in 0..full_hits {
+                let expand_code_block = expand_code_key
+                    .filter(|_| preview_hits_threshold.is_none_or(|n| match_in_segment >= n))
+                    .cloned();
+
+                matches.push(ChatFindMatch {
+                    row_index: row.row_index,
+                    row_key: row.row_key.clone(),
+                    segment_key: seg.key,
+                    match_in_segment,
+                    expand_code_block,
+                    expand_work_group: expand_work.map(|(w, _)| w.clone()),
+                    expand_semantic_group: expand_work.map(|(_, s)| s.clone()),
+                });
             }
         }
 

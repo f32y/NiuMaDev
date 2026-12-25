@@ -9,8 +9,9 @@ use gpui::{
 };
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
-    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, Kbd, OVERLAY_PRIORITY_POPOVER,
-    OverlayMotion, overlay_surface_transition, primary_shortcut_label,
+    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, Kbd,
+    OVERLAY_PRIORITY_POPOVER, OverlayMotion, UiSize, overlay_surface_transition,
+    primary_shortcut_label,
 };
 
 use crate::image_cache::ImageLightboxRequest;
@@ -282,6 +283,20 @@ pub fn render_selection_context_menu(
         .into_any_element()
 }
 
+fn push_context_action(
+    items: &mut Vec<ContextMenuItem>,
+    label: SharedString,
+    icon: IconName,
+    selector: &'static str,
+    action: SelectionMenuAction,
+) {
+    items.push(
+        ContextMenuItem::action(label, move |window, cx| action(window, cx))
+            .with_icon(icon)
+            .with_debug_selector(selector),
+    );
+}
+
 /// Renders the vertical right-click `ContextMenu` anchored at the pointer for an inline,
 /// user-attachment, or work-group image.
 pub fn render_image_context_menu(
@@ -290,96 +305,91 @@ pub fn render_image_context_menu(
     callbacks: ImageContextMenuCallbacks,
     cx: &App,
 ) -> AnyElement {
-    let mut items = vec![
-        ContextMenuItem::action(tr!(cx, "lightbox.view_image"), move |window, cx| {
-            (callbacks.on_view_lightbox)(window, cx);
-        })
-        .with_icon(IconName::Eye)
-        .with_debug_selector("image-context-view"),
-        ContextMenuItem::action(tr!(cx, "lightbox.copy_image"), move |window, cx| {
-            (callbacks.on_copy_image)(window, cx);
-        })
-        .with_icon(IconName::Copy)
-        .with_debug_selector("image-context-copy"),
-        ContextMenuItem::action(tr!(cx, "lightbox.save_image"), move |window, cx| {
-            (callbacks.on_save_image)(window, cx);
-        })
-        .with_icon(IconName::Download)
-        .with_debug_selector("image-context-save"),
+    let mut items = Vec::with_capacity(11);
+
+    push_context_action(
+        &mut items,
+        tr!(cx, "lightbox.view_image"),
+        IconName::Eye,
+        "image-context-view",
+        callbacks.on_view_lightbox,
+    );
+
+    push_context_action(
+        &mut items,
+        tr!(cx, "lightbox.copy_image"),
+        IconName::Copy,
+        "image-context-copy",
+        callbacks.on_copy_image,
+    );
+
+    push_context_action(
+        &mut items,
+        tr!(cx, "lightbox.save_image"),
+        IconName::Download,
+        "image-context-save",
+        callbacks.on_save_image,
+    );
+
+    let local_actions = [
+        (
+            callbacks.on_copy_path,
+            tr!(cx, "chat.copy_path"),
+            IconName::Copy,
+            "image-context-copy-path",
+        ),
+        (
+            callbacks.on_copy_relative_path,
+            tr!(cx, "chat.copy_relative_path"),
+            IconName::Copy,
+            "image-context-copy-relative-path",
+        ),
+        (
+            callbacks.on_open_file,
+            tr!(cx, "lightbox.open_file"),
+            IconName::ExternalLink,
+            "image-context-open-file",
+        ),
+        (
+            callbacks.on_reveal_file,
+            reveal_file_label(cx),
+            IconName::FolderOpen,
+            "image-context-reveal-file",
+        ),
     ];
 
-    let has_local_actions = callbacks.on_copy_path.is_some()
-        || callbacks.on_copy_relative_path.is_some()
-        || callbacks.on_open_file.is_some()
-        || callbacks.on_reveal_file.is_some();
-
-    if has_local_actions {
+    if local_actions.iter().any(|(cb, ..)| cb.is_some()) {
         items.push(ContextMenuItem::Separator);
 
-        if let Some(on_copy_path) = callbacks.on_copy_path {
-            items.push(
-                ContextMenuItem::action(tr!(cx, "chat.copy_path"), move |window, cx| {
-                    on_copy_path(window, cx);
-                })
-                .with_icon(IconName::Copy)
-                .with_debug_selector("image-context-copy-path"),
-            );
-        }
-
-        if let Some(on_copy_rel) = callbacks.on_copy_relative_path {
-            items.push(
-                ContextMenuItem::action(tr!(cx, "chat.copy_relative_path"), move |window, cx| {
-                    on_copy_rel(window, cx);
-                })
-                .with_icon(IconName::Copy)
-                .with_debug_selector("image-context-copy-relative-path"),
-            );
-        }
-
-        if let Some(on_open_file) = callbacks.on_open_file {
-            items.push(
-                ContextMenuItem::action(tr!(cx, "lightbox.open_file"), move |window, cx| {
-                    on_open_file(window, cx);
-                })
-                .with_icon(IconName::ExternalLink)
-                .with_debug_selector("image-context-open-file"),
-            );
-        }
-
-        if let Some(on_reveal_file) = callbacks.on_reveal_file {
-            items.push(
-                ContextMenuItem::action(reveal_file_label(cx), move |window, cx| {
-                    on_reveal_file(window, cx);
-                })
-                .with_icon(IconName::FolderOpen)
-                .with_debug_selector("image-context-reveal-file"),
-            );
+        for (cb, label, icon, selector) in local_actions {
+            if let Some(action) = cb {
+                push_context_action(&mut items, label, icon, selector, action);
+            }
         }
     }
 
-    let has_url_actions = callbacks.on_copy_url.is_some() || callbacks.on_open_url.is_some();
+    let url_actions = [
+        (
+            callbacks.on_copy_url,
+            tr!(cx, "chat.copy_url"),
+            IconName::Copy,
+            "image-context-copy-url",
+        ),
+        (
+            callbacks.on_open_url,
+            tr!(cx, "lightbox.open_external"),
+            IconName::ExternalLink,
+            "image-context-open-url",
+        ),
+    ];
 
-    if has_url_actions {
+    if url_actions.iter().any(|(cb, ..)| cb.is_some()) {
         items.push(ContextMenuItem::Separator);
 
-        if let Some(on_copy_url) = callbacks.on_copy_url {
-            items.push(
-                ContextMenuItem::action(tr!(cx, "chat.copy_url"), move |window, cx| {
-                    on_copy_url(window, cx);
-                })
-                .with_icon(IconName::Copy)
-                .with_debug_selector("image-context-copy-url"),
-            );
-        }
-
-        if let Some(on_open_url) = callbacks.on_open_url {
-            items.push(
-                ContextMenuItem::action(tr!(cx, "lightbox.open_external"), move |window, cx| {
-                    on_open_url(window, cx);
-                })
-                .with_icon(IconName::ExternalLink)
-                .with_debug_selector("image-context-open-url"),
-            );
+        for (cb, label, icon, selector) in url_actions {
+            if let Some(action) = cb {
+                push_context_action(&mut items, label, icon, selector, action);
+            }
         }
     }
 
@@ -404,9 +414,6 @@ pub fn render_link_menu(
     let theme = cx.theme();
 
     let panel_bg = theme.elevated_surface();
-
-    let hover_bg = theme.bg_control;
-    let hover_fg = theme.fg_primary;
 
     let (header_text, is_local, is_mailto) = match &state.target {
         DetectedTarget::LocalFile { display_path, .. } => (display_path.clone(), true, false),
@@ -438,28 +445,13 @@ pub fn render_link_menu(
                 .child(header_text),
         )
         .child(
-            div()
-                .id("link-menu-header-copy")
+            IconButton::new("link-menu-header-copy", IconName::Copy)
+                .size(UiSize::Xxs)
+                .ghost()
+                .icon_color(theme.fg_muted)
                 .debug_selector(|| "link-menu-header-copy".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                    cx.stop_propagation();
-                })
-                .on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    copy_header(window, cx);
-                })
-                .child(
-                    Icon::new(IconName::Copy)
-                        .size(px(12.5))
-                        .color(theme.fg_muted),
-                ),
+                .stop_propagation()
+                .on_click(move |_event, window, cx| copy_header(window, cx)),
         );
 
     let mut body = div().flex().flex_col().gap(px(1.0)).p(px(4.0));

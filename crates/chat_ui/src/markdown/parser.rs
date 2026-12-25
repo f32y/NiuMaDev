@@ -52,13 +52,75 @@ fn is_math_block_close(trimmed: &str, ty: MathBlockType) -> bool {
     }
 }
 
+#[derive(Default)]
+struct FenceMathScanner {
+    in_fence: bool,
+    fence_char: char,
+    fence_len: usize,
+    in_math_block: Option<MathBlockType>,
+}
+
+enum FenceMathEvent<'a> {
+    FenceOpened { rest: &'a str },
+    FenceClosed,
+    MathOpened,
+    MathClosed,
+    InsideBlock,
+    OutsideBlank,
+    OutsideText,
+}
+
+impl FenceMathScanner {
+    fn step<'a>(&mut self, trimmed: &'a str) -> FenceMathEvent<'a> {
+        if self.in_math_block.is_none()
+            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
+        {
+            if !self.in_fence {
+                self.in_fence = true;
+                self.fence_char = ch;
+                self.fence_len = count;
+                return FenceMathEvent::FenceOpened { rest };
+            }
+
+            if ch == self.fence_char && count >= self.fence_len && rest.trim().is_empty() {
+                self.in_fence = false;
+                self.fence_char = '\0';
+                self.fence_len = 0;
+                return FenceMathEvent::FenceClosed;
+            }
+
+            return FenceMathEvent::InsideBlock;
+        }
+
+        if self.in_fence {
+            return FenceMathEvent::InsideBlock;
+        }
+
+        if let Some(ty) = self.in_math_block {
+            if is_math_block_close(trimmed, ty) {
+                self.in_math_block = None;
+                return FenceMathEvent::MathClosed;
+            }
+            return FenceMathEvent::InsideBlock;
+        }
+
+        if let Some(ty) = detect_math_block_open(trimmed) {
+            self.in_math_block = Some(ty);
+            return FenceMathEvent::MathOpened;
+        }
+
+        if trimmed.is_empty() {
+            FenceMathEvent::OutsideBlank
+        } else {
+            FenceMathEvent::OutsideText
+        }
+    }
+}
+
 /// Stable boundary byte offset outside fenced code blocks and multi-line math blocks where
 /// preceding Markdown blocks are complete and can be cached across streaming appends.
 pub fn find_stable_markdown_split(source: &str) -> usize {
-    let mut in_fence = false;
-    let mut fence_char = '\0';
-    let mut fence_len = 0usize;
-    let mut in_math_block: Option<MathBlockType> = None;
+    let mut scanner = FenceMathScanner::default();
     let mut last_stable = 0usize;
     let mut offset = 0usize;
     let mut prev_blank = false;
@@ -67,60 +129,25 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
         let line_end = offset + raw_line.len();
         let trimmed = raw_line.trim();
 
-        if in_math_block.is_none()
-            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
-        {
-            if !in_fence {
-                in_fence = true;
-                fence_char = ch;
-                fence_len = count;
-            } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
-                in_fence = false;
-                fence_char = '\0';
-                fence_len = 0;
+        match scanner.step(trimmed) {
+            FenceMathEvent::FenceClosed | FenceMathEvent::MathClosed => {
                 if raw_line.ends_with('\n') {
                     last_stable = line_end;
                 }
-            }
-
-            prev_blank = false;
-            offset = line_end;
-
-            continue;
-        }
-
-        if !in_fence {
-            if let Some(ty) = in_math_block {
-                if is_math_block_close(trimmed, ty) {
-                    in_math_block = None;
-                    if raw_line.ends_with('\n') {
-                        last_stable = line_end;
-                    }
-                }
-
                 prev_blank = false;
-                offset = line_end;
-
-                continue;
             }
-
-            if let Some(ty) = detect_math_block_open(trimmed) {
-                in_math_block = Some(ty);
-                prev_blank = false;
-                offset = line_end;
-                continue;
-            }
-
-            if trimmed.is_empty() {
+            FenceMathEvent::OutsideBlank => {
                 if !prev_blank && raw_line.ends_with('\n') {
                     last_stable = line_end;
                 }
                 prev_blank = true;
-            } else {
+            }
+            FenceMathEvent::FenceOpened { .. }
+            | FenceMathEvent::MathOpened
+            | FenceMathEvent::InsideBlock
+            | FenceMathEvent::OutsideText => {
                 prev_blank = false;
             }
-        } else {
-            prev_blank = false;
         }
 
         offset = line_end;
@@ -236,10 +263,7 @@ fn detect_fence_marker(trimmed: &str) -> Option<(char, usize, &str)> {
 }
 
 fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'_>> {
-    let mut in_fence = false;
-    let mut fence_char = '\0';
-    let mut fence_len = 0usize;
-    let mut in_math_block: Option<MathBlockType> = None;
+    let mut scanner = FenceMathScanner::default();
     let mut block_start = 0usize;
     let mut body_start = 0usize;
     let mut fence_lang: Option<SharedString> = None;
@@ -249,31 +273,18 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
         let line_end = offset + raw_line.len();
         let trimmed = raw_line.trim();
 
-        if in_math_block.is_none()
-            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
-        {
-            if !in_fence {
-                in_fence = true;
-                fence_char = ch;
-                fence_len = count;
+        match scanner.step(trimmed) {
+            FenceMathEvent::FenceOpened { rest } => {
                 block_start = offset;
                 body_start = line_end;
                 let lang_token = rest.split_whitespace().next().unwrap_or("");
                 fence_lang =
                     (!lang_token.is_empty()).then(|| SharedString::from(lang_token.to_string()));
-            } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
-                in_fence = false;
-                fence_char = '\0';
-                fence_len = 0;
+            }
+            FenceMathEvent::FenceClosed => {
                 fence_lang = None;
             }
-        } else if !in_fence {
-            if let Some(ty) = in_math_block {
-                if is_math_block_close(trimmed, ty) {
-                    in_math_block = None;
-                }
-            } else if let Some(ty) = detect_math_block_open(trimmed) {
-                in_math_block = Some(ty);
+            FenceMathEvent::MathOpened => {
                 block_start = offset;
                 let leading_ws = raw_line.len() - raw_line.trim_start().len();
                 let after_open = offset + leading_ws + 2;
@@ -284,24 +295,26 @@ fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'
                     after_open
                 };
             }
+            FenceMathEvent::MathClosed
+            | FenceMathEvent::InsideBlock
+            | FenceMathEvent::OutsideBlank
+            | FenceMathEvent::OutsideText => {}
         }
 
         offset = line_end;
     }
 
-    if in_fence {
-        let code = source.get(body_start..).unwrap_or("");
+    if scanner.in_fence {
         return Some(UnclosedTrailingBlock::CodeFence {
             prefix: &source[..block_start],
             language: fence_lang,
-            code,
+            code: source.get(body_start..).unwrap_or(""),
         });
     }
-    if in_math_block.is_some() {
-        let latex = source.get(body_start..).unwrap_or("");
+    if scanner.in_math_block.is_some() {
         return Some(UnclosedTrailingBlock::MathBlock {
             prefix: &source[..block_start],
-            latex,
+            latex: source.get(body_start..).unwrap_or(""),
         });
     }
 
@@ -327,41 +340,18 @@ fn close_dangling_inline_syntax(source: &str) -> Cow<'_, str> {
 }
 
 fn find_active_inline_tail_start(source: &str) -> usize {
-    let mut in_fence = false;
-    let mut fence_char = '\0';
-    let mut fence_len = 0usize;
-    let mut in_math_block: Option<MathBlockType> = None;
+    let mut scanner = FenceMathScanner::default();
     let mut tail_start = 0usize;
     let mut offset = 0usize;
 
     for raw_line in source.split_inclusive('\n') {
         let line_end = offset + raw_line.len();
-        let trimmed = raw_line.trim();
 
-        if in_math_block.is_none()
-            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
-        {
-            if !in_fence {
-                in_fence = true;
-                fence_char = ch;
-                fence_len = count;
-            } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
-                in_fence = false;
-                fence_char = '\0';
-                fence_len = 0;
-                tail_start = line_end;
-            }
-        } else if !in_fence {
-            if let Some(ty) = in_math_block {
-                if is_math_block_close(trimmed, ty) {
-                    in_math_block = None;
-                    tail_start = line_end;
-                }
-            } else if let Some(ty) = detect_math_block_open(trimmed) {
-                in_math_block = Some(ty);
-            } else if trimmed.is_empty() {
-                tail_start = line_end;
-            }
+        if matches!(
+            scanner.step(raw_line.trim()),
+            FenceMathEvent::FenceClosed | FenceMathEvent::MathClosed | FenceMathEvent::OutsideBlank
+        ) {
+            tail_start = line_end;
         }
 
         offset = line_end;

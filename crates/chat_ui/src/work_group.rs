@@ -5,15 +5,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, EntityId, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Window, div, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmd_base::id::TranscriptItemId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, FileIcon, FileIconId,
-    Icon, IconName, ShimmerText, Theme, render_rotating_chevron,
+    ActiveTheme, AnimatedDisclosureSet, DotPulseSpinner, FileIcon, FileIconId, Icon, IconName,
+    ShimmerText, Theme, render_rotating_chevron,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -24,7 +23,8 @@ use crate::diff_card::{
 use crate::diff_stats::FileDiffSummary;
 use crate::diff_theme::ActiveDiffTheme;
 use crate::disclosures::{
-    DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
+    DisclosureKind, DisclosureState, DisclosureStateExt, DisclosureToggleHandler,
+    attach_disclosure_toggle,
 };
 use crate::grouper::{
     SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImageSource, WorkStep, format_elapsed_duration,
@@ -117,16 +117,9 @@ pub fn render_work_group(
 ) -> AnyElement {
     let theme = cx.theme();
     let typo = WorkGroupTypography::from_theme(theme);
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::WorkGroup, row.key.as_ref());
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::WorkGroup, row.key.as_ref());
-
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::WorkGroup, row.key.as_ref());
+        .kind_state(DisclosureKind::WorkGroup, row.key.as_ref());
     let hover_fg = theme.fg_primary;
     let elapsed_ms = row
         .ended_at_ms
@@ -220,7 +213,7 @@ pub fn render_work_group(
         .child(header_title)
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-chevron", row.key)),
-            is_open,
+            disclosure.open,
             px(typo.header_chevron),
             theme.fg_muted,
         ));
@@ -232,19 +225,13 @@ pub fn render_work_group(
     }
 
     let show_plan_chip = !row.streaming && !row.plan_steps.is_empty();
-    let plan_chip_open = show_plan_chip
-        && ctx
-            .disclosures
-            .is_kind_open(DisclosureKind::PlanChip, row.key.as_ref());
 
-    let plan_chip_mounted = show_plan_chip
-        && ctx
-            .disclosures
-            .is_kind_mounted(DisclosureKind::PlanChip, row.key.as_ref());
-    let plan_chip_initial_open = show_plan_chip
-        && ctx
-            .disclosures
-            .kind_initial_open(DisclosureKind::PlanChip, row.key.as_ref());
+    let plan_chip = if show_plan_chip {
+        ctx.disclosures
+            .kind_state(DisclosureKind::PlanChip, row.key.as_ref())
+    } else {
+        DisclosureState::default()
+    };
 
     let mut header_row = div()
         .flex()
@@ -259,7 +246,7 @@ pub fn render_work_group(
             &row.key,
             row.plan_completed,
             row.plan_total,
-            plan_chip_open,
+            plan_chip.open,
             ctx.on_toggle_disclosure.as_ref().map(Rc::clone),
             cx,
         ));
@@ -275,17 +262,17 @@ pub fn render_work_group(
         .my(px(6.0))
         .child(header_row);
 
-    if plan_chip_mounted {
+    if plan_chip.mounted {
         root = root.child(render_plan_chip_reveal(
             &row.key,
             &row.plan_steps,
-            plan_chip_open,
-            plan_chip_initial_open,
+            plan_chip.open,
+            plan_chip.initial_open,
             cx,
         ));
     }
 
-    if is_mounted {
+    if disclosure.mounted {
         let mut tree = div()
             .flex()
             .flex_col()
@@ -313,14 +300,7 @@ pub fn render_work_group(
             div()
                 .w_full()
                 .debug_selector(move || format!("work-group-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{}-reveal", row.key)),
-                        is_open,
-                        tree,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{}-reveal", row.key), tree)),
         );
     }
 
@@ -430,52 +410,38 @@ fn render_semantic_group(
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::SemanticGroup, group.id.as_ref());
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::SemanticGroup, group.id.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::SemanticGroup, group.id.as_ref());
+        .kind_state(DisclosureKind::SemanticGroup, group.id.as_ref());
 
     let hover_fg = theme.fg_primary;
-    let group_id = group.id.clone();
 
-    let mut header = div()
-        .id(SharedString::from(format!("{}-sg-hdr", group.id)))
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .min_h(px(24.0))
-        .cursor_pointer()
-        .text_size(px(typo.primary))
-        .text_color(theme.fg_muted)
-        .hover(move |s| s.text_color(hover_fg))
-        .child(group.summary.clone())
-        .child(render_rotating_chevron(
-            SharedString::from(format!("{}-sg-chevron", group.id)),
-            is_open,
-            px(typo.group_chevron),
-            theme.fg_muted,
-        ));
-
-    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-        header = header
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_toggle(DisclosureKind::SemanticGroup, group_id.clone(), window, cx);
-            });
-    }
+    let header = attach_disclosure_toggle(
+        div()
+            .id(SharedString::from(format!("{}-sg-hdr", group.id)))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .min_h(px(24.0))
+            .cursor_pointer()
+            .text_size(px(typo.primary))
+            .text_color(theme.fg_muted)
+            .hover(move |s| s.text_color(hover_fg))
+            .child(group.summary.clone())
+            .child(render_rotating_chevron(
+                SharedString::from(format!("{}-sg-chevron", group.id)),
+                disclosure.open,
+                px(typo.group_chevron),
+                theme.fg_muted,
+            )),
+        DisclosureKind::SemanticGroup,
+        group.id.clone(),
+        ctx.on_toggle_disclosure.as_ref(),
+    );
 
     let mut container = div().flex().flex_col().w_full().child(header);
 
-    if is_mounted {
+    if disclosure.mounted {
         let mut steps_col = div()
             .flex()
             .flex_col()
@@ -504,14 +470,7 @@ fn render_semantic_group(
             div()
                 .w_full()
                 .debug_selector(move || format!("semantic-group-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{}-sg-reveal", group.id)),
-                        is_open,
-                        steps_col,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{}-sg-reveal", group.id), steps_col)),
         );
     }
 
@@ -694,16 +653,9 @@ fn render_command_step(
     cx: &App,
 ) -> AnyElement {
     let hover_fg = theme.fg_primary;
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
-    let step_key = id.clone();
+        .kind_state(DisclosureKind::ToolStep, id.as_ref());
 
     let status_icon: AnyElement = match status {
         ToolCallStatus::Pending | ToolCallStatus::InProgress => {
@@ -779,28 +731,21 @@ fn render_command_step(
         );
     }
 
-    row = row.child(render_rotating_chevron(
-        SharedString::from(format!("{id}-cmd-chevron")),
-        is_open,
-        px(12.0),
-        theme.fg_muted,
-    ));
-
-    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-        row = row
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
-            });
-    }
+    row = attach_disclosure_toggle(
+        row.child(render_rotating_chevron(
+            SharedString::from(format!("{id}-cmd-chevron")),
+            disclosure.open,
+            px(12.0),
+            theme.fg_muted,
+        )),
+        DisclosureKind::ToolStep,
+        id.clone(),
+        ctx.on_toggle_disclosure.as_ref(),
+    );
 
     let mut col = div().flex().flex_col().w_full().child(row);
 
-    if is_mounted {
+    if disclosure.mounted {
         let reveal_selector = id.clone();
         let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
@@ -840,14 +785,7 @@ fn render_command_step(
             div()
                 .w_full()
                 .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{id}-cmd-reveal")),
-                        is_open,
-                        body,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{id}-cmd-reveal"), body)),
         );
     }
 
@@ -967,16 +905,9 @@ fn render_edit_step(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
-    let step_key = id.clone();
+        .kind_state(DisclosureKind::ToolStep, id.as_ref());
     let row_group = SharedString::from(format!("{id}-edit-hover-group"));
     let can_open = summary.change_type != ToolDiffChangeType::Deleted;
 
@@ -1032,7 +963,7 @@ fn render_edit_step(
     } else {
         left = left.child(render_rotating_chevron(
             SharedString::from(format!("{id}-edit-chevron")),
-            is_open,
+            disclosure.open,
             px(12.0),
             theme.fg_muted,
         ));
@@ -1041,7 +972,7 @@ fn render_edit_step(
     let quick_actions = render_diff_quick_actions(
         id,
         row_group.clone(),
-        is_open,
+        disclosure.open,
         can_open,
         summary,
         "open-file",
@@ -1055,34 +986,27 @@ fn render_edit_step(
         cx,
     );
 
-    let mut row = div()
-        .id(SharedString::from(format!("{id}-edit-row")))
-        .group(row_group)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .w_full()
-        .min_h(px(24.0))
-        .cursor_pointer()
-        .child(left)
-        .child(quick_actions);
-
-    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-        row = row
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
-            });
-    }
+    let row = attach_disclosure_toggle(
+        div()
+            .id(SharedString::from(format!("{id}-edit-row")))
+            .group(row_group)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .min_h(px(24.0))
+            .cursor_pointer()
+            .child(left)
+            .child(quick_actions),
+        DisclosureKind::ToolStep,
+        id.clone(),
+        ctx.on_toggle_disclosure.as_ref(),
+    );
 
     let mut col = div().flex().flex_col().w_full().child(row);
 
-    if is_mounted {
+    if disclosure.mounted {
         let diff_toggle_key = diff_body_toggle_key(id.as_ref());
 
         let diff_ctx = DiffCardRenderContext {
@@ -1109,14 +1033,7 @@ fn render_edit_step(
             div()
                 .w_full()
                 .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{id}-edit-reveal")),
-                        is_open,
-                        body,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{id}-edit-reveal"), body)),
         );
     }
 
@@ -1155,19 +1072,13 @@ fn render_generic_tool_step(
     };
 
     let has_detail = input.is_some() || output.is_some() || !gallery_items.is_empty();
-    let is_open = has_detail
-        && ctx
-            .disclosures
-            .is_kind_open(DisclosureKind::ToolStep, id.as_ref());
 
-    let is_mounted = has_detail
-        && ctx
-            .disclosures
-            .is_kind_mounted(DisclosureKind::ToolStep, id.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::ToolStep, id.as_ref());
-    let step_key = id.clone();
+    let disclosure = if has_detail {
+        ctx.disclosures
+            .kind_state(DisclosureKind::ToolStep, id.as_ref())
+    } else {
+        DisclosureState::default()
+    };
 
     let verb = match ty {
         ToolCallType::Read => tr!(cx, "chat.analyzed_file"),
@@ -1231,29 +1142,22 @@ fn render_generic_tool_step(
             );
         }
 
-        row = row.cursor_pointer().child(render_rotating_chevron(
-            SharedString::from(format!("{id}-gen-chevron")),
-            is_open,
-            px(12.0),
-            theme.fg_muted,
-        ));
-
-        if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-            row = row
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_toggle(DisclosureKind::ToolStep, step_key.clone(), window, cx);
-                });
-        }
+        row = attach_disclosure_toggle(
+            row.cursor_pointer().child(render_rotating_chevron(
+                SharedString::from(format!("{id}-gen-chevron")),
+                disclosure.open,
+                px(12.0),
+                theme.fg_muted,
+            )),
+            DisclosureKind::ToolStep,
+            id.clone(),
+            ctx.on_toggle_disclosure.as_ref(),
+        );
     }
 
     let mut col = div().flex().flex_col().w_full().child(row);
 
-    if is_mounted {
+    if disclosure.mounted {
         let reveal_selector = id.clone();
         let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
@@ -1290,14 +1194,7 @@ fn render_generic_tool_step(
             div()
                 .w_full()
                 .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{id}-gen-reveal")),
-                        is_open,
-                        body,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{id}-gen-reveal"), body)),
         );
     }
 

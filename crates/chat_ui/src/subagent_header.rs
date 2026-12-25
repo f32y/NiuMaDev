@@ -10,7 +10,9 @@ use gpui::{
 use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
-use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize, blend_hsla, tooltip_text};
+use nmd_ui::{
+    ActiveTheme, Button, Disableable, Icon, IconButton, IconName, UiSize, blend_hsla, tooltip_text,
+};
 
 use crate::subagent_card::subagent_status_icon_for;
 
@@ -197,28 +199,17 @@ pub fn render_subagent_sheet_header(
         );
     }
 
-    let close_hover_bg = theme.bg_control_hover;
     let on_close = handlers.on_close;
 
     right = right.child(
-        div()
-            .id("subagent-sheet-close-btn")
+        IconButton::new("subagent-sheet-close-btn", IconName::X)
             .debug_selector(|| "subagent-sheet-close-btn".to_string())
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.0))
-            .rounded(px(7.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(close_hover_bg))
-            .on_click(move |_ev: &ClickEvent, window, cx| {
+            .size(UiSize::Sm)
+            .ghost()
+            .icon_color(theme.fg_secondary)
+            .on_click(move |_ev, window, cx| {
                 on_close(window, cx);
-            })
-            .child(
-                Icon::new(IconName::X)
-                    .size(px(14.5))
-                    .color(theme.fg_secondary),
-            ),
+            }),
     );
 
     div()

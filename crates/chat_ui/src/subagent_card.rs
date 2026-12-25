@@ -13,15 +13,13 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ScrollArea, ShimmerText,
-    SurfaceRim, Theme, render_rotating_chevron, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, Icon, IconName, ScrollArea, ShimmerText, SurfaceRim, Theme,
+    render_rotating_chevron, tooltip_text,
 };
 use rustc_hash::FxHashMap;
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
-use crate::disclosures::{
-    DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
-};
+use crate::disclosures::{DisclosureKind, DisclosureStateExt, DisclosureToggleHandler};
 use crate::grouper::{SubagentEntry, SubagentGroupRow, format_elapsed_duration};
 use crate::markdown::{
     MarkdownPendingRequests, MarkdownRenderContext, TableColResizeHandler, TableColWidths,
@@ -169,15 +167,9 @@ fn render_subagent_group_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::SubagentGroup, row.key.as_ref());
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::SubagentGroup, row.key.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::SubagentGroup, row.key.as_ref());
+        .kind_state(DisclosureKind::SubagentGroup, row.key.as_ref());
 
     let stats = aggregate_group_stats(&row.entries, ctx.now_ms);
     let any_attention = row
@@ -213,7 +205,7 @@ fn render_subagent_group_card(
         .flex_1()
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-grp-chevron", row.key)),
-            is_open,
+            disclosure.open,
             px(13.0),
             theme.fg_muted,
         ))
@@ -329,7 +321,7 @@ fn render_subagent_group_card(
         .child(SurfaceRim::inset_hairline(px(12.0), theme.surface_hairline))
         .child(header);
 
-    if is_mounted {
+    if disclosure.mounted {
         let mut children = div().flex().flex_col().w_full();
 
         for entry in &row.entries {
@@ -344,14 +336,7 @@ fn render_subagent_group_card(
             );
         }
 
-        card = card.child(
-            CollapsibleReveal::new(
-                SharedString::from(format!("{}-grp-reveal", row.key)),
-                is_open,
-                children,
-            )
-            .initial_open(initial_open),
-        );
+        card = card.child(disclosure.reveal(format!("{}-grp-reveal", row.key), children));
     }
 
     card.into_any_element()
@@ -368,16 +353,9 @@ fn render_subagent_run_card(
     let theme = cx.theme();
     let summary = &entry.summary;
     let card_key = SharedString::from(format!("{row_key}-card-{}", summary.subagent_id.as_str()));
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::SubagentCard, card_key.as_ref());
-
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::SubagentCard, card_key.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::SubagentCard, card_key.as_ref());
+        .kind_state(DisclosureKind::SubagentCard, card_key.as_ref());
     let is_active = summary.status.is_active();
     let needs_attention = ctx.attention_subagents.contains(&summary.subagent_id);
     let hover_group = SharedString::from(format!("{card_key}-hover-grp"));
@@ -432,7 +410,7 @@ fn render_subagent_run_card(
         .flex_1()
         .child(render_rotating_chevron(
             SharedString::from(format!("{card_key}-chevron")),
-            is_open,
+            disclosure.open,
             px(12.5),
             theme.fg_muted,
         ))
@@ -480,7 +458,9 @@ fn render_subagent_run_card(
         .flex_1()
         .child(top_row);
 
-    if !is_open && let Some(subtitle) = live_subtitle {
+    if !disclosure.open
+        && let Some(subtitle) = live_subtitle
+    {
         let subtitle_el: AnyElement = if is_active && summary.current_operation.is_some() {
             div()
                 .pl(px(36.0))
@@ -644,17 +624,9 @@ fn render_subagent_run_card(
 
     card = card.child(header);
 
-    if is_mounted {
+    if disclosure.mounted {
         let body = render_subagent_preview_body(&card_key, entry, ctx, pending_md, cx);
-
-        card = card.child(
-            CollapsibleReveal::new(
-                SharedString::from(format!("{card_key}-reveal")),
-                is_open,
-                body,
-            )
-            .initial_open(initial_open),
-        );
+        card = card.child(disclosure.reveal(format!("{card_key}-reveal"), body));
     }
 
     card.into_any_element()
@@ -837,8 +809,9 @@ fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        pills = pills.child(render_mono_pill(
+        pills = pills.child(render_meta_pill(
             SharedString::from(model.to_string()),
+            true,
             theme,
         ));
     }
@@ -895,23 +868,11 @@ fn render_count_chip(label: SharedString, fg: Hsla, bg: Hsla) -> AnyElement {
 }
 
 fn render_muted_pill(label: SharedString, theme: &Theme) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.5))
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
-        .text_size(px(11.0))
-        .line_height(px(14.0))
-        .text_color(theme.fg_secondary)
-        .child(label)
-        .into_any_element()
+    render_meta_pill(label, false, theme)
 }
 
-fn render_mono_pill(label: SharedString, theme: &Theme) -> AnyElement {
-    div()
+fn render_meta_pill(label: SharedString, mono: bool, theme: &Theme) -> AnyElement {
+    let mut el = div()
         .flex_shrink_0()
         .px(px(6.0))
         .py(px(1.5))
@@ -919,12 +880,19 @@ fn render_mono_pill(label: SharedString, theme: &Theme) -> AnyElement {
         .border_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_panel)
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(10.5))
         .line_height(px(14.0))
         .text_color(theme.fg_secondary)
-        .child(label)
-        .into_any_element()
+        .child(label);
+
+    if mono {
+        el = el
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(10.5));
+    } else {
+        el = el.text_size(px(11.0));
+    }
+
+    el.into_any_element()
 }
 
 fn render_card_action_button<S, F>(

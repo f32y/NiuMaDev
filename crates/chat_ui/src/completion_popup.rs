@@ -191,18 +191,13 @@ fn find_inline_sigil_trigger(
     Some((abs..before.len(), after.to_string()))
 }
 
-/// Computes the byte range and replacement string for confirming a `$skill` trigger.
-///
-/// Inserts `$skill-name ` while avoiding a duplicate space when followed by `' '`.
-pub fn format_skill_replacement(
+fn format_inline_token_replacement(
     text: &str,
     range: Range<usize>,
-    skill_name: &str,
+    token: String,
 ) -> (Range<usize>, String) {
     let start = text.floor_char_boundary(range.start);
     let end = text.floor_char_boundary(range.end).max(start);
-    let clean_name = skill_name.trim().trim_start_matches(['/', '$']).trim();
-    let token = format!("${clean_name}");
     let trailing = &text[end..];
 
     if trailing.starts_with(' ') {
@@ -212,6 +207,55 @@ pub fn format_skill_replacement(
     } else {
         (start..end, token)
     }
+}
+
+fn rank_indexed_by_name_desc<T>(
+    indexed: &[T],
+    needle: &str,
+    limit: usize,
+    fields: impl Fn(&T) -> (&str, &str),
+) -> Vec<usize> {
+    if needle.is_empty() {
+        return (0..indexed.len().min(limit)).collect();
+    }
+
+    let mut ranked: Vec<(u8, usize)> = indexed
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let (name_lower, desc_lower) = fields(item);
+
+            let tier = if name_lower == needle {
+                0
+            } else if name_lower.starts_with(needle) {
+                1
+            } else if name_lower.contains(needle) {
+                2
+            } else if desc_lower.contains(needle) {
+                3
+            } else {
+                return None;
+            };
+
+            Some((tier, idx))
+        })
+        .collect();
+
+    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
+
+    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+}
+
+/// Computes the byte range and replacement string for confirming a `$skill` trigger.
+///
+/// Inserts `$skill-name ` while avoiding a duplicate space when followed by `' '`.
+pub fn format_skill_replacement(
+    text: &str,
+    range: Range<usize>,
+    skill_name: &str,
+) -> (Range<usize>, String) {
+    let clean_name = skill_name.trim().trim_start_matches(['/', '$']).trim();
+    format_inline_token_replacement(text, range, format!("${clean_name}"))
 }
 
 /// Pre-lowercased skill entry reused across keystrokes without re-lowercasing per query.
@@ -248,31 +292,9 @@ pub fn filter_indexed_skill_commands(
         .trim_start_matches(['/', '$'])
         .to_ascii_lowercase();
 
-    if needle.is_empty() {
-        return (0..indexed.len().min(limit)).collect();
-    }
-
-    let mut ranked: Vec<(u8, usize)> = Vec::new();
-
-    for (idx, skill) in indexed.iter().enumerate() {
-        let tier = if skill.name_lower == needle {
-            0
-        } else if skill.name_lower.starts_with(&needle) {
-            1
-        } else if skill.name_lower.contains(&needle) {
-            2
-        } else if skill.desc_lower.contains(&needle) {
-            3
-        } else {
-            continue;
-        };
-
-        ranked.push((tier, idx));
-    }
-
-    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
-
-    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+    rank_indexed_by_name_desc(indexed, &needle, limit, |skill| {
+        (&skill.name_lower, &skill.desc_lower)
+    })
 }
 
 /// Filters and ranks skills by exact name, prefix, name substring, and description substring.
@@ -306,18 +328,7 @@ pub fn format_mention_replacement(
     range: Range<usize>,
     relative_path: &str,
 ) -> (Range<usize>, String) {
-    let start = text.floor_char_boundary(range.start);
-    let end = text.floor_char_boundary(range.end).max(start);
-    let token = format_mention_token(relative_path);
-    let trailing = &text[end..];
-
-    if trailing.starts_with(' ') {
-        (start..(end + 1), format!("{token} "))
-    } else if trailing.is_empty() || !trailing.starts_with(char::is_whitespace) {
-        (start..end, format!("{token} "))
-    } else {
-        (start..end, token)
-    }
+    format_inline_token_replacement(text, range, format_mention_token(relative_path))
 }
 
 /// Pre-lowercased merged slash command entry reused across completion keystrokes.
@@ -353,32 +364,9 @@ pub fn filter_indexed_slash_commands(
     limit: usize,
 ) -> Vec<usize> {
     let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
-
-    if needle.is_empty() {
-        return (0..indexed.len().min(limit)).collect();
-    }
-
-    let mut ranked: Vec<(u8, usize)> = Vec::new();
-
-    for (idx, item) in indexed.iter().enumerate() {
-        let tier = if item.name_lower == needle {
-            0
-        } else if item.name_lower.starts_with(&needle) {
-            1
-        } else if item.name_lower.contains(&needle) {
-            2
-        } else if item.desc_lower.contains(&needle) {
-            3
-        } else {
-            continue;
-        };
-
-        ranked.push((tier, idx));
-    }
-
-    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
-
-    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+    rank_indexed_by_name_desc(indexed, &needle, limit, |item| {
+        (&item.name_lower, &item.desc_lower)
+    })
 }
 
 /// Filters and ranks merged built-in and agent slash commands by prefix, name, and description.

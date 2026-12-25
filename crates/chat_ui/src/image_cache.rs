@@ -21,10 +21,10 @@ use std::{env, fs, mem};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, Image as GpuiImage,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, FontWeight, Image as GpuiImage,
     ImageFormat as GpuiImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, SvgRenderer, WeakEntity, Window, div, img, px,
+    ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, WeakEntity, Window, div, img, px,
 };
 use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
@@ -1814,6 +1814,34 @@ fn extension_from_media_type(media_type: &str) -> &'static str {
     }
 }
 
+fn attach_image_open_handler(
+    el: Stateful<Div>,
+    gallery: Rc<[ImageGalleryItem]>,
+    index: usize,
+    on_open_image: Option<&ImageOpenHandler>,
+) -> Stateful<Div> {
+    let Some(handler) = on_open_image.cloned() else {
+        return el;
+    };
+
+    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        window.prevent_default();
+        cx.stop_propagation();
+    })
+    .on_click(move |_event: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+
+        handler(
+            ImageLightboxRequest {
+                images: gallery.to_vec(),
+                initial_index: index,
+            },
+            window,
+            cx,
+        );
+    })
+}
+
 /// Renders a horizontal strip of fixed-size rounded image thumbnails for tool call image outputs,
 /// checking local files for on-disk rewrites when `media_epoch` advances.
 #[allow(clippy::too_many_arguments)]
@@ -1906,28 +1934,7 @@ pub fn render_image_thumbnail_strip_with_epoch(
             .tooltip(tooltip_text(tooltip_label))
             .child(inner);
 
-        if let Some(handler) = on_open_image.cloned() {
-            let gallery_for_click = Rc::clone(&gallery);
-
-            tile = tile
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-
-                    handler(
-                        ImageLightboxRequest {
-                            images: gallery_for_click.to_vec(),
-                            initial_index: index,
-                        },
-                        window,
-                        cx,
-                    );
-                });
-        }
-
+        tile = attach_image_open_handler(tile, Rc::clone(&gallery), index, on_open_image);
         tile = attach_image_context_menu(tile, Rc::clone(&gallery), index, on_context_menu);
 
         strip = strip.child(tile);
@@ -2071,27 +2078,12 @@ pub fn render_viewed_images_strip(
                     );
 
                 if let Some(gallery_ref) = gallery.as_ref() {
-                    if let Some(handler) = on_open_image.cloned() {
-                        let gallery_for_click = Rc::clone(gallery_ref);
-
-                        frame = frame
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_event: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-
-                                handler(
-                                    ImageLightboxRequest {
-                                        images: gallery_for_click.to_vec(),
-                                        initial_index: gallery_idx,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            });
-                    }
+                    frame = attach_image_open_handler(
+                        frame,
+                        Rc::clone(gallery_ref),
+                        gallery_idx,
+                        on_open_image,
+                    );
 
                     frame = attach_image_context_menu(
                         frame,
@@ -2267,27 +2259,12 @@ pub fn render_inline_image_gallery(
                             .object_fit(ObjectFit::Contain),
                     );
 
-                if let Some(handler) = on_open_image.cloned() {
-                    let gallery_for_click = Rc::clone(&gallery_for_item);
-
-                    frame = frame
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_event: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-
-                            handler(
-                                ImageLightboxRequest {
-                                    images: gallery_for_click.to_vec(),
-                                    initial_index: gallery_index,
-                                },
-                                window,
-                                cx,
-                            );
-                        });
-                }
+                frame = attach_image_open_handler(
+                    frame,
+                    Rc::clone(&gallery_for_item),
+                    gallery_index,
+                    on_open_image,
+                );
 
                 frame = attach_image_context_menu(
                     frame,

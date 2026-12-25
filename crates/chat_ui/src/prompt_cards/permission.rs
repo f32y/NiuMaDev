@@ -3,8 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
@@ -12,13 +11,12 @@ use nmd_protocol::chat::{
     PermissionOptionType, PermissionPrompt,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, ScrollArea, UiSize,
-    UiTone, blend_hsla,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, ScrollArea, UiSize, UiTone, blend_hsla,
 };
 
 use super::{
     MAX_PREVIEW_CHARS, PermissionRespondFn, PromptSubagentContext, prompt_card_shell,
-    render_subagent_pill, truncate_preview,
+    render_dismissible_prompt_header, render_subagent_pill, truncate_preview,
 };
 
 /// Renders an individual permission approval card (supports stacking multiple pending requests).
@@ -49,22 +47,10 @@ pub fn render_permission_card(
         )
     };
 
-    let mut title_row = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .min_w_0()
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(title_text),
-        );
+    let mut badges = Vec::new();
 
     if let Some(mcp_target) = &prompt.mcp_target {
-        title_row = title_row.child(
+        badges.push(
             div()
                 .debug_selector(|| "permission-mcp-badge".to_string())
                 .child(
@@ -74,7 +60,8 @@ pub fn render_permission_card(
                         server = mcp_target.server_name.as_str()
                     ))
                     .tone(UiTone::Accent),
-                ),
+                )
+                .into_any_element(),
         );
     }
 
@@ -87,70 +74,32 @@ pub fn render_permission_card(
             theme,
         )
     {
-        title_row = title_row.child(pill);
+        badges.push(pill);
     }
 
     let cancel_req_id = prompt.permission_request_id.clone();
     let cancel_respond = Rc::clone(&on_respond);
-
     let cancel_dbg_id = prompt.permission_request_id.clone();
 
-    let header = div()
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(8.0))
-                .min_w_0()
-                .flex_1()
-                .child(
-                    div()
-                        .pt(px(2.0))
-                        .flex_shrink_0()
-                        .child(Icon::new(header_icon).size(px(14.0)).color(icon_color)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(title_row)
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.fg_secondary)
-                                .child(prompt.title.clone()),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("permission-cancel:{cancel_dbg_id}"))
-                .flex_shrink_0()
-                .child(
-                    IconButton::new(
-                        SharedString::from(format!("permission-cancel-{req_id_key}")),
-                        IconName::X,
-                    )
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .disabled(submitting)
-                    .on_click(move |_event, window, cx| {
-                        cancel_respond(
-                            cancel_req_id.clone(),
-                            PermissionDecision::Cancelled,
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
-        );
+    let header = render_dismissible_prompt_header(
+        header_icon,
+        icon_color,
+        title_text,
+        prompt.title.clone(),
+        badges,
+        SharedString::from(format!("permission-cancel-{req_id_key}")),
+        move || format!("permission-cancel:{cancel_dbg_id}"),
+        submitting,
+        move |window, cx| {
+            cancel_respond(
+                cancel_req_id.clone(),
+                PermissionDecision::Cancelled,
+                window,
+                cx,
+            );
+        },
+        theme,
+    );
 
     let card_dbg_id = prompt.permission_request_id.clone();
 

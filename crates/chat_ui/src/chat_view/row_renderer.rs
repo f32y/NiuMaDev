@@ -25,7 +25,7 @@ use crate::background_task_card::{
 use crate::cache_util::PendingAssetQueues;
 use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
-use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
+use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{
     ArtifactRow, AssistantAsyncQuestionsRow, AssistantRow, ForkBannerInfo, NoticeRow,
     PendingStatusRow, PreparedRow, QuestionAnswerRow, UserRow, format_elapsed_duration,
@@ -114,17 +114,20 @@ impl ChatView {
                 cx,
             ),
             PreparedRow::PlanCard(plan_card) => render_plan_card(plan_card, cx),
-            PreparedRow::PlanChip(plan_chip) => render_standalone_plan_chip(
-                plan_chip,
-                self.disclosures
-                    .is_kind_open(DisclosureKind::PlanChip, plan_chip.key.as_ref()),
-                self.disclosures
-                    .is_kind_mounted(DisclosureKind::PlanChip, plan_chip.key.as_ref()),
-                self.disclosures
-                    .kind_initial_open(DisclosureKind::PlanChip, plan_chip.key.as_ref()),
-                Some(Rc::clone(&cbs.on_toggle_disclosure)),
-                cx,
-            ),
+            PreparedRow::PlanChip(plan_chip) => {
+                let state = self
+                    .disclosures
+                    .kind_state(DisclosureKind::PlanChip, plan_chip.key.as_ref());
+
+                render_standalone_plan_chip(
+                    plan_chip,
+                    state.open,
+                    state.mounted,
+                    state.initial_open,
+                    Some(Rc::clone(&cbs.on_toggle_disclosure)),
+                    cx,
+                )
+            }
             PreparedRow::AssistantMarkdown(assistant) => self.render_assistant_markdown_row(
                 assistant,
                 &sel_ctx,

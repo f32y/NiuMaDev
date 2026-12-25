@@ -13,11 +13,11 @@ use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, PromptCaretIndicator,
-    ScrollArea, Theme, render_rotating_chevron, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator,
+    ScrollArea, Theme, UiSize, render_rotating_chevron, tooltip_text,
 };
 
-use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
+use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{BackgroundTaskEntry, BackgroundTaskGroupRow, format_elapsed_duration};
 
 pub type BackgroundTaskActionHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
@@ -206,16 +206,9 @@ fn render_inline_background_task_row(
     let active = is_background_task_active(entry.status);
     let hover_fg = theme.fg_primary;
     let entry_key = SharedString::from(format!("{group_key}::{}", entry.item_id.as_str()));
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
-
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::BackgroundTask, entry_key.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
+        .kind_state(DisclosureKind::BackgroundTask, entry_key.as_ref());
 
     let command_text = entry
         .command
@@ -324,7 +317,7 @@ fn render_inline_background_task_row(
 
     header = header.child(render_rotating_chevron(
         SharedString::from(format!("{entry_key}-chevron")),
-        is_open,
+        disclosure.open,
         px(12.0),
         theme.fg_muted,
     ));
@@ -391,7 +384,7 @@ fn render_inline_background_task_row(
 
     let mut col = div().flex().flex_col().w_full().child(header);
 
-    if is_mounted {
+    if disclosure.mounted {
         let body = render_inline_terminal_box(&entry_key, entry, active, ctx, cx);
 
         col = col.child(
@@ -401,14 +394,7 @@ fn render_inline_background_task_row(
                     let task_dbg = entry.task_id.clone();
                     move || format!("bg-task-reveal:{}", task_dbg.as_str())
                 })
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{entry_key}-reveal")),
-                        is_open,
-                        body,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{entry_key}-reveal"), body)),
         );
     }
 
@@ -448,7 +434,6 @@ fn render_inline_terminal_box(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.bg_control_hover;
 
     let command_text = entry
         .command
@@ -520,26 +505,17 @@ fn render_inline_terminal_box(
 
         if let Some(payload) = copy_payload {
             prompt_bar_right = prompt_bar_right.child(
-                div()
-                    .id(SharedString::from(format!("{entry_key}-copy")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .tooltip(tooltip_text(tr!(cx, "chat.copy")))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        on_copy(payload.clone(), window, cx);
-                    })
-                    .child(
-                        Icon::new(IconName::Copy)
-                            .size(px(11.5))
-                            .color(theme.fg_muted),
-                    ),
+                IconButton::new(
+                    SharedString::from(format!("{entry_key}-copy")),
+                    IconName::Copy,
+                )
+                .size(UiSize::Xxs)
+                .ghost()
+                .stop_propagation()
+                .tooltip(tooltip_text(tr!(cx, "chat.copy")))
+                .on_click(move |_ev, window, cx| {
+                    on_copy(payload.clone(), window, cx);
+                }),
             );
         }
     }
@@ -549,27 +525,18 @@ fn render_inline_terminal_box(
         let selector_id = entry.task_id.clone();
 
         prompt_bar_right = prompt_bar_right.child(
-            div()
-                .id(SharedString::from(format!("{entry_key}-open-sheet")))
-                .debug_selector(move || format!("bg-task-open:{}", selector_id.as_str()))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(5.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .tooltip(tooltip_text(tr!(cx, "background_task.view_output")))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_ev: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_open(open_id.clone(), window, cx);
-                })
-                .child(
-                    Icon::new(IconName::Terminal)
-                        .size(px(11.5))
-                        .color(theme.fg_muted),
-                ),
+            IconButton::new(
+                SharedString::from(format!("{entry_key}-open-sheet")),
+                IconName::Terminal,
+            )
+            .debug_selector(move || format!("bg-task-open:{}", selector_id.as_str()))
+            .size(UiSize::Xxs)
+            .ghost()
+            .stop_propagation()
+            .tooltip(tooltip_text(tr!(cx, "background_task.view_output")))
+            .on_click(move |_ev, window, cx| {
+                on_open(open_id.clone(), window, cx);
+            }),
         );
     }
 

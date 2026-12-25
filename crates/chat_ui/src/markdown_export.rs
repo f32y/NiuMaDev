@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use chrono::DateTime;
 use nmd_base::format::format_elapsed_duration_ms;
 use nmd_base::utils::safe_markdown_fence as safe_fence;
 use nmd_chat_core::{format_async_question_reply_display, parse_async_question_reply_message};
@@ -394,31 +395,9 @@ fn escape_html_summary(text: &str) -> String {
 }
 
 fn format_utc_timestamp(timestamp_ms: u64) -> Option<String> {
-    let total_secs = i64::try_from(timestamp_ms / 1_000).ok()?;
-    let days = total_secs.div_euclid(86_400);
-    let secs_of_day = total_secs.rem_euclid(86_400);
-
-    let (year, month, day) = civil_from_days(days);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-
-    Some(format!(
-        "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC"
-    ))
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    (year, m as u32, d as u32)
+    let millis = i64::try_from(timestamp_ms).ok()?;
+    let dt = DateTime::from_timestamp_millis(millis)?;
+    Some(dt.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
 fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {

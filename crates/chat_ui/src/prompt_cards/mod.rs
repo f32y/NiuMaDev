@@ -31,8 +31,8 @@ mod workspace_trust;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::SubagentId;
@@ -41,7 +41,7 @@ use nmd_protocol::chat::{
     UrlPrompt,
 };
 use nmd_protocol::trust::RepoScriptApprovalMode;
-use nmd_ui::{Icon, IconName, SurfaceRim, Theme, blend_hsla};
+use nmd_ui::{Disableable, Icon, IconButton, IconName, SurfaceRim, Theme, UiSize, blend_hsla};
 
 use crate::plan_card::PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX;
 
@@ -78,7 +78,7 @@ pub struct PromptSubagentContext {
     pub on_open_subagent: Option<SubagentOpenFn>,
 }
 
-pub(super) fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme) -> gpui::Div {
+pub(super) fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme) -> Div {
     div()
         .relative()
         .flex()
@@ -93,6 +93,84 @@ pub(super) fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme
             px(14.0),
             theme.surface_specular_top,
         ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_dismissible_prompt_header(
+    icon: IconName,
+    icon_color: Hsla,
+    title: SharedString,
+    subtitle: String,
+    badges: Vec<AnyElement>,
+    cancel_id: SharedString,
+    cancel_selector: impl Fn() -> String + 'static,
+    submitting: bool,
+    on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> Div {
+    let mut title_row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .min_w_0()
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary)
+                .child(title),
+        );
+
+    for badge in badges {
+        title_row = title_row.child(badge);
+    }
+
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .flex_shrink_0()
+                        .child(Icon::new(icon).size(px(14.0)).color(icon_color)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(title_row)
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme.fg_secondary)
+                                .child(subtitle),
+                        ),
+                ),
+        )
+        .child(
+            div().debug_selector(cancel_selector).flex_shrink_0().child(
+                IconButton::new(cancel_id, IconName::X)
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .disabled(submitting)
+                    .on_click(move |_event, window, cx| {
+                        on_cancel(window, cx);
+                    }),
+            ),
+        )
 }
 
 pub(super) fn render_subagent_pill(

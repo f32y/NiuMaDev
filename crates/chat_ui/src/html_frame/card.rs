@@ -4,13 +4,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_base::format::format_byte_size;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{HtmlRenderRef, clamp_html_render_height};
-use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text};
+use nmd_ui::{ActiveTheme, Icon, IconButton, IconName, Spinner, Theme, UiSize, tooltip_text};
 
 use super::manager::{HtmlFramePhase, HtmlFrameSnapshot, HtmlFrameSource};
 
@@ -119,24 +119,14 @@ pub fn render_tool_html_render_card(
             let reload_debug = reload_id.clone();
 
             header_actions = header_actions.child(
-                div()
-                    .id(reload_id)
+                IconButton::new(reload_id, IconName::RotateCcw)
                     .debug_selector(move || reload_debug.to_string())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(24.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .stop_propagation()
+                    .prevent_default()
                     .tooltip(tooltip_text(tr!(cx, "html_preview.reload")))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
+                    .on_click(move |_event, window, cx| {
                         handler(
                             HtmlPreviewAction::Reload {
                                 key: reload_key.clone(),
@@ -144,12 +134,7 @@ pub fn render_tool_html_render_card(
                             window,
                             cx,
                         );
-                    })
-                    .child(
-                        Icon::new(IconName::RotateCcw)
-                            .size(px(12.5))
-                            .color(theme.fg_muted),
-                    ),
+                    }),
             );
         }
 
@@ -160,30 +145,16 @@ pub fn render_tool_html_render_card(
             let copy_debug = copy_id.clone();
 
             header_actions = header_actions.child(
-                div()
-                    .id(copy_id)
+                IconButton::new(copy_id, IconName::Copy)
                     .debug_selector(move || copy_debug.to_string())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(24.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .stop_propagation()
+                    .prevent_default()
                     .tooltip(tooltip_text(tr!(cx, "html_preview.copy_source")))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
+                    .on_click(move |_event, window, cx| {
                         copy_cb(raw_html.clone(), window, cx);
-                    })
-                    .child(
-                        Icon::new(IconName::Copy)
-                            .size(px(12.5))
-                            .color(theme.fg_muted),
-                    ),
+                    }),
             );
         }
 
@@ -360,42 +331,14 @@ pub fn render_html_preview_body(
             .overflow_hidden()
             .child(native_view)
             .into_any_element(),
-        Some(HtmlFramePhase::Unavailable(detail)) => div()
-            .flex()
-            .items_start()
-            .gap(px(10.0))
-            .w_full()
-            .px(px(14.0))
-            .py(px(14.0))
-            .bg(theme.bg_canvas)
-            .child(
-                div()
-                    .pt(px(1.0))
-                    .flex_shrink_0()
-                    .child(Icon::new(IconName::Info).size(px(15.0)).color(theme.accent)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "html_preview.unavailable_title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(detail),
-                    ),
-            )
-            .into_any_element(),
+        Some(HtmlFramePhase::Unavailable(detail)) => render_html_notice_box(
+            IconName::Info,
+            theme.accent,
+            tr!(cx, "html_preview.unavailable_title"),
+            detail,
+            None,
+            theme,
+        ),
         Some(HtmlFramePhase::Failed(detail)) => {
             let hover_bg = theme.bg_control_hover;
             let retry_id = SharedString::from(format!("{toggle_key}-retry"));
@@ -445,53 +388,14 @@ pub fn render_html_preview_body(
                     });
             }
 
-            div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(10.0))
-                .w_full()
-                .px(px(14.0))
-                .py(px(14.0))
-                .bg(theme.bg_canvas)
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(10.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div().pt(px(1.0)).flex_shrink_0().child(
-                                Icon::new(IconName::TriangleAlert)
-                                    .size(px(15.0))
-                                    .color(theme.warn),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_primary)
-                                        .child(tr!(cx, "html_preview.failed_title")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.fg_muted)
-                                        .child(detail),
-                                ),
-                        ),
-                )
-                .child(retry_btn)
-                .into_any_element()
+            render_html_notice_box(
+                IconName::TriangleAlert,
+                theme.warn,
+                tr!(cx, "html_preview.failed_title"),
+                detail,
+                Some(retry_btn.into_any_element()),
+                theme,
+            )
         }
         None | Some(HtmlFramePhase::Loading) => div()
             .flex()
@@ -507,4 +411,64 @@ pub fn render_html_preview_body(
             .child(tr!(cx, "html_preview.loading"))
             .into_any_element(),
     }
+}
+
+fn render_html_notice_box(
+    icon: IconName,
+    icon_color: Hsla,
+    title: SharedString,
+    detail: SharedString,
+    trailing: Option<AnyElement>,
+    theme: &Theme,
+) -> AnyElement {
+    let mut row = div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(10.0))
+        .w_full()
+        .px(px(14.0))
+        .py(px(14.0))
+        .bg(theme.bg_canvas)
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .pt(px(1.0))
+                        .flex_shrink_0()
+                        .child(Icon::new(icon).size(px(15.0)).color(icon_color)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg_primary)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.fg_muted)
+                                .child(detail),
+                        ),
+                ),
+        );
+
+    if let Some(action) = trailing {
+        row = row.child(action);
+    }
+
+    row.into_any_element()
 }

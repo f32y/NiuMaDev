@@ -11,8 +11,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeType;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, FileIcon, HoverActionBar,
-    HoverActionItem, Icon, IconName, Theme, render_rotating_chevron,
+    ActiveTheme, AnimatedDisclosureSet, FileIcon, HoverActionBar, HoverActionItem, Icon, IconName,
+    Theme, render_rotating_chevron,
 };
 
 use crate::diff_card::{
@@ -22,7 +22,7 @@ use crate::diff_card::{
 use crate::diff_stats::split_display_file_path;
 use crate::diff_theme::ActiveDiffTheme;
 use crate::disclosures::{
-    DisclosureKind, DisclosureMountQuery, DisclosureStateExt, DisclosureToggleHandler,
+    DisclosureKind, DisclosureStateExt, DisclosureToggleHandler, attach_disclosure_toggle,
 };
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
@@ -86,15 +86,9 @@ fn render_diff_summary_card(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = ctx
+    let disclosure = ctx
         .disclosures
-        .is_kind_open(DisclosureKind::DiffFooter, row.key.as_ref());
-    let is_mounted = ctx
-        .disclosures
-        .is_kind_mounted(DisclosureKind::DiffFooter, row.key.as_ref());
-    let initial_open = ctx
-        .disclosures
-        .kind_initial_open(DisclosureKind::DiffFooter, row.key.as_ref());
+        .kind_state(DisclosureKind::DiffFooter, row.key.as_ref());
     let file_count = row.diff_files.len();
 
     let files_label = if file_count == 1 {
@@ -130,7 +124,7 @@ fn render_diff_summary_card(
         ))
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-summary-chevron", row.key)),
-            is_open,
+            disclosure.open,
             px(14.0),
             theme.fg_muted,
         ));
@@ -201,7 +195,7 @@ fn render_diff_summary_card(
                 .child(review_btn),
         );
 
-    if is_mounted {
+    if disclosure.mounted {
         let show_all_files = ctx.expanded_diff_file_lists.contains(&row.key);
 
         let visible_count = if show_all_files {
@@ -221,17 +215,10 @@ fn render_diff_summary_card(
 
         for (file_idx, file) in row.diff_files.iter().take(visible_count).enumerate() {
             let file_key = SharedString::from(format!("{}-file-{file_idx}", row.key));
-            let file_open = ctx
+            let file_disclosure = ctx
                 .disclosures
-                .is_kind_open(DisclosureKind::DiffFile, file_key.as_ref());
-            let file_mounted = ctx
-                .disclosures
-                .is_kind_mounted(DisclosureKind::DiffFile, file_key.as_ref());
-            let file_initial_open = ctx
-                .disclosures
-                .kind_initial_open(DisclosureKind::DiffFile, file_key.as_ref());
+                .kind_state(DisclosureKind::DiffFile, file_key.as_ref());
 
-            let toggle_key = file_key.clone();
             let row_selector_key = file_key.clone();
             let row_group = SharedString::from(format!("{file_key}-hover-group"));
             let is_deleted = file.change_type == ToolDiffChangeType::Deleted;
@@ -242,7 +229,7 @@ fn render_diff_summary_card(
             let quick_actions = render_diff_quick_actions(
                 &file_key,
                 row_group.clone(),
-                file_open,
+                file_disclosure.open,
                 can_open,
                 file,
                 "row-open",
@@ -331,7 +318,7 @@ fn render_diff_summary_card(
                         ))
                         .child(render_rotating_chevron(
                             SharedString::from(format!("{file_key}-chevron")),
-                            file_open,
+                            file_disclosure.open,
                             px(13.0),
                             theme.fg_muted,
                         )),
@@ -341,21 +328,16 @@ fn render_diff_summary_card(
                 file_header = file_header.border_t_1().border_color(theme.border_subtle);
             }
 
-            if let Some(on_toggle_file) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-                file_header = file_header
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        on_toggle_file(DisclosureKind::DiffFile, toggle_key.clone(), window, cx);
-                    });
-            }
+            file_header = attach_disclosure_toggle(
+                file_header,
+                DisclosureKind::DiffFile,
+                file_key.clone(),
+                ctx.on_toggle_disclosure.as_ref(),
+            );
 
             file_list = file_list.child(file_header);
 
-            if file_mounted {
+            if file_disclosure.mounted {
                 let diff_toggle_key = diff_body_toggle_key(file_key.as_ref());
 
                 let diff_ctx = DiffCardRenderContext {
@@ -373,9 +355,8 @@ fn render_diff_summary_card(
                         .w_full()
                         .debug_selector(move || format!("diff-file-reveal:{diff_selector}"))
                         .child(
-                            CollapsibleReveal::new(
-                                SharedString::from(format!("{file_key}-reveal")),
-                                file_open,
+                            file_disclosure.reveal(
+                                format!("{file_key}-reveal"),
                                 div()
                                     .w_full()
                                     .border_t_1()
@@ -386,8 +367,7 @@ fn render_diff_summary_card(
                                         pending_highlights,
                                         cx,
                                     )),
-                            )
-                            .initial_open(file_initial_open),
+                            ),
                         ),
                 );
             }
@@ -437,14 +417,7 @@ fn render_diff_summary_card(
             div()
                 .w_full()
                 .debug_selector(move || format!("diff-footer-reveal:{footer_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{}-footer-reveal", row.key)),
-                        is_open,
-                        file_list,
-                    )
-                    .initial_open(initial_open),
-                ),
+                .child(disclosure.reveal(format!("{}-footer-reveal", row.key), file_list)),
         );
     }
 

@@ -1772,129 +1772,73 @@ impl TranscriptGrouper {
 
         let target_parsed_state = item_version.map(|ver| (ver, msg.streaming));
 
-        // Metadata-only updates (such as async question answered flips) keep existing blocks
-        // when the item version and streaming state are unchanged.
+        let make_row =
+            |fingerprint: u64,
+             blocks: Vec<Arc<MarkdownBlock>>,
+             stable_block_count: usize,
+             preview_text: Option<SharedString>,
+             parsed_assistant_state: Option<(u64, bool)>| CachedRow {
+                key: key.clone(),
+                fingerprint,
+                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+                    key: key.clone(),
+                    item_id: msg.id.clone(),
+                    turn: msg.turn,
+                    preview_text,
+                    blocks,
+                    stable_block_count,
+                    images: msg.images.clone().unwrap_or_default(),
+                    async_questions,
+                    streaming: msg.streaming,
+                    created_at_ms: msg.created_at_ms,
+                })),
+                parsed_assistant_state,
+            };
+
+        // Metadata-only updates keep existing blocks when item version and streaming state match.
         if let Some(target_state) = target_parsed_state
             && prev_parsed_state == Some(target_state)
             && let Some((_, prev_row)) = prev_by_key.get(&key)
             && let PreparedRow::AssistantMarkdown(prev) = prev_row.as_ref()
         {
-            return CachedRow {
-                key: key.clone(),
-                fingerprint: fp,
-                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-                    key,
-                    item_id: msg.id.clone(),
-                    turn: msg.turn,
-                    preview_text: prev.preview_text.clone(),
-                    blocks: prev.blocks.clone(),
-                    stable_block_count: prev.stable_block_count,
-                    images: msg.images.clone().unwrap_or_default(),
-                    async_questions,
-                    streaming: msg.streaming,
-                    created_at_ms: msg.created_at_ms,
-                })),
-                parsed_assistant_state: Some(target_state),
-            };
+            return make_row(
+                fp,
+                prev.blocks.clone(),
+                prev.stable_block_count,
+                prev.preview_text.clone(),
+                Some(target_state),
+            );
         }
         if let Some(ready) = self.take_ready_background_parse(&msg.id, item_version, msg.streaming)
         {
-            if ready.streaming {
-                if let Some(prefix) = ready.next_prefix {
-                    self.stream_cache = Some(AssistantStreamCache {
-                        item_id: msg.id.clone(),
-                        prefix,
-                    });
-                }
-            } else if self
-                .stream_cache
-                .as_ref()
-                .is_some_and(|cache| cache.item_id == msg.id)
-            {
-                self.stream_cache = None;
-            }
+            self.update_stream_cache(&msg.id, ready.streaming, ready.next_prefix);
 
-            return CachedRow {
-                key: key.clone(),
-                fingerprint: fp,
-                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-                    key,
-                    item_id: msg.id.clone(),
-                    turn: msg.turn,
-                    preview_text: ready.preview_text,
-                    blocks: ready.blocks,
-                    stable_block_count: ready.stable_block_count,
-                    images: msg.images.clone().unwrap_or_default(),
-                    async_questions,
-                    streaming: msg.streaming,
-                    created_at_ms: msg.created_at_ms,
-                })),
-                parsed_assistant_state: Some((ready.item_version, ready.streaming)),
-            };
+            return make_row(
+                fp,
+                ready.blocks,
+                ready.stable_block_count,
+                ready.preview_text,
+                Some((ready.item_version, ready.streaming)),
+            );
         }
         if let Some(pre) = preparsed
             .and_then(|cache| cache.take_assistant(item_idx, &msg.id, &msg.text, msg.streaming))
         {
-            if msg.streaming {
-                if let Some(prefix) = pre.stream_prefix {
-                    self.stream_cache = Some(AssistantStreamCache {
-                        item_id: msg.id.clone(),
-                        prefix,
-                    });
-                }
-            } else if self
-                .stream_cache
-                .as_ref()
-                .is_some_and(|cache| cache.item_id == msg.id)
-            {
-                self.stream_cache = None;
-            }
+            self.update_stream_cache(&msg.id, msg.streaming, pre.stream_prefix);
 
-            return CachedRow {
-                key: key.clone(),
-                fingerprint: fp,
-                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-                    key,
-                    item_id: msg.id.clone(),
-                    turn: msg.turn,
-                    preview_text: pre.preview_text,
-                    blocks: pre.blocks,
-                    stable_block_count: pre.stable_block_count,
-                    images: msg.images.clone().unwrap_or_default(),
-                    async_questions,
-                    streaming: msg.streaming,
-                    created_at_ms: msg.created_at_ms,
-                })),
-                parsed_assistant_state: target_parsed_state,
-            };
+            return make_row(
+                fp,
+                pre.blocks,
+                pre.stable_block_count,
+                pre.preview_text,
+                target_parsed_state,
+            );
         }
         if msg.text.is_empty() {
-            if !msg.streaming
-                && self
-                    .stream_cache
-                    .as_ref()
-                    .is_some_and(|cache| cache.item_id == msg.id)
-            {
-                self.stream_cache = None;
+            if !msg.streaming {
+                self.update_stream_cache(&msg.id, false, None);
             }
-
-            return CachedRow {
-                key: key.clone(),
-                fingerprint: fp,
-                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-                    key,
-                    item_id: msg.id.clone(),
-                    turn: msg.turn,
-                    preview_text: None,
-                    blocks: Vec::new(),
-                    stable_block_count: 0,
-                    images: msg.images.clone().unwrap_or_default(),
-                    async_questions,
-                    streaming: msg.streaming,
-                    created_at_ms: msg.created_at_ms,
-                })),
-                parsed_assistant_state: target_parsed_state,
-            };
+            return make_row(fp, Vec::new(), 0, None, target_parsed_state);
         }
 
         let should_defer = match parse_mode {
@@ -1918,60 +1862,48 @@ impl TranscriptGrouper {
                 })
                 .unwrap_or_else(|| (Vec::new(), 0, None));
 
-            return CachedRow {
-                key: key.clone(),
-                fingerprint: fp ^ PENDING_ASSISTANT_FP_SALT,
-                row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-                    key,
-                    item_id: msg.id.clone(),
-                    turn: msg.turn,
-                    preview_text,
-                    blocks,
-                    stable_block_count,
-                    images: msg.images.clone().unwrap_or_default(),
-                    async_questions,
-                    streaming: msg.streaming,
-                    created_at_ms: msg.created_at_ms,
-                })),
-                parsed_assistant_state: prev_parsed_state,
-            };
+            return make_row(
+                fp ^ PENDING_ASSISTANT_FP_SALT,
+                blocks,
+                stable_block_count,
+                preview_text,
+                prev_parsed_state,
+            );
         }
 
         let existing_prefix = self.stream_prefix_for(&msg.id);
         let parsed =
             AssistantParseJob::prepare(msg, item_version.unwrap_or(0), existing_prefix).run();
+        self.update_stream_cache(&msg.id, msg.streaming, parsed.next_prefix);
 
-        if msg.streaming {
-            if let Some(prefix) = parsed.next_prefix {
+        make_row(
+            fp,
+            parsed.blocks,
+            parsed.stable_block_count,
+            parsed.preview_text,
+            target_parsed_state,
+        )
+    }
+
+    fn update_stream_cache(
+        &mut self,
+        item_id: &TranscriptItemId,
+        streaming: bool,
+        next_prefix: Option<AssistantStreamPrefix>,
+    ) {
+        if streaming {
+            if let Some(prefix) = next_prefix {
                 self.stream_cache = Some(AssistantStreamCache {
-                    item_id: msg.id.clone(),
+                    item_id: item_id.clone(),
                     prefix,
                 });
             }
         } else if self
             .stream_cache
             .as_ref()
-            .is_some_and(|cache| cache.item_id == msg.id)
+            .is_some_and(|cache| &cache.item_id == item_id)
         {
             self.stream_cache = None;
-        }
-
-        CachedRow {
-            key: key.clone(),
-            fingerprint: fp,
-            row: Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-                key,
-                item_id: msg.id.clone(),
-                turn: msg.turn,
-                preview_text: parsed.preview_text,
-                blocks: parsed.blocks,
-                stable_block_count: parsed.stable_block_count,
-                images: msg.images.clone().unwrap_or_default(),
-                async_questions,
-                streaming: msg.streaming,
-                created_at_ms: msg.created_at_ms,
-            })),
-            parsed_assistant_state: target_parsed_state,
         }
     }
 

@@ -3,8 +3,11 @@
 use std::rc::Rc;
 use std::str;
 
-use gpui::{App, SharedString, Window};
-use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot};
+use gpui::{
+    App, ClickEvent, Div, InteractiveElement, IntoElement, MouseButton, SharedString, Stateful,
+    StatefulInteractiveElement, Window,
+};
+use nmd_ui::{AnimatedDisclosureSet, CollapsibleReveal, DisclosureMountSnapshot};
 
 /// Shared callback signature for toggling any collapsible transcript disclosure by kind and key.
 pub(crate) type DisclosureToggleHandler =
@@ -125,11 +128,50 @@ impl DisclosureMountQuery for DisclosureMountSnapshot {
     }
 }
 
+/// Combined open, mounted, and initial-open flags fetched in a single namespaced lookup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DisclosureState {
+    pub open: bool,
+    pub mounted: bool,
+    pub initial_open: bool,
+}
+
+impl DisclosureState {
+    pub(crate) fn reveal(
+        self,
+        id: impl Into<SharedString>,
+        body: impl IntoElement,
+    ) -> CollapsibleReveal {
+        CollapsibleReveal::new(id.into(), self.open, body).initial_open(self.initial_open)
+    }
+}
+
+/// Attaches a stop-propagation disclosure toggle click handler when `on_toggle` is present.
+pub(crate) fn attach_disclosure_toggle(
+    el: Stateful<Div>,
+    kind: DisclosureKind,
+    key: SharedString,
+    on_toggle: Option<&DisclosureToggleHandler>,
+) -> Stateful<Div> {
+    let Some(on_toggle) = on_toggle.map(Rc::clone) else {
+        return el;
+    };
+
+    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        window.prevent_default();
+        cx.stop_propagation();
+    })
+    .on_click(move |_event: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        on_toggle(kind, key.clone(), window, cx);
+    })
+}
+
 /// Convenience helpers for querying open/mount/initial-open state from a unified disclosure set.
 pub(crate) trait DisclosureStateExt: DisclosureMountQuery {
     fn is_kind_open(&self, kind: DisclosureKind, key: &str) -> bool;
 
-    fn kind_initial_open(&self, kind: DisclosureKind, key: &str) -> bool;
+    fn kind_state(&self, kind: DisclosureKind, key: &str) -> DisclosureState;
 
     #[cfg(test)]
     fn close_kind_immediately(&mut self, kind: DisclosureKind, key: &str);
@@ -143,11 +185,16 @@ impl DisclosureStateExt for AnimatedDisclosureSet {
         with_namespaced_key(kind, key, |namespaced| self.is_open(namespaced))
     }
 
-    fn kind_initial_open(&self, kind: DisclosureKind, key: &str) -> bool {
+    fn kind_state(&self, kind: DisclosureKind, key: &str) -> DisclosureState {
         if self.is_empty() {
-            return false;
+            return DisclosureState::default();
         }
-        with_namespaced_key(kind, key, |namespaced| self.initial_open(namespaced))
+
+        with_namespaced_key(kind, key, |namespaced| DisclosureState {
+            open: self.is_open(namespaced),
+            mounted: self.is_mounted(namespaced),
+            initial_open: self.initial_open(namespaced),
+        })
     }
 
     #[cfg(test)]
