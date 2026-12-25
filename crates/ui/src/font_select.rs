@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, AppContext, BorrowAppContext, Context, CursorStyle, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    anchored, deferred, div, point, px, uniform_list,
+    App, AppContext, BorrowAppContext, Context, CursorStyle, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
+    px, uniform_list,
 };
 
 use crate::assets::IconName;
@@ -13,10 +13,10 @@ use crate::button::IconButton;
 use crate::icon::{Icon, Spinner};
 use crate::labels::{ActiveUiLabels, UiLabels};
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
-use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
+use crate::overlay_transition::{AnimatedPresence, OverlayMotion};
 use crate::popover_menu::popover_surface_div;
 use crate::scrollbar::Scrollbar;
-use crate::select::SelectAlign;
+use crate::select::{SelectAlign, render_anchored_dropdown_sheet};
 use crate::styled_ext::{Disableable, UiSize};
 use crate::text_buffer::TextInputEvent;
 use crate::text_input::TextInputView;
@@ -1130,30 +1130,14 @@ impl Render for FontSelect {
                     }));
             }
 
-            let (corner, pivot) = match self.align {
-                SelectAlign::Left => (Anchor::TopLeft, point(0.0, 0.0)),
-                SelectAlign::Right => (Anchor::TopRight, point(1.0, 0.0)),
-            };
-
-            let animated_menu = overlay_surface_transition(
+            root = root.child(render_anchored_dropdown_sheet(
                 (ElementId::from(self.id.clone()), "font-select-sheet"),
+                self.align,
+                false,
                 is_open,
-                OverlayMotion::popover(pivot, px(-4.0)),
+                self.priority,
                 menu,
-            );
-
-            root = root.child(
-                div().relative().size_0().child(
-                    deferred(
-                        anchored()
-                            .anchor(corner)
-                            .offset(point(px(0.0), px(6.0)))
-                            .snap_to_window_with_margin(px(8.0))
-                            .child(animated_menu),
-                    )
-                    .with_priority(self.priority),
-                ),
-            );
+            ));
         }
 
         root

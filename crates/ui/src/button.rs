@@ -34,6 +34,7 @@ struct ButtonCommon {
     disabled: bool,
     selected: bool,
     stop_propagation: bool,
+    prevent_default: bool,
     debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipBuilder>,
@@ -48,6 +49,7 @@ impl ButtonCommon {
             disabled: false,
             selected: false,
             stop_propagation: false,
+            prevent_default: false,
             debug_selector: None,
             on_click: None,
             tooltip: None,
@@ -90,6 +92,11 @@ macro_rules! impl_button_common_builders {
 
             pub fn stop_propagation(mut self) -> Self {
                 self.common.stop_propagation = true;
+                self
+            }
+
+            pub fn prevent_default(mut self) -> Self {
+                self.common.prevent_default = true;
                 self
             }
 
@@ -235,6 +242,7 @@ impl RenderOnce for Button {
             size.height(),
             inactive,
             self.common.stop_propagation,
+            self.common.prevent_default,
             self.common.debug_selector,
             self.common.on_click,
             self.common.tooltip,
@@ -261,6 +269,7 @@ impl RenderOnce for Button {
 pub struct IconButton {
     common: ButtonCommon,
     icon: IconName,
+    icon_color: Option<Hsla>,
     rounded_full: bool,
 }
 
@@ -276,8 +285,14 @@ impl IconButton {
         Self {
             common: ButtonCommon::new(id, ButtonVariant::Ghost),
             icon,
+            icon_color: None,
             rounded_full: false,
         }
+    }
+
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
     }
 
     pub fn rounded_full(mut self) -> Self {
@@ -292,6 +307,7 @@ impl RenderOnce for IconButton {
         let style = resolve_button_colors(theme, self.common.variant, self.common.selected);
         let size = self.common.size;
         let side = size.height();
+        let icon_color = self.icon_color.unwrap_or(style.fg);
 
         let element = apply_button_chrome(
             div()
@@ -309,12 +325,17 @@ impl RenderOnce for IconButton {
             side,
             self.common.disabled,
             self.common.stop_propagation,
+            self.common.prevent_default,
             self.common.debug_selector,
             self.common.on_click,
             self.common.tooltip,
         );
 
-        element.child(Icon::new(self.icon).size(size.icon_size()).color(style.fg))
+        element.child(
+            Icon::new(self.icon)
+                .size(size.icon_size())
+                .color(icon_color),
+        )
     }
 }
 
@@ -328,6 +349,7 @@ fn apply_button_chrome(
     height: gpui::Pixels,
     inactive: bool,
     stop_propagation: bool,
+    prevent_default: bool,
     debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipBuilder>,
@@ -361,9 +383,14 @@ fn apply_button_chrome(
             ));
     }
 
-    if stop_propagation {
-        element = element.on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-            cx.stop_propagation();
+    if stop_propagation || prevent_default {
+        element = element.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            if stop_propagation {
+                cx.stop_propagation();
+            }
+            if prevent_default {
+                window.prevent_default();
+            }
         });
     }
 

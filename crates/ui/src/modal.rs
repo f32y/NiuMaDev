@@ -32,6 +32,37 @@ pub enum ConfirmTone {
     Danger,
 }
 
+/// Platform-ordered modal action footer pairing a secondary/cancel action with a primary action.
+///
+/// Places the primary action on the left on Windows and on the right on macOS/Linux.
+#[derive(IntoElement)]
+pub struct ModalFooter {
+    secondary: AnyElement,
+    primary: AnyElement,
+}
+
+impl ModalFooter {
+    pub fn new(secondary: impl IntoElement, primary: impl IntoElement) -> Self {
+        Self {
+            secondary: secondary.into_any_element(),
+            primary: primary.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for ModalFooter {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_windows = cx.platform_info().os == OperatingSystem::Windows;
+        let row = div().flex().items_center().gap(px(8.0));
+
+        if is_windows {
+            row.child(self.primary).child(self.secondary)
+        } else {
+            row.child(self.secondary).child(self.primary)
+        }
+    }
+}
+
 /// Centered Antigravity-style modal dialog rendered in a deferred full-window overlay layer.
 #[derive(IntoElement)]
 pub struct ModalDialog {
@@ -571,7 +602,6 @@ impl ConfirmDialog {
 impl RenderOnce for ConfirmDialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let is_windows = cx.platform_info().os == OperatingSystem::Windows;
         let on_cancel_btn = self.on_cancel.as_ref().map(Rc::clone);
         let on_cancel_modal = self.on_cancel.as_ref().map(Rc::clone);
         let on_confirm_btn = self.on_confirm.as_ref().map(Rc::clone);
@@ -693,21 +723,7 @@ impl RenderOnce for ConfirmDialog {
             (ConfirmTone::Neutral, None) => None,
         };
 
-        let footer = if is_windows {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(confirm_slot)
-                .child(cancel_slot)
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(cancel_slot)
-                .child(confirm_slot)
-        };
+        let footer = ModalFooter::new(cancel_slot, confirm_slot);
 
         let tone_debug_id = self.id.clone();
 

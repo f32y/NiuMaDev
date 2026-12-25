@@ -1,6 +1,47 @@
-use gpui::{Hsla, Pixels, px};
+use gpui::{Div, Hsla, Pixels, Styled, div, px};
 
 use crate::theme::Theme;
+
+/// Horizontal flex container aligned along the vertical center axis.
+#[inline]
+pub fn h_flex() -> Div {
+    div().flex().items_center()
+}
+
+/// Vertical flex container (`flex-col`).
+#[inline]
+pub fn v_flex() -> Div {
+    div().flex().flex_col()
+}
+
+/// Horizontal centered flex row with uniform gap in logical pixels.
+#[inline]
+pub fn h_stack(gap_px: f32) -> Div {
+    div().flex().items_center().gap(px(gap_px))
+}
+
+/// Vertical flex column with uniform gap in logical pixels.
+#[inline]
+pub fn v_stack(gap_px: f32) -> Div {
+    div().flex().flex_col().gap(px(gap_px))
+}
+
+/// Horizontal centered flex row with space-between justification.
+#[inline]
+pub fn h_between() -> Div {
+    div().flex().items_center().justify_between()
+}
+
+/// Zero-cost layout conveniences for GPUI `Styled` containers.
+pub trait StyledExt: Styled + Sized {
+    /// Marks a flex child as shrinkable with single-line ellipsis truncation.
+    #[inline]
+    fn ellipsis(self) -> Self {
+        self.flex_1().min_w_0().truncate()
+    }
+}
+
+impl<T: Styled> StyledExt for T {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UiSize {

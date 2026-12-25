@@ -32,7 +32,9 @@ pub use crate::font_select::{
     FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SystemFontCatalogStore,
     ensure_system_fonts_loaded, set_system_font_catalog, system_font_catalog_snapshot,
 };
-pub use crate::form_field::{FormField, InlineImportDrawer, SecretInputField};
+pub use crate::form_field::{
+    FilterChipBar, FilterChipItem, FormField, InlineImportDrawer, PathInputField, SecretInputField,
+};
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::hover_popover::{
     HoverPopoverController, HoverPopoverMount, hover_popover_card, wrap_hover_popover,
@@ -40,7 +42,7 @@ pub use crate::hover_popover::{
 pub use crate::icon::{Icon, Spinner};
 pub use crate::labels::UiLabels;
 pub use crate::master_detail::{MasterDetailLayout, RailItem, RailSectionLabel};
-pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
+pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog, ModalFooter};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
     OVERLAY_PRIORITY_LIGHTBOX, OVERLAY_PRIORITY_POPOVER, OVERLAY_PRIORITY_SELECT,
@@ -82,7 +84,9 @@ pub use crate::stream_fade::{
     StreamFadeSpec, StreamFadeStateStore, WAVE_SLICE_TARGET_BYTES, WAVE_SPLIT_THRESHOLD_BYTES,
     WAVE_STAGGER_MS, apply_stream_fade_to_highlights,
 };
-pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
+pub use crate::styled_ext::{
+    Disableable, Selectable, StyledExt, UiSize, UiTone, h_between, h_flex, h_stack, v_flex, v_stack,
+};
 pub use crate::text_area::{TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView};
 pub use crate::text_buffer::{
     Copy as EditCopy, Cut as EditCut, Paste as EditPaste, Redo as EditRedo,

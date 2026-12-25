@@ -745,42 +745,53 @@ impl RenderOnce for Select {
                 menu = menu.child(item);
             }
 
-            let (corner, pivot, offset_y, anim_offset_y) = match (self.align, self.open_upward) {
-                (SelectAlign::Left, false) => (Anchor::TopLeft, point(0.0, 0.0), px(6.0), px(-4.0)),
-                (SelectAlign::Right, false) => {
-                    (Anchor::TopRight, point(1.0, 0.0), px(6.0), px(-4.0))
-                }
-                (SelectAlign::Left, true) => {
-                    (Anchor::BottomLeft, point(0.0, 1.0), px(-34.0), px(4.0))
-                }
-                (SelectAlign::Right, true) => {
-                    (Anchor::BottomRight, point(1.0, 1.0), px(-34.0), px(4.0))
-                }
-            };
-
-            let animated_menu = overlay_surface_transition(
+            root = root.child(render_anchored_dropdown_sheet(
                 (ElementId::from(self.id), "select-sheet"),
+                self.align,
+                self.open_upward,
                 is_open,
-                OverlayMotion::popover(pivot, anim_offset_y),
+                self.priority,
                 menu,
-            );
-
-            root = root.child(
-                div().relative().size_0().child(
-                    deferred(
-                        anchored()
-                            .anchor(corner)
-                            .offset(point(px(0.0), offset_y))
-                            .snap_to_window_with_margin(px(8.0))
-                            .child(animated_menu),
-                    )
-                    .with_priority(self.priority),
-                ),
-            );
+            ));
         }
 
         root
     }
+}
+
+/// Wraps a dropdown sheet surface in a zero-size anchor, deferred overlay layer, and popover motion.
+pub(crate) fn render_anchored_dropdown_sheet(
+    transition_id: impl Into<ElementId>,
+    align: SelectAlign,
+    open_upward: bool,
+    is_open: bool,
+    priority: usize,
+    sheet: impl IntoElement,
+) -> Div {
+    let (corner, pivot, offset_y, anim_offset_y) = match (align, open_upward) {
+        (SelectAlign::Left, false) => (Anchor::TopLeft, point(0.0, 0.0), px(6.0), px(-4.0)),
+        (SelectAlign::Right, false) => (Anchor::TopRight, point(1.0, 0.0), px(6.0), px(-4.0)),
+        (SelectAlign::Left, true) => (Anchor::BottomLeft, point(0.0, 1.0), px(-34.0), px(4.0)),
+        (SelectAlign::Right, true) => (Anchor::BottomRight, point(1.0, 1.0), px(-34.0), px(4.0)),
+    };
+
+    let animated_menu = overlay_surface_transition(
+        transition_id,
+        is_open,
+        OverlayMotion::popover(pivot, anim_offset_y),
+        sheet,
+    );
+
+    div().relative().size_0().child(
+        deferred(
+            anchored()
+                .anchor(corner)
+                .offset(point(px(0.0), offset_y))
+                .snap_to_window_with_margin(px(8.0))
+                .child(animated_menu),
+        )
+        .with_priority(priority),
+    )
 }
 
 fn render_color_dot(color: Hsla, border_color: Hsla) -> Div {
