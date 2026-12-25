@@ -3764,4 +3764,50 @@ mod tests {
         assert_eq!(after_toggle.1, before_toggle.1);
         assert_eq!(after_toggle.2, before_toggle.2 + 1);
     }
+
+    #[test]
+    fn background_view_lru_evicts_oldest_beyond_capacity() {
+        use nmd_base::id::ChatId;
+
+        use super::{BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS};
+
+        let mut lru = BackgroundViewLru::new(MAX_CACHED_BACKGROUND_VIEWS);
+        let ids: Vec<_> = (0..7).map(|i| ChatId::from(format!("chat-{i}"))).collect();
+
+        for id in &ids[..5] {
+            assert_eq!(lru.touch(id.clone()), None);
+        }
+
+        assert_eq!(lru.len(), 5);
+
+        // Touching chat-0 refreshes it so chat-1 becomes the oldest candidate for eviction.
+        assert_eq!(lru.touch(ids[0].clone()), None);
+        assert_eq!(lru.touch(ids[5].clone()), Some(ids[1].clone()));
+        assert_eq!(lru.touch(ids[6].clone()), Some(ids[2].clone()));
+        assert!(lru.contains(&ids[0]));
+        assert!(!lru.contains(&ids[1]));
+        assert!(!lru.contains(&ids[2]));
+        assert_eq!(lru.len(), 5);
+    }
+
+    #[test]
+    fn relative_time_refresh_delay_tracks_bucket_rollovers() {
+        use super::{format_relative_time, next_relative_time_refresh_delay_ms};
+
+        let base = 1_700_000_000_000;
+        assert_eq!(format_relative_time(base, base), "now");
+        assert_eq!(next_relative_time_refresh_delay_ms(base, base), 60_250);
+        let after_first_rollover = base + next_relative_time_refresh_delay_ms(base, base);
+        assert_eq!(format_relative_time(base, after_first_rollover), "1m");
+
+        let after_second_rollover =
+            after_first_rollover + next_relative_time_refresh_delay_ms(base, after_first_rollover);
+        assert_eq!(format_relative_time(base, after_second_rollover), "2m");
+        let one_hour_in = base + 3_600_250;
+        assert_eq!(format_relative_time(base, one_hour_in), "1h");
+        assert_eq!(
+            next_relative_time_refresh_delay_ms(base, one_hour_in),
+            3_600_000
+        );
+    }
 }

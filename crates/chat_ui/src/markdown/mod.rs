@@ -760,4 +760,39 @@ mod tests {
             } if src.as_ref() == r"C:\tmp\shot.png"
         )));
     }
+
+    #[test]
+    fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
+        let blocks = parse_markdown_blocks(
+            "Here is a **partial bold\n\n```rust\nfn main() {\n    println!(\"hi\");",
+            true,
+        );
+        assert_eq!(blocks.len(), 2);
+
+        assert!(matches!(blocks[0], MarkdownBlock::Paragraph(_)));
+
+        match &blocks[1] {
+            MarkdownBlock::CodeBlock {
+                language,
+                code,
+                line_count,
+                is_closed,
+                ..
+            } => {
+                assert_eq!(language.as_deref(), Some("rust"));
+                assert!(!*is_closed);
+                assert_eq!(*line_count, 2);
+                assert!(code.contains("fn main()"));
+            }
+            other => panic!("expected unclosed code block, got {other:?}"),
+        }
+
+        let closed_blocks = parse_markdown_blocks("```rust\nfn ok() {}\n```\n", false);
+        assert_eq!(closed_blocks.len(), 1);
+
+        match &closed_blocks[0] {
+            MarkdownBlock::CodeBlock { is_closed, .. } => assert!(*is_closed),
+            other => panic!("expected closed code block, got {other:?}"),
+        }
+    }
 }

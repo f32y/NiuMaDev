@@ -1198,4 +1198,91 @@ mod tests {
         );
         assert!(matches!(cache.peek_status(&key), HighlightPeek::Hit(_)));
     }
+
+    #[test]
+    fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() {
+        use gpui::SharedString;
+        use nmd_ui::Theme;
+
+        use super::{
+            MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES, MAX_HIGHLIGHT_CACHE_ENTRIES,
+            MAX_HIGHLIGHT_LINE_BYTES, clear_highlight_cache, highlight_cache_stats,
+            highlight_code_blocking, peek_or_queue_code_highlight, resolve_syntax_theme,
+        };
+
+        clear_highlight_cache();
+        let light_theme = Theme::default_light();
+        let dark_theme = Theme::default_dark();
+        assert_ne!(
+            resolve_syntax_theme(&light_theme),
+            resolve_syntax_theme(&dark_theme)
+        );
+
+        let lang = SharedString::from("rust");
+        let sample = SharedString::from("pub fn greet(name: &str) -> usize {\n    name.len()\n}");
+        let mut pending = Vec::new();
+        assert!(
+            peek_or_queue_code_highlight(Some(&lang), &sample, false, &light_theme, &mut pending)
+                .is_none()
+        );
+        assert!(
+            pending.is_empty(),
+            "unclosed streaming code block must never schedule syntax highlighting"
+        );
+
+        let huge_code =
+            SharedString::from("let x = 1;\n".repeat((MAX_HIGHLIGHT_BLOCK_BYTES / 10) + 64));
+
+        assert!(huge_code.len() > MAX_HIGHLIGHT_BLOCK_BYTES);
+        assert!(
+            peek_or_queue_code_highlight(Some(&lang), &huge_code, true, &light_theme, &mut pending)
+                .is_none()
+        );
+        assert!(
+            pending.is_empty(),
+            "code block above 128 KiB must fall back to plain text"
+        );
+
+        let theme_name = resolve_syntax_theme(&dark_theme);
+        let runs = highlight_code_blocking("rust", sample.as_ref(), theme_name);
+        assert!(
+            !runs.is_empty(),
+            "Rust snippet must produce colored highlight spans"
+        );
+
+        for (range, _) in runs.iter() {
+            assert!(range.start < range.end);
+            assert!(range.end <= sample.len());
+            assert!(sample.is_char_boundary(range.start));
+            assert!(sample.is_char_boundary(range.end));
+        }
+
+        let long_line = format!(
+            "let s = \"{}\";\n",
+            "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 64)
+        );
+        let mixed = format!("fn before() {{}}\n{long_line}fn after() {{}}");
+        let mixed_runs = highlight_code_blocking("rust", &mixed, theme_name);
+
+        let long_start = "fn before() {}\n".len();
+        let long_end = long_start + long_line.len();
+        assert!(!mixed_runs.is_empty());
+        assert!(
+            mixed_runs
+                .iter()
+                .all(|(range, _)| range.end <= long_start || range.start >= long_end),
+            "single line exceeding 4 KiB must stay plain text"
+        );
+
+        clear_highlight_cache();
+
+        for idx in 0..(MAX_HIGHLIGHT_CACHE_ENTRIES + 30) {
+            let code = format!("pub const VALUE_{idx}: usize = {idx};");
+            let _ = highlight_code_blocking("rust", &code, theme_name);
+        }
+
+        let stats = highlight_cache_stats();
+        assert_eq!(stats.entries, MAX_HIGHLIGHT_CACHE_ENTRIES);
+        assert!(stats.total_bytes <= MAX_HIGHLIGHT_CACHE_BYTES);
+    }
 }

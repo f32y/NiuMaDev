@@ -1085,7 +1085,184 @@ mod tests {
         assert!(is_elevated_permission_mode("bypassPermissions", None));
         assert!(is_elevated_permission_mode("yolo", None));
         assert!(is_elevated_permission_mode("custom", Some("Full access")));
-        assert!(!is_elevated_permission_mode("auto", Some("Auto")));
-        assert!(!is_elevated_permission_mode("plan", Some("Plan")));
+        assert!(is_elevated_permission_mode(
+            "danger-full-access",
+            Some("Full Access")
+        ));
+
+        for (value, label) in [
+            ("auto", Some("Auto")),
+            ("default", Some("Ask")),
+            ("ask", Some("Ask")),
+            ("acceptEdits", Some("Accept edits")),
+            ("plan", Some("Plan")),
+            ("dontAsk", Some("Don't ask")),
+            ("workspace-write", Some("Workspace Write")),
+            ("read-only", Some("Read Only")),
+        ] {
+            assert!(!is_elevated_permission_mode(value, label));
+        }
+    }
+
+    #[test]
+    fn auth_required_guidance_covers_all_providers() {
+        use nmd_base::id::ProviderId;
+        use nmd_storage::provider::{
+            AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions,
+            CodexProviderOptions, DshProviderOptions, ProviderConfig, ProviderOptions,
+        };
+
+        let claude = ProviderConfig {
+            id: ProviderId::from("claude"),
+            name: "Claude Code".to_string(),
+            icon: "claudecode".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Claude(ClaudeProviderOptions {
+                binary_path: String::new(),
+                config_dir: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+        let claude_guidance = resolve_auth_guidance(Some(&claude), Some(ProviderType::Claude));
+
+        assert_eq!(claude_guidance.provider_name, "Claude Code");
+        assert_eq!(
+            claude_guidance.login_command.as_deref(),
+            Some("claude auth login")
+        );
+        assert_eq!(claude_guidance.env_var_hint, Some("ANTHROPIC_API_KEY"));
+
+        let mut custom_claude = claude.clone();
+
+        custom_claude.options = ProviderOptions::Claude(ClaudeProviderOptions {
+            binary_path: "/Applications/Claude CLI/claude".to_string(),
+            config_dir: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+            custom_api: None,
+        });
+
+        let custom_guidance =
+            resolve_auth_guidance(Some(&custom_claude), Some(ProviderType::Claude));
+        assert_eq!(
+            custom_guidance.login_command.as_deref(),
+            Some("\"/Applications/Claude CLI/claude\" auth login")
+        );
+
+        let codex = ProviderConfig {
+            id: ProviderId::from("codex"),
+            name: "Codex".to_string(),
+            icon: "codex".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Codex(CodexProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 1,
+        };
+        let codex_guidance = resolve_auth_guidance(Some(&codex), Some(ProviderType::Codex));
+
+        assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
+        assert_eq!(codex_guidance.env_var_hint, Some("OPENAI_API_KEY"));
+
+        let dsh = ProviderConfig {
+            id: ProviderId::from("dsh"),
+            name: "DeepSeek".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Dsh(DshProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 2,
+        };
+        let dsh_guidance = resolve_auth_guidance(Some(&dsh), Some(ProviderType::Dsh));
+
+        assert_eq!(dsh_guidance.login_command, None);
+        assert_eq!(dsh_guidance.env_var_hint, Some("DEEPSEEK_API_KEY"));
+
+        let antigravity = ProviderConfig {
+            id: ProviderId::from("antigravity"),
+            name: "Antigravity".to_string(),
+            icon: "antigravity".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+                binary_path: String::new(),
+                allow_bypass_permissions: true,
+                auto_allow_mcp_in_auto_mode: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 3,
+        };
+        let agy_guidance =
+            resolve_auth_guidance(Some(&antigravity), Some(ProviderType::Antigravity));
+
+        assert_eq!(agy_guidance.provider_name, "Antigravity");
+        assert_eq!(agy_guidance.login_command, None);
+        assert_eq!(agy_guidance.env_var_hint, None);
+        assert_eq!(
+            agy_guidance.custom_hint_i18n_key,
+            Some("auth_required.hint_antigravity")
+        );
+
+        let acp = ProviderConfig {
+            id: ProviderId::from("gemini-acp"),
+            name: "Gemini CLI".to_string(),
+            icon: "geminicli".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Acp(AcpProviderOptions {
+                preset: Some("gemini-cli".to_string()),
+                command: "gemini".to_string(),
+                args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 4,
+        };
+        let acp_guidance = resolve_auth_guidance(Some(&acp), Some(ProviderType::Acp));
+
+        assert_eq!(acp_guidance.provider_name, "Gemini CLI");
+        assert_eq!(acp_guidance.login_command, None);
+        assert_eq!(acp_guidance.env_var_hint, None);
     }
 }

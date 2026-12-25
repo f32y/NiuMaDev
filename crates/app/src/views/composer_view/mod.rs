@@ -1312,21 +1312,6 @@ impl ComposerView {
     }
 
     #[cfg(test)]
-    pub(crate) fn draft_text_for_test(&self, cx: &App) -> String {
-        self.input.read(cx).text().to_string()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn references_for_test(&self) -> &[FileReference] {
-        &self.references
-    }
-
-    #[cfg(test)]
-    pub(crate) fn session_config_options_for_test(&self) -> &[ChatConfigOption] {
-        &self.session.config_options
-    }
-
-    #[cfg(test)]
     pub(crate) fn is_mode_dropdown_open_for_test(&self) -> bool {
         matches!(self.dropdown.current(), Some((ActiveDropdown::Mode, true)))
     }

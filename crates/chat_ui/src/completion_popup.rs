@@ -813,4 +813,59 @@ mod tests {
         assert_eq!(updated_slash, "$review-pr on auth");
         assert!(detect_completion_trigger(&updated_slash, cursor_after).is_none());
     }
+
+    #[test]
+    fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {
+        use nmd_protocol::chat::SlashCommand;
+
+        use super::{MergedSlashCommand, filter_merged_slash_commands};
+
+        assert_eq!(
+            detect_completion_trigger("/rev", 4),
+            Some(CompletionTrigger::Slash {
+                range: 0..4,
+                query: "rev".to_string(),
+            })
+        );
+
+        assert_eq!(detect_completion_trigger("/rev arg", 8), None);
+        assert_eq!(detect_completion_trigger("hello\n/rev", 10), None);
+        assert_eq!(detect_completion_trigger("user@example.com", 16), None);
+
+        assert_eq!(
+            detect_completion_trigger("check (@src/ma", 14),
+            Some(CompletionTrigger::Mention {
+                range: 7..14,
+                query: "src/ma".to_string(),
+            })
+        );
+
+        assert_eq!(
+            detect_completion_trigger("first line\n@Cargo", 17),
+            Some(CompletionTrigger::Mention {
+                range: 11..17,
+                query: "Cargo".to_string(),
+            })
+        );
+
+        let commands = vec![
+            MergedSlashCommand {
+                command: SlashCommand::command("compact", "Compress conversation history"),
+                is_builtin: false,
+            },
+            MergedSlashCommand {
+                command: SlashCommand::command("review", "Review git diff changes"),
+                is_builtin: false,
+            },
+            MergedSlashCommand {
+                command: SlashCommand::command("context-review", "Inspect context"),
+                is_builtin: false,
+            },
+        ];
+        let filtered = filter_merged_slash_commands(&commands, "rev", 8);
+
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].command.name, "review");
+        assert_eq!(filtered[1].command.name, "context-review");
+    }
 }

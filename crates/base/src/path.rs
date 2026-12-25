@@ -616,4 +616,24 @@ mod tests {
             r"C:\Projects\Demo\null_check.png"
         ));
     }
+
+    #[test]
+    fn split_display_file_path_strips_workspace_root_and_separates_dir() {
+        let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
+        assert_eq!(base, "diff_summary.rs");
+        assert_eq!(dir.as_deref(), Some("crates/chat_ui/src"));
+        let (root_base, root_dir) = split_display_file_path("Cargo.toml", None);
+        assert_eq!(root_base, "Cargo.toml");
+        assert_eq!(root_dir, None);
+
+        let (win_base, win_dir) = split_display_file_path(
+            "C:\\Projects\\Demo\\crates\\app\\src\\main.rs",
+            Some("c:\\projects\\demo\\"),
+        );
+        assert_eq!(win_base, "main.rs");
+        assert_eq!(win_dir.as_deref(), Some("crates/app/src"));
+        let (dot_base, dot_dir) = split_display_file_path("./docs/readme.md", None);
+        assert_eq!(dot_base, "readme.md");
+        assert_eq!(dot_dir.as_deref(), Some("docs"));
+    }
 }

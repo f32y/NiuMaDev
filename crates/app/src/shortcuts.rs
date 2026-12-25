@@ -710,3 +710,97 @@ pub fn reserve_html_webview_actions(view: &NativeView) {
     view.reserve_action::<NavigateBack>();
     view.reserve_action::<NavigateForward>();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use gpui::OperatingSystem;
+
+    use super::{
+        ACTION_APP_HIDE, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH,
+        format_shortcut_for_os, normalize_shortcut_spec, resolve_shortcut_for_os,
+    };
+
+    #[test]
+    fn shortcut_registry_normalizes_resolves_and_formats_across_platforms() {
+        assert_eq!(normalize_shortcut_spec("mod+k"), "secondary-k");
+        assert_eq!(normalize_shortcut_spec("mod+shift+o"), "secondary-shift-o");
+        assert_eq!(normalize_shortcut_spec("mod+-"), "secondary--");
+        assert_eq!(normalize_shortcut_spec("secondary-,"), "secondary-,");
+
+        assert_eq!(
+            format_shortcut_for_os("secondary-k", OperatingSystem::Mac).as_deref(),
+            Some("⌘K")
+        );
+        assert_eq!(
+            format_shortcut_for_os("secondary-shift-o", OperatingSystem::Mac).as_deref(),
+            Some("⇧⌘O")
+        );
+        assert_eq!(
+            format_shortcut_for_os("ctrl-cmd-f", OperatingSystem::Mac).as_deref(),
+            Some("⌃⌘F")
+        );
+        assert_eq!(
+            format_shortcut_for_os("secondary-enter", OperatingSystem::Mac).as_deref(),
+            Some("⌘↩")
+        );
+        assert_eq!(
+            format_shortcut_for_os("secondary-k", OperatingSystem::Windows).as_deref(),
+            Some("Ctrl+K")
+        );
+        assert_eq!(
+            format_shortcut_for_os("secondary-shift-o", OperatingSystem::Windows).as_deref(),
+            Some("Ctrl+Shift+O")
+        );
+        assert_eq!(
+            format_shortcut_for_os("alt-left", OperatingSystem::Windows).as_deref(),
+            Some("Alt+Left")
+        );
+        assert_eq!(
+            format_shortcut_for_os("f11", OperatingSystem::Windows).as_deref(),
+            Some("F11")
+        );
+
+        let defaults = BTreeMap::new();
+
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_NAV_BACK, &defaults, OperatingSystem::Mac).as_deref(),
+            Some("cmd-[")
+        );
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_NAV_BACK, &defaults, OperatingSystem::Windows)
+                .as_deref(),
+            Some("alt-left")
+        );
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_APP_HIDE, &defaults, OperatingSystem::Mac).as_deref(),
+            Some("cmd-h")
+        );
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_APP_HIDE, &defaults, OperatingSystem::Windows),
+            None
+        );
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            ACTION_NAV_QUICK_SEARCH.to_string(),
+            Some("mod+p".to_string()),
+        );
+        overrides.insert(ACTION_NAV_OPEN_SETTINGS.to_string(), None);
+
+        assert_eq!(
+            resolve_shortcut_for_os(
+                ACTION_NAV_QUICK_SEARCH,
+                &overrides,
+                OperatingSystem::Windows
+            )
+            .as_deref(),
+            Some("secondary-p")
+        );
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_NAV_OPEN_SETTINGS, &overrides, OperatingSystem::Mac),
+            None
+        );
+    }
+}

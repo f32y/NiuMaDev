@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 #[cfg(windows)]
 use std::fs::File;
@@ -29,7 +29,6 @@ use nmd_chat::agent_client::{
     SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
     TurnUsageMetricsScope, UrlDecision,
 };
-use nmd_chat::drivers::resolve_auth_guidance;
 use nmd_chat::error::ChatError;
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::handoff::FORK_HANDOFF_OPEN_TAG;
@@ -38,9 +37,7 @@ use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
 use nmd_chat::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmd_chat_ui::{
-    ChatViewEvent, CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand,
-    MessageActionTarget, PreparedRow, clear_mermaid_cache, detect_completion_trigger,
-    filter_merged_slash_commands,
+    ChatViewEvent, MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
 };
 use nmd_i18n::{ActiveLocale, ResolvedLocale};
 use nmd_protocol::chat::{
@@ -69,10 +66,7 @@ use nmd_storage::preferences::{
     BusySubmitBehavior, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing, LocalePreference,
     StatusBarItemConfig, StatusBarItemId, ThemePreference,
 };
-use nmd_storage::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    DshProviderOptions, PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions,
-};
+use nmd_storage::provider::{PromptCacheTtl, ProviderApiConfig, ProviderOptions};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_storage::theme::DiffPalettePreference;
 use nmd_ui::{
@@ -105,18 +99,16 @@ use super::test_support::{
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
-    ActiveSurface, AppState, AuxTabId, BackgroundViewLru, HIDDEN_PUBLISHER_COALESCE_MS,
-    MAX_CACHED_BACKGROUND_VIEWS, RIGHT_PANEL_DEFAULT_RATIO, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    detect_os_system_locale, display_chat_title, format_relative_time,
-    next_relative_time_refresh_delay_ms, parse_locale_tag,
+    ActiveSurface, AppState, AuxTabId, HIDDEN_PUBLISHER_COALESCE_MS, MAX_CACHED_BACKGROUND_VIEWS,
+    RIGHT_PANEL_DEFAULT_RATIO, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, detect_os_system_locale,
+    display_chat_title, parse_locale_tag,
 };
 use crate::menus::build_app_menus;
 use crate::shortcuts::{
-    ACTION_APP_HIDE, ACTION_CHAT_FOCUS_OR_QUOTE_SIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK,
-    ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
-    ACTION_WORKSPACE_ADD, ActiveShortcuts, apply_keybindings, find_shortcut_conflicts,
-    format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec,
-    resolve_shortcut_for_os, shortcut_display_label,
+    ACTION_CHAT_FOCUS_OR_QUOTE_SIDE, ACTION_CHAT_NEW, ACTION_NAV_QUICK_SEARCH,
+    ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, ACTION_WORKSPACE_ADD, ActiveShortcuts, apply_keybindings,
+    find_shortcut_conflicts, keystroke_to_shortcut_spec, resolve_shortcut_for_os,
+    shortcut_display_label,
 };
 use crate::update::{
     AppUpdateStatus, PRE_DOWNLOAD_REFRESH_MAX_AGE, UpdateErrorType, UpdaterController,
@@ -124,8 +116,7 @@ use crate::update::{
 };
 use crate::views::MainView;
 use crate::views::composer_view::{
-    ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,
-    filter_model_options, is_queued_item_expandable,
+    ComposerEvent, ComposerSessionState, filter_model_options, is_queued_item_expandable,
 };
 use crate::views::settings_dialog::SettingsSection;
 #[cfg(target_os = "windows")]
@@ -663,27 +654,6 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     }
 }
 
-#[test]
-fn background_view_lru_evicts_oldest_beyond_capacity() {
-    let mut lru = BackgroundViewLru::new(MAX_CACHED_BACKGROUND_VIEWS);
-    let ids: Vec<_> = (0..7).map(|i| ChatId::from(format!("chat-{i}"))).collect();
-
-    for id in &ids[..5] {
-        assert_eq!(lru.touch(id.clone()), None);
-    }
-
-    assert_eq!(lru.len(), 5);
-
-    // Touching chat-0 refreshes it so chat-1 becomes the oldest candidate for eviction.
-    assert_eq!(lru.touch(ids[0].clone()), None);
-    assert_eq!(lru.touch(ids[5].clone()), Some(ids[1].clone()));
-    assert_eq!(lru.touch(ids[6].clone()), Some(ids[2].clone()));
-    assert!(lru.contains(&ids[0]));
-    assert!(!lru.contains(&ids[1]));
-    assert!(!lru.contains(&ids[2]));
-    assert_eq!(lru.len(), 5);
-}
-
 #[gpui::test]
 fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
     let options = cx.read(|cx| main_window_options_with_saved_bounds(None, cx));
@@ -1131,7 +1101,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     assert!(
         pump_until(visual_cx, |vcx| {
             workspace_view
-                .read_with(vcx, |ws, _| ws.active_chat_view_for_test())
+                .read_with(vcx, |ws, _| ws.active_chat_view())
                 .is_some_and(|pane| pane.read_with(vcx, |p, _| p.items().len() == 100))
         })
         .await,
@@ -1143,7 +1113,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     });
     visual_cx.run_until_parked();
     let pane = workspace_view
-        .read_with(visual_cx, |ws, _| ws.active_chat_view_for_test())
+        .read_with(visual_cx, |ws, _| ws.active_chat_view())
         .expect("active chat view");
     assert!(pane.read_with(visual_cx, |pane, _| pane.is_find_open()));
 
@@ -1551,87 +1521,6 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     assert!(
         !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
         "reduce_motion must unmount SettingsDialog immediately on dismiss"
-    );
-}
-
-#[test]
-fn shortcut_registry_normalizes_resolves_and_formats_across_platforms() {
-    assert_eq!(normalize_shortcut_spec("mod+k"), "secondary-k");
-    assert_eq!(normalize_shortcut_spec("mod+shift+o"), "secondary-shift-o");
-    assert_eq!(normalize_shortcut_spec("mod+-"), "secondary--");
-    assert_eq!(normalize_shortcut_spec("secondary-,"), "secondary-,");
-
-    assert_eq!(
-        format_shortcut_for_os("secondary-k", OperatingSystem::Mac).as_deref(),
-        Some("⌘K")
-    );
-    assert_eq!(
-        format_shortcut_for_os("secondary-shift-o", OperatingSystem::Mac).as_deref(),
-        Some("⇧⌘O")
-    );
-    assert_eq!(
-        format_shortcut_for_os("ctrl-cmd-f", OperatingSystem::Mac).as_deref(),
-        Some("⌃⌘F")
-    );
-    assert_eq!(
-        format_shortcut_for_os("secondary-enter", OperatingSystem::Mac).as_deref(),
-        Some("⌘↩")
-    );
-    assert_eq!(
-        format_shortcut_for_os("secondary-k", OperatingSystem::Windows).as_deref(),
-        Some("Ctrl+K")
-    );
-    assert_eq!(
-        format_shortcut_for_os("secondary-shift-o", OperatingSystem::Windows).as_deref(),
-        Some("Ctrl+Shift+O")
-    );
-    assert_eq!(
-        format_shortcut_for_os("alt-left", OperatingSystem::Windows).as_deref(),
-        Some("Alt+Left")
-    );
-    assert_eq!(
-        format_shortcut_for_os("f11", OperatingSystem::Windows).as_deref(),
-        Some("F11")
-    );
-
-    let defaults = BTreeMap::new();
-
-    assert_eq!(
-        resolve_shortcut_for_os(ACTION_NAV_BACK, &defaults, OperatingSystem::Mac).as_deref(),
-        Some("cmd-[")
-    );
-    assert_eq!(
-        resolve_shortcut_for_os(ACTION_NAV_BACK, &defaults, OperatingSystem::Windows).as_deref(),
-        Some("alt-left")
-    );
-    assert_eq!(
-        resolve_shortcut_for_os(ACTION_APP_HIDE, &defaults, OperatingSystem::Mac).as_deref(),
-        Some("cmd-h")
-    );
-    assert_eq!(
-        resolve_shortcut_for_os(ACTION_APP_HIDE, &defaults, OperatingSystem::Windows),
-        None
-    );
-
-    let mut overrides = BTreeMap::new();
-    overrides.insert(
-        ACTION_NAV_QUICK_SEARCH.to_string(),
-        Some("mod+p".to_string()),
-    );
-    overrides.insert(ACTION_NAV_OPEN_SETTINGS.to_string(), None);
-
-    assert_eq!(
-        resolve_shortcut_for_os(
-            ACTION_NAV_QUICK_SEARCH,
-            &overrides,
-            OperatingSystem::Windows
-        )
-        .as_deref(),
-        Some("secondary-p")
-    );
-    assert_eq!(
-        resolve_shortcut_for_os(ACTION_NAV_OPEN_SETTINGS, &overrides, OperatingSystem::Mac),
-        None
     );
 }
 
@@ -2764,57 +2653,6 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     assert!(codex_cfg_raw.contains("trust_level = \"trusted\""));
 }
 
-#[test]
-fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {
-    assert_eq!(
-        detect_completion_trigger("/rev", 4),
-        Some(CompletionTrigger::Slash {
-            range: 0..4,
-            query: "rev".to_string(),
-        })
-    );
-
-    assert_eq!(detect_completion_trigger("/rev arg", 8), None);
-    assert_eq!(detect_completion_trigger("hello\n/rev", 10), None);
-    assert_eq!(detect_completion_trigger("user@example.com", 16), None);
-
-    assert_eq!(
-        detect_completion_trigger("check (@src/ma", 14),
-        Some(CompletionTrigger::Mention {
-            range: 7..14,
-            query: "src/ma".to_string(),
-        })
-    );
-
-    assert_eq!(
-        detect_completion_trigger("first line\n@Cargo", 17),
-        Some(CompletionTrigger::Mention {
-            range: 11..17,
-            query: "Cargo".to_string(),
-        })
-    );
-
-    let commands = vec![
-        MergedSlashCommand {
-            command: SlashCommand::command("compact", "Compress conversation history"),
-            is_builtin: false,
-        },
-        MergedSlashCommand {
-            command: SlashCommand::command("review", "Review git diff changes"),
-            is_builtin: false,
-        },
-        MergedSlashCommand {
-            command: SlashCommand::command("context-review", "Inspect context"),
-            is_builtin: false,
-        },
-    ];
-    let filtered = filter_merged_slash_commands(&commands, "rev", 8);
-
-    assert_eq!(filtered.len(), 2);
-    assert_eq!(filtered[0].command.name, "review");
-    assert_eq!(filtered[1].command.name, "context-review");
-}
-
 struct MockCaptureClient {
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     captured: Arc<Mutex<Vec<PromptSubmission>>>,
@@ -3857,7 +3695,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     visual_cx.run_until_parked();
     click_debug(visual_cx, "selection-menu-quote");
 
-    let draft_after_quote = composer_view.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx));
+    let draft_after_quote = composer_view.read_with(visual_cx, |c, cx| c.draft_text(cx));
     assert!(
         draft_after_quote.starts_with("> ") && draft_after_quote.contains("fn main()"),
         "Quote must insert Markdown blockquote into Composer: got {draft_after_quote:?}"
@@ -3888,10 +3726,10 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 
     // Poll briefly for background Tokio file resolution to deliver the @Ref chip.
     let _ = pump_until(visual_cx, |vcx| {
-        composer_view.read_with(vcx, |c, _| !c.references_for_test().is_empty())
+        composer_view.read_with(vcx, |c, _| !c.references().is_empty())
     })
     .await;
-    let refs = composer_view.read_with(visual_cx, |c, _| c.references_for_test().to_vec());
+    let refs = composer_view.read_with(visual_cx, |c, _| c.references().to_vec());
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].relative_path, "src/main.rs");
 
@@ -4947,7 +4785,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     assert!(mode_bounds.origin.x < model_bounds.origin.x);
 
     let has_full_access = composer.read_with(visual_cx, |c, _| {
-        c.session_config_options_for_test()
+        c.session_config_options()
             .iter()
             .find(|opt| opt.id == "mode")
             .is_some_and(|opt| {
@@ -4982,7 +4820,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     );
 
     let queued_snapshot: Vec<(String, String)> = composer.read_with(visual_cx, |c, _| {
-        c.session_config_options_for_test()
+        c.session_config_options()
             .iter()
             .map(|opt| (opt.id.clone(), opt.current_value.clone()))
             .collect()
@@ -5113,41 +4951,6 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
         "permission mode dropdown must unlock after turn completes"
     );
-}
-
-#[test]
-fn permission_mode_highlight_matches_only_full_access() {
-    use nmd_chat::drivers::is_elevated_permission_mode;
-
-    assert!(is_elevated_permission_mode(
-        "full-access",
-        Some("Full access")
-    ));
-    assert!(is_elevated_permission_mode(
-        "danger-full-access",
-        Some("Full Access")
-    ));
-    assert!(is_elevated_permission_mode("bypassPermissions", None));
-    assert!(is_elevated_permission_mode(
-        "custom-id",
-        Some("Full access")
-    ));
-
-    for (value, label) in [
-        ("auto", Some("Auto")),
-        ("default", Some("Ask")),
-        ("ask", Some("Ask")),
-        ("acceptEdits", Some("Accept edits")),
-        ("plan", Some("Plan")),
-        ("dontAsk", Some("Don't ask")),
-        ("workspace-write", Some("Workspace Write")),
-        ("read-only", Some("Read Only")),
-    ] {
-        assert!(
-            !is_elevated_permission_mode(value, label),
-            "mode ({value}, {label:?}) must render with normal text color"
-        );
-    }
 }
 
 #[gpui::test]
@@ -6995,228 +6798,6 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     let written = fs::read_to_string(&exported_path).expect("read exported markdown file");
     assert!(written.contains("# Export Architecture"));
     assert!(written.contains("Here is the architecture for: Explain architecture"));
-}
-
-#[test]
-fn auth_required_guidance_and_composer_height_cover_all_providers() {
-    let claude = ProviderConfig {
-        id: ProviderId::from("claude"),
-        name: "Claude Code".to_string(),
-        icon: "claudecode".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: String::new(),
-            config_dir: String::new(),
-            allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 0,
-    };
-    let claude_guidance = resolve_auth_guidance(Some(&claude), Some(ProviderType::Claude));
-
-    assert_eq!(claude_guidance.provider_name, "Claude Code");
-    assert_eq!(
-        claude_guidance.login_command.as_deref(),
-        Some("claude auth login")
-    );
-    assert_eq!(claude_guidance.env_var_hint, Some("ANTHROPIC_API_KEY"));
-
-    let mut custom_claude = claude.clone();
-
-    custom_claude.options = ProviderOptions::Claude(ClaudeProviderOptions {
-        binary_path: "/Applications/Claude CLI/claude".to_string(),
-        config_dir: String::new(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        debug_log: false,
-        custom_api: None,
-    });
-
-    let custom_guidance = resolve_auth_guidance(Some(&custom_claude), Some(ProviderType::Claude));
-    assert_eq!(
-        custom_guidance.login_command.as_deref(),
-        Some("\"/Applications/Claude CLI/claude\" auth login")
-    );
-
-    let codex = ProviderConfig {
-        id: ProviderId::from("codex"),
-        name: "Codex".to_string(),
-        icon: "codex".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Codex(CodexProviderOptions {
-            binary_path: String::new(),
-            home_path: String::new(),
-            allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 1,
-    };
-    let codex_guidance = resolve_auth_guidance(Some(&codex), Some(ProviderType::Codex));
-
-    assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
-    assert_eq!(codex_guidance.env_var_hint, Some("OPENAI_API_KEY"));
-
-    let dsh = ProviderConfig {
-        id: ProviderId::from("dsh"),
-        name: "DeepSeek".to_string(),
-        icon: "deepseek".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Dsh(DshProviderOptions {
-            binary_path: String::new(),
-            home_path: String::new(),
-            allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 2,
-    };
-    let dsh_guidance = resolve_auth_guidance(Some(&dsh), Some(ProviderType::Dsh));
-
-    assert_eq!(dsh_guidance.login_command, None);
-    assert_eq!(dsh_guidance.env_var_hint, Some("DEEPSEEK_API_KEY"));
-
-    let antigravity = ProviderConfig {
-        id: ProviderId::from("antigravity"),
-        name: "Antigravity".to_string(),
-        icon: "antigravity".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Antigravity(AntigravityProviderOptions {
-            binary_path: String::new(),
-            allow_bypass_permissions: true,
-            auto_allow_mcp_in_auto_mode: false,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 3,
-    };
-    let agy_guidance = resolve_auth_guidance(Some(&antigravity), Some(ProviderType::Antigravity));
-
-    assert_eq!(agy_guidance.provider_name, "Antigravity");
-    assert_eq!(agy_guidance.login_command, None);
-    assert_eq!(agy_guidance.env_var_hint, None);
-    assert_eq!(
-        agy_guidance.custom_hint_i18n_key,
-        Some("auth_required.hint_antigravity")
-    );
-
-    let acp = ProviderConfig {
-        id: ProviderId::from("gemini-acp"),
-        name: "Gemini CLI".to_string(),
-        icon: "geminicli".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: ProviderOptions::Acp(AcpProviderOptions {
-            preset: Some("gemini-cli".to_string()),
-            command: "gemini".to_string(),
-            args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 4,
-    };
-    let acp_guidance = resolve_auth_guidance(Some(&acp), Some(ProviderType::Acp));
-
-    assert_eq!(acp_guidance.provider_name, "Gemini CLI");
-    assert_eq!(acp_guidance.login_command, None);
-    assert_eq!(acp_guidance.env_var_hint, None);
-
-    let error_session = ComposerSessionState {
-        provider_id: Some(claude.id.clone()),
-        provider_type: Some(ProviderType::Claude),
-        phase: ChatPhase::Error,
-        last_error: Some("401 unauthorized".to_string()),
-        ..ComposerSessionState::default()
-    };
-
-    let auth_session = ComposerSessionState {
-        phase: ChatPhase::AuthRequired,
-        ..error_session.clone()
-    };
-    let empty_expanded = HashSet::new();
-
-    let error_height = compute_composer_height_with_prompt_state(
-        px(56.0),
-        &error_session,
-        false,
-        None,
-        Some(&claude),
-        0.0,
-        0,
-        0,
-        false,
-        &empty_expanded,
-        false,
-        false,
-    );
-
-    let auth_claude_height = compute_composer_height_with_prompt_state(
-        px(56.0),
-        &auth_session,
-        false,
-        None,
-        Some(&claude),
-        0.0,
-        0,
-        0,
-        false,
-        &empty_expanded,
-        false,
-        false,
-    );
-
-    let auth_acp_height = compute_composer_height_with_prompt_state(
-        px(56.0),
-        &auth_session,
-        false,
-        None,
-        Some(&acp),
-        0.0,
-        0,
-        0,
-        false,
-        &empty_expanded,
-        false,
-        false,
-    );
-
-    assert!(
-        auth_claude_height > error_height,
-        "auth recovery card must reserve more vertical space than the 1-line error strip"
-    );
-    assert!(
-        auth_claude_height > auth_acp_height,
-        "providers with a CLI login command row must reserve space for the command snippet"
-    );
 }
 
 #[gpui::test]
@@ -9402,7 +8983,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 
     let active_chat_after_commit = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("active chat view after commit rename");
 
@@ -9458,7 +9039,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 
     let active_chat_after_cancel = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("active chat view after cancel rename");
 
@@ -12970,7 +12551,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 
     let active_chat_view = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("active chat view after sidebar rename");
 
@@ -15612,7 +15193,7 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
                 texts,
                 chat_view.read(cx).slots().phase,
                 ws_view.has_pending_trust_modal(),
-                ws_view.composer_view().read(cx).draft_text_for_test(cx),
+                ws_view.composer_view().read(cx).draft_text(cx),
             )
         });
 
@@ -17273,7 +16854,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
     let option_value = |vcx: &mut VisualTestContext, id: &str| -> Option<String> {
         composer.read_with(vcx, |c, _| {
-            c.session_config_options_for_test()
+            c.session_config_options()
                 .iter()
                 .find(|opt| opt.id == id)
                 .map(|opt| opt.current_value.clone())
@@ -18337,25 +17918,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
     );
 }
 
-#[test]
-fn relative_time_refresh_delay_tracks_bucket_rollovers() {
-    let base = 1_700_000_000_000;
-    assert_eq!(format_relative_time(base, base), "now");
-    assert_eq!(next_relative_time_refresh_delay_ms(base, base), 60_250);
-    let after_first_rollover = base + next_relative_time_refresh_delay_ms(base, base);
-    assert_eq!(format_relative_time(base, after_first_rollover), "1m");
-
-    let after_second_rollover =
-        after_first_rollover + next_relative_time_refresh_delay_ms(base, after_first_rollover);
-    assert_eq!(format_relative_time(base, after_second_rollover), "2m");
-    let one_hour_in = base + 3_600_250;
-    assert_eq!(format_relative_time(base, one_hour_in), "1h");
-    assert_eq!(
-        next_relative_time_refresh_delay_ms(base, one_hour_in),
-        3_600_000
-    );
-}
-
 #[gpui::test]
 async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns(
     cx: &mut TestAppContext,
@@ -18961,7 +18523,7 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
         "MouseDown on Send must not steal focus from the composer input"
     );
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx)),
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "Hello click",
         "Send must trigger on MouseUp, not MouseDown"
     );
@@ -21677,7 +21239,7 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 
     let chat_pane = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("active chat pane");
     assert!(chat_pane.read_with(visual_cx, |p, _| p.is_find_open()));
@@ -22616,7 +22178,7 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
 
     let main_chat_view = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("active main chat view");
 
@@ -22923,7 +22485,7 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
 
     let main_chat_view = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("main chat view");
 
@@ -23021,7 +22583,7 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 
     let chat_view = view
         .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view_for_test()
+            v.workspace_view().read(cx).active_chat_view()
         })
         .expect("active chat view");
 
@@ -23240,7 +22802,7 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
     visual_cx.run_until_parked();
 
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx)),
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "x",
         "Case 5: keystrokes after clicking chat with FindBar open must enter composer"
     );

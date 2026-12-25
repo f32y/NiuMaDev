@@ -521,3 +521,42 @@ pub fn format_exact_timestamp(timestamp_ms: u64, now_ms: u64) -> Option<SharedSt
 
     Some(SharedString::from(formatted))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::format_exact_timestamp;
+
+    #[test]
+    fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
+        assert_eq!(format_exact_timestamp(0, 1_700_000_000_000), None);
+
+        // Mid-year anchor avoids timezone date-boundary edge cases across UTC-12..UTC+14.
+        let now_ms: u64 = 1_750_000_000_000;
+
+        let same_day = format_exact_timestamp(now_ms, now_ms).expect("same-day timestamp");
+        assert_eq!(same_day.len(), 5, "expected HH:MM, got {same_day}");
+        assert_eq!(same_day.matches(':').count(), 1);
+        assert!(!same_day.contains('-'));
+
+        // 10 days earlier in June stays in the same local year on a different local date.
+        let earlier_same_year_ms = now_ms - 10 * 86_400 * 1000;
+        let same_year =
+            format_exact_timestamp(earlier_same_year_ms, now_ms).expect("same-year timestamp");
+        assert_eq!(same_year.len(), 11, "expected MM-DD HH:MM, got {same_year}");
+        assert_eq!(same_year.matches('-').count(), 1);
+        assert_eq!(same_year.matches(':').count(), 1);
+
+        // 400 days earlier crosses into the prior local year everywhere.
+        let prior_year_ms = now_ms - 400 * 86_400 * 1000;
+        let prior_year =
+            format_exact_timestamp(prior_year_ms, now_ms).expect("prior-year timestamp");
+
+        assert_eq!(
+            prior_year.len(),
+            16,
+            "expected YYYY-MM-DD HH:MM, got {prior_year}"
+        );
+        assert_eq!(prior_year.matches('-').count(), 2);
+        assert_eq!(prior_year.matches(':').count(), 1);
+    }
+}

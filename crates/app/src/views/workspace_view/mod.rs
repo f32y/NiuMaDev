@@ -1356,14 +1356,6 @@ impl WorkspaceView {
         false
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_chat_view_for_test(&self) -> Option<Entity<ChatView>> {
-        self.active_chat_id
-            .as_ref()
-            .and_then(|id| self.cached_views.get(id))
-            .map(|entry| entry.pane.clone())
-    }
-
     fn should_focus_composer(&self, allow_when_find_open: bool, cx: &App) -> bool {
         let blocked_by_find = !allow_when_find_open
             && self

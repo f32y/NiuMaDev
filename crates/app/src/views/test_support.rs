@@ -1,13 +1,106 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
 use gpui_tokio::Tokio;
+use nmd_chat::runtime::AgentClientFactory;
 use nmd_i18n::ResolvedLocale;
+use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::MainView;
 use crate::app_runtime::AppRuntime;
-use crate::app_state::sync_ui_labels;
+use crate::app_state::{AppState, sync_ui_labels};
+
+/// Builder for [`AppTestHarness`] that centralizes TempDir, `AppRuntime`, `init_test_app`, and
+/// `MainView` mounting so GPUI integration tests avoid repeated boilerplate.
+#[allow(dead_code)]
+pub(super) struct AppTestBuilder {
+    use_disk_db: bool,
+    client_factory: Option<Arc<dyn AgentClientFactory>>,
+}
+
+#[allow(dead_code)]
+impl AppTestBuilder {
+    pub(super) fn disk_db(mut self) -> Self {
+        self.use_disk_db = true;
+        self
+    }
+
+    pub(super) fn with_factory(mut self, factory: Arc<dyn AgentClientFactory>) -> Self {
+        self.client_factory = Some(factory);
+        self
+    }
+
+    pub(super) fn mount<'a>(self, cx: &'a mut TestAppContext) -> AppTestHarness<'a> {
+        let temp_dir = TempDir::new().expect("temp data dir");
+
+        let runtime = if self.use_disk_db {
+            AppRuntime::open_at_with_factory(temp_dir.path().to_path_buf(), self.client_factory)
+                .expect("open disk runtime")
+        } else {
+            AppRuntime::open_in_memory_with_factory(temp_dir.path(), self.client_factory)
+                .expect("open in-memory runtime")
+        };
+
+        init_test_app(cx);
+        let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
+
+        AppTestHarness {
+            temp_dir,
+            runtime,
+            view,
+            visual_cx,
+        }
+    }
+}
+
+/// Self-contained GPUI desktop test harness keeping the temporary data directory alive and
+/// exposing semantic interaction and wait helpers.
+#[allow(dead_code)]
+pub(super) struct AppTestHarness<'a> {
+    pub(super) temp_dir: TempDir,
+    pub(super) runtime: AppRuntime,
+    pub(super) view: Entity<MainView>,
+    pub(super) visual_cx: &'a mut VisualTestContext,
+}
+
+#[allow(dead_code)]
+impl<'a> AppTestHarness<'a> {
+    pub(super) fn builder() -> AppTestBuilder {
+        AppTestBuilder {
+            use_disk_db: false,
+            client_factory: None,
+        }
+    }
+
+    pub(super) fn store(&mut self) -> Entity<AppState> {
+        self.view
+            .read_with(self.visual_cx, |view, _| view.store.clone())
+    }
+
+    pub(super) async fn wait_ready(&mut self) {
+        wait_for_runtime(&self.runtime, self.visual_cx).await;
+    }
+
+    pub(super) fn click(&mut self, selector: &'static str) {
+        click_debug(self.visual_cx, selector);
+    }
+
+    pub(super) async fn wait_visible(&mut self, selector: &'static str) {
+        assert!(
+            pump_until(self.visual_cx, |vcx| vcx.debug_bounds(selector).is_some()).await,
+            "expected debug selector `{selector}` to become visible"
+        );
+    }
+
+    pub(super) async fn wait_hidden(&mut self, selector: &'static str) {
+        assert!(
+            pump_until(self.visual_cx, |vcx| vcx.debug_bounds(selector).is_none()).await,
+            "expected debug selector `{selector}` to become hidden"
+        );
+    }
+}
 
 pub(super) fn init_test_app(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();

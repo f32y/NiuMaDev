@@ -806,4 +806,28 @@ mod tests {
         assert_eq!(resolved_node, node_exe);
         assert_eq!(resolved_script, script);
     }
+
+    #[test]
+    fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
+        use tempfile::TempDir;
+
+        let temp = TempDir::new().expect("temp dir");
+        let bin_dir = temp.path().join("bin");
+        let pkg_dir = bin_dir.join("node_modules").join("demo");
+        fs::create_dir_all(&pkg_dir).expect("create dirs");
+        let script = pkg_dir.join("cli.js");
+        let shim = bin_dir.join("demo.cmd");
+        fs::write(&script, "console.log('ok');").expect("write script");
+
+        fs::write(
+            &shim,
+            "@ECHO off\r\n\"%~dp0\\node.exe\" \"%dp0%\\node_modules\\demo\\cli.js\" %*\r\n",
+        )
+        .expect("write cmd shim");
+
+        let unwrapped = LoginShellEnv::unwrap_windows_npm_shim(&shim).expect("unwrap cmd shim");
+        assert_eq!(unwrapped.1, script);
+        let env_map = LoginShellEnv::resolve();
+        assert!(!env_map.is_empty());
+    }
 }

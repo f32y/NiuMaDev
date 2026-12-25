@@ -268,4 +268,128 @@ mod tests {
             152.0
         );
     }
+
+    #[test]
+    fn auth_required_composer_height_reserves_card_and_command_space() {
+        use std::collections::HashSet;
+
+        use gpui::px;
+        use nmd_base::id::ProviderId;
+        use nmd_protocol::chat::ChatPhase;
+        use nmd_protocol::provider::ProviderType;
+        use nmd_storage::provider::{
+            AcpProviderOptions, ClaudeProviderOptions, ProviderConfig, ProviderOptions,
+        };
+
+        use super::super::{ComposerSessionState, compute_composer_height_with_prompt_state};
+
+        let claude = ProviderConfig {
+            id: ProviderId::from("claude"),
+            name: "Claude Code".to_string(),
+            icon: "claudecode".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Claude(ClaudeProviderOptions {
+                binary_path: String::new(),
+                config_dir: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        let acp = ProviderConfig {
+            id: ProviderId::from("gemini-acp"),
+            name: "Gemini CLI".to_string(),
+            icon: "geminicli".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Acp(AcpProviderOptions {
+                preset: Some("gemini-cli".to_string()),
+                command: "gemini".to_string(),
+                args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 4,
+        };
+
+        let error_session = ComposerSessionState {
+            provider_id: Some(claude.id.clone()),
+            provider_type: Some(ProviderType::Claude),
+            phase: ChatPhase::Error,
+            last_error: Some("401 unauthorized".to_string()),
+            ..ComposerSessionState::default()
+        };
+
+        let auth_session = ComposerSessionState {
+            phase: ChatPhase::AuthRequired,
+            ..error_session.clone()
+        };
+        let empty_expanded = HashSet::new();
+
+        let error_height = compute_composer_height_with_prompt_state(
+            px(56.0),
+            &error_session,
+            false,
+            None,
+            Some(&claude),
+            0.0,
+            0,
+            0,
+            false,
+            &empty_expanded,
+            false,
+            false,
+        );
+
+        let auth_claude_height = compute_composer_height_with_prompt_state(
+            px(56.0),
+            &auth_session,
+            false,
+            None,
+            Some(&claude),
+            0.0,
+            0,
+            0,
+            false,
+            &empty_expanded,
+            false,
+            false,
+        );
+
+        let auth_acp_height = compute_composer_height_with_prompt_state(
+            px(56.0),
+            &auth_session,
+            false,
+            None,
+            Some(&acp),
+            0.0,
+            0,
+            0,
+            false,
+            &empty_expanded,
+            false,
+            false,
+        );
+
+        assert!(
+            auth_claude_height > error_height,
+            "auth recovery card must reserve more vertical space than the 1-line error strip"
+        );
+        assert!(
+            auth_claude_height > auth_acp_height,
+            "providers with a CLI login command row must reserve space for the command snippet"
+        );
+    }
 }

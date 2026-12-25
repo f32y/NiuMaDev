@@ -218,7 +218,7 @@ mod tests {
     use nmd_base::id::BlobId;
     use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceType, QueuePauseReason};
 
-    use super::PromptQueue;
+    use super::{MAX_QUEUED_PROMPTS, PromptQueue};
 
     #[test]
     fn prompt_queue_take_move_update_and_clear_pause_on_last_remove() {
@@ -286,5 +286,35 @@ mod tests {
         assert!(queue.remove("b"));
         assert!(queue.is_empty());
         assert_eq!(queue.paused_reason(), None);
+    }
+
+    #[test]
+    fn prompt_queue_enforces_max_capacity() {
+        let mut queue = PromptQueue::new();
+
+        for i in 0..MAX_QUEUED_PROMPTS {
+            queue
+                .enqueue(
+                    format!("id-{i}"),
+                    format!("prompt {i}"),
+                    Vec::new(),
+                    None,
+                    i as u64,
+                )
+                .expect("enqueue within cap");
+        }
+
+        assert!(
+            queue
+                .enqueue(
+                    "overflow".to_string(),
+                    "extra".to_string(),
+                    Vec::new(),
+                    None,
+                    999
+                )
+                .is_err(),
+            "queue must reject items above MAX_QUEUED_PROMPTS"
+        );
     }
 }

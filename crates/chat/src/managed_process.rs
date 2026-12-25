@@ -850,4 +850,16 @@ mod tests {
             "synchronous fallback terminate must kill the child process"
         );
     }
+
+    #[test]
+    fn stderr_ring_buffer_evicts_oldest_lines_at_capacity() {
+        let mut ring = StderrRingBuffer::new(4, 1024);
+
+        for i in 0..10 {
+            ring.push_line(format!("err-line-{i}"));
+        }
+
+        assert_eq!(ring.recent_lines().len(), 4);
+        assert_eq!(ring.recent_lines()[0], "err-line-6");
+    }
 }

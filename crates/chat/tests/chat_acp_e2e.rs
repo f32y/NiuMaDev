@@ -11,7 +11,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmd_base::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmd_base::id::{ChatId, HtmlRenderId, ProviderId, WorkspaceId};
 use nmd_chat::acp::{AcpClient, AcpDialect};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{
@@ -19,23 +19,17 @@ use nmd_chat::agent_client::{
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
-use nmd_chat::managed_process::{
-    DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, StderrRingBuffer,
-};
+use nmd_chat::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_chat::mcp::{
     BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
     MCP_BRIDGE_TOKEN_ENV, post_mcp_loopback_request,
 };
-use nmd_chat::prompt_queue::{MAX_QUEUED_PROMPTS, PromptQueue};
 use nmd_chat::runtime::{
     AgentClientFactory, ChatRuntime, ClientSpawnRequest, CreateChatRequest, ForkChatRequest,
     ResumeChatRequest,
 };
-use nmd_chat::view_publisher::{ViewPublisher, ViewPublisherConfig};
-use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionType, QueuePauseReason,
-    TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
+    ChatPhase, ContextUsage, PermissionOptionType, QueuePauseReason, TranscriptItem, TurnOutcome,
 };
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -1207,92 +1201,6 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     harness.runtime.shutdown().await;
 }
 
-#[test]
-fn view_publisher_coalescing_and_byte_budget_bounds() {
-    let mut publisher = ViewPublisher::new(
-        ChatId::from("chat-vp"),
-        Vec::new(),
-        ViewSlots::default(),
-        ViewPublisherConfig {
-            coalesce_ms: 16,
-            max_patch_log: 50,
-            max_patch_log_bytes: 256,
-            default_page_size: 40,
-        },
-    );
-
-    let item_id = TranscriptItemId::from("msg-1");
-
-    publisher.push_item(TranscriptItem::AssistantMessage(Box::new(
-        AssistantMessageItem {
-            id: item_id.clone(),
-            turn: 1,
-            text: "a".to_string(),
-            images: None,
-            async_questions: None,
-            streaming: true,
-            created_at_ms: 1,
-        },
-    )));
-
-    publisher.append_text(0, &item_id, "b");
-    publisher.append_text(0, &item_id, "c");
-    publisher.replace_slot(ViewSlotPatch::Title("Draft 1".to_string()));
-    publisher.replace_slot(ViewSlotPatch::Title("Draft 2".to_string()));
-    let patch1 = publisher.flush().expect("first coalesced patch");
-
-    // Two AppendText deltas must coalesce into one "bc", and two Title slots into "Draft 2".
-    let append_deltas: Vec<&str> = patch1
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            ViewOp::AppendText { delta, .. } => Some(delta.as_str()),
-            _ => None,
-        })
-        .collect();
-
-    let titles: Vec<&str> = patch1
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            ViewOp::ReplaceSlot {
-                slot: ViewSlotPatch::Title(title),
-            } => Some(title.as_str()),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(append_deltas, vec!["bc"]);
-    assert_eq!(titles, vec!["Draft 2"]);
-
-    // Lightweight SetStreaming op.
-    publisher.set_streaming(0, &item_id, false);
-    let patch2 = publisher.flush().expect("set_streaming patch");
-
-    assert!(matches!(
-        patch2.ops.as_slice(),
-        [ViewOp::SetStreaming {
-            streaming: false,
-            ..
-        }]
-    ));
-
-    // Push large patches exceeding max_patch_log_bytes = 256 so old revisions are evicted.
-    for i in 0..8 {
-        publisher.append_text(0, &item_id, &format!("payload-{i}-{}", "x".repeat(60)));
-        publisher.flush();
-    }
-
-    assert!(
-        publisher.patch_log_bytes() <= 256,
-        "patch log bytes must stay within budget"
-    );
-    assert!(
-        publisher.patches_since(1).is_none(),
-        "evicted revision must return None to trigger snapshot resync"
-    );
-}
-
 #[tokio::test]
 async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
     let temp = TempDir::new().expect("temp dir");
@@ -1553,45 +1461,6 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
     server.shutdown().await;
 }
 
-#[test]
-fn prompt_queue_and_stderr_ring_buffer_enforce_bounds() {
-    let mut queue = PromptQueue::new();
-
-    for i in 0..MAX_QUEUED_PROMPTS {
-        queue
-            .enqueue(
-                format!("id-{i}"),
-                format!("prompt {i}"),
-                Vec::new(),
-                None,
-                i as u64,
-            )
-            .expect("enqueue within cap");
-    }
-
-    assert!(
-        queue
-            .enqueue(
-                "overflow".to_string(),
-                "extra".to_string(),
-                Vec::new(),
-                None,
-                999
-            )
-            .is_err(),
-        "queue must reject items above MAX_QUEUED_PROMPTS"
-    );
-
-    let mut ring = StderrRingBuffer::new(4, 1024);
-
-    for i in 0..10 {
-        ring.push_line(format!("err-line-{i}"));
-    }
-
-    assert_eq!(ring.recent_lines().len(), 4);
-    assert_eq!(ring.recent_lines()[0], "err-line-6");
-}
-
 #[tokio::test]
 async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip() {
     let harness = setup_test_harness(16).await;
@@ -1724,28 +1593,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
     harness.runtime.shutdown().await;
-}
-
-#[test]
-fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
-    let temp = TempDir::new().expect("temp dir");
-    let bin_dir = temp.path().join("bin");
-    let pkg_dir = bin_dir.join("node_modules").join("demo");
-    fs::create_dir_all(&pkg_dir).expect("create dirs");
-    let script = pkg_dir.join("cli.js");
-    let shim = bin_dir.join("demo.cmd");
-    fs::write(&script, "console.log('ok');").expect("write script");
-
-    fs::write(
-        &shim,
-        "@ECHO off\r\n\"%~dp0\\node.exe\" \"%dp0%\\node_modules\\demo\\cli.js\" %*\r\n",
-    )
-    .expect("write cmd shim");
-
-    let unwrapped = LoginShellEnv::unwrap_windows_npm_shim(&shim).expect("unwrap cmd shim");
-    assert_eq!(unwrapped.1, script);
-    let env_map = LoginShellEnv::resolve();
-    assert!(!env_map.is_empty());
 }
 
 #[tokio::test]

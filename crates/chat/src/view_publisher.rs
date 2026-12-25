@@ -776,4 +776,90 @@ mod tests {
             TranscriptPersistencePlan::FullReplace(items) if items.len() == 2
         ));
     }
+
+    #[test]
+    fn view_publisher_coalescing_and_byte_budget_bounds() {
+        use nmd_protocol::chat::{AssistantMessageItem, ViewOp, ViewSlotPatch};
+
+        let mut publisher = ViewPublisher::new(
+            ChatId::from("chat-vp"),
+            Vec::new(),
+            ViewSlots::default(),
+            ViewPublisherConfig {
+                coalesce_ms: 16,
+                max_patch_log: 50,
+                max_patch_log_bytes: 256,
+                default_page_size: 40,
+            },
+        );
+
+        let item_id = TranscriptItemId::from("msg-1");
+
+        publisher.push_item(TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: item_id.clone(),
+                turn: 1,
+                text: "a".to_string(),
+                images: None,
+                async_questions: None,
+                streaming: true,
+                created_at_ms: 1,
+            },
+        )));
+
+        publisher.append_text(0, &item_id, "b");
+        publisher.append_text(0, &item_id, "c");
+        publisher.replace_slot(ViewSlotPatch::Title("Draft 1".to_string()));
+        publisher.replace_slot(ViewSlotPatch::Title("Draft 2".to_string()));
+        let patch1 = publisher.flush().expect("first coalesced patch");
+
+        // Two AppendText deltas must coalesce into one "bc", and two Title slots into "Draft 2".
+        let append_deltas: Vec<&str> = patch1
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                ViewOp::AppendText { delta, .. } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        let titles: Vec<&str> = patch1
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Title(title),
+                } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(append_deltas, vec!["bc"]);
+        assert_eq!(titles, vec!["Draft 2"]);
+
+        publisher.set_streaming(0, &item_id, false);
+        let patch2 = publisher.flush().expect("set_streaming patch");
+
+        assert!(matches!(
+            patch2.ops.as_slice(),
+            [ViewOp::SetStreaming {
+                streaming: false,
+                ..
+            }]
+        ));
+
+        for i in 0..8 {
+            publisher.append_text(0, &item_id, &format!("payload-{i}-{}", "x".repeat(60)));
+            publisher.flush();
+        }
+
+        assert!(
+            publisher.patch_log_bytes() <= 256,
+            "patch log bytes must stay within budget"
+        );
+        assert!(
+            publisher.patches_since(1).is_none(),
+            "evicted revision must return None to trigger snapshot resync"
+        );
+    }
 }

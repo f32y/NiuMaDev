@@ -9,15 +9,11 @@ use gpui::{
 use nmd_base::id::{ChatId, HtmlRenderId, ToolCallId, TranscriptItemId};
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineType, ForkBannerInfo, GrouperUpdate,
-    INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
-    MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
-    PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep, active_html_webview_count,
-    clear_diff_cache, clear_diff_shaped_line_cache, clear_highlight_cache,
-    compute_tool_diff_summary, configure_html_webview_host, diff_cache_stats,
-    diff_shaped_line_cache_len, format_exact_timestamp, highlight_cache_stats,
-    highlight_code_blocking, is_highlight_engine_loaded, is_html_webview_runtime_alive,
-    parse_markdown_blocks, peek_or_queue_code_highlight, release_chat_html_previews,
-    resolve_syntax_theme,
+    INITIAL_VISIBLE_DIFF_LINES, MessageActionTarget, PreparedRow, TranscriptGrouper, WorkGroupRow,
+    WorkStep, active_html_webview_count, clear_diff_cache, clear_diff_shaped_line_cache,
+    clear_highlight_cache, compute_tool_diff_summary, configure_html_webview_host,
+    diff_cache_stats, diff_shaped_line_cache_len, highlight_cache_stats,
+    is_highlight_engine_loaded, is_html_webview_runtime_alive, release_chat_html_previews,
 };
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
@@ -30,7 +26,7 @@ use nmd_protocol::chat::{
     derive_view_slots_activity,
 };
 use nmd_protocol::state::ChatWidthPreference;
-use nmd_ui::{CollapsibleMotion, Theme};
+use nmd_ui::CollapsibleMotion;
 use parking_lot::Mutex;
 
 fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
@@ -145,41 +141,6 @@ fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-}
-
-#[test]
-fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
-    let blocks = parse_markdown_blocks(
-        "Here is a **partial bold\n\n```rust\nfn main() {\n    println!(\"hi\");",
-        true,
-    );
-    assert_eq!(blocks.len(), 2);
-
-    assert!(matches!(blocks[0], MarkdownBlock::Paragraph(_)));
-
-    match &blocks[1] {
-        MarkdownBlock::CodeBlock {
-            language,
-            code,
-            line_count,
-            is_closed,
-            ..
-        } => {
-            assert_eq!(language.as_deref(), Some("rust"));
-            assert!(!*is_closed);
-            assert_eq!(*line_count, 2);
-            assert!(code.contains("fn main()"));
-        }
-        other => panic!("expected unclosed code block, got {other:?}"),
-    }
-
-    let closed_blocks = parse_markdown_blocks("```rust\nfn ok() {}\n```\n", false);
-    assert_eq!(closed_blocks.len(), 1);
-
-    match &closed_blocks[0] {
-        MarkdownBlock::CodeBlock { is_closed, .. } => assert!(*is_closed),
-        other => panic!("expected closed code block, got {other:?}"),
-    }
 }
 
 #[test]
@@ -675,39 +636,6 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
     pane.read_with(visual_cx, |pane, _| {
         assert_eq!(pane.row_count(), 1);
     });
-}
-
-#[test]
-fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
-    assert_eq!(format_exact_timestamp(0, 1_700_000_000_000), None);
-
-    // Mid-year anchor avoids timezone date-boundary edge cases across UTC-12..UTC+14.
-    let now_ms: u64 = 1_750_000_000_000;
-
-    let same_day = format_exact_timestamp(now_ms, now_ms).expect("same-day timestamp");
-    assert_eq!(same_day.len(), 5, "expected HH:MM, got {same_day}");
-    assert_eq!(same_day.matches(':').count(), 1);
-    assert!(!same_day.contains('-'));
-
-    // 10 days earlier in June -> guaranteed same local year and different local date everywhere.
-    let earlier_same_year_ms = now_ms - 10 * 86_400 * 1000;
-    let same_year =
-        format_exact_timestamp(earlier_same_year_ms, now_ms).expect("same-year timestamp");
-    assert_eq!(same_year.len(), 11, "expected MM-DD HH:MM, got {same_year}");
-    assert_eq!(same_year.matches('-').count(), 1);
-    assert_eq!(same_year.matches(':').count(), 1);
-
-    // 400 days earlier -> guaranteed previous local year everywhere.
-    let prior_year_ms = now_ms - 400 * 86_400 * 1000;
-    let prior_year = format_exact_timestamp(prior_year_ms, now_ms).expect("prior-year timestamp");
-
-    assert_eq!(
-        prior_year.len(),
-        16,
-        "expected YYYY-MM-DD HH:MM, got {prior_year}"
-    );
-    assert_eq!(prior_year.matches('-').count(), 2);
-    assert_eq!(prior_year.matches(':').count(), 1);
 }
 
 #[gpui::test]
@@ -1640,88 +1568,6 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
         after_repaint, painted_count,
         "subsequent repaint at same scroll offset must reuse cached ShapedLines"
     );
-}
-
-#[test]
-fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() {
-    clear_highlight_cache();
-    let light_theme = Theme::default_light();
-    let dark_theme = Theme::default_dark();
-    assert_ne!(
-        resolve_syntax_theme(&light_theme),
-        resolve_syntax_theme(&dark_theme)
-    );
-
-    // 1. Streaming unclosed code fence must stay plain text and enqueue zero jobs.
-    let lang = SharedString::from("rust");
-    let sample = SharedString::from("pub fn greet(name: &str) -> usize {\n    name.len()\n}");
-    let mut pending = Vec::new();
-    assert!(
-        peek_or_queue_code_highlight(Some(&lang), &sample, false, &light_theme, &mut pending)
-            .is_none()
-    );
-    assert!(
-        pending.is_empty(),
-        "unclosed streaming code block must never schedule syntax highlighting"
-    );
-
-    // 2. Oversized block (> 128 KiB) must fall back to plain text without enqueueing.
-    let huge_code =
-        SharedString::from("let x = 1;\n".repeat((MAX_HIGHLIGHT_BLOCK_BYTES / 10) + 64));
-    assert!(huge_code.len() > MAX_HIGHLIGHT_BLOCK_BYTES);
-    assert!(
-        peek_or_queue_code_highlight(Some(&lang), &huge_code, true, &light_theme, &mut pending)
-            .is_none()
-    );
-    assert!(
-        pending.is_empty(),
-        "code block above 128 KiB must fall back to plain text"
-    );
-
-    // 3. Closed normal Rust block highlights cleanly with valid UTF-8 byte ranges.
-    let theme_name = resolve_syntax_theme(&dark_theme);
-    let runs = highlight_code_blocking("rust", sample.as_ref(), theme_name);
-    assert!(
-        !runs.is_empty(),
-        "Rust snippet must produce colored highlight spans"
-    );
-
-    for (range, _) in runs.iter() {
-        assert!(range.start < range.end);
-        assert!(range.end <= sample.len());
-        assert!(sample.is_char_boundary(range.start));
-        assert!(sample.is_char_boundary(range.end));
-    }
-
-    // 4. Single line > 4 KiB is skipped to plain text while normal lines still highlight.
-    let long_line = format!(
-        "let s = \"{}\";\n",
-        "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 64)
-    );
-    let mixed = format!("fn before() {{}}\n{long_line}fn after() {{}}");
-    let mixed_runs = highlight_code_blocking("rust", &mixed, theme_name);
-
-    let long_start = "fn before() {}\n".len();
-    let long_end = long_start + long_line.len();
-    assert!(!mixed_runs.is_empty());
-    assert!(
-        mixed_runs
-            .iter()
-            .all(|(range, _)| range.end <= long_start || range.start >= long_end),
-        "single line exceeding 4 KiB must stay plain text"
-    );
-
-    // 5. Cache strictly obeys both 200-entry and 4 MiB bounds.
-    clear_highlight_cache();
-
-    for idx in 0..(MAX_HIGHLIGHT_CACHE_ENTRIES + 30) {
-        let code = format!("pub const VALUE_{idx}: usize = {idx};");
-        let _ = highlight_code_blocking("rust", &code, theme_name);
-    }
-
-    let stats = highlight_cache_stats();
-    assert_eq!(stats.entries, MAX_HIGHLIGHT_CACHE_ENTRIES);
-    assert!(stats.total_bytes <= MAX_HIGHLIGHT_CACHE_BYTES);
 }
 
 #[gpui::test]
@@ -3951,28 +3797,6 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
             .is_none(),
         "clicking quick actions must not expand the file row"
     );
-}
-
-#[test]
-fn split_display_file_path_strips_workspace_root_and_separates_dir() {
-    use nmd_base::path::split_display_file_path;
-
-    let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
-    assert_eq!(base, "diff_summary.rs");
-    assert_eq!(dir.as_deref(), Some("crates/chat_ui/src"));
-    let (root_base, root_dir) = split_display_file_path("Cargo.toml", None);
-    assert_eq!(root_base, "Cargo.toml");
-    assert_eq!(root_dir, None);
-
-    let (win_base, win_dir) = split_display_file_path(
-        "C:\\Projects\\Demo\\crates\\app\\src\\main.rs",
-        Some("c:\\projects\\demo\\"),
-    );
-    assert_eq!(win_base, "main.rs");
-    assert_eq!(win_dir.as_deref(), Some("crates/app/src"));
-    let (dot_base, dot_dir) = split_display_file_path("./docs/readme.md", None);
-    assert_eq!(dot_base, "readme.md");
-    assert_eq!(dot_dir.as_deref(), Some("docs"));
 }
 
 #[gpui::test]

@@ -13,7 +13,6 @@ use nmd_protocol::terminal::{
 use nmd_storage::records::TerminalPlacement;
 use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
 use nmd_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
-use serde_json::{Value, from_str};
 use tempfile::TempDir;
 
 use super::MainView;
@@ -660,7 +659,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
             .read(cx)
             .composer_view()
             .read(cx)
-            .draft_text_for_test(cx)
+            .draft_text(cx)
     });
     assert!(draft.contains("Command: `git status`"), "draft: {draft:?}");
     assert!(draft.contains("Directory: `C:/repo`"), "draft: {draft:?}");
@@ -800,35 +799,6 @@ async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut Tes
         detected_count > 0,
         "expected at least one detected shell profile"
     );
-}
-
-#[test]
-fn terminal_locales_have_matching_keys_between_en_and_zh_cn() {
-    let en: Value =
-        from_str(include_str!("../../../../assets/locales/en.json")).expect("valid en.json");
-    let zh: Value =
-        from_str(include_str!("../../../../assets/locales/zh-CN.json")).expect("valid zh-CN.json");
-
-    for section in ["terminal", "terminal_settings", "terminal_appearance"] {
-        let en_keys: Vec<&str> = en[section]
-            .as_object()
-            .expect("en section object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-
-        let zh_keys: Vec<&str> = zh[section]
-            .as_object()
-            .expect("zh section object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-
-        assert_eq!(
-            en_keys, zh_keys,
-            "locale key mismatch in section {section:?}"
-        );
-    }
 }
 
 #[gpui::test]
@@ -1130,9 +1100,7 @@ async fn find_in_chat_shortcut_does_not_intercept_terminal_focus(cx: &mut TestAp
         let ws_view = v.workspace_view().read(cx);
 
         (
-            ws_view
-                .active_chat_view_for_test()
-                .expect("active chat view"),
+            ws_view.active_chat_view().expect("active chat view"),
             ws_view.composer_focus_handle(cx),
             terminal_pane.read(cx).focus_handle(cx),
         )
