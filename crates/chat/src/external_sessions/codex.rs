@@ -3,28 +3,23 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nmd_base::id::{ExternalChatId, ToolCallId, TranscriptItemId};
-use nmd_protocol::chat::{
-    AssistantMessageItem, AsyncQuestionAttachment, BlobRef, ThoughtItem, ToolCallItem,
-    ToolCallStatus, TranscriptItem, UserMessageItem,
-};
+use nmd_base::id::ExternalChatId;
+use nmd_protocol::chat::{AsyncQuestionAttachment, BlobRef, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{
-    ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
-};
+use nmd_protocol::workspace::{ExternalChatPreview, ExternalChatPreviewRole, ExternalChatSource};
 use nmd_storage::blob_store::BlobStore;
 use serde_json::Value;
 
 use super::images::ExternalImageImporter;
 use super::jsonl::{
-    FAST_FULL_SCAN_MAX_BYTES, FileWatermark, HEAD_SCAN_MAX_BYTES, TAIL_SCAN_BYTES, contains_bytes,
-    for_each_jsonl_line, for_each_jsonl_tail_line, for_each_jsonl_value, parse_jsonl_bytes,
-    watermark_from_metadata,
+    FileWatermark, JsonlScanPass, ScanControl, contains_bytes, for_each_jsonl_line,
+    for_each_jsonl_value, parse_jsonl_bytes, scan_jsonl_bounded, watermark_from_metadata,
 };
 use super::paths::{
     ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_stem_lossy,
-    infer_tool_kind_and_title, parse_timestamp_ms, single_line_truncate, truncate_chars,
+    infer_tool_kind_and_title, parse_timestamp_ms, single_line_truncate,
 };
+use super::replay::{ExternalPreviewCollector, ExternalReplayHydrator};
 use crate::codex::normalize::{
     format_codex_async_question_fields_text, parse_codex_async_question_fields,
 };
@@ -32,8 +27,6 @@ use crate::utils::extract_str_any;
 
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_SESSION_INDEX_LINES: usize = 10_000;
-const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
-const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
 const CODEX_HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
 
 /// Loads thread titles indexed in `<codex_home>/session_index.jsonl`.
@@ -310,47 +303,55 @@ pub fn parse_codex_summary(
 ) -> Option<ParsedExternalSummary> {
     let mut acc = CodexSummaryAcc::default();
 
-    if watermark.size_bytes <= FAST_FULL_SCAN_MAX_BYTES {
-        let _ = for_each_jsonl_line(path, None, |line, _| {
-            if !codex_line_may_match_summary(line) {
-                return true;
-            }
-            if let Some(record) = parse_jsonl_bytes(line) {
-                return apply_codex_summary_record(&mut acc, &record, true);
-            }
+    scan_jsonl_bounded(path, watermark.size_bytes, |line, bytes_read, pass| {
+        if !codex_line_may_match_summary(line) {
+            return ScanControl::Continue;
+        }
 
-            true
-        });
-    } else {
-        let _ = for_each_jsonl_line(path, Some(HEAD_SCAN_MAX_BYTES), |line, bytes_read| {
-            if codex_line_may_match_summary(line)
-                && let Some(record) = parse_jsonl_bytes(line)
-                && !apply_codex_summary_record(&mut acc, &record, false)
-            {
-                return false;
-            }
-
-            let have_head = acc.external_id.is_some()
-                && acc.cwd.is_some()
-                && acc.first_user_text.is_some()
-                && acc.created_at_ms.is_some()
-                && (acc.model.is_some() || bytes_read >= CODEX_HEAD_MODEL_BUDGET_BYTES);
-
-            !have_head
-        });
-
-        if !acc.excluded_subagent {
-            let _ = for_each_jsonl_tail_line(path, TAIL_SCAN_BYTES, |line| {
-                if codex_line_may_match_summary(line)
-                    && let Some(record) = parse_jsonl_bytes(line)
+        match pass {
+            JsonlScanPass::Full => {
+                if let Some(record) = parse_jsonl_bytes(line)
+                    && !apply_codex_summary_record(&mut acc, &record, true)
                 {
-                    return apply_codex_summary_record(&mut acc, &record, false);
+                    return ScanControl::Abort;
                 }
 
-                true
-            });
+                ScanControl::Continue
+            }
+            JsonlScanPass::Head => {
+                if let Some(record) = parse_jsonl_bytes(line)
+                    && !apply_codex_summary_record(&mut acc, &record, false)
+                {
+                    return if acc.excluded_subagent {
+                        ScanControl::Abort
+                    } else {
+                        ScanControl::StopPass
+                    };
+                }
+
+                let have_head = acc.external_id.is_some()
+                    && acc.cwd.is_some()
+                    && acc.first_user_text.is_some()
+                    && acc.created_at_ms.is_some()
+                    && (acc.model.is_some() || bytes_read >= CODEX_HEAD_MODEL_BUDGET_BYTES);
+
+                if have_head {
+                    ScanControl::StopPass
+                } else {
+                    ScanControl::Continue
+                }
+            }
+            JsonlScanPass::Tail => {
+                if let Some(record) = parse_jsonl_bytes(line)
+                    && !apply_codex_summary_record(&mut acc, &record, false)
+                {
+                    return ScanControl::StopPass;
+                }
+
+                ScanControl::Continue
+            }
         }
-    }
+    });
 
     let resolved_id = acc
         .external_id
@@ -401,11 +402,8 @@ pub fn preview_codex_file(
 ) -> Option<ExternalChatPreview> {
     let mut cwd: Option<String> = None;
     let mut meta_title: Option<String> = None;
-    let mut response_msgs = Vec::new();
-    let mut legacy_msgs = Vec::new();
-    let mut response_total: u64 = 0;
-    let mut legacy_total: u64 = 0;
-    let mut stopped_early = false;
+    let mut response_preview = ExternalPreviewCollector::new(max_messages);
+    let mut legacy_preview = ExternalPreviewCollector::new(max_messages);
 
     for_each_jsonl_line(path, None, |line, _| {
         if !codex_line_may_match_summary(line) {
@@ -455,31 +453,14 @@ pub fn preview_codex_file(
                     let text = extract_codex_message_text(payload);
 
                     if role == "user" && !text.is_empty() && !is_codex_injected_prompt(&text) {
-                        response_total += 1;
-
-                        if response_msgs.len() < max_messages {
-                            response_msgs.push(ExternalChatPreviewMessage {
-                                role: ExternalChatPreviewRole::User,
-                                text: truncate_chars(&text, MAX_PREVIEW_MESSAGE_CHARS),
-                                timestamp_ms: ts,
-                            });
-                        } else {
-                            stopped_early = true;
+                        if !response_preview.push(ExternalChatPreviewRole::User, &text, ts) {
                             return false;
                         }
-                    } else if role == "assistant" && !text.is_empty() {
-                        response_total += 1;
-
-                        if response_msgs.len() < max_messages {
-                            response_msgs.push(ExternalChatPreviewMessage {
-                                role: ExternalChatPreviewRole::Assistant,
-                                text: truncate_chars(&text, MAX_PREVIEW_MESSAGE_CHARS),
-                                timestamp_ms: ts,
-                            });
-                        } else {
-                            stopped_early = true;
-                            return false;
-                        }
+                    } else if role == "assistant"
+                        && !text.is_empty()
+                        && !response_preview.push(ExternalChatPreviewRole::Assistant, &text, ts)
+                    {
+                        return false;
                     }
                 }
             }
@@ -495,38 +476,23 @@ pub fn preview_codex_file(
                     {
                         let trimmed = text.trim();
 
-                        if !trimmed.is_empty() && !is_codex_injected_prompt(trimmed) {
-                            legacy_total += 1;
-
-                            if legacy_msgs.len() < max_messages {
-                                legacy_msgs.push(ExternalChatPreviewMessage {
-                                    role: ExternalChatPreviewRole::User,
-                                    text: truncate_chars(trimmed, MAX_PREVIEW_MESSAGE_CHARS),
-                                    timestamp_ms: ts,
-                                });
-                            } else if response_total == 0 {
-                                stopped_early = true;
-                                return false;
-                            }
+                        if !trimmed.is_empty()
+                            && !is_codex_injected_prompt(trimmed)
+                            && !legacy_preview.push(ExternalChatPreviewRole::User, trimmed, ts)
+                            && response_preview.total_messages() == 0
+                        {
+                            return false;
                         }
                     } else if event_type == "agent_message"
                         && let Some(text) = payload.get("message").and_then(Value::as_str)
                     {
                         let trimmed = text.trim();
 
-                        if !trimmed.is_empty() {
-                            legacy_total += 1;
-
-                            if legacy_msgs.len() < max_messages {
-                                legacy_msgs.push(ExternalChatPreviewMessage {
-                                    role: ExternalChatPreviewRole::Assistant,
-                                    text: truncate_chars(trimmed, MAX_PREVIEW_MESSAGE_CHARS),
-                                    timestamp_ms: ts,
-                                });
-                            } else if response_total == 0 {
-                                stopped_early = true;
-                                return false;
-                            }
+                        if !trimmed.is_empty()
+                            && !legacy_preview.push(ExternalChatPreviewRole::Assistant, trimmed, ts)
+                            && response_preview.total_messages() == 0
+                        {
+                            return false;
                         }
                     }
                 }
@@ -538,45 +504,28 @@ pub fn preview_codex_file(
     })
     .ok()?;
 
-    let (messages, total) = if response_total > 0 {
-        (response_msgs, response_total)
+    let preview = if response_preview.total_messages() > 0 {
+        response_preview
     } else {
-        (legacy_msgs, legacy_total)
+        legacy_preview
     };
 
     let title = meta_title
         .or_else(|| {
-            messages
-                .iter()
-                .find(|msg| msg.role == ExternalChatPreviewRole::User)
-                .map(|msg| single_line_truncate(&msg.text, 120))
+            preview
+                .first_user_message()
+                .map(|text| single_line_truncate(text, 120))
         })
         .unwrap_or_else(|| "Codex Session".to_string());
 
-    Some(ExternalChatPreview {
-        source: ExternalChatSource::Codex,
-        external_chat_id: external_chat_id.clone(),
-        title,
-        cwd,
-        message_count: if stopped_early { 0 } else { total },
-        truncated: stopped_early || total > messages.len() as u64,
-        messages,
-    })
+    Some(preview.into_preview(ExternalChatSource::Codex, external_chat_id, title, cwd))
 }
 
 /// Reconstructs transcript items from a Codex rollout JSONL file.
 pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    let mut response_items: Vec<TranscriptItem> = Vec::new();
-    let mut legacy_items: Vec<TranscriptItem> = Vec::new();
-    let mut tool_index_by_call_id: HashMap<String, usize> = HashMap::new();
+    let mut response_hydrator = ExternalReplayHydrator::new("codex");
+    let mut legacy_hydrator = ExternalReplayHydrator::new("codex");
     let mut image_importer = ExternalImageImporter::new(blobs);
-    let mut response_turn: u32 = 0;
-    let mut legacy_turn: u32 = 0;
-    let mut seq: u64 = 0;
-    let mut next_id = |prefix: &str| {
-        seq += 1;
-        TranscriptItemId::from(format!("imp-codex-{prefix}-{seq}"))
-    };
 
     let _ = for_each_jsonl_value(path, |record| {
         let created_at_ms = record
@@ -612,63 +561,42 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                             if (!text.is_empty() && !is_codex_injected_prompt(&text))
                                 || !images.is_empty()
                             {
-                                response_turn = response_turn.saturating_add(1);
+                                let user_text = if is_codex_injected_prompt(&text) {
+                                    String::new()
+                                } else {
+                                    text
+                                };
 
-                                response_items.push(TranscriptItem::UserMessage(Box::new(
-                                    UserMessageItem {
-                                        id: next_id("user"),
-                                        turn: response_turn,
-                                        text: if is_codex_injected_prompt(&text) {
-                                            String::new()
-                                        } else {
-                                            text
-                                        },
-                                        attachments: images,
-                                        references: None,
-                                        created_at_ms,
-                                    },
-                                )));
+                                response_hydrator.push_user(
+                                    "user",
+                                    user_text,
+                                    images,
+                                    created_at_ms,
+                                );
                             }
                         } else if role == "assistant" && (!text.is_empty() || !images.is_empty()) {
-                            let turn = response_turn.max(1);
-
-                            response_items.push(TranscriptItem::AssistantMessage(Box::new(
-                                AssistantMessageItem {
-                                    id: next_id("asst"),
-                                    turn,
-                                    text,
-                                    images: (!images.is_empty()).then_some(images),
-                                    async_questions: None,
-                                    streaming: false,
-                                    created_at_ms,
-                                },
-                            )));
+                            response_hydrator.push_assistant(
+                                "asst",
+                                text,
+                                (!images.is_empty()).then_some(images),
+                                None,
+                                created_at_ms,
+                            );
                         }
                     }
                     "reasoning" => {
                         let summary = extract_codex_reasoning_text(payload);
 
                         if !summary.is_empty() {
-                            let turn = response_turn.max(1);
-
-                            response_items.push(TranscriptItem::Thought(Box::new(ThoughtItem {
-                                id: next_id("thought"),
-                                turn,
-                                text: summary,
-                                streaming: false,
-                                created_at_ms,
-                            })));
+                            response_hydrator.push_thought(summary, created_at_ms);
                         }
                     }
                     "function_call" | "custom_tool_call" => {
-                        let turn = response_turn.max(1);
-
                         let call_id = payload
                             .get("call_id")
                             .or_else(|| payload.get("id"))
                             .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
+                            .unwrap_or_default();
 
                         let name = payload
                             .get("name")
@@ -697,30 +625,26 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                                 parsed_args.as_ref().and_then(|args| args.get("questions"))
                             && let Some(fields) = parse_codex_async_question_fields(raw_questions)
                         {
-                            let item_id = next_id("asst");
+                            let item_id = response_hydrator.next_id("asst");
 
                             let message_id = if call_id.is_empty() {
                                 item_id.as_str().to_string()
                             } else {
-                                call_id
+                                call_id.to_string()
                             };
 
                             let text = format_codex_async_question_fields_text(&fields);
 
-                            response_items.push(TranscriptItem::AssistantMessage(Box::new(
-                                AssistantMessageItem {
-                                    id: item_id,
-                                    turn,
-                                    text,
-                                    images: None,
-                                    async_questions: Some(AsyncQuestionAttachment {
-                                        message_id,
-                                        questions: fields,
-                                    }),
-                                    streaming: false,
-                                    created_at_ms,
-                                },
-                            )));
+                            response_hydrator.push_assistant_with_id(
+                                item_id,
+                                text,
+                                None,
+                                Some(AsyncQuestionAttachment {
+                                    message_id,
+                                    questions: fields,
+                                }),
+                                created_at_ms,
+                            );
 
                             return true;
                         }
@@ -729,55 +653,31 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                             infer_tool_kind_and_title(&name, parsed_args.as_ref());
                         let input_text = extract_tool_input_text(&name, parsed_args.as_ref());
                         let locations = extract_tool_locations(parsed_args.as_ref());
-                        let item_idx = response_items.len();
-                        let item_id = next_id("tool");
 
-                        let tool_call_id = if call_id.is_empty() {
-                            ToolCallId::from(item_id.as_str().to_string())
-                        } else {
-                            ToolCallId::from(call_id.clone())
-                        };
-
-                        response_items.push(TranscriptItem::ToolCall(Box::new(ToolCallItem {
-                            id: item_id,
-                            turn,
-                            tool_call_id,
+                        response_hydrator.push_tool_call(
+                            call_id,
                             name,
                             title,
-                            tool_type: tool_kind,
-                            status: ToolCallStatus::Completed,
+                            tool_kind,
                             locations,
-                            diffs: None,
-                            images: None,
-                            html_render: None,
                             input_text,
-                            output_text: None,
-                            exit_code: None,
                             created_at_ms,
-                        })));
-
-                        if !call_id.is_empty() {
-                            tool_index_by_call_id.insert(call_id, item_idx);
-                        }
+                        );
                     }
                     "function_call_output" | "custom_tool_call_output" => {
-                        if let Some(call_id) = payload.get("call_id").and_then(Value::as_str)
-                            && let Some(&idx) = tool_index_by_call_id.get(call_id)
-                            && let Some(TranscriptItem::ToolCall(tool)) =
-                                response_items.get_mut(idx)
-                        {
-                            let raw_output = payload
-                                .get("output")
-                                .map(|val| match val {
-                                    Value::String(text) => text.clone(),
-                                    other => other.to_string(),
-                                })
-                                .unwrap_or_default();
+                        if let Some(call_id) = payload.get("call_id").and_then(Value::as_str) {
+                            let raw_output = payload.get("output").map(|val| match val {
+                                Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            });
 
-                            if !raw_output.trim().is_empty() {
-                                tool.output_text =
-                                    Some(truncate_chars(&raw_output, MAX_TOOL_OUTPUT_CHARS));
-                            }
+                            response_hydrator.apply_tool_result(
+                                call_id,
+                                None,
+                                raw_output,
+                                Vec::new(),
+                                created_at_ms,
+                            );
                         }
                     }
                     _ => {}
@@ -815,22 +715,18 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                         if (!text.is_empty() && !is_codex_injected_prompt(&text))
                             || !images.is_empty()
                         {
-                            legacy_turn = legacy_turn.saturating_add(1);
+                            let user_text = if is_codex_injected_prompt(&text) {
+                                String::new()
+                            } else {
+                                text
+                            };
 
-                            legacy_items.push(TranscriptItem::UserMessage(Box::new(
-                                UserMessageItem {
-                                    id: next_id("legacy-user"),
-                                    turn: legacy_turn,
-                                    text: if is_codex_injected_prompt(&text) {
-                                        String::new()
-                                    } else {
-                                        text
-                                    },
-                                    attachments: images,
-                                    references: None,
-                                    created_at_ms,
-                                },
-                            )));
+                            legacy_hydrator.push_user(
+                                "legacy-user",
+                                user_text,
+                                images,
+                                created_at_ms,
+                            );
                         }
                     }
                     Some("agent_message") => {
@@ -843,7 +739,9 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                         {
                             let message_id = payload_obj
                                 .and_then(|obj| extract_str_any(obj, &["id"]))
-                                .unwrap_or_else(|| next_id("legacy-async").as_str().to_string());
+                                .unwrap_or_else(|| {
+                                    legacy_hydrator.next_id("legacy-async").as_str().to_string()
+                                });
 
                             Some(AsyncQuestionAttachment {
                                 message_id,
@@ -862,17 +760,13 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                             });
 
                         if let Some(text) = text {
-                            legacy_items.push(TranscriptItem::AssistantMessage(Box::new(
-                                AssistantMessageItem {
-                                    id: next_id("legacy-asst"),
-                                    turn: legacy_turn.max(1),
-                                    text,
-                                    images: None,
-                                    async_questions,
-                                    streaming: false,
-                                    created_at_ms,
-                                },
-                            )));
+                            legacy_hydrator.push_assistant(
+                                "legacy-asst",
+                                text,
+                                None,
+                                async_questions,
+                                created_at_ms,
+                            );
                         }
                     }
                     _ => {}
@@ -884,10 +778,10 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
         true
     });
 
-    if !response_items.is_empty() {
-        response_items
+    if !response_hydrator.is_empty() {
+        response_hydrator.into_items()
     } else {
-        legacy_items
+        legacy_hydrator.into_items()
     }
 }
 

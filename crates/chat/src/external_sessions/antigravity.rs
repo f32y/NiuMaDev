@@ -4,36 +4,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nmd_base::id::{ExternalChatId, ToolCallId, TranscriptItemId};
-use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ThoughtItem, ToolCallItem, ToolCallStatus, TranscriptItem,
-    UserMessageItem,
-};
+use nmd_base::id::ExternalChatId;
+use nmd_protocol::chat::{BlobRef, ToolCallStatus, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{
-    ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
-};
+use nmd_protocol::workspace::{ExternalChatPreview, ExternalChatPreviewRole, ExternalChatSource};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::external_db::read_antigravity_summaries_db;
 use serde_json::Value;
 
 use super::images::ExternalImageImporter;
 use super::jsonl::{
-    FAST_FULL_SCAN_MAX_BYTES, FileWatermark, HEAD_SCAN_MAX_BYTES, TAIL_SCAN_BYTES, contains_bytes,
-    for_each_jsonl_line, for_each_jsonl_tail_line, for_each_jsonl_value, parse_jsonl_bytes,
-    read_file_watermark, watermark_from_metadata,
+    FileWatermark, JsonlScanPass, ScanControl, contains_bytes, for_each_jsonl_line,
+    for_each_jsonl_value, parse_jsonl_bytes, read_file_watermark, scan_jsonl_bounded,
+    watermark_from_metadata,
 };
 use super::paths::{
     ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_uri_to_local_path,
     infer_tool_kind_and_title, normalize_path_for_compare, parse_rfc3339_ms, parse_timestamp_ms,
-    single_line_truncate, truncate_chars,
+    single_line_truncate,
 };
+use super::replay::{ExternalPreviewCollector, ExternalReplayHydrator};
 use crate::normalize_common::extract_xml_tag;
 
 const MAX_HISTORY_INDEX_LINES: usize = 5_000;
 const HISTORY_MATCH_WINDOW_MS: u64 = 2_000;
-const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
-const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
 const AG_HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
 const AG_SUMMARY_DB_BUSY_TIMEOUT_MS: u64 = 200;
 
@@ -676,19 +670,17 @@ pub fn parse_antigravity_summary(
         read_file_watermark(&read_path).map_or(watermark.size_bytes, |meta| meta.size_bytes);
     let mut acc = AgSummaryAcc::default();
 
-    if read_size <= FAST_FULL_SCAN_MAX_BYTES {
-        let _ = for_each_jsonl_line(&read_path, None, |line, _| {
-            if !ag_line_may_match_summary(line, true) {
-                return true;
-            }
-            if let Some(record) = parse_jsonl_bytes(line) {
+    scan_jsonl_bounded(&read_path, read_size, |line, bytes_read, pass| match pass {
+        JsonlScanPass::Full => {
+            if ag_line_may_match_summary(line, true)
+                && let Some(record) = parse_jsonl_bytes(line)
+            {
                 apply_ag_summary_record(&mut acc, &record, true);
             }
 
-            true
-        });
-    } else {
-        let _ = for_each_jsonl_line(&read_path, Some(HEAD_SCAN_MAX_BYTES), |line, bytes_read| {
+            ScanControl::Continue
+        }
+        JsonlScanPass::Head => {
             if ag_line_may_match_summary(line, acc.model.is_none())
                 && let Some(record) = parse_jsonl_bytes(line)
             {
@@ -699,19 +691,22 @@ pub fn parse_antigravity_summary(
                 && acc.created_at_ms.is_some()
                 && (acc.model.is_some() || bytes_read >= AG_HEAD_MODEL_BUDGET_BYTES);
 
-            !have_head
-        });
-
-        let _ = for_each_jsonl_tail_line(&read_path, TAIL_SCAN_BYTES, |line| {
+            if have_head {
+                ScanControl::StopPass
+            } else {
+                ScanControl::Continue
+            }
+        }
+        JsonlScanPass::Tail => {
             if ag_line_may_match_summary(line, true)
                 && let Some(record) = parse_jsonl_bytes(line)
             {
                 apply_ag_summary_record(&mut acc, &record, false);
             }
 
-            true
-        });
-    }
+            ScanControl::Continue
+        }
+    });
 
     let cwd = cwd_index.resolve_cwd(
         &conv_id,
@@ -766,9 +761,7 @@ pub fn preview_antigravity_file(
     let read_path = resolve_ag_compact_read_path(path);
     let mut first_user_prompt: Option<String> = None;
     let mut created_at_ms: Option<u64> = None;
-    let mut messages = Vec::new();
-    let mut total_messages: u64 = 0;
-    let mut stopped_early = false;
+    let mut preview = ExternalPreviewCollector::new(max_messages);
 
     for_each_jsonl_line(&read_path, None, |line, _| {
         if !ag_line_may_match_summary(line, false) {
@@ -785,35 +778,16 @@ pub fn preview_antigravity_file(
         }
 
         if let Some(user_text) = extract_ag_user_request(&record) {
-            total_messages += 1;
-
             if first_user_prompt.is_none() {
                 first_user_prompt = Some(user_text.clone());
             }
-
-            if messages.len() < max_messages {
-                messages.push(ExternalChatPreviewMessage {
-                    role: ExternalChatPreviewRole::User,
-                    text: truncate_chars(&user_text, MAX_PREVIEW_MESSAGE_CHARS),
-                    timestamp_ms: ts,
-                });
-            } else {
-                stopped_early = true;
+            if !preview.push(ExternalChatPreviewRole::User, &user_text, ts) {
                 return false;
             }
-        } else if let Some(asst_text) = extract_ag_assistant_text(&record) {
-            total_messages += 1;
-
-            if messages.len() < max_messages {
-                messages.push(ExternalChatPreviewMessage {
-                    role: ExternalChatPreviewRole::Assistant,
-                    text: truncate_chars(&asst_text, MAX_PREVIEW_MESSAGE_CHARS),
-                    timestamp_ms: ts,
-                });
-            } else {
-                stopped_early = true;
-                return false;
-            }
+        } else if let Some(asst_text) = extract_ag_assistant_text(&record)
+            && !preview.push(ExternalChatPreviewRole::Assistant, &asst_text, ts)
+        {
+            return false;
         }
 
         true
@@ -829,128 +803,70 @@ pub fn preview_antigravity_file(
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "Antigravity Session".to_string());
 
-    Some(ExternalChatPreview {
-        source: ExternalChatSource::Antigravity,
-        external_chat_id: external_chat_id.clone(),
+    Some(preview.into_preview(
+        ExternalChatSource::Antigravity,
+        external_chat_id,
         title,
         cwd,
-        message_count: if stopped_early { 0 } else { total_messages },
-        truncated: stopped_early || total_messages > messages.len() as u64,
-        messages,
-    })
+    ))
 }
 
 /// Reconstructs transcript items (user/assistant messages, thoughts, tool calls, and media)
 /// from an Antigravity JSONL transcript.
 pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    let mut items: Vec<TranscriptItem> = Vec::new();
-    let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut hydrator = ExternalReplayHydrator::new("ag");
     let mut image_importer = ExternalImageImporter::new(blobs);
-    let mut current_turn: u32 = 0;
-    let mut seq: u64 = 0;
-    let mut next_id = |prefix: &str| {
-        seq += 1;
-        TranscriptItemId::from(format!("imp-ag-{prefix}-{seq}"))
-    };
 
     let _ = for_each_jsonl_value(path, |record| {
         let created_at_ms = extract_ag_timestamp_ms(&record).unwrap_or(0);
 
         if let Some(user_text) = extract_ag_user_request(&record) {
-            current_turn = current_turn.saturating_add(1);
             let attachments = import_ag_media_images(&record, &mut image_importer);
-
-            items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                id: next_id("user"),
-                turn: current_turn,
-                text: user_text,
-                attachments,
-                references: None,
-                created_at_ms,
-            })));
-
+            hydrator.push_user("user", user_text, attachments, created_at_ms);
             return true;
         }
 
-        let turn = current_turn.max(1);
-
         if let Some(thought_text) = extract_ag_thought_text(&record) {
-            items.push(TranscriptItem::Thought(Box::new(ThoughtItem {
-                id: next_id("thought"),
-                turn,
-                text: thought_text,
-                streaming: false,
-                created_at_ms,
-            })));
+            hydrator.push_thought(thought_text, created_at_ms);
         }
 
         for call in extract_ag_tool_calls(&record) {
             let (tool_kind, title) = infer_tool_kind_and_title(&call.name, call.args.as_ref());
             let input_text = extract_tool_input_text(&call.name, call.args.as_ref());
             let locations = extract_tool_locations(call.args.as_ref());
-            let item_idx = items.len();
-            let item_id = next_id("tool");
 
-            let tool_call_id = if call.id.is_empty() {
-                ToolCallId::from(item_id.as_str().to_string())
-            } else {
-                ToolCallId::from(call.id.clone())
-            };
-
-            items.push(TranscriptItem::ToolCall(Box::new(ToolCallItem {
-                id: item_id,
-                turn,
-                tool_call_id,
-                name: call.name,
+            hydrator.push_tool_call(
+                &call.id,
+                call.name,
                 title,
-                tool_type: tool_kind,
-                status: ToolCallStatus::Completed,
+                tool_kind,
                 locations,
-                diffs: None,
-                images: None,
-                html_render: None,
                 input_text,
-                output_text: None,
-                exit_code: None,
                 created_at_ms,
-            })));
-
-            if !call.id.is_empty() {
-                tool_index_by_id.insert(call.id, item_idx);
-            }
+            );
         }
 
         for result in extract_ag_tool_results(&record) {
-            if let Some(&idx) = tool_index_by_id.get(&result.call_id)
-                && let Some(TranscriptItem::ToolCall(tool)) = items.get_mut(idx)
-            {
-                if result.is_error {
-                    tool.status = ToolCallStatus::Failed;
-                }
-                if !result.output.is_empty() {
-                    tool.output_text = Some(truncate_chars(&result.output, MAX_TOOL_OUTPUT_CHARS));
-                }
-            }
+            let status = result.is_error.then_some(ToolCallStatus::Failed);
+            let output_text = (!result.output.is_empty()).then_some(result.output);
+
+            hydrator.apply_tool_result(
+                &result.call_id,
+                status,
+                output_text,
+                Vec::new(),
+                created_at_ms,
+            );
         }
 
         if let Some(asst_text) = extract_ag_assistant_text(&record) {
-            items.push(TranscriptItem::AssistantMessage(Box::new(
-                AssistantMessageItem {
-                    id: next_id("asst"),
-                    turn,
-                    text: asst_text,
-                    images: None,
-                    async_questions: None,
-                    streaming: false,
-                    created_at_ms,
-                },
-            )));
+            hydrator.push_assistant("asst", asst_text, None, None, created_at_ms);
         }
 
         true
     });
 
-    items
+    hydrator.into_items()
 }
 
 struct AgToolCall {

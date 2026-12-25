@@ -1,37 +1,29 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, mem};
 
-use nmd_base::id::{ExternalChatId, ToolCallId, TranscriptItemId};
-use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, NoticeItem, NoticeLevel, NoticeType, ThoughtItem, ToolCallItem,
-    ToolCallStatus, TranscriptItem, UserMessageItem,
-};
+use nmd_base::id::ExternalChatId;
+use nmd_protocol::chat::{BlobRef, NoticeLevel, NoticeType, ToolCallStatus, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{
-    ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
-};
+use nmd_protocol::workspace::{ExternalChatPreview, ExternalChatPreviewRole, ExternalChatSource};
 use nmd_storage::blob_store::BlobStore;
 use serde_json::Value;
 
 use super::images::ExternalImageImporter;
 use super::jsonl::{
-    FAST_FULL_SCAN_MAX_BYTES, FileWatermark, HEAD_SCAN_MAX_BYTES, TAIL_SCAN_BYTES, contains_bytes,
+    FileWatermark, JsonlScanPass, ScanControl, TAIL_SCAN_BYTES, contains_bytes,
     for_each_jsonl_line, for_each_jsonl_tail_line, for_each_jsonl_value, parse_jsonl_bytes,
-    watermark_from_metadata,
+    scan_jsonl_bounded, watermark_from_metadata,
 };
 use super::paths::{
     ParsedExternalSummary, file_stem_lossy, parse_timestamp_ms, single_line_truncate,
-    truncate_chars,
 };
+use super::replay::{ExternalPreviewCollector, ExternalReplayHydrator};
 use crate::claude::normalize::{
     classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
     format_claude_tool_title,
 };
 
-const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
-const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
 const CLAUDE_HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
 
 /// Lists Claude Code JSONL transcripts directly under `<root>/projects/<bucket>/*.jsonl`,
@@ -258,49 +250,54 @@ pub fn parse_claude_summary(
 
     let mut acc = ClaudeSummaryAcc::default();
 
-    if watermark.size_bytes <= FAST_FULL_SCAN_MAX_BYTES {
-        let _ = for_each_jsonl_line(path, None, |line, _| {
-            let need_meta =
-                acc.cwd.is_none() || acc.created_at_ms.is_none() || acc.git_branch.is_none();
+    scan_jsonl_bounded(
+        path,
+        watermark.size_bytes,
+        |line, bytes_read, pass| match pass {
+            JsonlScanPass::Full => {
+                let need_meta =
+                    acc.cwd.is_none() || acc.created_at_ms.is_none() || acc.git_branch.is_none();
 
-            if !claude_line_may_match_summary(line, need_meta, true) {
-                return true;
+                if claude_line_may_match_summary(line, need_meta, true)
+                    && let Some(record) = parse_jsonl_bytes(line)
+                {
+                    apply_claude_summary_record(&mut acc, &record, true);
+                }
+
+                ScanControl::Continue
             }
-            if let Some(record) = parse_jsonl_bytes(line) {
-                apply_claude_summary_record(&mut acc, &record, true);
+            JsonlScanPass::Head => {
+                let need_meta =
+                    acc.cwd.is_none() || acc.created_at_ms.is_none() || acc.git_branch.is_none();
+
+                if claude_line_may_match_summary(line, need_meta, acc.model.is_none())
+                    && let Some(record) = parse_jsonl_bytes(line)
+                {
+                    apply_claude_summary_record(&mut acc, &record, false);
+                }
+
+                let have_head = acc.cwd.is_some()
+                    && acc.first_user_text.is_some()
+                    && acc.created_at_ms.is_some()
+                    && (acc.model.is_some() || bytes_read >= CLAUDE_HEAD_MODEL_BUDGET_BYTES);
+
+                if have_head {
+                    ScanControl::StopPass
+                } else {
+                    ScanControl::Continue
+                }
             }
+            JsonlScanPass::Tail => {
+                if claude_line_may_match_summary(line, true, true)
+                    && let Some(record) = parse_jsonl_bytes(line)
+                {
+                    apply_claude_summary_record(&mut acc, &record, false);
+                }
 
-            true
-        });
-    } else {
-        let _ = for_each_jsonl_line(path, Some(HEAD_SCAN_MAX_BYTES), |line, bytes_read| {
-            let need_meta =
-                acc.cwd.is_none() || acc.created_at_ms.is_none() || acc.git_branch.is_none();
-
-            if claude_line_may_match_summary(line, need_meta, acc.model.is_none())
-                && let Some(record) = parse_jsonl_bytes(line)
-            {
-                apply_claude_summary_record(&mut acc, &record, false);
+                ScanControl::Continue
             }
-
-            let have_head = acc.cwd.is_some()
-                && acc.first_user_text.is_some()
-                && acc.created_at_ms.is_some()
-                && (acc.model.is_some() || bytes_read >= CLAUDE_HEAD_MODEL_BUDGET_BYTES);
-
-            !have_head
-        });
-
-        let _ = for_each_jsonl_tail_line(path, TAIL_SCAN_BYTES, |line| {
-            if claude_line_may_match_summary(line, true, true)
-                && let Some(record) = parse_jsonl_bytes(line)
-            {
-                apply_claude_summary_record(&mut acc, &record, false);
-            }
-
-            true
-        });
-    }
+        },
+    );
 
     let title = acc
         .custom_title
@@ -338,9 +335,7 @@ pub fn preview_claude_file(
     let mut custom_title: Option<String> = None;
     let mut ai_title: Option<String> = None;
     let mut first_user_title: Option<String> = None;
-    let mut messages = Vec::new();
-    let mut total_messages: u64 = 0;
-    let mut stopped_early = false;
+    let mut preview = ExternalPreviewCollector::new(max_messages);
 
     for_each_jsonl_line(path, None, |line, _| {
         if !claude_line_may_match_summary(line, cwd.is_none(), false) {
@@ -398,20 +393,10 @@ pub fn preview_claude_file(
                     let text = extract_claude_user_text(content);
 
                     if !text.is_empty() {
-                        total_messages += 1;
-
                         if first_user_title.is_none() {
                             first_user_title = Some(single_line_truncate(&text, 120));
                         }
-
-                        if messages.len() < max_messages {
-                            messages.push(ExternalChatPreviewMessage {
-                                role: ExternalChatPreviewRole::User,
-                                text: truncate_chars(&text, MAX_PREVIEW_MESSAGE_CHARS),
-                                timestamp_ms: ts,
-                            });
-                        } else {
-                            stopped_early = true;
+                        if !preview.push(ExternalChatPreviewRole::User, &text, ts) {
                             return false;
                         }
                     }
@@ -421,19 +406,10 @@ pub fn preview_claude_file(
                 if let Some(content) = record.get("message").and_then(|msg| msg.get("content")) {
                     let text = extract_claude_assistant_text(content);
 
-                    if !text.is_empty() {
-                        total_messages += 1;
-
-                        if messages.len() < max_messages {
-                            messages.push(ExternalChatPreviewMessage {
-                                role: ExternalChatPreviewRole::Assistant,
-                                text: truncate_chars(&text, MAX_PREVIEW_MESSAGE_CHARS),
-                                timestamp_ms: ts,
-                            });
-                        } else {
-                            stopped_early = true;
-                            return false;
-                        }
+                    if !text.is_empty()
+                        && !preview.push(ExternalChatPreviewRole::Assistant, &text, ts)
+                    {
+                        return false;
                     }
                 }
             }
@@ -444,7 +420,7 @@ pub fn preview_claude_file(
     })
     .ok()?;
 
-    if stopped_early && custom_title.is_none() && ai_title.is_none() {
+    if preview.stopped_early() && custom_title.is_none() && ai_title.is_none() {
         let _ = for_each_jsonl_tail_line(path, TAIL_SCAN_BYTES, |line| {
             if (contains_bytes(line, b"\"custom-title\"") || contains_bytes(line, b"\"ai-title\""))
                 && let Some(record) = parse_jsonl_bytes(line)
@@ -486,29 +462,14 @@ pub fn preview_claude_file(
         .or(first_user_title)
         .unwrap_or_else(|| "Claude Code Session".to_string());
 
-    Some(ExternalChatPreview {
-        source: ExternalChatSource::Claude,
-        external_chat_id: external_chat_id.clone(),
-        title,
-        cwd,
-        message_count: if stopped_early { 0 } else { total_messages },
-        truncated: stopped_early || total_messages > messages.len() as u64,
-        messages,
-    })
+    Some(preview.into_preview(ExternalChatSource::Claude, external_chat_id, title, cwd))
 }
 
 /// Reconstructs transcript items (user/assistant messages, thoughts, tool calls, and images)
 /// from a Claude Code JSONL file.
 pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    let mut items: Vec<TranscriptItem> = Vec::new();
-    let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut hydrator = ExternalReplayHydrator::new("claude");
     let mut image_importer = ExternalImageImporter::new(blobs);
-    let mut current_turn: u32 = 0;
-    let mut seq: u64 = 0;
-    let mut next_id = |prefix: &str| {
-        seq += 1;
-        TranscriptItemId::from(format!("imp-claude-{prefix}-{seq}"))
-    };
 
     let _ = for_each_jsonl_value(path, |record| {
         if record.get("isMeta").and_then(Value::as_bool) == Some(true)
@@ -546,9 +507,9 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                             "tool_result" => {
                                 apply_claude_tool_result(
                                     block,
-                                    &mut items,
-                                    &tool_index_by_id,
+                                    &mut hydrator,
                                     &mut image_importer,
+                                    created_at_ms,
                                 );
                             }
                             "text" => {
@@ -573,31 +534,13 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                     let joined = text_parts.join("\n\n");
 
                     if !joined.is_empty() || !attachments.is_empty() {
-                        current_turn = current_turn.saturating_add(1);
-
-                        items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                            id: next_id("user"),
-                            turn: current_turn,
-                            text: joined,
-                            attachments,
-                            references: None,
-                            created_at_ms,
-                        })));
+                        hydrator.push_user("user", joined, attachments, created_at_ms);
                     }
                 } else if let Some(raw) = content.as_str() {
                     let cleaned = strip_claude_wrapper_noise(raw);
 
                     if !cleaned.is_empty() {
-                        current_turn = current_turn.saturating_add(1);
-
-                        items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                            id: next_id("user"),
-                            turn: current_turn,
-                            text: cleaned,
-                            attachments: Vec::new(),
-                            references: None,
-                            created_at_ms,
-                        })));
+                        hydrator.push_user("user", cleaned, Vec::new(), created_at_ms);
                     }
                 }
             }
@@ -606,39 +549,29 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                     return true;
                 };
 
-                let turn = current_turn.max(1);
-
                 if let Some(blocks) = content.as_array() {
                     let mut text_parts = Vec::new();
                     let mut images = Vec::new();
 
-                    let flush_text = |items: &mut Vec<TranscriptItem>,
-                                      text_parts: &mut Vec<String>,
-                                      images: &mut Vec<BlobRef>,
-                                      next_id: &mut dyn FnMut(&str) -> TranscriptItemId| {
-                        let joined = text_parts.join("\n\n");
-                        text_parts.clear();
+                    let flush_text =
+                        |hydrator: &mut ExternalReplayHydrator,
+                         text_parts: &mut Vec<String>,
+                         images: &mut Vec<BlobRef>| {
+                            let joined = text_parts.join("\n\n");
+                            text_parts.clear();
 
-                        let attached = if images.is_empty() {
-                            None
-                        } else {
-                            Some(mem::take(images))
-                        };
+                            let attached = (!images.is_empty()).then(|| mem::take(images));
 
-                        if !joined.is_empty() || attached.is_some() {
-                            items.push(TranscriptItem::AssistantMessage(Box::new(
-                                AssistantMessageItem {
-                                    id: next_id("asst"),
-                                    turn,
-                                    text: joined,
-                                    images: attached,
-                                    async_questions: None,
-                                    streaming: false,
+                            if !joined.is_empty() || attached.is_some() {
+                                hydrator.push_assistant(
+                                    "asst",
+                                    joined,
+                                    attached,
+                                    None,
                                     created_at_ms,
-                                },
-                            )));
-                        }
-                    };
+                                );
+                            }
+                        };
 
                     for block in blocks {
                         let block_type = block
@@ -648,34 +581,22 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
 
                         match block_type {
                             "thinking" => {
-                                flush_text(&mut items, &mut text_parts, &mut images, &mut next_id);
+                                flush_text(&mut hydrator, &mut text_parts, &mut images);
 
                                 if let Some(thinking) =
                                     block.get("thinking").and_then(Value::as_str)
                                 {
                                     let trimmed = thinking.trim();
-
                                     if !trimmed.is_empty() {
-                                        items.push(TranscriptItem::Thought(Box::new(
-                                            ThoughtItem {
-                                                id: next_id("thought"),
-                                                turn,
-                                                text: trimmed.to_string(),
-                                                streaming: false,
-                                                created_at_ms,
-                                            },
-                                        )));
+                                        hydrator.push_thought(trimmed.to_string(), created_at_ms);
                                     }
                                 }
                             }
                             "tool_use" => {
-                                flush_text(&mut items, &mut text_parts, &mut images, &mut next_id);
+                                flush_text(&mut hydrator, &mut text_parts, &mut images);
 
-                                let call_id = block
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_string();
+                                let call_id =
+                                    block.get("id").and_then(Value::as_str).unwrap_or_default();
 
                                 let name = block
                                     .get("name")
@@ -689,36 +610,15 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                                 let input_text = extract_claude_tool_input_text(&name, input);
                                 let locations = extract_claude_tool_locations(input);
 
-                                let item_idx = items.len();
-                                let item_id = next_id("tool");
-
-                                let tool_call_id = if call_id.is_empty() {
-                                    ToolCallId::from(item_id.as_str().to_string())
-                                } else {
-                                    ToolCallId::from(call_id.clone())
-                                };
-
-                                items.push(TranscriptItem::ToolCall(Box::new(ToolCallItem {
-                                    id: item_id,
-                                    turn,
-                                    tool_call_id,
+                                hydrator.push_tool_call(
+                                    call_id,
                                     name,
                                     title,
-                                    tool_type: tool_kind,
-                                    status: ToolCallStatus::Completed,
+                                    tool_kind,
                                     locations,
-                                    diffs: None,
-                                    images: None,
-                                    html_render: None,
                                     input_text,
-                                    output_text: None,
-                                    exit_code: None,
                                     created_at_ms,
-                                })));
-
-                                if !call_id.is_empty() {
-                                    tool_index_by_id.insert(call_id, item_idx);
-                                }
+                                );
                             }
                             "text" => {
                                 if let Some(raw) = block.get("text").and_then(Value::as_str) {
@@ -739,22 +639,18 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                         }
                     }
 
-                    flush_text(&mut items, &mut text_parts, &mut images, &mut next_id);
+                    flush_text(&mut hydrator, &mut text_parts, &mut images);
                 } else if let Some(raw) = content.as_str() {
                     let trimmed = raw.trim();
 
                     if !trimmed.is_empty() {
-                        items.push(TranscriptItem::AssistantMessage(Box::new(
-                            AssistantMessageItem {
-                                id: next_id("asst"),
-                                turn,
-                                text: trimmed.to_string(),
-                                images: None,
-                                async_questions: None,
-                                streaming: false,
-                                created_at_ms,
-                            },
-                        )));
+                        hydrator.push_assistant(
+                            "asst",
+                            trimmed.to_string(),
+                            None,
+                            None,
+                            created_at_ms,
+                        );
                     }
                 }
             }
@@ -770,14 +666,12 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                     .unwrap_or("Conversation compacted")
                     .to_string();
 
-                items.push(TranscriptItem::Notice(Box::new(NoticeItem {
-                    id: next_id("notice"),
-                    turn: current_turn.max(1),
-                    level: NoticeLevel::Info,
-                    notice_type: NoticeType::ContextCompacted,
+                hydrator.push_notice(
+                    NoticeLevel::Info,
+                    NoticeType::ContextCompacted,
                     message,
                     created_at_ms,
-                })));
+                );
             }
             _ => {}
         }
@@ -785,31 +679,28 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
         true
     });
 
-    items
+    hydrator.into_items()
 }
 
 fn apply_claude_tool_result(
     block: &Value,
-    items: &mut [TranscriptItem],
-    tool_index_by_id: &HashMap<String, usize>,
+    hydrator: &mut ExternalReplayHydrator,
     image_importer: &mut ExternalImageImporter<'_>,
+    created_at_ms: u64,
 ) {
     let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) else {
         return;
     };
-    let Some(&idx) = tool_index_by_id.get(call_id) else {
+    if !hydrator.has_tool_call(call_id) {
         return;
-    };
-    let Some(TranscriptItem::ToolCall(tool)) = items.get_mut(idx) else {
-        return;
-    };
+    }
 
     let is_error = block
         .get("is_error")
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    tool.status = if is_error {
+    let status = if is_error {
         ToolCallStatus::Failed
     } else {
         ToolCallStatus::Completed
@@ -844,16 +735,8 @@ fn apply_claude_tool_result(
         }
     }
 
-    if !text_parts.is_empty() {
-        tool.output_text = Some(truncate_chars(
-            &text_parts.join("\n"),
-            MAX_TOOL_OUTPUT_CHARS,
-        ));
-    }
-
-    if !images.is_empty() {
-        tool.images = Some(images);
-    }
+    let output_text = (!text_parts.is_empty()).then(|| text_parts.join("\n"));
+    hydrator.apply_tool_result(call_id, Some(status), output_text, images, created_at_ms);
 }
 
 fn import_claude_image_block(

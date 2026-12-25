@@ -99,6 +99,14 @@ impl TranscriptReducer {
         self.publisher.items()
     }
 
+    pub fn into_items(self) -> Vec<TranscriptItem> {
+        self.publisher.into_items()
+    }
+
+    pub fn has_tool_call(&self, tool_call_id: &ToolCallId) -> bool {
+        self.tool_indices.contains_key(tool_call_id)
+    }
+
     pub fn push_item(&mut self, item: TranscriptItem) -> usize {
         self.turn_counter = self.turn_counter.max(item.turn());
         let index = self.publisher.push_item(item);

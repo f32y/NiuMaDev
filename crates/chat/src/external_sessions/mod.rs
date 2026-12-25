@@ -24,6 +24,7 @@ pub(crate) mod codex;
 pub(crate) mod images;
 pub(crate) mod jsonl;
 pub(crate) mod paths;
+pub(crate) mod replay;
 pub(crate) mod service;
 pub(crate) mod sync;
 

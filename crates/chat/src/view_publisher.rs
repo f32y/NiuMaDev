@@ -156,6 +156,10 @@ impl ViewPublisher {
         &self.items
     }
 
+    pub fn into_items(self) -> Vec<TranscriptItem> {
+        self.items
+    }
+
     pub fn slots(&self) -> &ViewSlots {
         &self.slots
     }

@@ -241,6 +241,62 @@ fn for_each_jsonl_tail_line_inner(
     Ok(())
 }
 
+/// Which pass of [`scan_jsonl_bounded`] is invoking the callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonlScanPass {
+    Full,
+    Head,
+    Tail,
+}
+
+/// Flow-control signal returned by [`scan_jsonl_bounded`] callbacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanControl {
+    Continue,
+    StopPass,
+    Abort,
+}
+
+/// Runs a fast full scan for files at or below `FAST_FULL_SCAN_MAX_BYTES`, or a bounded
+/// head + tail scan for larger files so external session discovery stays O(1) on huge logs.
+pub fn scan_jsonl_bounded(
+    path: &Path,
+    size_bytes: u64,
+    mut on_line: impl FnMut(&[u8], u64, JsonlScanPass) -> ScanControl,
+) {
+    if size_bytes <= FAST_FULL_SCAN_MAX_BYTES {
+        let _ = for_each_jsonl_line(path, None, |line, bytes_read| {
+            matches!(
+                on_line(line, bytes_read, JsonlScanPass::Full),
+                ScanControl::Continue
+            )
+        });
+
+        return;
+    }
+
+    let mut aborted = false;
+
+    let _ = for_each_jsonl_line(
+        path,
+        Some(HEAD_SCAN_MAX_BYTES),
+        |line, bytes_read| match on_line(line, bytes_read, JsonlScanPass::Head) {
+            ScanControl::Continue => true,
+            ScanControl::StopPass => false,
+            ScanControl::Abort => {
+                aborted = true;
+                false
+            }
+        },
+    );
+
+    if !aborted {
+        let _ = for_each_jsonl_tail_line(path, TAIL_SCAN_BYTES, |line| {
+            matches!(on_line(line, 0, JsonlScanPass::Tail), ScanControl::Continue)
+        });
+    }
+}
+
 /// Streams JSON objects line-by-line from `path` with bounded per-line memory.
 ///
 /// Lines exceeding `MAX_JSONL_LINE_BYTES` are skipped cleanly without aborting the rest of the file.
