@@ -59,8 +59,8 @@ impl RemoteHostService {
             (
                 transport.bound_lan_addr,
                 transport.bound_lan_wt_addr.is_some(),
-                transport.relay_primary.status_rx.borrow().clone(),
-                transport.relay_fallback.status_rx.borrow().clone(),
+                transport.relays[0].status_rx.borrow().clone(),
+                transport.relays[1].status_rx.borrow().clone(),
             )
         };
 

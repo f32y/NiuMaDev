@@ -119,42 +119,28 @@ impl RemoteHostService {
         let desired_lan_addr =
             (cfg.enabled && cfg.lan_enabled).then(|| SocketAddr::new(bind_ip, cfg.lan_port));
 
-        let (desired_primary_relay, desired_fallback_relay) = if cfg.enabled {
+        let desired_relays: [Option<(String, String, String)>; 2] = if cfg.enabled {
             match (
                 self.decrypt_relay_hint(&cfg),
                 self.decrypt_relay_host_token(&cfg),
             ) {
-                (Some(hint), Some(host_token)) => {
-                    let primary = Some((
+                (Some(hint), Some(host_token)) => [
+                    Some((
                         hint.url.clone(),
                         hint.access_key.clone(),
                         host_token.clone(),
-                    ));
-
-                    let fallback = hint
-                        .fallback_urls
+                    )),
+                    hint.fallback_urls
                         .first()
-                        .map(|url| (url.clone(), hint.access_key, host_token));
-
-                    (primary, fallback)
-                }
-                _ => (None, None),
+                        .map(|url| (url.clone(), hint.access_key, host_token)),
+                ],
+                _ => [None, None],
             }
         } else {
-            (None, None)
+            [None, None]
         };
 
-        let (
-            keep_lan,
-            keep_wt,
-            keep_primary_relay,
-            keep_fallback_relay,
-            old_lan,
-            old_wt,
-            old_primary_relay,
-            old_fallback_relay,
-            old_announcer,
-        ) = {
+        let (keep_lan, keep_wt, keep_relays, old_lan, old_wt, old_relays, old_announcer) = {
             let mut transport = self.inner.transport.lock();
             let keep_lan = desired_lan_addr.is_some_and(|want| {
                 transport.lan_server.is_some() && transport.bound_lan_addr == Some(want)
@@ -162,13 +148,6 @@ impl RemoteHostService {
             let keep_wt = keep_lan
                 && transport.lan_wt_server.is_some()
                 && transport.bound_lan_wt_addr == desired_lan_addr;
-
-            let keep_primary_relay = desired_primary_relay.is_some()
-                && transport.relay_primary.client.is_some()
-                && transport.relay_primary.key == desired_primary_relay;
-            let keep_fallback_relay = desired_fallback_relay.is_some()
-                && transport.relay_fallback.client.is_some()
-                && transport.relay_fallback.key == desired_fallback_relay;
 
             let old_lan = if keep_lan {
                 None
@@ -184,37 +163,30 @@ impl RemoteHostService {
                 transport.lan_wt_server.take()
             };
 
-            let old_primary_relay = if keep_primary_relay {
-                None
-            } else {
-                transport.relay_primary.key = None;
+            let mut keep_relays = [false; 2];
+            let mut old_relays: [Option<RelayHostClient>; 2] = [None, None];
 
-                if desired_primary_relay.is_none() {
-                    let (_tx, disabled_rx) = watch::channel(RelayRuntimeStatus {
-                        status: RemoteRelayStatus::Disabled,
-                        last_error: None,
-                    });
-                    transport.relay_primary.status_rx = disabled_rx;
+            for i in 0..2 {
+                let slot = &mut transport.relays[i];
+                let keep = desired_relays[i].is_some()
+                    && slot.client.is_some()
+                    && slot.key == desired_relays[i];
+                keep_relays[i] = keep;
+
+                if !keep {
+                    slot.key = None;
+
+                    if desired_relays[i].is_none() {
+                        let (_tx, disabled_rx) = watch::channel(RelayRuntimeStatus {
+                            status: RemoteRelayStatus::Disabled,
+                            last_error: None,
+                        });
+                        slot.status_rx = disabled_rx;
+                    }
+
+                    old_relays[i] = slot.client.take();
                 }
-
-                transport.relay_primary.client.take()
-            };
-
-            let old_fallback_relay = if keep_fallback_relay {
-                None
-            } else {
-                transport.relay_fallback.key = None;
-
-                if desired_fallback_relay.is_none() {
-                    let (_tx, disabled_rx) = watch::channel(RelayRuntimeStatus {
-                        status: RemoteRelayStatus::Disabled,
-                        last_error: None,
-                    });
-                    transport.relay_fallback.status_rx = disabled_rx;
-                }
-
-                transport.relay_fallback.client.take()
-            };
+            }
 
             let old_announcer = if desired_lan_addr.is_none() {
                 transport.announcer_key = None;
@@ -226,12 +198,10 @@ impl RemoteHostService {
             (
                 keep_lan,
                 keep_wt,
-                keep_primary_relay,
-                keep_fallback_relay,
+                keep_relays,
                 old_lan,
                 old_wt,
-                old_primary_relay,
-                old_fallback_relay,
+                old_relays,
                 old_announcer,
             )
         };
@@ -248,8 +218,7 @@ impl RemoteHostService {
             lan.shutdown().await;
         }
 
-        drop(old_primary_relay);
-        drop(old_fallback_relay);
+        drop(old_relays);
 
         if !cfg.enabled || *self.inner.shutdown_tx.borrow() {
             return Ok(());
@@ -369,17 +338,18 @@ impl RemoteHostService {
             }
         };
 
-        let new_primary_relay: Option<StartedRelay> = if keep_primary_relay {
-            None
-        } else {
-            start_relay_slot(desired_primary_relay, "primary")
-        };
+        let relay_labels = ["primary", "fallback"];
+        let mut desired_iter = desired_relays.into_iter();
 
-        let new_fallback_relay: Option<StartedRelay> = if keep_fallback_relay {
-            None
-        } else {
-            start_relay_slot(desired_fallback_relay, "fallback")
-        };
+        let new_relays: [Option<StartedRelay>; 2] = [0, 1].map(|i| {
+            let desired = desired_iter.next().flatten();
+
+            if keep_relays[i] {
+                None
+            } else {
+                start_relay_slot(desired, relay_labels[i])
+            }
+        });
 
         if *self.inner.shutdown_tx.borrow() {
             if let Some(wt) = new_lan_wt_server {
@@ -389,8 +359,7 @@ impl RemoteHostService {
                 lan.shutdown().await;
             }
 
-            drop(new_primary_relay);
-            drop(new_fallback_relay);
+            drop(new_relays);
 
             return Ok(());
         }
@@ -407,16 +376,14 @@ impl RemoteHostService {
                 transport.bound_lan_wt_addr = new_bound_lan_wt_addr;
             }
 
-            if !keep_primary_relay && let Some((client, key, status_rx)) = new_primary_relay {
-                transport.relay_primary.client = Some(client);
-                transport.relay_primary.key = Some(key);
-                transport.relay_primary.status_rx = status_rx;
-            }
-
-            if !keep_fallback_relay && let Some((client, key, status_rx)) = new_fallback_relay {
-                transport.relay_fallback.client = Some(client);
-                transport.relay_fallback.key = Some(key);
-                transport.relay_fallback.status_rx = status_rx;
+            for (i, started) in new_relays.into_iter().enumerate() {
+                if !keep_relays[i]
+                    && let Some((client, key, status_rx)) = started
+                {
+                    transport.relays[i].client = Some(client);
+                    transport.relays[i].key = Some(key);
+                    transport.relays[i].status_rx = status_rx;
+                }
             }
 
             if transport.announcer_key != desired_announcer_key {

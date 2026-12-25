@@ -659,14 +659,31 @@ mod tests {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
 
-                if let Ok(read) = socket.read(&mut chunk).await {
+                while let Ok(read) = socket.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+
                     raw.extend_from_slice(&chunk[..read]);
-                }
 
-                let text = String::from_utf8_lossy(&raw).into_owned();
+                    let text = String::from_utf8_lossy(&raw);
 
-                if let Some((_, body)) = text.split_once("\r\n\r\n") {
-                    let _ = body_tx.send(body.to_string());
+                    if let Some((headers, body)) = text.split_once("\r\n\r\n") {
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+
+                        if body.len() >= content_len {
+                            let _ = body_tx.send(body[..content_len].to_string());
+                            break;
+                        }
+                    }
                 }
 
                 let _ = socket

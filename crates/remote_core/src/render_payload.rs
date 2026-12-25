@@ -1,20 +1,19 @@
 //! JSON render-payload projection shared by remote clients (`nmd_mobile`, `nmd_web_core`).
 //!
 //! Produces identical camelCase/snake_case JSON payloads for windowed chat replicas,
-//! subagent transcripts, and unified line-level tool diffs.
+//! subagent transcripts, and unified line-level tool diffs directly from grouped domain types.
 
 use std::borrow::Cow;
 use std::mem;
 
-use nmd_chat_core::{fold_optional_freeform_fields, normalize_question_receipt_entries};
+use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{ChatPhase, ToolDiff, ViewSlots};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use thiserror::Error;
 
 use crate::grouper::{
-    DiffLine, DiffLineType, GroupedRow, WorkStep, compute_diff_lines, format_unified_patch,
-    group_transcript,
+    DiffLine, GroupedRow, compute_diff_lines, format_unified_patch, group_transcript,
 };
 use crate::replica::ChatViewReplica;
 
@@ -41,102 +40,15 @@ pub struct ChatRenderPayload<'a> {
     pub is_loading: bool,
     pub error_message: Option<&'a str>,
     pub slots: &'a ViewSlots,
-    pub rows: Vec<GroupedRowPayload>,
-}
-
-/// Serialized representation of one grouped transcript row.
-#[derive(Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum GroupedRowPayload {
-    User {
-        item: Value,
-    },
-    Assistant {
-        item: Value,
-    },
-    WorkGroup {
-        id: String,
-        turn: u32,
-        is_streaming: bool,
-        completed_count: usize,
-        failed_count: usize,
-        active_preview: Option<String>,
-        steps: Vec<Value>,
-    },
-    SingleThought {
-        item: Value,
-    },
-    SingleToolCall {
-        item: Value,
-    },
-    TurnDiffRollup {
-        id: String,
-        turn: u32,
-        total_added: u32,
-        total_deleted: u32,
-        partial: bool,
-        files: Vec<FileDiffSummaryPayload>,
-    },
-    QuestionAnswer {
-        item: Value,
-    },
-    Notice {
-        item: Value,
-    },
-    TurnStatus {
-        item: Value,
-    },
-    SubagentGroup {
-        id: String,
-        turn: u32,
-        items: Vec<Value>,
-    },
-    BackgroundTaskGroup {
-        id: String,
-        turn: u32,
-        items: Vec<Value>,
-    },
-    Artifact {
-        item: Value,
-    },
-    TurnDivider {
-        id: String,
-        turn: u32,
-    },
-}
-
-/// Serialized representation of a per-file diff summary inside a turn rollup.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileDiffSummaryPayload {
-    pub path: String,
-    pub change_type: String,
-    pub added: u32,
-    pub deleted: u32,
-    pub truncated: bool,
-    pub diff: ToolDiff,
+    pub rows: Vec<GroupedRow>,
 }
 
 /// Computed unified diff payload for remote clients.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffResultPayload {
-    pub lines: Vec<DiffLinePayload>,
+    pub lines: Vec<DiffLine>,
     pub unified_patch: String,
-}
-
-/// One rendered diff line inside [`DiffResultPayload`].
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffLinePayload {
-    pub line_type: &'static str,
-    pub old_line: Option<u32>,
-    pub new_line: Option<u32>,
-    pub text: String,
 }
 
 /// Returns the active streaming turn number for a replica while its chat is in-flight.
@@ -172,15 +84,9 @@ pub fn normalize_view_slots<'a>(slots: &'a ViewSlots) -> Cow<'a, ViewSlots> {
     Cow::Owned(normalized)
 }
 
-/// Groups a replica's transcript items into serializable [`GroupedRowPayload`] entries.
-pub fn group_replica_rows(
-    replica: &ChatViewReplica,
-    active_turn: Option<u32>,
-) -> Vec<GroupedRowPayload> {
+/// Groups a replica's transcript items into serializable [`GroupedRow`] entries.
+pub fn group_replica_rows(replica: &ChatViewReplica, active_turn: Option<u32>) -> Vec<GroupedRow> {
     group_transcript(replica.items(), active_turn)
-        .into_iter()
-        .map(to_grouped_row_payload)
-        .collect()
 }
 
 /// Projects an optional [`ChatViewReplica`] into a JSON [`ChatRenderPayload`], falling back to
@@ -251,10 +157,7 @@ pub fn render_subagent_rows_json(replica: &ChatViewReplica) -> String {
 /// Computes render-ready unified diff lines and unified patch string from a serialized `ToolDiff`.
 pub fn compute_diff_payload_json(diff_json: &str) -> Result<String, DiffPayloadError> {
     let diff: ToolDiff = serde_json::from_str(diff_json).map_err(DiffPayloadError::InvalidInput)?;
-    let lines = compute_diff_lines(&diff)
-        .into_iter()
-        .map(to_diff_line_payload)
-        .collect();
+    let lines = compute_diff_lines(&diff);
     let unified_patch = format_unified_patch(&diff);
 
     serde_json::to_string(&DiffResultPayload {
@@ -264,118 +167,14 @@ pub fn compute_diff_payload_json(diff_json: &str) -> Result<String, DiffPayloadE
     .map_err(DiffPayloadError::Serialize)
 }
 
-/// Converts a computed [`DiffLine`] into its serialized [`DiffLinePayload`].
-pub fn to_diff_line_payload(line: DiffLine) -> DiffLinePayload {
-    let line_type = match line.ty {
-        DiffLineType::Context => "context",
-        DiffLineType::Added => "added",
-        DiffLineType::Deleted => "deleted",
-        DiffLineType::Gap => "gap",
-    };
-
-    DiffLinePayload {
-        line_type,
-        old_line: line.old_line,
-        new_line: line.new_line,
-        text: line.text,
-    }
-}
-
-/// Converts a [`GroupedRow`] into its serializable [`GroupedRowPayload`], normalizing
-/// question-answer receipt entries consistently across all remote clients.
-pub fn to_grouped_row_payload(row: GroupedRow) -> GroupedRowPayload {
-    match row {
-        GroupedRow::User(item) => GroupedRowPayload::User {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::Assistant(item) => GroupedRowPayload::Assistant {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::WorkGroup(group) => GroupedRowPayload::WorkGroup {
-            id: group.id,
-            turn: group.turn,
-            is_streaming: group.is_streaming,
-            completed_count: group.completed_count,
-            failed_count: group.failed_count,
-            active_preview: group.active_preview,
-            steps: group
-                .steps
-                .into_iter()
-                .map(|step| match step {
-                    WorkStep::Thought(t) => json!({ "kind": "thought", "item": t }),
-                    WorkStep::ToolCall(tc) => json!({ "kind": "tool_call", "item": tc }),
-                })
-                .collect(),
-        },
-        GroupedRow::SingleThought(item) => GroupedRowPayload::SingleThought {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::SingleToolCall(item) => GroupedRowPayload::SingleToolCall {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::TurnDiffRollup(rollup) => GroupedRowPayload::TurnDiffRollup {
-            id: rollup.id,
-            turn: rollup.turn,
-            total_added: rollup.total_added,
-            total_deleted: rollup.total_deleted,
-            partial: rollup.partial,
-            files: rollup
-                .files
-                .into_iter()
-                .map(|f| FileDiffSummaryPayload {
-                    path: f.path,
-                    change_type: format!("{:?}", f.change_type).to_ascii_lowercase(),
-                    added: f.added,
-                    deleted: f.deleted,
-                    truncated: f.truncated,
-                    diff: f.diff,
-                })
-                .collect(),
-        },
-        GroupedRow::QuestionAnswer(mut item) => {
-            item.entries = normalize_question_receipt_entries(&item.entries);
-            GroupedRowPayload::QuestionAnswer {
-                item: serde_json::to_value(item).unwrap_or(Value::Null),
-            }
-        }
-        GroupedRow::Notice(item) => GroupedRowPayload::Notice {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::TurnStatus(item) => GroupedRowPayload::TurnStatus {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::SubagentGroup { id, turn, items } => GroupedRowPayload::SubagentGroup {
-            id,
-            turn,
-            items: items
-                .into_iter()
-                .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
-                .collect(),
-        },
-        GroupedRow::BackgroundTaskGroup { id, turn, items } => {
-            GroupedRowPayload::BackgroundTaskGroup {
-                id,
-                turn,
-                items: items
-                    .into_iter()
-                    .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
-                    .collect(),
-            }
-        }
-        GroupedRow::Artifact(item) => GroupedRowPayload::Artifact {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::TurnDivider { id, turn } => GroupedRowPayload::TurnDivider { id, turn },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
         NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus, QuestionAnswerItem,
         QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType, ToolCallItem,
-        ToolCallStatus, ToolCallType, TurnOutcome, TurnStatusItem,
+        ToolCallStatus, ToolCallType, ToolDiffChangeType, TranscriptItem, TurnOutcome,
+        TurnStatusItem,
     };
 
     use super::*;
@@ -407,17 +206,18 @@ mod tests {
             created_at_ms: 100,
         };
 
-        let row = to_grouped_row_payload(GroupedRow::QuestionAnswer(Box::new(item)));
-        let json = serde_json::to_value(&row).unwrap();
+        let rows = group_transcript(&[TranscriptItem::QuestionAnswer(Box::new(item))], None);
+        let json = serde_json::to_value(&rows[0]).unwrap();
         let entries = json["item"]["entries"].as_array().unwrap();
 
+        assert_eq!(json["kind"], "question_answer");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["question"], "Which target?");
         assert_eq!(entries[0]["answer"], "iOS, Need iPad too (write-in)");
     }
 
     #[test]
-    fn serializes_recent_tool_notice_and_turn_status_fields() {
+    fn serializes_recent_tool_notice_diff_and_turn_status_fields() {
         let tool = ToolCallItem {
             id: TranscriptItemId::from("tc-1"),
             turn: 1,
@@ -427,7 +227,14 @@ mod tests {
             tool_type: ToolCallType::Search,
             status: ToolCallStatus::Completed,
             locations: vec![],
-            diffs: None,
+            diffs: Some(vec![ToolDiff {
+                path: "src/lib.rs".to_string(),
+                old_text: Some("old\n".to_string()),
+                new_text: "new\n".to_string(),
+                change_type: Some(ToolDiffChangeType::Edited),
+                truncated: None,
+                precomputed: None,
+            }]),
             images: None,
             html_render: None,
             input_text: Some("{\"q\":\"ios\"}".to_string()),
@@ -436,11 +243,15 @@ mod tests {
             created_at_ms: 10,
         };
 
-        let tool_json = serde_json::to_value(to_grouped_row_payload(GroupedRow::SingleToolCall(
-            Box::new(tool),
-        )))
-        .unwrap();
+        let tool_rows = group_transcript(&[TranscriptItem::ToolCall(Box::new(tool))], None);
+        let tool_json = serde_json::to_value(&tool_rows[0]).unwrap();
+        assert_eq!(tool_json["kind"], "single_tool_call");
         assert_eq!(tool_json["item"]["inputText"], "{\"q\":\"ios\"}");
+
+        let rollup_json = serde_json::to_value(&tool_rows[1]).unwrap();
+        assert_eq!(rollup_json["kind"], "turn_diff_rollup");
+        assert_eq!(rollup_json["totalAdded"], 1);
+        assert_eq!(rollup_json["files"][0]["changeType"], "edited");
 
         let notice = NoticeItem {
             id: TranscriptItemId::from("n-1"),
@@ -451,9 +262,11 @@ mod tests {
             created_at_ms: 20,
         };
 
-        let notice_json =
-            serde_json::to_value(to_grouped_row_payload(GroupedRow::Notice(Box::new(notice))))
-                .unwrap();
+        let notice_json = serde_json::to_value(GroupedRow::Notice {
+            item: Box::new(notice),
+        })
+        .unwrap();
+        assert_eq!(notice_json["kind"], "notice");
         assert_eq!(notice_json["item"]["noticeType"], "context_compacted");
 
         let status = TurnStatusItem {
@@ -471,10 +284,11 @@ mod tests {
             created_at_ms: 30,
         };
 
-        let status_json = serde_json::to_value(to_grouped_row_payload(GroupedRow::TurnStatus(
-            Box::new(status),
-        )))
+        let status_json = serde_json::to_value(GroupedRow::TurnStatus {
+            item: Box::new(status),
+        })
         .unwrap();
+        assert_eq!(status_json["kind"], "turn_status");
         assert_eq!(
             status_json["item"]["plan"][0]["content"],
             "Sync iOS features"

@@ -1,17 +1,15 @@
-//! Chat lifecycle, snapshot, attach/detach, fork, and rewind RPC handlers.
+//! Chat lifecycle, snapshot, attach, fork, and rewind RPC handlers.
 
-use nmd_base::id::ChatId;
+use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::runtime::{CreateChatRequest, ForkChatRequest, ResumeChatRequest, RewindChatRequest};
-use nmd_protocol::chat::{ChatSnapshot, ViewCursor, ViewSlots};
-use nmd_protocol::workspace::ChatLifecycle;
-use nmd_remote_core::protocol::{RemoteAttachResult, RemoteCommand, RemoteError, RemoteErrorCode};
+use nmd_protocol::chat::{ChatSnapshot, RewindScope, ViewCursor, ViewSlots};
+use nmd_remote_core::protocol::{RemoteAttachResult, RemoteError, RemoteErrorCode};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, TranscriptSliceFilter};
-use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{RpcSessionState, chat_err, ok_response, to_json_value};
+use super::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::spawn_chat_patch_forwarder;
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
 use crate::ws_channel::EncryptedChannel;
@@ -21,276 +19,175 @@ pub(super) struct ResolvedChatContext {
     pub(super) mcp_servers: Vec<McpServerConfig>,
 }
 
-#[derive(Serialize)]
-struct ChatRenameResponse<'a> {
-    title: &'a str,
-}
-
-#[derive(Serialize)]
-struct ChatDeleteResponse {
-    deleted: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ChatRewindResponse {
-    ok: bool,
-    target_turn: u32,
-    restored_prompt_text: Option<String>,
-    files_changed: Option<Vec<String>>,
-}
-
 impl RemoteHostService {
-    pub(super) async fn dispatch_chat_rpc(
+    pub(super) async fn rpc_chat_create(
+        &self,
+        workspace_id: WorkspaceId,
+        provider_id: ProviderId,
+        title: Option<String>,
+    ) -> Result<Value, RemoteError> {
+        let rt = &self.inner.runtime;
+        let workspace = self.resolve_workspace(&workspace_id).await?;
+        let provider = self.resolve_provider_by_id(&provider_id).await?;
+        let mcp_servers = rt
+            .effective_mcp_servers(&workspace_id)
+            .await
+            .unwrap_or_default();
+
+        let active = rt
+            .create_chat(CreateChatRequest {
+                workspace_id,
+                provider,
+                cwd: workspace.root_path,
+                title,
+                mcp_servers,
+                allow_html_file_read: true,
+                bot_session: None,
+            })
+            .await
+            .map_err(chat_err)?;
+
+        let summary = self
+            .build_chat_summary(&active.chat_id())
+            .await
+            .ok_or_else(|| RemoteError::new(RemoteErrorCode::Internal, "Chat summary missing"))?;
+
+        to_json_value(summary)
+    }
+
+    pub(super) async fn rpc_chat_attach(
         &self,
         channel: &EncryptedChannel,
-        command: RemoteCommand,
+        chat_id: ChatId,
+        since_revision: Option<u64>,
+        page_size: Option<u32>,
         session: &mut RpcSessionState,
     ) -> Result<Value, RemoteError> {
         let rt = &self.inner.runtime;
+        let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
+        self.inner.unread_chats.lock().remove(&chat_id);
 
-        match command {
-            RemoteCommand::ChatList { workspace_id } => {
-                let mut chats = self.list_remote_chats().await;
-                if let Some(ws_id) = workspace_id {
-                    chats.retain(|chat| chat.workspace_id == ws_id);
-                }
-                to_json_value(chats)
-            }
-            RemoteCommand::ChatCreate {
-                workspace_id,
-                provider_id,
-                title,
-            } => {
-                let workspace = self.resolve_workspace(&workspace_id).await?;
-                let provider = self.resolve_provider_by_id(&provider_id).await?;
-                let mcp_servers = rt
-                    .effective_mcp_servers(&workspace_id)
-                    .await
-                    .unwrap_or_default();
+        if let Some(prev) = session.attached_chats.remove(&chat_id) {
+            prev.abort();
+        }
 
-                let active = rt
-                    .create_chat(CreateChatRequest {
-                        workspace_id,
-                        provider,
-                        cwd: workspace.root_path,
-                        title,
-                        mcp_servers,
-                        allow_html_file_read: true,
-                        bot_session: None,
-                    })
-                    .await
-                    .map_err(chat_err)?;
-
-                let summary = self
-                    .build_chat_summary(&active.chat_id())
-                    .await
-                    .ok_or_else(|| {
-                        RemoteError::new(RemoteErrorCode::Internal, "Chat summary missing")
-                    })?;
-
-                to_json_value(summary)
-            }
-            RemoteCommand::ChatLoad { chat_id } => {
-                let ctx = self.resolve_chat_context(&chat_id).await?;
-                rt.begin_resume_chat(&chat_id);
-
-                rt.resume_chat(ResumeChatRequest {
-                    chat_id: chat_id.clone(),
-                    provider: ctx.provider,
-                    mcp_servers: ctx.mcp_servers,
-                    allow_html_file_read: true,
-                    bot_context: None,
-                })
+        let (attach_result, patch_rx) = if let Some(since_rev) = since_revision
+            && let Some((patches, current_revision, rx)) = rt.attach_chat_since(&chat_id, since_rev)
+        {
+            (
+                RemoteAttachResult::Catchup {
+                    patches,
+                    current_revision,
+                },
+                rx,
+            )
+        } else {
+            let (snapshot, rx) = rt
+                .attach_chat(&chat_id, Some(limit))
                 .await
                 .map_err(chat_err)?;
 
-                let summary = self
-                    .build_chat_summary(&chat_id)
-                    .await
-                    .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
+            (
+                RemoteAttachResult::Snapshot {
+                    snapshot: Box::new(snapshot),
+                },
+                rx,
+            )
+        };
 
-                to_json_value(summary)
-            }
-            RemoteCommand::ChatGetCachedView { chat_id, page_size } => {
-                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
-                let snapshot = self.build_cached_chat_snapshot(&chat_id, limit).await?;
-                to_json_value(snapshot)
-            }
-            RemoteCommand::ChatAttach {
-                chat_id,
-                since_revision,
-                page_size,
-            } => {
-                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
-                self.inner.unread_chats.lock().remove(&chat_id);
+        let forward_handle = spawn_chat_patch_forwarder(channel.clone(), patch_rx);
+        session.attached_chats.insert(chat_id, forward_handle);
 
-                if let Some(prev) = session.attached_chats.remove(&chat_id) {
-                    prev.abort();
-                }
+        to_json_value(attach_result)
+    }
 
-                let (attach_result, patch_rx) = if let Some(since_rev) = since_revision
-                    && let Some((patches, current_revision, rx)) =
-                        rt.attach_chat_since(&chat_id, since_rev)
-                {
-                    (
-                        RemoteAttachResult::Catchup {
-                            patches,
-                            current_revision,
-                        },
-                        rx,
-                    )
-                } else {
-                    let (snapshot, rx) = rt
-                        .attach_chat(&chat_id, Some(limit))
-                        .await
-                        .map_err(chat_err)?;
+    pub(super) async fn rpc_chat_load_page(
+        &self,
+        chat_id: ChatId,
+        before_index: u32,
+        page_size: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
 
-                    (
-                        RemoteAttachResult::Snapshot {
-                            snapshot: Box::new(snapshot),
-                        },
-                        rx,
-                    )
-                };
+        let page = self
+            .inner
+            .runtime
+            .load_history_page_before(&chat_id, before_index as i64, limit)
+            .await
+            .map_err(chat_err)?;
+        let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
+        let end_index = start_index + page.items.len();
 
-                let forward_handle = spawn_chat_patch_forwarder(channel.clone(), patch_rx);
-                session.attached_chats.insert(chat_id, forward_handle);
+        to_json_value(ChatSnapshot {
+            chat_id,
+            cursor: ViewCursor {
+                revision: 0,
+                start_index,
+                end_index,
+                total_items: page.total_items,
+            },
+            items: page.items,
+            slots: ViewSlots::default(),
+        })
+    }
 
-                to_json_value(attach_result)
-            }
-            RemoteCommand::ChatLoadPage {
-                chat_id,
-                before_index,
-                page_size,
-            } => {
-                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
-                let page = rt
-                    .load_history_page_before(&chat_id, before_index as i64, limit)
-                    .await
-                    .map_err(chat_err)?;
-                let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
-                let end_index = start_index + page.items.len();
+    pub(super) async fn rpc_chat_fork(
+        &self,
+        chat_id: ChatId,
+        target_turn: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        let ctx = self.resolve_chat_context(&chat_id).await?;
+        let max_seq_inclusive = self.resolve_fork_max_seq(&chat_id, target_turn).await?;
 
-                let snapshot = ChatSnapshot {
-                    chat_id,
-                    cursor: ViewCursor {
-                        revision: 0,
-                        start_index,
-                        end_index,
-                        total_items: page.total_items,
-                    },
-                    items: page.items,
-                    slots: ViewSlots::default(),
-                };
+        let forked = self
+            .inner
+            .runtime
+            .fork_chat(ForkChatRequest {
+                source_chat_id: chat_id,
+                provider: ctx.provider,
+                max_seq_inclusive,
+                mcp_servers: ctx.mcp_servers,
+                allow_html_file_read: true,
+            })
+            .await
+            .map_err(chat_err)?;
 
-                to_json_value(snapshot)
-            }
-            RemoteCommand::ChatDetach { chat_id } => {
-                if let Some(handle) = session.attached_chats.remove(&chat_id) {
-                    handle.abort();
-                }
-                ok_response()
-            }
-            RemoteCommand::ChatOutline { chat_id } => {
-                let outline = rt.outline(&chat_id).await.map_err(chat_err)?;
-                to_json_value(outline)
-            }
-            RemoteCommand::ChatRename { chat_id, title } => {
-                let updated = rt
-                    .rename_chat(&chat_id, Some(title.trim()))
-                    .await
-                    .map_err(chat_err)?
-                    .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
+        let summary = self
+            .build_chat_summary(&forked.chat_id())
+            .await
+            .ok_or_else(|| RemoteError::new(RemoteErrorCode::Internal, "Fork summary missing"))?;
 
-                to_json_value(ChatRenameResponse {
-                    title: updated.effective_title(),
-                })
-            }
-            RemoteCommand::ChatHibernate { chat_id } => {
-                rt.hibernate_chat(&chat_id).await;
-                ok_response()
-            }
-            RemoteCommand::ChatClose { chat_id } => {
-                rt.close_chat(&chat_id).await;
-                ok_response()
-            }
-            RemoteCommand::ChatArchive { chat_id } => {
-                // `ChatRuntime::archive_chat` already emits `HostEvent::ChatSummaryChanged`.
-                rt.archive_chat(&chat_id).await;
-                ok_response()
-            }
-            RemoteCommand::ChatUnarchive { chat_id } => {
-                // `ChatRuntime::set_chat_lifecycle` already emits `HostEvent::ChatSummaryChanged`.
-                rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
-                    .await
-                    .map_err(chat_err)?;
-                ok_response()
-            }
-            RemoteCommand::ChatDelete { chat_id } => {
-                let deleted = rt.delete_chat(&chat_id).await.map_err(chat_err)?;
-                to_json_value(ChatDeleteResponse { deleted })
-            }
-            RemoteCommand::ChatFork {
-                chat_id,
-                target_turn,
-            } => {
-                let ctx = self.resolve_chat_context(&chat_id).await?;
-                let max_seq_inclusive = self.resolve_fork_max_seq(&chat_id, target_turn).await?;
+        to_json_value(summary)
+    }
 
-                let forked = rt
-                    .fork_chat(ForkChatRequest {
-                        source_chat_id: chat_id,
-                        provider: ctx.provider,
-                        max_seq_inclusive,
-                        mcp_servers: ctx.mcp_servers,
-                        allow_html_file_read: true,
-                    })
-                    .await
-                    .map_err(chat_err)?;
+    pub(super) async fn rpc_chat_rewind(
+        &self,
+        chat_id: ChatId,
+        target_turn: u32,
+        scope: RewindScope,
+    ) -> Result<Value, RemoteError> {
+        let ctx = self.resolve_chat_context(&chat_id).await?;
 
-                let summary = self
-                    .build_chat_summary(&forked.chat_id())
-                    .await
-                    .ok_or_else(|| {
-                        RemoteError::new(RemoteErrorCode::Internal, "Fork summary missing")
-                    })?;
-
-                to_json_value(summary)
-            }
-            RemoteCommand::ChatRewind {
+        let outcome = self
+            .inner
+            .runtime
+            .rewind_chat(RewindChatRequest {
                 chat_id,
                 target_turn,
                 scope,
-            } => {
-                let ctx = self.resolve_chat_context(&chat_id).await?;
+                provider: ctx.provider,
+                mcp_servers: ctx.mcp_servers,
+                allow_html_file_read: true,
+            })
+            .await
+            .map_err(chat_err)?;
 
-                let outcome = rt
-                    .rewind_chat(RewindChatRequest {
-                        chat_id,
-                        target_turn,
-                        scope,
-                        provider: ctx.provider,
-                        mcp_servers: ctx.mcp_servers,
-                        allow_html_file_read: true,
-                    })
-                    .await
-                    .map_err(chat_err)?;
-
-                to_json_value(ChatRewindResponse {
-                    ok: true,
-                    target_turn: outcome.target_turn,
-                    restored_prompt_text: outcome.restored_prompt.map(|draft| draft.text),
-                    files_changed: outcome.files_changed,
-                })
-            }
-            RemoteCommand::ChatMarkRead { chat_id } => {
-                self.inner.unread_chats.lock().remove(&chat_id);
-                self.broadcast_chat_summary(&chat_id).await;
-                ok_response()
-            }
-            _ => unreachable!("non-chat command routed to dispatch_chat_rpc"),
-        }
+        Ok(json!({
+            "ok": true,
+            "targetTurn": outcome.target_turn,
+            "restoredPromptText": outcome.restored_prompt.map(|draft| draft.text),
+            "filesChanged": outcome.files_changed,
+        }))
     }
 
     async fn resolve_fork_max_seq(
@@ -358,13 +255,8 @@ impl RemoteHostService {
         })
     }
 
-    pub(super) async fn ensure_chat_live(&self, chat_id: &ChatId) -> Result<(), RemoteError> {
+    pub(super) async fn resume_chat_for_rpc(&self, chat_id: &ChatId) -> Result<(), RemoteError> {
         let rt = &self.inner.runtime;
-
-        if rt.is_chat_live(chat_id) {
-            return Ok(());
-        }
-
         let ctx = self.resolve_chat_context(chat_id).await?;
         rt.begin_resume_chat(chat_id);
 
@@ -379,6 +271,13 @@ impl RemoteHostService {
         .map_err(chat_err)?;
 
         Ok(())
+    }
+
+    pub(super) async fn ensure_chat_live(&self, chat_id: &ChatId) -> Result<(), RemoteError> {
+        if self.inner.runtime.is_chat_live(chat_id) {
+            return Ok(());
+        }
+        self.resume_chat_for_rpc(chat_id).await
     }
 
     pub(super) async fn resolve_chat_provider(

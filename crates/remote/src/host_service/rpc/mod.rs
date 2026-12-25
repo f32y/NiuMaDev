@@ -11,14 +11,17 @@ use std::collections::HashMap;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
 use nmd_chat::error::ChatError;
+use nmd_protocol::chat::{PermissionDecision, QuestionDecision, StoredComposerDraft, UrlDecision};
+use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote_core::protocol::{
-    RemoteCommand, RemoteError, RemoteErrorCode, RemoteResponseResult,
+    PromptSubmitIntent, RemoteCommand, RemoteError, RemoteErrorCode, RemoteHostConfigPatch,
+    RemoteResponseResult, UrlElicitationAction,
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::{PendingBlobUpload, RemoteHostService};
+use super::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
 use crate::ws_channel::EncryptedChannel;
 
 /// Per-connection subscription handles and in-flight binary upload metadata.
@@ -46,11 +49,6 @@ impl RpcSessionState {
     }
 }
 
-#[derive(Serialize)]
-struct OkResponse {
-    ok: bool,
-}
-
 impl RemoteHostService {
     pub(super) async fn handle_rpc_command(
         &self,
@@ -75,79 +73,375 @@ impl RemoteHostService {
         command: RemoteCommand,
         session: &mut RpcSessionState,
     ) -> Result<Value, RemoteError> {
+        let rt = &self.inner.runtime;
+
         match command {
-            RemoteCommand::Ping
-            | RemoteCommand::HostInfo
-            | RemoteCommand::HostRename { .. }
-            | RemoteCommand::WorkspaceList
-            | RemoteCommand::WorkspaceSearchFiles { .. }
-            | RemoteCommand::ProviderList
-            | RemoteCommand::ProviderGetQuotas
-            | RemoteCommand::ProviderRefreshQuota { .. }
-            | RemoteCommand::FeedSnapshot => self.dispatch_host_rpc(command).await,
+            RemoteCommand::Ping => Ok(json!({ "ok": true, "atMs": now_ms() })),
+            RemoteCommand::HostInfo => to_json_value(self.build_host_info().await),
+            RemoteCommand::HostRename { name } => {
+                let status = self
+                    .update_config(RemoteHostConfigPatch {
+                        device_name: Some(name),
+                        ..RemoteHostConfigPatch::default()
+                    })
+                    .await
+                    .map_err(|err| {
+                        RemoteError::new(RemoteErrorCode::BadRequest, err.to_string())
+                    })?;
 
-            RemoteCommand::ChatList { .. }
-            | RemoteCommand::ChatCreate { .. }
-            | RemoteCommand::ChatLoad { .. }
-            | RemoteCommand::ChatGetCachedView { .. }
-            | RemoteCommand::ChatAttach { .. }
-            | RemoteCommand::ChatLoadPage { .. }
-            | RemoteCommand::ChatDetach { .. }
-            | RemoteCommand::ChatOutline { .. }
-            | RemoteCommand::ChatRename { .. }
-            | RemoteCommand::ChatHibernate { .. }
-            | RemoteCommand::ChatClose { .. }
-            | RemoteCommand::ChatArchive { .. }
-            | RemoteCommand::ChatUnarchive { .. }
-            | RemoteCommand::ChatDelete { .. }
-            | RemoteCommand::ChatFork { .. }
-            | RemoteCommand::ChatRewind { .. }
-            | RemoteCommand::ChatMarkRead { .. } => {
-                self.dispatch_chat_rpc(channel, command, session).await
+                Ok(json!({ "hostName": status.device_name }))
             }
+            RemoteCommand::WorkspaceList => to_json_value(self.list_remote_workspaces().await),
+            RemoteCommand::WorkspaceSearchFiles {
+                workspace_id,
+                query,
+                limit,
+            } => {
+                let workspace = self.resolve_workspace(&workspace_id).await?;
+                let max_results = limit.unwrap_or(25).clamp(1, 100) as usize;
+                let result = rt
+                    .file_index()
+                    .search(&workspace, &query, max_results)
+                    .await;
 
-            RemoteCommand::PromptSubmit { .. }
-            | RemoteCommand::TurnCancel { .. }
-            | RemoteCommand::QueueSteer { .. }
-            | RemoteCommand::QueueRemove { .. }
-            | RemoteCommand::QueueUpdate { .. }
-            | RemoteCommand::QueueReorder { .. }
-            | RemoteCommand::QueueSetEditing { .. }
-            | RemoteCommand::QueuePause { .. }
-            | RemoteCommand::QueueResume { .. }
-            | RemoteCommand::QueueClear { .. }
-            | RemoteCommand::ConfigSet { .. }
-            | RemoteCommand::ModeSet { .. }
-            | RemoteCommand::DraftSet { .. }
-            | RemoteCommand::PermissionRespond { .. }
-            | RemoteCommand::QuestionRespond { .. }
-            | RemoteCommand::UrlElicitationRespond { .. }
-            | RemoteCommand::ArtifactReview { .. } => self.dispatch_interaction_rpc(command).await,
-
-            RemoteCommand::SubagentAttach { .. }
-            | RemoteCommand::SubagentLoadPage { .. }
-            | RemoteCommand::SubagentDetach { .. }
-            | RemoteCommand::SubagentStop { .. }
-            | RemoteCommand::BackgroundTaskAttach { .. }
-            | RemoteCommand::BackgroundTaskDetach { .. }
-            | RemoteCommand::BackgroundTaskStop { .. } => {
-                self.dispatch_stream_rpc(channel, command, session).await
+                to_json_value(result.files)
             }
+            RemoteCommand::ProviderList => to_json_value(self.list_remote_providers().await),
+            RemoteCommand::ProviderGetQuotas => to_json_value(rt.get_provider_quotas()),
+            RemoteCommand::ProviderRefreshQuota { provider_id, force } => {
+                let quotas = rt
+                    .refresh_provider_quota(provider_id, force)
+                    .await
+                    .map_err(chat_err)?;
+                to_json_value(quotas)
+            }
+            RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
 
-            RemoteCommand::BlobPutInit { .. }
-            | RemoteCommand::BlobGet { .. }
-            | RemoteCommand::HtmlRenderGet { .. }
-            | RemoteCommand::PushRegister { .. }
-            | RemoteCommand::PushUnregister => {
-                self.dispatch_media_push_rpc(device_id, channel, command, session)
+            RemoteCommand::ChatList { workspace_id } => {
+                let mut chats = self.list_remote_chats().await;
+                if let Some(ws_id) = workspace_id {
+                    chats.retain(|chat| chat.workspace_id == ws_id);
+                }
+                to_json_value(chats)
+            }
+            RemoteCommand::ChatCreate {
+                workspace_id,
+                provider_id,
+                title,
+            } => self.rpc_chat_create(workspace_id, provider_id, title).await,
+            RemoteCommand::ChatLoad { chat_id } => {
+                self.resume_chat_for_rpc(&chat_id).await?;
+                let summary = self
+                    .build_chat_summary(&chat_id)
+                    .await
+                    .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
+                to_json_value(summary)
+            }
+            RemoteCommand::ChatGetCachedView { chat_id, page_size } => {
+                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
+                to_json_value(self.build_cached_chat_snapshot(&chat_id, limit).await?)
+            }
+            RemoteCommand::ChatAttach {
+                chat_id,
+                since_revision,
+                page_size,
+            } => {
+                self.rpc_chat_attach(channel, chat_id, since_revision, page_size, session)
                     .await
             }
+            RemoteCommand::ChatLoadPage {
+                chat_id,
+                before_index,
+                page_size,
+            } => {
+                self.rpc_chat_load_page(chat_id, before_index, page_size)
+                    .await
+            }
+            RemoteCommand::ChatDetach { chat_id } => {
+                if let Some(handle) = session.attached_chats.remove(&chat_id) {
+                    handle.abort();
+                }
+                ok_response()
+            }
+            RemoteCommand::ChatOutline { chat_id } => {
+                to_json_value(rt.outline(&chat_id).await.map_err(chat_err)?)
+            }
+            RemoteCommand::ChatRename { chat_id, title } => {
+                let updated = rt
+                    .rename_chat(&chat_id, Some(title.trim()))
+                    .await
+                    .map_err(chat_err)?
+                    .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
+                Ok(json!({ "title": updated.effective_title() }))
+            }
+            RemoteCommand::ChatHibernate { chat_id } => {
+                rt.hibernate_chat(&chat_id).await;
+                ok_response()
+            }
+            RemoteCommand::ChatClose { chat_id } => {
+                rt.close_chat(&chat_id).await;
+                ok_response()
+            }
+            RemoteCommand::ChatArchive { chat_id } => {
+                rt.archive_chat(&chat_id).await;
+                ok_response()
+            }
+            RemoteCommand::ChatUnarchive { chat_id } => {
+                rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
+                    .await
+                    .map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::ChatDelete { chat_id } => {
+                let deleted = rt.delete_chat(&chat_id).await.map_err(chat_err)?;
+                Ok(json!({ "deleted": deleted }))
+            }
+            RemoteCommand::ChatFork {
+                chat_id,
+                target_turn,
+            } => self.rpc_chat_fork(chat_id, target_turn).await,
+            RemoteCommand::ChatRewind {
+                chat_id,
+                target_turn,
+                scope,
+            } => self.rpc_chat_rewind(chat_id, target_turn, scope).await,
+            RemoteCommand::ChatMarkRead { chat_id } => {
+                self.inner.unread_chats.lock().remove(&chat_id);
+                self.broadcast_chat_summary(&chat_id).await;
+                ok_response()
+            }
+
+            RemoteCommand::PromptSubmit {
+                chat_id,
+                text,
+                attachments,
+                references,
+                intent,
+            } => {
+                self.ensure_chat_live(&chat_id).await?;
+
+                match intent {
+                    PromptSubmitIntent::Steer => {
+                        rt.steer_prompt(&chat_id, text, attachments, references)
+                            .await
+                            .map_err(chat_err)?;
+                    }
+                    PromptSubmitIntent::Auto | PromptSubmitIntent::Queue => {
+                        rt.submit_prompt(&chat_id, text, attachments, references)
+                            .map_err(chat_err)?;
+                    }
+                }
+
+                ok_response()
+            }
+            RemoteCommand::TurnCancel { chat_id } => {
+                rt.cancel_turn(&chat_id).await.map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::QueueSteer { chat_id, item_id } => {
+                rt.steer_queued_prompt(&chat_id, &item_id)
+                    .await
+                    .map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::QueueRemove { chat_id, item_id } => {
+                let removed = rt
+                    .remove_queued_prompt(&chat_id, &item_id)
+                    .map_err(chat_err)?;
+                Ok(json!({ "removed": removed }))
+            }
+            RemoteCommand::QueueUpdate {
+                chat_id,
+                item_id,
+                text,
+            } => {
+                let updated = rt
+                    .update_queued_prompt(&chat_id, &item_id, text, Vec::new(), Vec::new())
+                    .map_err(chat_err)?;
+                Ok(json!({ "updated": updated }))
+            }
+            RemoteCommand::QueueReorder {
+                chat_id,
+                item_id,
+                target_index,
+            } => self.rpc_queue_reorder(&chat_id, &item_id, target_index),
+            RemoteCommand::QueueSetEditing { chat_id, item_id } => {
+                let updated = if let Some(id) = item_id {
+                    rt.set_queued_prompt_editing(&chat_id, &id, true)
+                        .map_err(chat_err)?
+                } else {
+                    let _ = rt.clear_queued_prompt_editing(&chat_id);
+                    true
+                };
+
+                Ok(json!({ "updated": updated }))
+            }
+            RemoteCommand::QueuePause { chat_id } => {
+                rt.pause_queue(&chat_id).map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::QueueResume { chat_id } => {
+                rt.resume_queue(&chat_id).map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::QueueClear { chat_id } => {
+                rt.clear_queue(&chat_id).map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::ConfigSet {
+                chat_id,
+                config_id,
+                value,
+            } => {
+                self.ensure_chat_live(&chat_id).await?;
+                rt.set_config_option(&chat_id, config_id, value)
+                    .await
+                    .map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::ModeSet { chat_id, mode_id } => {
+                self.ensure_chat_live(&chat_id).await?;
+                rt.set_mode(&chat_id, mode_id).await.map_err(chat_err)?;
+                ok_response()
+            }
+            RemoteCommand::DraftSet {
+                chat_id,
+                text,
+                attachments,
+                references,
+            } => {
+                let draft = StoredComposerDraft {
+                    text,
+                    attachments,
+                    references,
+                };
+                rt.set_draft(&chat_id, &draft).await.map_err(chat_err)?;
+
+                ok_response()
+            }
+            RemoteCommand::PermissionRespond {
+                chat_id,
+                request_id,
+                option_id,
+            } => {
+                let decision = match option_id {
+                    Some(id) => PermissionDecision::Selected { option_id: id },
+                    None => PermissionDecision::Cancelled,
+                };
+
+                map_prompt_response(rt.respond_permission(&chat_id, &request_id, decision))
+            }
+            RemoteCommand::QuestionRespond {
+                chat_id,
+                request_id,
+                answers,
+            } => {
+                let decision = match answers {
+                    Some(map) => QuestionDecision::Accepted { answers: map },
+                    None => QuestionDecision::Cancelled,
+                };
+
+                map_prompt_response(rt.respond_question(&chat_id, &request_id, decision).await)
+            }
+            RemoteCommand::UrlElicitationRespond {
+                chat_id,
+                request_id,
+                action,
+            } => {
+                let decision = match action {
+                    UrlElicitationAction::Accept => UrlDecision::Accepted,
+                    UrlElicitationAction::Decline => UrlDecision::Declined,
+                    UrlElicitationAction::Cancel => UrlDecision::Cancelled,
+                };
+
+                map_prompt_response(rt.respond_url(&chat_id, &request_id, decision))
+            }
+            RemoteCommand::ArtifactReview {
+                chat_id,
+                artifact_id,
+                action,
+            } => self.rpc_artifact_review(chat_id, artifact_id, action).await,
+
+            RemoteCommand::SubagentAttach {
+                chat_id,
+                subagent_id,
+                page_size,
+            } => {
+                self.rpc_subagent_attach(channel, chat_id, subagent_id, page_size, session)
+                    .await
+            }
+            RemoteCommand::SubagentLoadPage {
+                chat_id,
+                subagent_id,
+                before_index,
+                page_size,
+            } => {
+                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
+
+                let page = rt
+                    .load_subagent_page(&chat_id, &subagent_id, before_index as usize, limit)
+                    .await
+                    .ok_or_else(|| {
+                        RemoteError::new(RemoteErrorCode::NotFound, "Subagent page not found")
+                    })?;
+
+                to_json_value(page)
+            }
+            RemoteCommand::SubagentDetach {
+                chat_id,
+                subagent_id,
+            } => {
+                if let Some(handle) = session.attached_subagents.remove(&(chat_id, subagent_id)) {
+                    handle.abort();
+                }
+                ok_response()
+            }
+            RemoteCommand::SubagentStop {
+                chat_id,
+                subagent_id,
+            } => to_json_value(
+                rt.stop_subagent(&chat_id, subagent_id)
+                    .await
+                    .map_err(chat_err)?,
+            ),
+            RemoteCommand::BackgroundTaskAttach { chat_id, task_id } => {
+                self.rpc_bgtask_attach(channel, chat_id, task_id, session)
+                    .await
+            }
+            RemoteCommand::BackgroundTaskDetach { chat_id, task_id } => {
+                if let Some(handle) = session.attached_bgtasks.remove(&(chat_id, task_id)) {
+                    handle.abort();
+                }
+                ok_response()
+            }
+            RemoteCommand::BackgroundTaskStop { chat_id, task_id } => to_json_value(
+                rt.stop_background_task(&chat_id, task_id)
+                    .await
+                    .map_err(chat_err)?,
+            ),
+
+            RemoteCommand::BlobPutInit {
+                media_type,
+                byte_length,
+                sha256,
+            } => {
+                self.rpc_blob_put_init(media_type, byte_length, sha256, session)
+                    .await
+            }
+            RemoteCommand::BlobGet { blob_id } => self.rpc_blob_get(channel, blob_id).await,
+            RemoteCommand::HtmlRenderGet { render_id } => {
+                self.rpc_html_render_get(channel, render_id).await
+            }
+            RemoteCommand::PushRegister { registration } => {
+                self.rpc_push_register(device_id, registration).await
+            }
+            RemoteCommand::PushUnregister => self.rpc_push_unregister(device_id).await,
         }
     }
 }
 
 pub(super) fn ok_response() -> Result<Value, RemoteError> {
-    to_json_value(OkResponse { ok: true })
+    Ok(json!({ "ok": true }))
 }
 
 pub(super) fn to_json_value<T: Serialize>(value: T) -> Result<Value, RemoteError> {
@@ -166,4 +460,19 @@ pub(super) fn chat_err(err: ChatError) -> RemoteError {
     };
 
     RemoteError::new(code, msg)
+}
+
+fn map_prompt_response(res: Result<(), ChatError>) -> Result<Value, RemoteError> {
+    match res {
+        Ok(()) => Ok(json!({ "status": "resolved" })),
+        Err(err)
+            if matches!(
+                err.code(),
+                DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
+            ) =>
+        {
+            Ok(json!({ "status": "already_resolved" }))
+        }
+        Err(err) => Err(chat_err(err)),
+    }
 }

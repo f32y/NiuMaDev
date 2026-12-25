@@ -13,11 +13,13 @@ private final class SubagentSheetModel {
     var errorMessage: String?
 
     private var handle: SubagentSessionHandle?
-    private var bridge: SubagentObserverBridge?
+    private var bridge: StateObserverBridge?
 
     func attach(core: MobileCore?, hostId: String, chatId: String, subagentId: String) {
         guard handle == nil, let core else { return }
-        let observer = SubagentObserverBridge(model: self)
+        let observer = StateObserverBridge { [weak self] in
+            self?.refresh()
+        }
         self.bridge = observer
 
         do {
@@ -62,20 +64,6 @@ private final class SubagentSheetModel {
         guard let handle else { return }
         Task.detached(priority: .userInitiated) {
             try? handle.stop()
-        }
-    }
-}
-
-private final class SubagentObserverBridge: SubagentObserver, @unchecked Sendable {
-    private weak var model: SubagentSheetModel?
-
-    init(model: SubagentSheetModel) {
-        self.model = model
-    }
-
-    func changed() {
-        Task { @MainActor [weak self] in
-            self?.model?.refresh()
         }
     }
 }
@@ -219,11 +207,13 @@ private final class BackgroundTaskSheetModel {
     var errorMessage: String?
 
     private var handle: BackgroundTaskHandle?
-    private var bridge: BackgroundTaskObserverBridge?
+    private var bridge: StateObserverBridge?
 
     func attach(core: MobileCore?, hostId: String, chatId: String, taskId: String) {
         guard handle == nil, let core else { return }
-        let observer = BackgroundTaskObserverBridge(model: self)
+        let observer = StateObserverBridge { [weak self] in
+            self?.refreshFromHandle()
+        }
         self.bridge = observer
 
         do {
@@ -268,20 +258,6 @@ private final class BackgroundTaskSheetModel {
         guard let handle else { return }
         Task.detached(priority: .userInitiated) {
             try? handle.stop()
-        }
-    }
-}
-
-private final class BackgroundTaskObserverBridge: BackgroundTaskObserver, @unchecked Sendable {
-    private weak var model: BackgroundTaskSheetModel?
-
-    init(model: BackgroundTaskSheetModel) {
-        self.model = model
-    }
-
-    func changed() {
-        Task { @MainActor [weak self] in
-            self?.model?.refreshFromHandle()
         }
     }
 }

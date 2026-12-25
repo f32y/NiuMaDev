@@ -9,7 +9,8 @@ use nmd_chat_core::diff::{
 };
 use nmd_chat_core::{
     async_question_replies_to_receipt_entries, extract_focus_label, extract_thought_headline,
-    is_internal_progress_tool, parse_user_message_async_question_replies,
+    is_internal_progress_tool, normalize_question_receipt_entries,
+    parse_user_message_async_question_replies,
 };
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
@@ -17,10 +18,12 @@ use nmd_protocol::chat::{
     ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnStatusItem,
     UserMessageItem,
 };
+use serde::Serialize;
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffLineType {
     Context,
     Added,
@@ -28,15 +31,18 @@ pub enum DiffLineType {
     Gap,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiffLine {
+    #[serde(rename = "lineType")]
     pub ty: DiffLineType,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileDiffSummary {
     pub path: String,
     pub change_type: ToolDiffChangeType,
@@ -46,13 +52,15 @@ pub struct FileDiffSummary {
     pub diff: ToolDiff,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "item", rename_all = "snake_case")]
 pub enum WorkStep {
     Thought(Box<ThoughtItem>),
     ToolCall(Box<ToolCallItem>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkGroupRow {
     pub id: String,
     pub turn: u32,
@@ -63,7 +71,8 @@ pub struct WorkGroupRow {
     pub active_preview: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TurnDiffRollup {
     pub id: String,
     pub turn: u32,
@@ -73,17 +82,36 @@ pub struct TurnDiffRollup {
     pub partial: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum GroupedRow {
-    User(Box<UserMessageItem>),
-    Assistant(Box<AssistantMessageItem>),
+    User {
+        item: Box<UserMessageItem>,
+    },
+    Assistant {
+        item: Box<AssistantMessageItem>,
+    },
     WorkGroup(WorkGroupRow),
-    SingleThought(Box<ThoughtItem>),
-    SingleToolCall(Box<ToolCallItem>),
+    SingleThought {
+        item: Box<ThoughtItem>,
+    },
+    SingleToolCall {
+        item: Box<ToolCallItem>,
+    },
     TurnDiffRollup(TurnDiffRollup),
-    QuestionAnswer(Box<QuestionAnswerItem>),
-    Notice(Box<NoticeItem>),
-    TurnStatus(Box<TurnStatusItem>),
+    QuestionAnswer {
+        item: Box<QuestionAnswerItem>,
+    },
+    Notice {
+        item: Box<NoticeItem>,
+    },
+    TurnStatus {
+        item: Box<TurnStatusItem>,
+    },
     SubagentGroup {
         id: String,
         turn: u32,
@@ -94,24 +122,138 @@ pub enum GroupedRow {
         turn: u32,
         items: Vec<BackgroundTaskItem>,
     },
-    Artifact(Box<ArtifactItem>),
+    Artifact {
+        item: Box<ArtifactItem>,
+    },
     TurnDivider {
         id: String,
         turn: u32,
     },
 }
 
+#[derive(Default)]
+struct GrouperState {
+    rows: Vec<GroupedRow>,
+    work_buf: Vec<WorkStep>,
+    work_turn: Option<u32>,
+    work_focus: Option<String>,
+    subagent_buf: Vec<SubagentItem>,
+    subagent_turn: Option<u32>,
+    bgtask_buf: Vec<BackgroundTaskItem>,
+    bgtask_turn: Option<u32>,
+    turn_diffs: Vec<(String, ToolDiff)>,
+}
+
+impl GrouperState {
+    fn flush_all_groups(&mut self) {
+        self.flush_work();
+        self.flush_subagents();
+        self.flush_bgtasks();
+    }
+
+    fn flush_work(&mut self) {
+        let focus_label = self.work_focus.take();
+
+        let Some(turn) = self.work_turn.take() else {
+            self.work_buf.clear();
+            return;
+        };
+        if self.work_buf.is_empty() {
+            return;
+        }
+
+        if self.work_buf.len() == 1 {
+            match self.work_buf.remove(0) {
+                WorkStep::Thought(item) => self.rows.push(GroupedRow::SingleThought { item }),
+                WorkStep::ToolCall(item) => self.rows.push(GroupedRow::SingleToolCall { item }),
+            }
+
+            return;
+        }
+
+        let steps = mem::take(&mut self.work_buf);
+
+        let first_id = match &steps[0] {
+            WorkStep::Thought(t) => t.id.as_str(),
+            WorkStep::ToolCall(tc) => tc.id.as_str(),
+        };
+
+        let mut is_streaming = false;
+        let mut completed_count = 0;
+        let mut failed_count = 0;
+        let mut active_preview = None;
+
+        for step in &steps {
+            match step {
+                WorkStep::Thought(t) => {
+                    if t.streaming {
+                        is_streaming = true;
+                        active_preview = extract_thought_headline(&t.text)
+                            .or_else(|| Some("Thinking…".to_string()));
+                    } else {
+                        completed_count += 1;
+                    }
+                }
+                WorkStep::ToolCall(tc) => match tc.status {
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                        is_streaming = true;
+                        active_preview = Some(tool_preview_label(tc));
+                    }
+                    ToolCallStatus::Completed => completed_count += 1,
+                    ToolCallStatus::Failed | ToolCallStatus::Cancelled => failed_count += 1,
+                },
+            }
+        }
+
+        if is_streaming && let Some(explicit_focus) = focus_label {
+            active_preview = Some(explicit_focus);
+        }
+
+        self.rows.push(GroupedRow::WorkGroup(WorkGroupRow {
+            id: format!("wg-{first_id}"),
+            turn,
+            steps,
+            is_streaming,
+            completed_count,
+            failed_count,
+            active_preview,
+        }));
+    }
+
+    fn flush_subagents(&mut self) {
+        if let Some(turn) = self.subagent_turn.take()
+            && !self.subagent_buf.is_empty()
+        {
+            let items = mem::take(&mut self.subagent_buf);
+            let id = format!("subgrp-{}", items[0].id.as_str());
+            self.rows
+                .push(GroupedRow::SubagentGroup { id, turn, items });
+        } else {
+            self.subagent_buf.clear();
+        }
+    }
+
+    fn flush_bgtasks(&mut self) {
+        if let Some(turn) = self.bgtask_turn.take()
+            && !self.bgtask_buf.is_empty()
+        {
+            let items = mem::take(&mut self.bgtask_buf);
+            let id = format!("bggrp-{}", items[0].id.as_str());
+            self.rows
+                .push(GroupedRow::BackgroundTaskGroup { id, turn, items });
+        } else {
+            self.bgtask_buf.clear();
+        }
+    }
+
+    fn flush_turn_diffs(&mut self, turn: u32) {
+        flush_turn_diffs(&mut self.rows, turn, &mut self.turn_diffs);
+    }
+}
+
 /// Projects flat `TranscriptItem`s into render-ready grouped rows with per-turn diff rollups.
 pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> Vec<GroupedRow> {
-    let mut rows = Vec::new();
-    let mut work_buf: Vec<WorkStep> = Vec::new();
-    let mut work_turn: Option<u32> = None;
-    let mut work_focus: Option<String> = None;
-    let mut subagent_buf: Vec<SubagentItem> = Vec::new();
-    let mut subagent_turn: Option<u32> = None;
-    let mut bgtask_buf: Vec<BackgroundTaskItem> = Vec::new();
-    let mut bgtask_turn: Option<u32> = None;
-    let mut turn_diffs: Vec<(String, ToolDiff)> = Vec::new();
+    let mut state = GrouperState::default();
     let mut current_turn: Option<u32> = None;
     let mut saw_turn_status = false;
 
@@ -121,21 +263,19 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
         if let Some(prev_turn) = current_turn
             && prev_turn != item_turn
         {
-            flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-            flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-            flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+            state.flush_all_groups();
 
             if active_turn != Some(prev_turn) {
-                flush_turn_diffs(&mut rows, prev_turn, &mut turn_diffs);
+                state.flush_turn_diffs(prev_turn);
 
                 if !saw_turn_status {
-                    rows.push(GroupedRow::TurnDivider {
+                    state.rows.push(GroupedRow::TurnDivider {
                         id: format!("turn-divider-{prev_turn}"),
                         turn: prev_turn,
                     });
                 }
             } else {
-                turn_diffs.clear();
+                state.turn_diffs.clear();
             }
 
             saw_turn_status = false;
@@ -145,264 +285,142 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
 
         match item {
             TranscriptItem::Thought(thought) => {
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+                state.flush_subagents();
+                state.flush_bgtasks();
 
-                if work_turn != Some(thought.turn) {
-                    flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
+                if state.work_turn != Some(thought.turn) {
+                    state.flush_work();
                 }
 
-                work_turn = Some(thought.turn);
-                work_buf.push(WorkStep::Thought(thought.clone()));
+                state.work_turn = Some(thought.turn);
+                state.work_buf.push(WorkStep::Thought(thought.clone()));
             }
             TranscriptItem::ToolCall(tool) => {
                 if is_internal_progress_tool(tool) {
                     if tool.name.eq_ignore_ascii_case("update_focus")
                         && let Some(label) = extract_focus_label(tool)
                     {
-                        if work_turn != Some(tool.turn) {
-                            flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                            work_turn = Some(tool.turn);
+                        if state.work_turn != Some(tool.turn) {
+                            state.flush_work();
+                            state.work_turn = Some(tool.turn);
                         }
-                        work_focus = Some(label);
+                        state.work_focus = Some(label);
                     }
 
                     continue;
                 }
 
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+                state.flush_subagents();
+                state.flush_bgtasks();
 
                 if let Some(diffs) = &tool.diffs {
                     for diff in diffs {
-                        turn_diffs.push((normalize_diff_key(&diff.path), diff.clone()));
+                        state
+                            .turn_diffs
+                            .push((normalize_diff_key(&diff.path), diff.clone()));
                     }
                 }
 
-                if work_turn != Some(tool.turn) {
-                    flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
+                if state.work_turn != Some(tool.turn) {
+                    state.flush_work();
                 }
 
-                work_turn = Some(tool.turn);
-                work_buf.push(WorkStep::ToolCall(tool.clone()));
+                state.work_turn = Some(tool.turn);
+                state.work_buf.push(WorkStep::ToolCall(tool.clone()));
             }
             TranscriptItem::Subagent(sub) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+                state.flush_work();
+                state.flush_bgtasks();
 
-                if subagent_turn != Some(sub.summary.turn) {
-                    flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
+                if state.subagent_turn != Some(sub.summary.turn) {
+                    state.flush_subagents();
                 }
 
-                subagent_turn = Some(sub.summary.turn);
-                subagent_buf.push(sub.as_ref().clone());
+                state.subagent_turn = Some(sub.summary.turn);
+                state.subagent_buf.push(sub.as_ref().clone());
             }
             TranscriptItem::BackgroundTask(task) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
+                state.flush_work();
+                state.flush_subagents();
 
-                if bgtask_turn != Some(task.turn) {
-                    flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+                if state.bgtask_turn != Some(task.turn) {
+                    state.flush_bgtasks();
                 }
 
-                bgtask_turn = Some(task.turn);
-                bgtask_buf.push(task.as_ref().clone());
+                state.bgtask_turn = Some(task.turn);
+                state.bgtask_buf.push(task.as_ref().clone());
             }
             TranscriptItem::UserMessage(user) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+                state.flush_all_groups();
 
                 if let Some(replies) = parse_user_message_async_question_replies(user) {
-                    rows.push(GroupedRow::QuestionAnswer(Box::new(QuestionAnswerItem {
-                        id: user.id.clone(),
-                        turn: user.turn,
-                        request_type: QuestionAnswerRequestType::Form,
-                        title: None,
-                        entries: async_question_replies_to_receipt_entries(&replies),
-                        outcome: QuestionAnswerOutcome::Answered,
-                        url: None,
-                        display_host: None,
-                        elicitation_id: None,
-                        completed_at_ms: Some(user.created_at_ms),
-                        created_at_ms: user.created_at_ms,
-                    })));
+                    state.rows.push(GroupedRow::QuestionAnswer {
+                        item: Box::new(QuestionAnswerItem {
+                            id: user.id.clone(),
+                            turn: user.turn,
+                            request_type: QuestionAnswerRequestType::Form,
+                            title: None,
+                            entries: async_question_replies_to_receipt_entries(&replies),
+                            outcome: QuestionAnswerOutcome::Answered,
+                            url: None,
+                            display_host: None,
+                            elicitation_id: None,
+                            completed_at_ms: Some(user.created_at_ms),
+                            created_at_ms: user.created_at_ms,
+                        }),
+                    });
                 } else {
-                    rows.push(GroupedRow::User(user.clone()));
+                    state.rows.push(GroupedRow::User { item: user.clone() });
                 }
             }
             TranscriptItem::AssistantMessage(msg) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-                rows.push(GroupedRow::Assistant(msg.clone()));
+                state.flush_all_groups();
+                state.rows.push(GroupedRow::Assistant { item: msg.clone() });
             }
             TranscriptItem::QuestionAnswer(qa) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-                rows.push(GroupedRow::QuestionAnswer(qa.clone()));
+                state.flush_all_groups();
+                let mut normalized = qa.clone();
+                normalized.entries = normalize_question_receipt_entries(&normalized.entries);
+                state
+                    .rows
+                    .push(GroupedRow::QuestionAnswer { item: normalized });
             }
             TranscriptItem::Notice(notice) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-                rows.push(GroupedRow::Notice(notice.clone()));
+                state.flush_all_groups();
+                state.rows.push(GroupedRow::Notice {
+                    item: notice.clone(),
+                });
             }
             TranscriptItem::Artifact(artifact) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
-                rows.push(GroupedRow::Artifact(artifact.clone()));
+                state.flush_all_groups();
+                state.rows.push(GroupedRow::Artifact {
+                    item: artifact.clone(),
+                });
             }
             TranscriptItem::TurnStatus(status) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-                flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-                flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+                state.flush_all_groups();
 
                 if active_turn != Some(status.turn) {
-                    flush_turn_diffs(&mut rows, status.turn, &mut turn_diffs);
+                    state.flush_turn_diffs(status.turn);
                 }
 
                 saw_turn_status = true;
-                rows.push(GroupedRow::TurnStatus(status.clone()));
+                state.rows.push(GroupedRow::TurnStatus {
+                    item: status.clone(),
+                });
             }
         }
     }
 
-    flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
-    flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
-    flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
+    state.flush_all_groups();
 
     if let Some(last_turn) = current_turn
         && active_turn != Some(last_turn)
     {
-        flush_turn_diffs(&mut rows, last_turn, &mut turn_diffs);
+        state.flush_turn_diffs(last_turn);
     }
 
-    rows
-}
-
-fn flush_work(
-    rows: &mut Vec<GroupedRow>,
-    buf: &mut Vec<WorkStep>,
-    turn_slot: &mut Option<u32>,
-    focus_slot: &mut Option<String>,
-) {
-    let focus_label = focus_slot.take();
-
-    let Some(turn) = turn_slot.take() else {
-        buf.clear();
-        return;
-    };
-    if buf.is_empty() {
-        return;
-    }
-
-    if buf.len() == 1 {
-        let single = buf.remove(0);
-
-        match single {
-            WorkStep::Thought(thought) => rows.push(GroupedRow::SingleThought(thought)),
-            WorkStep::ToolCall(tool) => rows.push(GroupedRow::SingleToolCall(tool)),
-        }
-
-        return;
-    }
-
-    let steps = mem::take(buf);
-
-    let first_id = match &steps[0] {
-        WorkStep::Thought(t) => t.id.as_str(),
-        WorkStep::ToolCall(tc) => tc.id.as_str(),
-    };
-
-    let mut is_streaming = false;
-    let mut completed_count = 0;
-    let mut failed_count = 0;
-    let mut active_preview = None;
-
-    for step in &steps {
-        match step {
-            WorkStep::Thought(t) => {
-                if t.streaming {
-                    is_streaming = true;
-                    active_preview =
-                        extract_thought_headline(&t.text).or_else(|| Some("Thinking…".to_string()));
-                } else {
-                    completed_count += 1;
-                }
-            }
-            WorkStep::ToolCall(tc) => match tc.status {
-                ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                    is_streaming = true;
-                    active_preview = Some(tool_preview_label(tc));
-                }
-                ToolCallStatus::Completed => completed_count += 1,
-                ToolCallStatus::Failed | ToolCallStatus::Cancelled => failed_count += 1,
-            },
-        }
-    }
-
-    if is_streaming && let Some(explicit_focus) = focus_label {
-        active_preview = Some(explicit_focus);
-    }
-
-    rows.push(GroupedRow::WorkGroup(WorkGroupRow {
-        id: format!("wg-{first_id}"),
-        turn,
-        steps,
-        is_streaming,
-        completed_count,
-        failed_count,
-        active_preview,
-    }));
-}
-
-fn flush_subagents(
-    rows: &mut Vec<GroupedRow>,
-    buf: &mut Vec<SubagentItem>,
-    turn_slot: &mut Option<u32>,
-) {
-    let Some(turn) = turn_slot.take() else {
-        buf.clear();
-        return;
-    };
-    if buf.is_empty() {
-        return;
-    }
-
-    let items = mem::take(buf);
-    let first_id = items[0].id.as_str();
-
-    rows.push(GroupedRow::SubagentGroup {
-        id: format!("subgrp-{first_id}"),
-        turn,
-        items,
-    });
-}
-
-fn flush_bgtasks(
-    rows: &mut Vec<GroupedRow>,
-    buf: &mut Vec<BackgroundTaskItem>,
-    turn_slot: &mut Option<u32>,
-) {
-    let Some(turn) = turn_slot.take() else {
-        buf.clear();
-        return;
-    };
-    if buf.is_empty() {
-        return;
-    }
-
-    let items = mem::take(buf);
-    let first_id = items[0].id.as_str();
-
-    rows.push(GroupedRow::BackgroundTaskGroup {
-        id: format!("bggrp-{first_id}"),
-        turn,
-        items,
-    });
+    state.rows
 }
 
 fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(String, ToolDiff)>) {
@@ -415,7 +433,7 @@ fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(Stri
 
     for (key, diff) in diffs.drain(..) {
         let (added, deleted) = diff_line_counts(&diff);
-        let ty = infer_change_kind(&diff);
+        let ty = infer_tool_diff_change_kind(&diff);
         let truncated = diff.truncated == Some(true);
 
         if let Some(existing) = merged.get_mut(&key) {
@@ -557,11 +575,7 @@ fn summarize_input_text(input: &str) -> Option<String> {
         .find(|line| !line.is_empty())?;
     let compact = collapse_whitespace(first_line);
 
-    if compact.is_empty() {
-        None
-    } else {
-        Some(truncate_chars(&compact, 96))
-    }
+    (!compact.is_empty()).then(|| truncate_chars(&compact, 96))
 }
 
 fn tool_preview_label(tc: &ToolCallItem) -> String {
@@ -592,10 +606,6 @@ fn tool_preview_label(tc: &ToolCallItem) -> String {
 
 fn normalize_diff_key(path: &str) -> String {
     path.replace('\\', "/").trim().to_string()
-}
-
-fn infer_change_kind(diff: &ToolDiff) -> ToolDiffChangeType {
-    infer_tool_diff_change_kind(diff)
 }
 
 fn merge_change_kind(first: ToolDiffChangeType, next: ToolDiffChangeType) -> ToolDiffChangeType {

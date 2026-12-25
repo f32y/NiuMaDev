@@ -490,16 +490,6 @@ pub trait CoreObserver: Send + Sync {
 }
 
 #[uniffi::export(callback_interface)]
-pub trait ChatObserver: Send + Sync {
-    fn changed(&self);
-}
-
-#[uniffi::export(callback_interface)]
-pub trait SubagentObserver: Send + Sync {
-    fn changed(&self);
-}
-
-#[uniffi::export(callback_interface)]
-pub trait BackgroundTaskObserver: Send + Sync {
+pub trait StateObserver: Send + Sync {
     fn changed(&self);
 }

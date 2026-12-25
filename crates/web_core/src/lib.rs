@@ -8,19 +8,17 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use nmd_base::id::DeviceId;
 use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
-use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello, RemoteRelayHint};
+use nmd_remote_core::protocol::{RemoteClientHello, RemoteRelayHint};
 use nmd_remote_core::{
-    BinaryTransferAssembler, ChatViewReplica, DeviceKey, FrameReassembler, FrameType,
-    NoiseHandshake, NoiseTransport, PREFACE_LEN, PairingUri, PatchApplyOutcome, Preface,
-    PrefaceType, build_noise_prologue, compute_diff_payload_json, decode_frame,
-    decode_public_key_b64, encode_binary_chunks, encode_frames, encode_public_key_b64,
-    format_grouped_device_id, open_push_payload, render_chat_payload_json,
-    render_subagent_rows_json,
+    ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeviceKey,
+    EncryptedFrameCodec, FrameType, PairingUri, PatchApplyOutcome, compute_diff_payload_json,
+    decode_public_key_b64, encode_public_key_b64, format_grouped_device_id, open_push_payload,
+    render_chat_payload_json, render_subagent_rows_json,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 fn js_err(message: impl ToString) -> JsValue {
     JsValue::from_str(&message.to_string())
@@ -155,135 +153,47 @@ pub fn open_sealed_push_json(
     serde_json::to_string(&payload).map_err(js_err)
 }
 
-struct HandshakeCore {
+fn new_client_handshake(
     local_key: DeviceKey,
-    host_public_key: [u8; 32],
-    psk: Option<[u8; 32]>,
-    offer: Preface,
-    offer_bytes: [u8; PREFACE_LEN],
-    noise: Option<NoiseHandshake>,
-}
+    host_pub_b64: &str,
+    psk_b64: Option<&str>,
+) -> Result<ClientHandshakeMachine, String> {
+    let host_public_key = decode_public_key_b64(host_pub_b64).map_err(|err| err.to_string())?;
 
-impl Drop for HandshakeCore {
-    fn drop(&mut self) {
-        if let Some(psk) = self.psk.as_mut() {
-            psk.zeroize();
+    let psk = match psk_b64 {
+        Some(raw) => {
+            let decoded = Zeroizing::new(
+                STANDARD
+                    .decode(raw.trim())
+                    .map_err(|_| "invalid base64 PSK".to_string())?,
+            );
+
+            let arr: [u8; 32] = decoded
+                .as_slice()
+                .try_into()
+                .map_err(|_| "PSK must be 32 bytes".to_string())?;
+
+            Some(arr)
         }
-    }
-}
+        None => None,
+    };
 
-impl HandshakeCore {
-    fn new(
-        local_key: DeviceKey,
-        host_pub_b64: &str,
-        psk_b64: Option<&str>,
-    ) -> Result<Self, String> {
-        let host_public_key = decode_public_key_b64(host_pub_b64).map_err(|err| err.to_string())?;
-
-        let psk = match psk_b64 {
-            Some(raw) => {
-                let decoded = Zeroizing::new(
-                    STANDARD
-                        .decode(raw.trim())
-                        .map_err(|_| "invalid base64 PSK".to_string())?,
-                );
-
-                let arr: [u8; 32] = decoded
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| "PSK must be 32 bytes".to_string())?;
-
-                Some(arr)
-            }
-            None => None,
-        };
-
-        let offer = if psk.is_some() {
-            Preface::pairing_offer()
-        } else {
-            Preface::channel_offer()
-        };
-
-        let offer_bytes = offer.encode();
-
-        Ok(Self {
-            local_key,
-            host_public_key,
-            psk,
-            offer,
-            offer_bytes,
-            noise: None,
-        })
-    }
-
-    fn process_answer(
-        &mut self,
-        answer_raw: &[u8],
-        client_hello_json: &str,
-    ) -> Result<Vec<u8>, String> {
-        let answer = Preface::decode(answer_raw).map_err(|err| err.to_string())?;
-
-        if answer.ty == PrefaceType::Rejected {
-            return Err(format!("version_mismatch:{}", answer.major));
-        }
-        if answer.ty != self.offer.ty {
-            return Err("preface kind mismatch".to_string());
-        }
-
-        let answer_bytes = answer.encode();
-        let prologue = build_noise_prologue(self.offer.ty, &self.offer_bytes, &answer_bytes)
-            .map_err(|err| err.to_string())?;
-
-        // Validate the client hello schema before sealing msg1.
-        let hello: RemoteClientHello = serde_json::from_str(client_hello_json)
-            .map_err(|err| format!("invalid RemoteClientHello JSON: {err}"))?;
-        let hello_bytes = serde_json::to_vec(&hello).map_err(|err| err.to_string())?;
-
-        let mut noise = match &self.psk {
-            Some(psk) => NoiseHandshake::initiator_ikpsk1(
-                &self.local_key,
-                &self.host_public_key,
-                psk,
-                &prologue,
-            ),
-            None => NoiseHandshake::initiator_ik(&self.local_key, &self.host_public_key, &prologue),
-        }
-        .map_err(|err| err.to_string())?;
-
-        let msg1 = noise
-            .write_message(&hello_bytes)
-            .map_err(|err| err.to_string())?;
-        self.noise = Some(noise);
-
-        Ok(msg1)
-    }
-
-    fn finish(&mut self, msg2: &[u8]) -> Result<(RemoteHostHello, NoiseTransport), String> {
-        let mut noise = self
-            .noise
-            .take()
-            .ok_or_else(|| "handshake preface not completed".to_string())?;
-        let raw = noise.read_message(msg2).map_err(|err| err.to_string())?;
-        let host_hello: RemoteHostHello = serde_json::from_slice(&raw)
-            .map_err(|err| format!("invalid RemoteHostHello payload: {err}"))?;
-        let transport = noise.into_transport().map_err(|err| err.to_string())?;
-        Ok((host_hello, transport))
-    }
+    Ok(ClientHandshakeMachine::new(local_key, host_public_key, psk))
 }
 
 /// Drives the client side of the v3 Preface + 1-RTT Noise IK / IKpsk1 handshake.
 #[wasm_bindgen]
 pub struct WasmHandshake {
-    core: HandshakeCore,
+    machine: ClientHandshakeMachine,
 }
 
 #[wasm_bindgen]
 impl WasmHandshake {
     #[wasm_bindgen(js_name = newChannel)]
     pub fn new_channel(device_key: &WasmDeviceKey, host_pub_b64: &str) -> Result<Self, JsValue> {
-        let core =
-            HandshakeCore::new(device_key.inner.clone(), host_pub_b64, None).map_err(js_err)?;
-        Ok(Self { core })
+        let machine =
+            new_client_handshake(device_key.inner.clone(), host_pub_b64, None).map_err(js_err)?;
+        Ok(Self { machine })
     }
 
     #[wasm_bindgen(js_name = newPairing)]
@@ -292,14 +202,14 @@ impl WasmHandshake {
         host_pub_b64: &str,
         psk_b64: &str,
     ) -> Result<Self, JsValue> {
-        let core = HandshakeCore::new(device_key.inner.clone(), host_pub_b64, Some(psk_b64))
+        let machine = new_client_handshake(device_key.inner.clone(), host_pub_b64, Some(psk_b64))
             .map_err(js_err)?;
-        Ok(Self { core })
+        Ok(Self { machine })
     }
 
     #[wasm_bindgen(js_name = prefaceOffer)]
     pub fn preface_offer(&self) -> Vec<u8> {
-        self.core.offer_bytes.to_vec()
+        self.machine.preface_offer().to_vec()
     }
 
     #[wasm_bindgen(js_name = processPrefaceAnswer)]
@@ -308,20 +218,23 @@ impl WasmHandshake {
         answer_bytes: &[u8],
         client_hello_json: &str,
     ) -> Result<Vec<u8>, JsValue> {
-        self.core
-            .process_answer(answer_bytes, client_hello_json)
+        let hello: RemoteClientHello = serde_json::from_str(client_hello_json)
+            .map_err(|err| js_err(format!("invalid RemoteClientHello JSON: {err}")))?;
+
+        self.machine
+            .process_preface_answer(answer_bytes, &hello)
             .map_err(js_err)
     }
 
     #[wasm_bindgen]
     pub fn finish(&mut self, msg2_bytes: &[u8]) -> Result<WasmHandshakeResult, JsValue> {
-        let (host_hello, transport) = self.core.finish(msg2_bytes).map_err(js_err)?;
+        let (host_hello, transport) = self.machine.finish(msg2_bytes).map_err(js_err)?;
         let host_hello_json = serde_json::to_string(&host_hello).map_err(js_err)?;
 
         Ok(WasmHandshakeResult {
             host_hello_json,
             transport: Some(WasmTransport {
-                core: TransportCore::new(transport),
+                codec: EncryptedFrameCodec::new(transport),
             }),
         })
     }
@@ -348,103 +261,6 @@ impl WasmHandshakeResult {
     }
 }
 
-enum DecodedTransportEvent {
-    Incomplete,
-    ControlJson(String),
-    Ping(Vec<u8>),
-    Pong,
-    Binary { transfer_id: u64, bytes: Vec<u8> },
-}
-
-struct TransportCore {
-    noise: NoiseTransport,
-    reassembler: FrameReassembler,
-    binary_assembler: BinaryTransferAssembler,
-}
-
-impl TransportCore {
-    fn new(noise: NoiseTransport) -> Self {
-        Self {
-            noise,
-            reassembler: FrameReassembler::new(),
-            binary_assembler: BinaryTransferAssembler::new(),
-        }
-    }
-
-    fn encrypt_framed(&mut self, ty: FrameType, payload: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-        let frames = encode_frames(0, ty, payload).map_err(|err| err.to_string())?;
-        let mut out = Vec::with_capacity(frames.len());
-
-        for plain in frames {
-            let ct = self.noise.encrypt(&plain).map_err(|err| err.to_string())?;
-            out.push(ct);
-        }
-
-        Ok(out)
-    }
-
-    fn encrypt_binary(&mut self, transfer_id: u64, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-        let chunks = encode_binary_chunks(transfer_id, bytes).map_err(|err| err.to_string())?;
-        let mut out = Vec::with_capacity(chunks.len());
-
-        for chunk in chunks {
-            let frames =
-                encode_frames(0, FrameType::BinaryChunk, &chunk).map_err(|err| err.to_string())?;
-            for plain in frames {
-                let ct = self.noise.encrypt(&plain).map_err(|err| err.to_string())?;
-                out.push(ct);
-            }
-        }
-
-        Ok(out)
-    }
-
-    fn decrypt_frame(
-        &mut self,
-        ciphertext: &[u8],
-        now_ms: u64,
-    ) -> Result<DecodedTransportEvent, String> {
-        let plaintext = self
-            .noise
-            .decrypt(ciphertext)
-            .map_err(|err| err.to_string())?;
-        let frame = decode_frame(&plaintext).map_err(|err| err.to_string())?;
-
-        let Some((stream, ty, payload)) = self
-            .reassembler
-            .push_at_ms(frame, now_ms)
-            .map_err(|err| err.to_string())?
-        else {
-            return Ok(DecodedTransportEvent::Incomplete);
-        };
-        if stream != 0 {
-            return Err(format!("unexpected stream {stream}"));
-        }
-
-        match ty {
-            FrameType::Ping => Ok(DecodedTransportEvent::Ping(payload)),
-            FrameType::Pong => Ok(DecodedTransportEvent::Pong),
-            FrameType::ControlJson => {
-                let json = String::from_utf8(payload)
-                    .map_err(|err| format!("invalid UTF-8 control JSON: {err}"))?;
-                Ok(DecodedTransportEvent::ControlJson(json))
-            }
-            FrameType::BinaryChunk => {
-                match self
-                    .binary_assembler
-                    .push_chunk_at_ms(&payload, now_ms)
-                    .map_err(|err| err.to_string())?
-                {
-                    Some((transfer_id, bytes)) => {
-                        Ok(DecodedTransportEvent::Binary { transfer_id, bytes })
-                    }
-                    None => Ok(DecodedTransportEvent::Incomplete),
-                }
-            }
-        }
-    }
-}
-
 fn vecs_to_js_array(items: Vec<Vec<u8>>) -> Array {
     let arr = Array::new_with_length(items.len() as u32);
     for (idx, item) in items.into_iter().enumerate() {
@@ -457,7 +273,7 @@ fn vecs_to_js_array(items: Vec<Vec<u8>>) -> Array {
 /// Post-handshake Noise transport cipher and multiplexed frame reassembler for Web transports.
 #[wasm_bindgen]
 pub struct WasmTransport {
-    core: TransportCore,
+    codec: EncryptedFrameCodec,
 }
 
 #[wasm_bindgen]
@@ -465,7 +281,7 @@ impl WasmTransport {
     #[wasm_bindgen(js_name = encryptControlJson)]
     pub fn encrypt_control_json(&mut self, json: &str) -> Result<Array, JsValue> {
         let packets = self
-            .core
+            .codec
             .encrypt_framed(FrameType::ControlJson, json.as_bytes())
             .map_err(js_err)?;
         Ok(vecs_to_js_array(packets))
@@ -474,7 +290,7 @@ impl WasmTransport {
     #[wasm_bindgen(js_name = encryptPing)]
     pub fn encrypt_ping(&mut self) -> Result<Array, JsValue> {
         let packets = self
-            .core
+            .codec
             .encrypt_framed(FrameType::Ping, &[])
             .map_err(js_err)?;
         Ok(vecs_to_js_array(packets))
@@ -483,7 +299,7 @@ impl WasmTransport {
     #[wasm_bindgen(js_name = encryptPong)]
     pub fn encrypt_pong(&mut self, payload: &[u8]) -> Result<Array, JsValue> {
         let packets = self
-            .core
+            .codec
             .encrypt_framed(FrameType::Pong, payload)
             .map_err(js_err)?;
         Ok(vecs_to_js_array(packets))
@@ -500,7 +316,7 @@ impl WasmTransport {
         }
 
         let packets = self
-            .core
+            .codec
             .encrypt_binary(transfer_id as u64, bytes)
             .map_err(js_err)?;
 
@@ -518,17 +334,22 @@ impl WasmTransport {
             0
         };
 
-        let event = self.core.decrypt_frame(ciphertext, ms).map_err(js_err)?;
+        let packet = self
+            .codec
+            .decrypt_packet_at_ms(ciphertext, ms)
+            .map_err(js_err)?;
 
-        match event {
-            DecodedTransportEvent::Incomplete => Ok(JsValue::NULL),
-            DecodedTransportEvent::ControlJson(json) => {
+        match packet {
+            DecodedTransportPacket::Incomplete => Ok(JsValue::NULL),
+            DecodedTransportPacket::ControlJson(payload) => {
+                let json = String::from_utf8(payload)
+                    .map_err(|err| js_err(format!("invalid UTF-8 control JSON: {err}")))?;
                 let obj = Object::new();
                 Reflect::set(&obj, &"kind".into(), &"control".into())?;
                 Reflect::set(&obj, &"json".into(), &json.into())?;
                 Ok(obj.into())
             }
-            DecodedTransportEvent::Ping(bytes) => {
+            DecodedTransportPacket::Ping(bytes) => {
                 let obj = Object::new();
                 Reflect::set(&obj, &"kind".into(), &"ping".into())?;
 
@@ -540,12 +361,12 @@ impl WasmTransport {
 
                 Ok(obj.into())
             }
-            DecodedTransportEvent::Pong => {
+            DecodedTransportPacket::Pong => {
                 let obj = Object::new();
                 Reflect::set(&obj, &"kind".into(), &"pong".into())?;
                 Ok(obj.into())
             }
-            DecodedTransportEvent::Binary { transfer_id, bytes } => {
+            DecodedTransportPacket::Binary { transfer_id, bytes } => {
                 let obj = Object::new();
                 Reflect::set(&obj, &"kind".into(), &"binary".into())?;
                 Reflect::set(&obj, &"transferId".into(), &(transfer_id as f64).into())?;
@@ -647,8 +468,8 @@ impl WasmChatReplica {
 
 #[cfg(test)]
 mod tests {
-    use nmd_remote_core::negotiate_preface;
-    use nmd_remote_core::protocol::{REMOTE_PROTOCOL_MAJOR, RemoteDevicePlatform};
+    use nmd_remote_core::protocol::{REMOTE_PROTOCOL_MAJOR, RemoteDevicePlatform, RemoteHostHello};
+    use nmd_remote_core::{NoiseHandshake, Preface, build_noise_prologue, negotiate_preface};
 
     use super::*;
 
@@ -659,13 +480,13 @@ mod tests {
         let psk = PairingUri::generate_psk().unwrap();
         let psk_b64 = STANDARD.encode(psk);
 
-        let mut client_hs = HandshakeCore::new(
+        let mut client_hs = new_client_handshake(
             client_key.clone(),
             &host_key.public_key_b64(),
             Some(&psk_b64),
         )
         .unwrap();
-        let offer_bytes = client_hs.offer_bytes;
+        let offer_bytes = *client_hs.preface_offer();
         let offer = Preface::decode(&offer_bytes).unwrap();
         let answer = negotiate_preface(offer).unwrap();
         let answer_bytes = answer.encode();
@@ -680,10 +501,7 @@ mod tests {
         };
 
         let msg1 = client_hs
-            .process_answer(
-                &answer_bytes,
-                &serde_json::to_string(&client_hello).unwrap(),
-            )
+            .process_preface_answer(&answer_bytes, &client_hello)
             .unwrap();
 
         let mut host_hs = NoiseHandshake::responder_ikpsk1(&host_key, &psk, &prologue).unwrap();
@@ -713,8 +531,8 @@ mod tests {
         let (parsed_host_hello, client_tx) = client_hs.finish(&msg2).unwrap();
         let host_tx = host_hs.into_transport().unwrap();
         assert_eq!(parsed_host_hello, host_hello);
-        let mut client_transport = TransportCore::new(client_tx);
-        let mut host_transport = TransportCore::new(host_tx);
+        let mut client_transport = EncryptedFrameCodec::new(client_tx);
+        let mut host_transport = EncryptedFrameCodec::new(host_tx);
 
         // Large control JSON spanning multiple Noise fragments.
         let big_json = format!(r#"{{"kind":"request","payload":"{}"}}"#, "x".repeat(90_000));
@@ -725,9 +543,11 @@ mod tests {
         let mut received = None;
 
         for pkt in packets {
-            match host_transport.decrypt_frame(&pkt, 1000).unwrap() {
-                DecodedTransportEvent::Incomplete => {}
-                DecodedTransportEvent::ControlJson(text) => received = Some(text),
+            match host_transport.decrypt_packet_at_ms(&pkt, 1000).unwrap() {
+                DecodedTransportPacket::Incomplete => {}
+                DecodedTransportPacket::ControlJson(bytes) => {
+                    received = Some(String::from_utf8(bytes).unwrap());
+                }
                 _ => panic!("unexpected event kind"),
             }
         }
@@ -740,9 +560,9 @@ mod tests {
         let mut got_blob = None;
 
         for pkt in bin_packets {
-            match client_transport.decrypt_frame(&pkt, 2000).unwrap() {
-                DecodedTransportEvent::Incomplete => {}
-                DecodedTransportEvent::Binary { transfer_id, bytes } => {
+            match client_transport.decrypt_packet_at_ms(&pkt, 2000).unwrap() {
+                DecodedTransportPacket::Incomplete => {}
+                DecodedTransportPacket::Binary { transfer_id, bytes } => {
                     assert_eq!(transfer_id, 42);
                     got_blob = Some(bytes);
                 }

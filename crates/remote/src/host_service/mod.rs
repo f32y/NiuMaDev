@@ -83,8 +83,7 @@ struct ActiveHostTransport {
     lan_wt_server: Option<LanWebTransportServer>,
     announcer: Option<LanAnnouncer>,
     announcer_key: Option<(String, u16)>,
-    relay_primary: RelaySlot,
-    relay_fallback: RelaySlot,
+    relays: [RelaySlot; 2],
     bound_lan_addr: Option<SocketAddr>,
     bound_lan_wt_addr: Option<SocketAddr>,
 }
@@ -161,8 +160,7 @@ impl RemoteHostService {
                 lan_wt_server: None,
                 announcer: None,
                 announcer_key: None,
-                relay_primary: RelaySlot::disabled(),
-                relay_fallback: RelaySlot::disabled(),
+                relays: [RelaySlot::disabled(), RelaySlot::disabled()],
                 bound_lan_addr: None,
                 bound_lan_wt_addr: None,
             }),
@@ -183,55 +181,36 @@ impl RemoteHostService {
 
         tokio::spawn(async move {
             loop {
-                tokio::select! {
+                let incoming = tokio::select! {
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
                             break;
                         }
+                        continue;
                     }
 
                     lan_sock = lan_incoming_rx.recv() => {
-                        let Some(sock) = lan_sock else { break };
-                        let Some(inner) = accept_weak.upgrade() else { break };
-                        let svc = Self { inner };
-
-                        tokio::spawn(async move {
-                            svc.handle_incoming_socket(
-                                HostSocket::Ws(Box::new(sock.stream)),
-                                RemoteConnectionPath::Lan,
-                            )
-                            .await;
-                        });
+                        lan_sock.map(|s| (HostSocket::Ws(Box::new(s.stream)), RemoteConnectionPath::Lan))
                     }
 
                     wt_sock = lan_wt_incoming_rx.recv() => {
-                        let Some(sock) = wt_sock else { break };
-                        let Some(inner) = accept_weak.upgrade() else { break };
-                        let svc = Self { inner };
-
-                        tokio::spawn(async move {
-                            svc.handle_incoming_socket(
-                                HostSocket::LanWt(sock),
-                                RemoteConnectionPath::Lan,
-                            )
-                            .await;
-                        });
+                        wt_sock.map(|s| (HostSocket::LanWt(s), RemoteConnectionPath::Lan))
                     }
 
                     relay_sock = relay_incoming_rx.recv() => {
-                        let Some(sock) = relay_sock else { break };
-                        let Some(inner) = accept_weak.upgrade() else { break };
-                        let svc = Self { inner };
-
-                        tokio::spawn(async move {
-                            svc.handle_incoming_socket(
-                                HostSocket::Ws(Box::new(sock.stream)),
-                                RemoteConnectionPath::Relay,
-                            )
-                            .await;
-                        });
+                        relay_sock.map(|s| (HostSocket::Ws(Box::new(s.stream)), RemoteConnectionPath::Relay))
                     }
-                }
+                };
+
+                let (Some((socket, path)), Some(inner)) = (incoming, accept_weak.upgrade()) else {
+                    break;
+                };
+
+                let svc = Self { inner };
+
+                tokio::spawn(async move {
+                    svc.handle_incoming_socket(socket, path).await;
+                });
             }
         });
 
@@ -305,27 +284,27 @@ impl RemoteHostService {
         let _ = self.inner.shutdown_tx.send(true);
         self.disconnect_all_clients(1000, "host shutting down");
 
-        let (lan_server, lan_wt_server, announcer, relay_primary, relay_fallback) = {
+        let (lan_server, lan_wt_server, announcer, relays) = {
             let mut transport = self.inner.transport.lock();
             transport.announcer_key = None;
-            transport.relay_primary.key = None;
-            transport.relay_fallback.key = None;
             transport.bound_lan_addr = None;
             transport.bound_lan_wt_addr = None;
+            let relays = transport.relays.each_mut().map(|slot| {
+                slot.key = None;
+                slot.client.take()
+            });
 
             (
                 transport.lan_server.take(),
                 transport.lan_wt_server.take(),
                 transport.announcer.take(),
-                transport.relay_primary.client.take(),
-                transport.relay_fallback.client.take(),
+                relays,
             )
         };
 
         drop(lan_server);
         drop(lan_wt_server);
-        drop(relay_primary);
-        drop(relay_fallback);
+        drop(relays);
         drop(announcer);
     }
 

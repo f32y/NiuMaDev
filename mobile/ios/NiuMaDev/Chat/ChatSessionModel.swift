@@ -17,7 +17,7 @@ final class ChatSessionModel {
     var bannerError: String?
 
     private var handle: ChatSessionHandle?
-    private var observerBridge: ChatObserverBridge?
+    private var observerBridge: StateObserverBridge?
     private var draftTask: Task<Void, Never>?
 
     init(appModel: AppModel, route: ChatRoute) {
@@ -53,7 +53,9 @@ final class ChatSessionModel {
     func attach() {
         guard handle == nil, let core = appModel.core else { return }
         appModel.activeChatRoute = route
-        let bridge = ChatObserverBridge(model: self)
+        let bridge = StateObserverBridge { [weak self] in
+            self?.refreshRenderState()
+        }
         self.observerBridge = bridge
 
         do {
@@ -386,16 +388,17 @@ final class ChatSessionModel {
     }
 }
 
-private final class ChatObserverBridge: ChatObserver, @unchecked Sendable {
-    private weak var model: ChatSessionModel?
+final class StateObserverBridge: StateObserver, @unchecked Sendable {
+    private let onChanged: @MainActor @Sendable () -> Void
 
-    init(model: ChatSessionModel) {
-        self.model = model
+    init(onChanged: @escaping @MainActor @Sendable () -> Void) {
+        self.onChanged = onChanged
     }
 
     func changed() {
-        Task { @MainActor [weak self] in
-            self?.model?.refreshRenderState()
+        let callback = onChanged
+        Task { @MainActor in
+            callback()
         }
     }
 }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_mobile::{AppPhase, ChatObserver, CoreObserver, HostStatus, MobileCore};
+use nmd_mobile::{AppPhase, CoreObserver, HostStatus, MobileCore, StateObserver};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
@@ -48,7 +48,7 @@ struct CountingChatObserver {
     changes: Arc<AtomicUsize>,
 }
 
-impl ChatObserver for CountingChatObserver {
+impl StateObserver for CountingChatObserver {
     fn changed(&self) {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
