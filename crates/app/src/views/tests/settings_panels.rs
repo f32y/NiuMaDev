@@ -347,8 +347,7 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     assert!(visual_cx.debug_bounds("provider-rail-global-env").is_some());
 
     // Select Claude Code (two-word name) and verify the detail title stays strictly single-line.
-    let panel =
-        settings_dialog.read_with(visual_cx, |dlg, _| dlg.providers_panel_for_test().clone());
+    let panel = settings_dialog.update(visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
     panel.update(visual_cx, |panel, cx| {
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
@@ -582,7 +581,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     });
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test().clone()
+        dlg.providers_panel_for_test(cx)
     });
     visual_cx.run_until_parked();
 
@@ -1075,12 +1074,10 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     );
 
     // Verify manual font size typing, live apply, clamping on Enter, arrow stepping, and invalid revert.
-    let font_size_input = settings_dialog.read_with(visual_cx, |dialog, cx| {
-        dialog
-            .appearance_panel_for_test()
-            .read(cx)
-            .font_size_input_for_test()
-            .clone()
+    let appearance_panel =
+        settings_dialog.update(visual_cx, |dialog, cx| dialog.appearance_panel_for_test(cx));
+    let font_size_input = appearance_panel.read_with(visual_cx, |panel, _| {
+        panel.font_size_input_for_test().clone()
     });
 
     font_size_input.update_in(visual_cx, |input, window, cx| {
@@ -1187,12 +1184,8 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     );
 
     // Verify independent Chat transcript font size defaults to 14px, supports manual input + arrow stepping, and renders reset on the left.
-    let transcript_font_size_input = settings_dialog.read_with(visual_cx, |dialog, cx| {
-        dialog
-            .appearance_panel_for_test()
-            .read(cx)
-            .transcript_font_size_input_for_test()
-            .clone()
+    let transcript_font_size_input = appearance_panel.read_with(visual_cx, |panel, _| {
+        panel.transcript_font_size_input_for_test().clone()
     });
 
     assert_eq!(
@@ -1257,9 +1250,11 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         );
     });
 
+    let appearance_panel =
+        settings_dialog.update(visual_cx, |dialog, cx| dialog.appearance_panel_for_test(cx));
+
     let (ui_font_select, mono_font_select, font_select) =
-        settings_dialog.read_with(visual_cx, |dialog, cx| {
-            let panel = dialog.appearance_panel_for_test().read(cx);
+        appearance_panel.read_with(visual_cx, |panel, _| {
             (
                 panel.ui_font_select_for_test().clone(),
                 panel.mono_font_select_for_test().clone(),
@@ -1828,7 +1823,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     );
 
     let workspaces_panel =
-        settings_dialog.read_with(visual_cx, |d, _| d.workspaces_panel_for_test().clone());
+        settings_dialog.update(visual_cx, |d, cx| d.workspaces_panel_for_test(cx));
     workspaces_panel.update(visual_cx, |panel, cx| {
         panel.select_global_defaults_for_test(cx);
     });
@@ -1859,8 +1854,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     visual_cx.run_until_parked();
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
-    let shortcuts_panel =
-        settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
+    let shortcuts_panel = settings_dialog.update(visual_cx, |d, cx| d.shortcuts_panel_for_test(cx));
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
         Some(ACTION_NAV_QUICK_SEARCH)
@@ -1902,7 +1896,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     });
     visual_cx.run_until_parked();
     click_debug(visual_cx, "mcp-add-server");
-    let mcp_panel = settings_dialog.read_with(visual_cx, |d, _| d.mcp_panel_for_test().clone());
+    let mcp_panel = settings_dialog.update(visual_cx, |d, cx| d.mcp_panel_for_test(cx));
     assert!(mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
     visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
@@ -2121,8 +2115,7 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     });
     visual_cx.run_until_parked();
 
-    let terminal_panel =
-        settings_dialog.read_with(visual_cx, |d, _| d.terminal_panel_for_test().clone());
+    let terminal_panel = settings_dialog.update(visual_cx, |d, cx| d.terminal_panel_for_test(cx));
     let rail_bounds = visual_cx
         .debug_bounds("terminal-profiles-rail-scroll")
         .expect("terminal-profiles-rail-scroll rendered");
@@ -2193,7 +2186,7 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
     let remote_panel = settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Remote, cx);
-        dialog.remote_panel_for_test().clone()
+        dialog.remote_panel_for_test(cx)
     });
 
     remote_panel.update(visual_cx, |panel, cx| {
@@ -2279,7 +2272,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     });
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test().clone()
+        dlg.providers_panel_for_test(cx)
     });
     visual_cx.run_until_parked();
 
@@ -2427,7 +2420,7 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
     });
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test().clone()
+        dlg.providers_panel_for_test(cx)
     });
 
     visual_cx.run_until_parked();
@@ -2531,7 +2524,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     });
     let panel = settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test().clone()
+        dlg.providers_panel_for_test(cx)
     });
 
     visual_cx.run_until_parked();
@@ -2851,8 +2844,7 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
         dlg.set_section_for_test(SettingsSection::ChatRecap, cx);
     });
 
-    let panel =
-        settings_dialog.read_with(visual_cx, |dlg, _| dlg.chat_recap_panel_for_test().clone());
+    let panel = settings_dialog.update(visual_cx, |dlg, cx| dlg.chat_recap_panel_for_test(cx));
 
     assert!(
         pump_until(visual_cx, |vcx| {

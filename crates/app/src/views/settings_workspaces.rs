@@ -951,16 +951,14 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
 
-        let (store, overlays, settings_dialog, panel) = view.read_with(visual_cx, |v, app| {
-            let dlg = v.settings_dialog().clone();
-
+        let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
             (
                 v.state().clone(),
                 v.overlays().clone(),
-                dlg.clone(),
-                dlg.read(app).workspaces_panel_for_test().clone(),
+                v.settings_dialog().clone(),
             )
         });
+        let panel = settings_dialog.update(visual_cx, |d, cx| d.workspaces_panel_for_test(cx));
 
         let ws = store.update(visual_cx, |store, cx| {
             store

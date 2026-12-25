@@ -877,7 +877,7 @@ mod tests {
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
         let panel = dialog.update(visual_cx, |d, cx| {
             d.set_section_for_test(SettingsSection::Notifications, cx);
-            d.notifications_panel_for_test().clone()
+            d.notifications_panel_for_test(cx)
         });
 
         store.update(visual_cx, |s, cx| {

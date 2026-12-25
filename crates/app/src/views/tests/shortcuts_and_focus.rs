@@ -1155,8 +1155,7 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
     visual_cx.run_until_parked();
-    let shortcuts_panel =
-        settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
+    let shortcuts_panel = settings_dialog.update(visual_cx, |d, cx| d.shortcuts_panel_for_test(cx));
 
     let dispatch_chord = |visual_cx: &mut VisualTestContext, spec: &str| {
         visual_cx.update(|window, cx| {

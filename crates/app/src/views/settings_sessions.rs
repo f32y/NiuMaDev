@@ -2072,16 +2072,14 @@ mod tests {
 
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let (store, overlays, panel) = view.read_with(cx, |v, app| {
+        let (store, overlays, dialog) = view.read_with(cx, |v, _| {
             (
                 v.state().clone(),
                 v.overlays().clone(),
-                v.settings_dialog()
-                    .read(app)
-                    .sessions_panel_for_test()
-                    .clone(),
+                v.settings_dialog().clone(),
             )
         });
+        let panel = dialog.update(cx, |d, cx| d.sessions_panel_for_test(cx));
 
         let one = TempDir::new().unwrap();
         let two = TempDir::new().unwrap();
@@ -2151,12 +2149,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let panel = view.read_with(cx, |v, app| {
-            v.settings_dialog()
-                .read(app)
-                .sessions_panel_for_test()
-                .clone()
-        });
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let panel = dialog.update(cx, |d, cx| d.sessions_panel_for_test(cx));
 
         let count = Rc::new(Cell::new(0));
         let observed = count.clone();

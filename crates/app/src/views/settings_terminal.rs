@@ -1219,15 +1219,10 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let (overlays, panel) = view.read_with(cx, |v, app| {
-            (
-                v.overlays().clone(),
-                v.settings_dialog()
-                    .read(app)
-                    .terminal_panel_for_test()
-                    .clone(),
-            )
+        let (overlays, dialog) = view.read_with(cx, |v, _| {
+            (v.overlays().clone(), v.settings_dialog().clone())
         });
+        let panel = dialog.update(cx, |d, cx| d.terminal_panel_for_test(cx));
         overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
 
         panel.update(cx, |p, cx| {
@@ -1326,16 +1321,14 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
 
-        let (store, overlays, settings_dialog, panel) = view.read_with(visual_cx, |v, app| {
-            let dlg = v.settings_dialog().clone();
-
+        let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
             (
                 v.state().clone(),
                 v.overlays().clone(),
-                dlg.clone(),
-                dlg.read(app).terminal_panel_for_test().clone(),
+                v.settings_dialog().clone(),
             )
         });
+        let panel = settings_dialog.update(visual_cx, |d, cx| d.terminal_panel_for_test(cx));
         overlays.update(visual_cx, |o, cx| o.open_terminal_settings(cx));
         visual_cx.run_until_parked();
 

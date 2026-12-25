@@ -770,12 +770,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let panel = view.read_with(cx, |v, app| {
-            v.settings_dialog()
-                .read(app)
-                .shortcuts_panel_for_test()
-                .clone()
-        });
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let panel = dialog.update(cx, |d, cx| d.shortcuts_panel_for_test(cx));
 
         let (rows_ptr, total_visible) = panel.update(cx, |p, cx| {
             let os = cx.platform_info().os;
@@ -840,15 +836,15 @@ mod tests {
         let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
 
         let (appearance, workspaces, providers, shortcuts, mcp, terminal, sessions) = dialog
-            .read_with(cx, |d, _| {
+            .update(cx, |d, cx| {
                 (
-                    d.appearance_panel_for_test().clone(),
-                    d.workspaces_panel_for_test().clone(),
-                    d.providers_panel_for_test().clone(),
-                    d.shortcuts_panel_for_test().clone(),
-                    d.mcp_panel_for_test().clone(),
-                    d.terminal_panel_for_test().clone(),
-                    d.sessions_panel_for_test().clone(),
+                    d.appearance_panel_for_test(cx),
+                    d.workspaces_panel_for_test(cx),
+                    d.providers_panel_for_test(cx),
+                    d.shortcuts_panel_for_test(cx),
+                    d.mcp_panel_for_test(cx),
+                    d.terminal_panel_for_test(cx),
+                    d.sessions_panel_for_test(cx),
                 )
             });
 

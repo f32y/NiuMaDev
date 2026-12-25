@@ -1154,7 +1154,7 @@ mod tests {
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
         let panel = dialog.update(visual_cx, |d, cx| {
             d.set_section_for_test(SettingsSection::Remote, cx);
-            d.remote_panel_for_test().clone()
+            d.remote_panel_for_test(cx)
         });
 
         panel.update(visual_cx, |panel, cx| {

@@ -1527,12 +1527,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let panel = view.read_with(cx, |v, app| {
-            v.settings_dialog()
-                .read(app)
-                .providers_panel_for_test()
-                .clone()
-        });
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let panel = dialog.update(cx, |d, cx| d.providers_panel_for_test(cx));
 
         let count = Rc::new(Cell::new(0));
         let observed = count.clone();
@@ -1590,15 +1586,10 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
 
-        let (store, panel) = view.read_with(visual_cx, |view, cx| {
-            (
-                view.state().clone(),
-                view.settings_dialog()
-                    .read(cx)
-                    .providers_panel_for_test()
-                    .clone(),
-            )
+        let (store, dialog) = view.read_with(visual_cx, |view, _| {
+            (view.state().clone(), view.settings_dialog().clone())
         });
+        let panel = dialog.update(visual_cx, |d, cx| d.providers_panel_for_test(cx));
 
         let claude = ProviderId::from("claude");
         let codex = ProviderId::from("codex");
@@ -1650,16 +1641,14 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, visual_cx) = mount_main_view(runtime, cx);
 
-        let (store, overlays, settings_dialog, panel) = view.read_with(visual_cx, |v, app| {
-            let dlg = v.settings_dialog().clone();
-
+        let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
             (
                 v.state().clone(),
                 v.overlays().clone(),
-                dlg.clone(),
-                dlg.read(app).providers_panel_for_test().clone(),
+                v.settings_dialog().clone(),
             )
         });
+        let panel = settings_dialog.update(visual_cx, |d, cx| d.providers_panel_for_test(cx));
         overlays.update(visual_cx, |o, cx| o.open_settings(cx));
 
         settings_dialog.update(visual_cx, |dlg, cx| {
@@ -1895,12 +1884,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let panel = view.read_with(cx, |v, app| {
-            v.settings_dialog()
-                .read(app)
-                .providers_panel_for_test()
-                .clone()
-        });
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let panel = dialog.update(cx, |d, cx| d.providers_panel_for_test(cx));
 
         let (rows_ptr_before, initial_count) = panel.update(cx, |p, cx| {
             p.mutate_model_settings(cx, |settings| {
@@ -1993,12 +1978,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let panel = view.read_with(cx, |v, app| {
-            v.settings_dialog()
-                .read(app)
-                .providers_panel_for_test()
-                .clone()
-        });
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let panel = dialog.update(cx, |d, cx| d.providers_panel_for_test(cx));
 
         // 1. Command preview stays cached when editing non-launch fields (e.g. display name)
         // and updates when launch-affecting fields (e.g. args) change.
@@ -2104,12 +2085,8 @@ mod tests {
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let (view, cx) = mount_main_view(runtime, cx);
 
-        let panel = view.read_with(cx, |v, app| {
-            v.settings_dialog()
-                .read(app)
-                .providers_panel_for_test()
-                .clone()
-        });
+        let dialog = view.read_with(cx, |v, _| v.settings_dialog().clone());
+        let panel = dialog.update(cx, |d, cx| d.providers_panel_for_test(cx));
 
         let notify_count = Rc::new(Cell::new(0usize));
         let counter = Rc::clone(&notify_count);
