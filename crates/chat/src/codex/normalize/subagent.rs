@@ -112,16 +112,7 @@ pub fn is_codex_subagent_item_type(item_type: &str) -> bool {
 }
 
 pub fn map_codex_subagent_status(raw: &str) -> Option<SubagentStatus> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "pendinginit" | "pending_init" | "pending" => Some(SubagentStatus::Pending),
-        "inprogress" | "in_progress" | "running" | "active" => Some(SubagentStatus::Running),
-        "idle" | "waiting" | "paused" => Some(SubagentStatus::Idle),
-        "completed" | "done" | "succeeded" => Some(SubagentStatus::Completed),
-        "failed" | "errored" | "error" => Some(SubagentStatus::Failed),
-        "stopped" | "shutdown" | "interrupted" | "cancelled" | "canceled" | "declined"
-        | "closed" => Some(SubagentStatus::Stopped),
-        _ => None,
-    }
+    SubagentStatus::parse_known(raw)
 }
 
 pub fn normalize_codex_collab_subagent_deltas(

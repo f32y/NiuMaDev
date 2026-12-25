@@ -27,18 +27,7 @@ use crate::mcp_approvals::{
 use crate::normalize_common::truncate_chars;
 
 pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallType {
-    match raw {
-        Some("read") => ToolCallType::Read,
-        Some("edit") => ToolCallType::Edit,
-        Some("delete") => ToolCallType::Delete,
-        Some("move") => ToolCallType::Move,
-        Some("search") => ToolCallType::Search,
-        Some("execute") => ToolCallType::Execute,
-        Some("think") => ToolCallType::Think,
-        Some("fetch") => ToolCallType::Fetch,
-        Some("switch_mode") => ToolCallType::SwitchMode,
-        _ => ToolCallType::Other,
-    }
+    raw.map(ToolCallType::parse).unwrap_or(ToolCallType::Other)
 }
 
 pub fn normalize_tool_status(raw: Option<&str>) -> ToolCallStatus {

@@ -325,9 +325,9 @@ impl AntigravitySubagentObserver {
                 .clone()
                 .or_else(|| tracked_snapshot.agent_type.clone());
 
-            let status = match status_str {
-                "failed" => Some(SubagentStatus::Failed),
-                "cancelled" => Some(SubagentStatus::Stopped),
+            let status = match SubagentStatus::parse_known(status_str) {
+                Some(SubagentStatus::Failed) => Some(SubagentStatus::Failed),
+                Some(SubagentStatus::Stopped) => Some(SubagentStatus::Stopped),
                 _ => Some(SubagentStatus::Running),
             };
 

@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ChatError;
 use crate::external_sessions::paths::parse_timestamp_ms;
+use crate::normalize_common::contains_any_ascii_ci;
 use crate::provider_ops::{remove_env_key, set_env_key};
 use crate::utils::{
     BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
@@ -57,27 +58,22 @@ fn slug_token(value: &str) -> String {
 }
 
 fn is_antigravity_auth_error(text: &str) -> bool {
-    if text.trim().is_empty() {
-        return false;
-    }
-
-    let lower = text.to_ascii_lowercase();
-
-    [
-        "not signed in",
-        "not logged in",
-        "unauthenticated",
-        "authentication required",
-        "login required",
-        "please sign in",
-        "please log in",
-        "no active credentials",
-        "unauthorized",
-        "auth failed",
-        "authentication failed",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    contains_any_ascii_ci(
+        text,
+        &[
+            "not signed in",
+            "not logged in",
+            "unauthenticated",
+            "authentication required",
+            "login required",
+            "please sign in",
+            "please log in",
+            "no active credentials",
+            "unauthorized",
+            "auth failed",
+            "authentication failed",
+        ],
+    )
 }
 
 fn parse_numeric_suffix_unit(normalized: &str, suffixes: &[&str]) -> Option<u32> {

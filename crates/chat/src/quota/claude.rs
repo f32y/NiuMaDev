@@ -514,17 +514,16 @@ pub async fn probe_claude_usage_standalone(
         }
     }
 
-    let (program, final_args) =
-        LoginShellEnv::prepare_command_with_windows_shim(resolved, cli_args, &env);
-
-    let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
-        program,
-        args: final_args,
-        cwd: Some(cwd),
+    let spec = ProcessLaunchSpec::prepare_cli(
+        &resolved.to_string_lossy(),
+        cli_args,
         env,
+        Some(cwd),
         unset_env,
-        debug_log_path: None,
-    })?;
+        None,
+    );
+
+    let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
     let (transport, mut incoming_rx) =
         StdioLineTransport::start(stdout, stdin, StdioTransportConfig::default());
 

@@ -1,14 +1,97 @@
+use std::collections::BTreeMap;
+
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
+use nmd_base::path::normalize_local_path;
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{
     ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldType, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, UrlPrompt,
+    QuestionPrompt, QuestionPromptSource, ToolCallType, ToolLocation, UrlPrompt,
 };
 use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::drivers::is_elevated_permission_mode;
+
+/// Shared ASCII case-insensitive substring check used by provider auth-error detectors.
+pub(crate) fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+
+    let lower = text.to_ascii_lowercase();
+    needles.iter().any(|needle| lower.contains(needle))
+}
+
+/// Maps common lowercased tool names across Claude, DSH, and external session logs into
+/// `ToolCallType`, returning `None` for provider-specific or unrecognized tool names.
+pub(crate) fn classify_common_tool_name(lower: &str) -> Option<ToolCallType> {
+    match lower {
+        "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item"
+        | "notebookread" => Some(ToolCallType::Read),
+        "edit"
+        | "write"
+        | "write_file"
+        | "edit_file"
+        | "multiedit"
+        | "multi_edit"
+        | "notebookedit"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "write_to_file"
+        | "apply_patch" => Some(ToolCallType::Edit),
+        "delete" | "delete_file" | "remove_file" => Some(ToolCallType::Delete),
+        "glob" | "grep" | "grep_search" | "find_by_name" | "list_dir" | "search" | "find"
+        | "ls" => Some(ToolCallType::Search),
+        "bash" | "killbash" | "pwsh" | "shell" | "shell_command" | "exec" | "exec_command"
+        | "run_command" | "execute" | "command_status" => Some(ToolCallType::Execute),
+        "websearch" | "web_search" | "webfetch" | "web_fetch" | "search_web"
+        | "read_url_content" | "fetch" => Some(ToolCallType::Fetch),
+        "todowrite" | "todo_write" | "todoread" | "exitplanmode" | "exit_plan_mode" => {
+            Some(ToolCallType::Think)
+        }
+        _ => None,
+    }
+}
+
+/// Extracts deduplicated file paths and optional positive line numbers from a structured tool
+/// input JSON object.
+pub(crate) fn extract_tool_locations_from_object(
+    obj: &Map<String, Value>,
+    path_keys: &[&str],
+    line_keys: &[&str],
+    normalize_path: bool,
+) -> Vec<ToolLocation> {
+    let mut seen = BTreeMap::new();
+
+    for key in path_keys {
+        let Some(raw) = obj.get(*key).and_then(Value::as_str) else {
+            continue;
+        };
+
+        let path = if normalize_path {
+            normalize_local_path(raw)
+        } else {
+            raw.trim().to_string()
+        };
+
+        if path.is_empty() {
+            continue;
+        }
+
+        let line = line_keys
+            .iter()
+            .find_map(|line_key| obj.get(*line_key).and_then(Value::as_u64))
+            .filter(|&val| val > 0)
+            .and_then(|val| u32::try_from(val).ok());
+
+        seen.entry(path).or_insert(line);
+    }
+
+    seen.into_iter()
+        .map(|(path, line)| ToolLocation { path, line })
+        .collect()
+}
 
 /// Parses a non-negative JSON integer or finite non-negative float (rounded) into `u64`.
 pub(crate) fn json_u64(value: Option<&Value>) -> Option<u64> {

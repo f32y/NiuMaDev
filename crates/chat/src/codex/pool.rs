@@ -235,8 +235,6 @@ impl CodexServerConnector for ProcessCodexConnector {
                 cfg.key.binary_path.trim()
             };
 
-            let resolved = LoginShellEnv::resolve_executable(binary, &env)
-                .unwrap_or_else(|| PathBuf::from(binary));
             let mut cli_args = Vec::new();
 
             if cfg.key.allow_bypass_permissions {
@@ -258,17 +256,15 @@ impl CodexServerConnector for ProcessCodexConnector {
                 }
             }
 
-            let (program, final_args) =
-                LoginShellEnv::prepare_command_with_windows_shim(resolved, cli_args, &env);
-
-            let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
-                program,
-                args: final_args,
-                cwd: None,
+            let spec = ProcessLaunchSpec::prepare_cli(
+                binary,
+                cli_args,
                 env,
-                unset_env: cfg.key.unset_env,
-                debug_log_path: cfg.debug_log_path,
-            })?;
+                None,
+                cfg.key.unset_env,
+                cfg.debug_log_path,
+            );
+            let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
             let (transport, incoming_rx) =
                 StdioLineTransport::start(stdout, stdin, cfg.transport_config);
 

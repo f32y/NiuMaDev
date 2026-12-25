@@ -1,12 +1,12 @@
 pub use nmd_platform::path::normalize_path_for_compare;
 
-use std::collections::{BTreeMap, HashMap};
-use std::env;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, NaiveDateTime};
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, ProviderId};
-use nmd_base::path::{is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path};
+use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
 use nmd_protocol::chat::{ToolCallType, ToolLocation};
 use nmd_protocol::provider::ProviderType;
@@ -16,9 +16,11 @@ use nmd_storage::records::WorkspaceConfig;
 use serde_json::Value;
 
 use super::jsonl::FileWatermark;
+use crate::drivers::driver_for_kind;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
+use crate::normalize_common::{classify_common_tool_name, extract_tool_locations_from_object};
 
 /// Summary extracted from a local external session file for caching and listing.
 #[derive(Clone, Debug)]
@@ -155,13 +157,12 @@ fn push_root(
     roots.push(ResolvedScanRoot { path, provider_ids });
 }
 
-/// Resolves all unique Claude Code configuration directories across configured providers
-/// and default environment locations.
-pub fn resolve_claude_scan_roots(
+fn resolve_provider_scan_roots(
+    kind: ProviderType,
     providers: &[ProviderConfig],
-    overrides: Option<&ExternalScanRootsOverride>,
+    custom_override: Option<&[PathBuf]>,
 ) -> Vec<ResolvedScanRoot> {
-    if let Some(custom) = overrides.and_then(|o| o.claude_dirs.as_ref()) {
+    if let Some(custom) = custom_override {
         return custom
             .iter()
             .cloned()
@@ -169,33 +170,23 @@ pub fn resolve_claude_scan_roots(
                 path,
                 provider_ids: providers
                     .iter()
-                    .filter(|p| matches!(p.options, ProviderOptions::Claude(_)))
+                    .filter(|p| p.ty() == kind)
                     .map(|p| p.id.clone())
                     .collect(),
             })
             .collect();
     }
 
+    let driver = driver_for_kind(kind);
+    let default_dir = driver.resolve_default_home_dir();
     let mut map = HashMap::new();
     let mut roots = Vec::new();
 
-    let default_dir = env::var("CLAUDE_CONFIG_DIR")
-        .ok()
-        .map(|val| val.trim().to_string())
-        .filter(|val| !val.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| default_home_dir().map(|home| home.join(".claude")));
-
     for provider in providers {
-        if let ProviderOptions::Claude(opts) = &provider.options {
-            let candidate = (!opts.config_dir.trim().is_empty())
-                .then(|| PathBuf::from(opts.config_dir.trim()))
-                .or_else(|| provider_env_value(provider, "CLAUDE_CONFIG_DIR").map(PathBuf::from))
-                .or_else(|| default_dir.clone());
-
-            if let Some(dir) = candidate {
-                push_root(&mut map, &mut roots, dir, Some(&provider.id));
-            }
+        if provider.ty() == kind
+            && let Some(dir) = driver.resolve_provider_home_dir(provider, default_dir.as_deref())
+        {
+            push_root(&mut map, &mut roots, dir, Some(&provider.id));
         }
     }
 
@@ -206,54 +197,29 @@ pub fn resolve_claude_scan_roots(
     roots
 }
 
+/// Resolves all unique Claude Code configuration directories across configured providers
+/// and default environment locations.
+pub fn resolve_claude_scan_roots(
+    providers: &[ProviderConfig],
+    overrides: Option<&ExternalScanRootsOverride>,
+) -> Vec<ResolvedScanRoot> {
+    resolve_provider_scan_roots(
+        ProviderType::Claude,
+        providers,
+        overrides.and_then(|o| o.claude_dirs.as_deref()),
+    )
+}
+
 /// Resolves all unique Codex home directories across configured providers and defaults.
 pub fn resolve_codex_scan_roots(
     providers: &[ProviderConfig],
     overrides: Option<&ExternalScanRootsOverride>,
 ) -> Vec<ResolvedScanRoot> {
-    if let Some(custom) = overrides.and_then(|o| o.codex_dirs.as_ref()) {
-        return custom
-            .iter()
-            .cloned()
-            .map(|path| ResolvedScanRoot {
-                path,
-                provider_ids: providers
-                    .iter()
-                    .filter(|p| matches!(p.options, ProviderOptions::Codex(_)))
-                    .map(|p| p.id.clone())
-                    .collect(),
-            })
-            .collect();
-    }
-
-    let mut map = HashMap::new();
-    let mut roots = Vec::new();
-
-    let default_dir = env::var("CODEX_HOME")
-        .ok()
-        .map(|val| val.trim().to_string())
-        .filter(|val| !val.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| default_home_dir().map(|home| home.join(".codex")));
-
-    for provider in providers {
-        if let ProviderOptions::Codex(opts) = &provider.options {
-            let candidate = (!opts.home_path.trim().is_empty())
-                .then(|| PathBuf::from(opts.home_path.trim()))
-                .or_else(|| provider_env_value(provider, "CODEX_HOME").map(PathBuf::from))
-                .or_else(|| default_dir.clone());
-
-            if let Some(dir) = candidate {
-                push_root(&mut map, &mut roots, dir, Some(&provider.id));
-            }
-        }
-    }
-
-    if let Some(dir) = default_dir {
-        push_root(&mut map, &mut roots, dir, None);
-    }
-
-    roots
+    resolve_provider_scan_roots(
+        ProviderType::Codex,
+        providers,
+        overrides.and_then(|o| o.codex_dirs.as_deref()),
+    )
 }
 
 /// Resolves all unique Antigravity CLI and Desktop state directories across configured providers
@@ -361,144 +327,38 @@ fn normalize_epoch_ms(raw: u64) -> u64 {
     }
 }
 
-/// Lightweight RFC-3339 timestamp parser (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`).
+/// Parses an RFC-3339 (or UTC naive ISO-8601) timestamp string into epoch milliseconds.
 pub fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
-    let bytes = raw.as_bytes();
+    let trimmed = raw.trim();
 
-    if bytes.len() < 19 {
-        return None;
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return u64::try_from(dt.timestamp_millis()).ok();
     }
 
-    let year: i64 = raw.get(0..4)?.parse().ok()?;
-    let month: i64 = raw.get(5..7)?.parse().ok()?;
-    let day: i64 = raw.get(8..10)?.parse().ok()?;
-    let hour: i64 = raw.get(11..13)?.parse().ok()?;
-    let minute: i64 = raw.get(14..16)?.parse().ok()?;
-    let second: i64 = raw.get(17..19)?.parse().ok()?;
-
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&minute)
-        || !(0..=60).contains(&second)
-    {
-        return None;
+    // Handle compact `+HHMM` / `-HHMM` offsets accepted by some external logs.
+    if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f%z") {
+        return u64::try_from(dt.timestamp_millis()).ok();
     }
 
-    let mut rest = raw.get(19..)?;
-    let mut millis: i64 = 0;
+    // Treat timezone-less timestamps as UTC.
+    let naive = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
+        .ok()?;
 
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-
-        let frac_str = &after_dot[..frac_len];
-
-        if !frac_str.is_empty() {
-            let mut scaled = String::with_capacity(3);
-
-            for ch in frac_str.chars().take(3) {
-                scaled.push(ch);
-            }
-
-            while scaled.len() < 3 {
-                scaled.push('0');
-            }
-
-            millis = scaled.parse().ok()?;
-        }
-
-        rest = &after_dot[frac_len..];
-    }
-
-    let offset_seconds: i64 = if rest.is_empty() || rest == "Z" || rest == "z" {
-        0
-    } else {
-        let sign = match rest.as_bytes().first()? {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return None,
-        };
-
-        let tz = &rest[1..];
-
-        let (tz_h, tz_m): (i64, i64) = if let Some((h, m)) = tz.split_once(':') {
-            (h.parse().ok()?, m.parse().ok()?)
-        } else if tz.len() == 4 {
-            (tz[0..2].parse().ok()?, tz[2..4].parse().ok()?)
-        } else {
-            return None;
-        };
-
-        sign * (tz_h * 3600 + tz_m * 60)
-    };
-
-    let days = days_from_civil(year, month, day);
-    let secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_seconds;
-    let total_ms = secs * 1_000 + millis;
-    u64::try_from(total_ms).ok()
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = month + if month > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    u64::try_from(naive.and_utc().timestamp_millis()).ok()
 }
 
 /// Classifies a tool name into `ToolCallType` and builds a concise human-readable title.
 pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCallType, String) {
     let lower = name.trim().to_ascii_lowercase();
 
-    let ty = if matches!(
-        lower.as_str(),
-        "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item"
-    ) {
-        ToolCallType::Read
-    } else if matches!(
-        lower.as_str(),
-        "edit"
-            | "write"
-            | "write_file"
-            | "edit_file"
-            | "multiedit"
-            | "notebookedit"
-            | "replace_file_content"
-            | "multi_replace_file_content"
-            | "write_to_file"
-            | "apply_patch"
-    ) {
-        ToolCallType::Edit
-    } else if matches!(lower.as_str(), "delete" | "delete_file" | "remove_file") {
-        ToolCallType::Delete
-    } else if matches!(
-        lower.as_str(),
-        "glob" | "grep" | "grep_search" | "find_by_name" | "list_dir" | "search"
-    ) {
-        ToolCallType::Search
-    } else if matches!(
-        lower.as_str(),
-        "bash"
-            | "shell"
-            | "shell_command"
-            | "exec_command"
-            | "run_command"
-            | "execute"
-            | "command_status"
-    ) {
-        ToolCallType::Execute
-    } else if matches!(
-        lower.as_str(),
-        "websearch" | "webfetch" | "search_web" | "read_url_content" | "fetch"
-    ) {
-        ToolCallType::Fetch
-    } else if lower.contains("think") || lower.contains("reason") {
-        ToolCallType::Think
-    } else {
-        ToolCallType::Other
-    };
+    let ty = classify_common_tool_name(&lower).unwrap_or_else(|| {
+        if lower.contains("think") || lower.contains("reason") {
+            ToolCallType::Think
+        } else {
+            ToolCallType::Other
+        }
+    });
 
     if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
         let formatted =
@@ -576,33 +436,19 @@ pub fn extract_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
         return Vec::new();
     };
 
-    let mut seen = BTreeMap::new();
-
-    for key in [
-        "file_path",
-        "path",
-        "AbsolutePath",
-        "TargetFile",
-        "SearchPath",
-        "DirectoryPath",
-    ] {
-        if let Some(path) = obj.get(key).and_then(Value::as_str) {
-            let normalized = normalize_local_path(path);
-
-            if !normalized.is_empty() {
-                let line = obj
-                    .get("line")
-                    .or_else(|| obj.get("StartLine"))
-                    .and_then(Value::as_u64)
-                    .and_then(|val| u32::try_from(val).ok());
-                seen.entry(normalized).or_insert(line);
-            }
-        }
-    }
-
-    seen.into_iter()
-        .map(|(path, line)| ToolLocation { path, line })
-        .collect()
+    extract_tool_locations_from_object(
+        obj,
+        &[
+            "file_path",
+            "path",
+            "AbsolutePath",
+            "TargetFile",
+            "SearchPath",
+            "DirectoryPath",
+        ],
+        &["line", "StartLine"],
+        true,
+    )
 }
 
 /// Returns the filename stem of `path` as a fallback identifier.

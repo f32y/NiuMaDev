@@ -207,20 +207,10 @@ async fn start_hosted_http_or_sse(
         }
     }
 
-    let resolved_exe = LoginShellEnv::resolve_executable(trimmed_cmd, &env)
-        .unwrap_or_else(|| PathBuf::from(trimmed_cmd));
-    let (program, final_args) =
-        LoginShellEnv::prepare_command_with_windows_shim(resolved_exe, resolved_args, &env);
+    let spec =
+        ProcessLaunchSpec::prepare_cli(trimmed_cmd, resolved_args, env, cwd, Vec::new(), None);
 
-    let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
-        program,
-        args: final_args,
-        cwd,
-        env,
-        unset_env: Vec::new(),
-        debug_log_path: None,
-    })
-    .map_err(|err| err.to_string())?;
+    let (process, stdin, stdout) = ManagedProcess::spawn(&spec).map_err(|err| err.to_string())?;
     let process = Arc::new(process);
 
     // Drain stdout continuously so verbose HTTP MCP servers never hit SIGPIPE or full pipe buffers.

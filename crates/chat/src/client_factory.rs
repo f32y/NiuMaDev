@@ -262,6 +262,74 @@ impl DefaultAgentClientFactory {
     }
 }
 
+fn claude_launch_config_from_request(
+    request: ClientSpawnRequest,
+) -> Result<ClaudeLaunchConfig, ChatError> {
+    let ProviderOptions::Claude(opts) = &request.provider.options else {
+        return Err(ChatError::invalid_request(
+            "Expected Claude provider options",
+        ));
+    };
+
+    let config_dir = (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
+
+    Ok(ClaudeLaunchConfig {
+        binary_path: opts.binary_path.clone(),
+        config_dir,
+        allow_bypass_permissions: true,
+        extra_args: opts.extra_args.clone(),
+        cwd: request.cwd,
+        env_overrides: request.env_overrides,
+        unset_env: request.unset_env,
+        transport_config: StdioTransportConfig::default(),
+        debug_log_path: request.debug_log_path,
+    })
+}
+
+fn codex_pool_key_from_request(request: &ClientSpawnRequest) -> Result<CodexPoolKey, ChatError> {
+    let ProviderOptions::Codex(opts) = &request.provider.options else {
+        return Err(ChatError::invalid_request(
+            "Expected Codex provider options",
+        ));
+    };
+
+    Ok(CodexPoolKey {
+        provider_id: request.provider.id.clone(),
+        binary_path: opts.binary_path.clone(),
+        home_path: opts.home_path.clone(),
+        allow_bypass_permissions: true,
+        extra_args: opts.extra_args.clone(),
+        env_overrides: request.env_overrides.clone(),
+        unset_env: request.unset_env.clone(),
+        debug_log: opts.debug_log,
+    })
+}
+
+fn dsh_pool_key_from_request(
+    request: &ClientSpawnRequest,
+    mcp_fingerprint: String,
+    custom_endpoint_fingerprint: String,
+) -> Result<DshPoolKey, ChatError> {
+    let ProviderOptions::Dsh(opts) = &request.provider.options else {
+        return Err(ChatError::invalid_request(
+            "Expected DeepSeek provider options",
+        ));
+    };
+
+    Ok(DshPoolKey {
+        provider_id: request.provider.id.clone(),
+        binary_path: opts.binary_path.clone(),
+        home_path: opts.home_path.clone(),
+        allow_bypass_permissions: true,
+        extra_args: opts.extra_args.clone(),
+        env_overrides: request.env_overrides.clone(),
+        unset_env: request.unset_env.clone(),
+        mcp_fingerprint,
+        custom_endpoint_fingerprint,
+        debug_log: opts.debug_log,
+    })
+}
+
 impl Default for DefaultAgentClientFactory {
     fn default() -> Self {
         Self::new()
@@ -276,43 +344,20 @@ impl AgentClientFactory for DefaultAgentClientFactory {
     {
         Box::pin(async move {
             match &request.provider.options {
-                ProviderOptions::Claude(opts) => {
-                    let config_dir =
-                        (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
-
-                    let (client, events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
-                        binary_path: opts.binary_path.clone(),
-                        config_dir,
-                        allow_bypass_permissions: true,
-                        extra_args: opts.extra_args.clone(),
-                        cwd: request.cwd,
-                        env_overrides: request.env_overrides,
-                        unset_env: request.unset_env,
-                        transport_config: StdioTransportConfig::default(),
-                        debug_log_path: request.debug_log_path,
-                    });
-
+                ProviderOptions::Claude(_) => {
+                    let launch = claude_launch_config_from_request(request)?;
+                    let (client, events_rx) = ClaudeClient::new(launch);
                     Ok((client as SharedAgentClient, events_rx))
                 }
-                ProviderOptions::Codex(opts) => {
-                    let key = CodexPoolKey {
-                        provider_id: request.provider.id.clone(),
-                        binary_path: opts.binary_path.clone(),
-                        home_path: opts.home_path.clone(),
-                        allow_bypass_permissions: true,
-                        extra_args: opts.extra_args.clone(),
-                        env_overrides: request.env_overrides,
-                        unset_env: request.unset_env,
-                        debug_log: opts.debug_log,
-                    };
-
+                ProviderOptions::Codex(_) => {
+                    let key = codex_pool_key_from_request(&request)?;
                     let server = self
                         .codex_pool
                         .acquire_with_debug_log(key, request.debug_log_path);
                     let (client, events_rx) = CodexClient::new(server);
                     Ok((client as SharedAgentClient, events_rx))
                 }
-                ProviderOptions::Dsh(opts) => {
+                ProviderOptions::Dsh(_) => {
                     let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
 
                     let custom_endpoint = build_dsh_custom_endpoint_patch(
@@ -323,18 +368,11 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let custom_endpoint_fingerprint =
                         compute_dsh_custom_endpoint_fingerprint(custom_endpoint.as_ref());
 
-                    let key = DshPoolKey {
-                        provider_id: request.provider.id.clone(),
-                        binary_path: opts.binary_path.clone(),
-                        home_path: opts.home_path.clone(),
-                        allow_bypass_permissions: true,
-                        extra_args: opts.extra_args.clone(),
-                        env_overrides: request.env_overrides,
-                        unset_env: request.unset_env,
+                    let key = dsh_pool_key_from_request(
+                        &request,
                         mcp_fingerprint,
                         custom_endpoint_fingerprint,
-                        debug_log: opts.debug_log,
-                    };
+                    )?;
 
                     let server = self.dsh_pool.acquire_with_options(
                         key,
@@ -360,17 +398,8 @@ impl AgentClientFactory for DefaultAgentClientFactory {
     ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
         Box::pin(async move {
             match &request.provider.options {
-                ProviderOptions::Codex(opts) => {
-                    let key = CodexPoolKey {
-                        provider_id: request.provider.id.clone(),
-                        binary_path: opts.binary_path.clone(),
-                        home_path: opts.home_path.clone(),
-                        allow_bypass_permissions: true,
-                        extra_args: opts.extra_args.clone(),
-                        env_overrides: request.env_overrides,
-                        unset_env: request.unset_env,
-                        debug_log: opts.debug_log,
-                    };
+                ProviderOptions::Codex(_) => {
+                    let key = codex_pool_key_from_request(&request)?;
 
                     let server = self
                         .codex_pool
@@ -385,21 +414,9 @@ impl AgentClientFactory for DefaultAgentClientFactory {
 
                     Ok(codex_models_to_discovered(&catalog.models))
                 }
-                ProviderOptions::Dsh(opts) => {
+                ProviderOptions::Dsh(_) => {
                     let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
-
-                    let key = DshPoolKey {
-                        provider_id: request.provider.id.clone(),
-                        binary_path: opts.binary_path.clone(),
-                        home_path: opts.home_path.clone(),
-                        allow_bypass_permissions: true,
-                        extra_args: opts.extra_args.clone(),
-                        env_overrides: request.env_overrides,
-                        unset_env: request.unset_env,
-                        mcp_fingerprint,
-                        custom_endpoint_fingerprint: String::new(),
-                        debug_log: opts.debug_log,
-                    };
+                    let key = dsh_pool_key_from_request(&request, mcp_fingerprint, String::new())?;
 
                     let server = self.dsh_pool.acquire_with_debug_log(
                         key,
@@ -419,22 +436,10 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         .map(dsh_catalog_to_discovered)
                         .unwrap_or_default())
                 }
-                ProviderOptions::Claude(opts) => {
+                ProviderOptions::Claude(_) => {
                     let cwd = request.cwd.to_string_lossy().into_owned();
-                    let config_dir =
-                        (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
-
-                    let (claude_client, _events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
-                        binary_path: opts.binary_path.clone(),
-                        config_dir,
-                        allow_bypass_permissions: true,
-                        extra_args: opts.extra_args.clone(),
-                        cwd: request.cwd,
-                        env_overrides: request.env_overrides,
-                        unset_env: request.unset_env,
-                        transport_config: StdioTransportConfig::default(),
-                        debug_log_path: request.debug_log_path,
-                    });
+                    let launch = claude_launch_config_from_request(request)?;
+                    let (claude_client, _events_rx) = ClaudeClient::new(launch);
 
                     let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                         claude_client.initialize().await?;
@@ -494,20 +499,11 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         timeout_duration: Duration,
     ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
         Box::pin(async move {
-            let ProviderOptions::Codex(opts) = &request.provider.options else {
+            if !matches!(request.provider.options, ProviderOptions::Codex(_)) {
                 return Ok((None, None));
-            };
+            }
 
-            let key = CodexPoolKey {
-                provider_id: request.provider.id.clone(),
-                binary_path: opts.binary_path.clone(),
-                home_path: opts.home_path.clone(),
-                allow_bypass_permissions: true,
-                extra_args: opts.extra_args.clone(),
-                env_overrides: request.env_overrides,
-                unset_env: request.unset_env,
-                debug_log: opts.debug_log,
-            };
+            let key = codex_pool_key_from_request(&request)?;
 
             self.codex_pool
                 .read_rate_limits(key, request.debug_log_path, timeout_duration)

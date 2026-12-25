@@ -12,7 +12,7 @@ use crate::diff_builder::build_precomputed_tool_diff;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use crate::normalize_common::truncate_single_line;
+use crate::normalize_common::{classify_common_tool_name, truncate_single_line};
 
 #[derive(Clone, Debug)]
 pub struct ParsedDshToolCall {
@@ -270,11 +270,12 @@ pub fn extract_dsh_tool_result_patch(
 }
 
 pub(super) fn classify_dsh_tool_kind(lower: &str) -> ToolCallType {
+    if let Some(kind) = classify_common_tool_name(lower) {
+        return kind;
+    }
+
     match lower {
-        "read"
-        | "read_file"
-        | "view_file"
-        | "read_image"
+        "read_image"
         | "office_render"
         | "get_goal"
         | "schedule_list"
@@ -282,16 +283,13 @@ pub(super) fn classify_dsh_tool_kind(lower: &str) -> ToolCallType {
         | "job_list"
         | "job_output"
         | "list_subagent_models" => ToolCallType::Read,
-        "edit" | "write" | "apply_patch" | "multi_edit" | "create_goal" | "update_goal"
-        | "schedule_create" | "schedule_edit" | "office_convert" | "office_recalculate"
-        | "plugin_manager" | "plugin_market" => ToolCallType::Edit,
-        "delete" | "remove_file" => ToolCallType::Delete,
-        "glob" | "grep" | "search" | "find" => ToolCallType::Search,
-        "bash" | "pwsh" | "shell" | "exec" | "subagent" | "subagent_fork" | "workflow"
-        | "job_kill" | "interrupt_agent" | "working_directory" => ToolCallType::Execute,
-        "web_fetch" | "web_search" | "fetch" => ToolCallType::Fetch,
-        "todo_write" | "exit_plan_mode" | "ask_user_question" | "skill" | "send_message"
-        | "wait_agent" | "present" => ToolCallType::Think,
+        "create_goal" | "update_goal" | "schedule_create" | "schedule_edit" | "office_convert"
+        | "office_recalculate" | "plugin_manager" | "plugin_market" => ToolCallType::Edit,
+        "subagent" | "subagent_fork" | "workflow" | "job_kill" | "interrupt_agent"
+        | "working_directory" => ToolCallType::Execute,
+        "ask_user_question" | "skill" | "send_message" | "wait_agent" | "present" => {
+            ToolCallType::Think
+        }
         _ => ToolCallType::Other,
     }
 }

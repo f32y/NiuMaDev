@@ -26,7 +26,7 @@ use crate::agent_client::{
     ClientEvent, PromptSubmission, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block,
 };
-use crate::normalize_common::json_u64;
+use crate::normalize_common::{contains_any_ascii_ci, json_u64};
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
 pub const DSH_BYPASS_MODE_ID: &str = "danger-full-access";
@@ -722,12 +722,16 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
 }
 
 pub fn is_dsh_auth_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("unauthorized")
-        || lower.contains("invalid api key")
-        || lower.contains("deepseek_api_key")
-        || lower.contains("authentication")
-        || lower.contains("api key")
+    contains_any_ascii_ci(
+        message,
+        &[
+            "unauthorized",
+            "invalid api key",
+            "deepseek_api_key",
+            "authentication",
+            "api key",
+        ],
+    )
 }
 
 #[cfg(test)]

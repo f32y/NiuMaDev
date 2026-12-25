@@ -75,19 +75,16 @@ impl StdioMcpUpstream {
             }
         }
 
-        let resolved = LoginShellEnv::resolve_executable(trimmed_cmd, &env)
-            .unwrap_or_else(|| PathBuf::from(trimmed_cmd));
-        let (program, final_args) =
-            LoginShellEnv::prepare_command_with_windows_shim(resolved, args.to_vec(), &env);
-
-        let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
-            program,
-            args: final_args,
-            cwd: cwd.clone(),
+        let spec = ProcessLaunchSpec::prepare_cli(
+            trimmed_cmd,
+            args.to_vec(),
             env,
-            unset_env: Vec::new(),
-            debug_log_path: None,
-        })?;
+            cwd.clone(),
+            Vec::new(),
+            None,
+        );
+
+        let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
         let process = Arc::new(process);
         let (transport, incoming_rx) =
             StdioLineTransport::start(stdout, stdin, StdioTransportConfig::default());

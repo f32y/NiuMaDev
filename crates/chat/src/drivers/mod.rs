@@ -2,8 +2,11 @@
 //! mode presets, rewind support, trust presets, and auth recovery guidance.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::env;
+use std::path::{Path, PathBuf};
 
+use nmd_platform::login_env::get_env_value;
+use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
 use nmd_protocol::chat::{
     BackgroundTask, ChatConfigOption, ConfigSelectOption, RewindCapabilities,
 };
@@ -169,6 +172,85 @@ pub trait ProviderDriver: Sync {
         {
             set_env_key(base, spec.env_var, dir);
         }
+    }
+
+    fn default_dot_dir(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Resolves this driver's config/home directory from `env_map`, falling back to
+    /// `fallback_home` (or the home directory inferred from `env_map`) joined with `default_dot_dir`.
+    fn resolve_home_dir_in_env(
+        &self,
+        env_map: &BTreeMap<String, String>,
+        fallback_home: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let dot_dir = self.default_dot_dir()?;
+
+        if let Some(spec) = self.metadata().dir_field
+            && let Some(dir) = get_env_value(env_map, spec.env_var)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+        {
+            return Some(PathBuf::from(dir));
+        }
+
+        let base_home = fallback_home.map(PathBuf::from).or_else(|| {
+            resolve_home_dir_from_lookup(|key| get_env_value(env_map, key).map(str::to_string))
+        });
+
+        base_home.map(|home| home.join(dot_dir))
+    }
+
+    /// Resolves the process-default config/home directory from the current process environment
+    /// or the system home directory.
+    fn resolve_default_home_dir(&self) -> Option<PathBuf> {
+        let dot_dir = self.default_dot_dir()?;
+
+        if let Some(spec) = self.metadata().dir_field
+            && let Ok(dir) = env::var(spec.env_var)
+        {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+
+        resolve_home_dir().map(|home| home.join(dot_dir))
+    }
+
+    /// Resolves the effective config/home directory for a specific `ProviderConfig`, honoring
+    /// explicit `config_dir` options, enabled provider env vars, and `fallback_default`.
+    fn resolve_provider_home_dir(
+        &self,
+        provider: &ProviderConfig,
+        fallback_default: Option<&Path>,
+    ) -> Option<PathBuf> {
+        if let Some(dir) = provider
+            .options
+            .config_dir()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(PathBuf::from(dir));
+        }
+
+        if let Some(spec) = self.metadata().dir_field
+            && let Some(dir) = provider.env.iter().find_map(|entry| {
+                if entry.enabled && entry.name.eq_ignore_ascii_case(spec.env_var) {
+                    let trimmed = entry.value.trim();
+                    (!trimmed.is_empty()).then_some(trimmed)
+                } else {
+                    None
+                }
+            })
+        {
+            return Some(PathBuf::from(dir));
+        }
+
+        fallback_default
+            .map(PathBuf::from)
+            .or_else(|| self.resolve_default_home_dir())
     }
 
     fn custom_api_env_names(
@@ -549,6 +631,10 @@ impl ProviderDriver for ClaudeDriver {
         &CLAUDE_META
     }
 
+    fn default_dot_dir(&self) -> Option<&'static str> {
+        Some(".claude")
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             supports_rewind: true,
@@ -632,6 +718,10 @@ impl ProviderDriver for CodexDriver {
 
     fn metadata(&self) -> &'static ProviderMetadata {
         &CODEX_META
+    }
+
+    fn default_dot_dir(&self) -> Option<&'static str> {
+        Some(".codex")
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -725,6 +815,10 @@ impl ProviderDriver for DshDriver {
 
     fn metadata(&self) -> &'static ProviderMetadata {
         &DSH_META
+    }
+
+    fn default_dot_dir(&self) -> Option<&'static str> {
+        Some(".dsh")
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

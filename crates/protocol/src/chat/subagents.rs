@@ -31,19 +31,26 @@ impl SubagentStatus {
         }
     }
 
-    pub fn parse(raw: &str) -> Self {
+    pub fn parse_known(raw: &str) -> Option<Self> {
         let lower = raw.trim().to_ascii_lowercase();
         let normalized = lower.strip_prefix("subagent_state_").unwrap_or(&lower);
 
         match normalized {
-            "pending" | "starting" | "queued" => Self::Pending,
-            "running" | "active" | "in_progress" | "working" => Self::Running,
-            "idle" | "alive" | "waiting" => Self::Idle,
-            "completed" | "done" | "succeeded" | "finished" => Self::Completed,
-            "failed" | "error" => Self::Failed,
-            "stopped" | "killed" | "cancelled" | "canceled" | "terminated" => Self::Stopped,
-            _ => Self::Unknown,
+            "pending" | "starting" | "queued" | "pendinginit" | "pending_init" => {
+                Some(Self::Pending)
+            }
+            "running" | "active" | "in_progress" | "inprogress" | "working" => Some(Self::Running),
+            "idle" | "alive" | "waiting" | "paused" => Some(Self::Idle),
+            "completed" | "done" | "succeeded" | "finished" => Some(Self::Completed),
+            "failed" | "error" | "errored" => Some(Self::Failed),
+            "stopped" | "killed" | "cancelled" | "canceled" | "terminated" | "shutdown"
+            | "interrupted" | "declined" | "closed" => Some(Self::Stopped),
+            _ => None,
         }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        Self::parse_known(raw).unwrap_or(Self::Unknown)
     }
 
     pub fn is_active(self) -> bool {

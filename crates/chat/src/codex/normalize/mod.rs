@@ -23,7 +23,9 @@ use crate::agent_client::{
 };
 use crate::diff_builder::build_precomputed_unified_diff;
 use crate::mcp_approvals::format_mcp_tool_display;
-use crate::normalize_common::{json_u64, truncate_chars, truncate_single_line};
+use crate::normalize_common::{
+    contains_any_ascii_ci, json_u64, truncate_chars, truncate_single_line,
+};
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
@@ -47,22 +49,25 @@ pub fn parse_version_from_user_agent(user_agent: &str) -> Option<String> {
 }
 
 pub fn is_codex_auth_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-
-    lower.contains("unauthorized")
-        || lower.contains("401")
-        || lower.contains("authentication")
-        || lower.contains("not authenticated")
-        || lower.contains("not logged in")
-        || lower.contains("login required")
-        || lower.contains("token expired")
-        || lower.contains("invalid api key")
-        || lower.contains("invalid_api_key")
-        || lower.contains("missing bearer")
-        || lower.contains("auth required")
-        || lower.contains("openai_api_key")
-        || lower.contains("codex login")
-        || lower.contains("sign in")
+    contains_any_ascii_ci(
+        message,
+        &[
+            "unauthorized",
+            "401",
+            "authentication",
+            "not authenticated",
+            "not logged in",
+            "login required",
+            "token expired",
+            "invalid api key",
+            "invalid_api_key",
+            "missing bearer",
+            "auth required",
+            "openai_api_key",
+            "codex login",
+            "sign in",
+        ],
+    )
 }
 
 pub fn normalize_codex_plan_steps(raw: Option<&Value>) -> Vec<PlanStep> {

@@ -724,12 +724,8 @@ pub fn grant_codex_workspace_trust(
         return TrustWriteOutcome::Unchanged;
     }
 
-    let codex_home = env_map
-        .get("CODEX_HOME")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    let codex_home = driver_for_kind(ProviderType::Codex)
+        .resolve_home_dir_in_env(env_map, Some(agent_home))
         .unwrap_or_else(|| agent_home.join(".codex"));
     let config_file = codex_home.join("config.toml");
     let canonical_dirs: Vec<String> = target_dirs
@@ -880,14 +876,8 @@ fn resolve_claude_global_config_file(
     agent_home: &Path,
     env_map: &BTreeMap<String, String>,
 ) -> PathBuf {
-    let claude_config_dir = env_map
-        .get("CLAUDE_CONFIG_DIR")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty());
-
-    let legacy_dir = claude_config_dir
-        .map(PathBuf::from)
+    let legacy_dir = driver_for_kind(ProviderType::Claude)
+        .resolve_home_dir_in_env(env_map, Some(agent_home))
         .unwrap_or_else(|| agent_home.join(".claude"));
     let legacy_file = legacy_dir.join(".config.json");
 
@@ -904,7 +894,9 @@ fn resolve_claude_global_config_file(
         ""
     };
 
-    let base_dir = claude_config_dir
+    let base_dir = get_env_value(env_map, "CLAUDE_CONFIG_DIR")
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| agent_home.to_path_buf());
 

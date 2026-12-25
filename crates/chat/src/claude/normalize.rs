@@ -24,7 +24,8 @@ use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
 use crate::normalize_common::{
-    ParsedMcpElicitation, build_effort_config_option, json_u64, options_from_presets,
+    ParsedMcpElicitation, build_effort_config_option, classify_common_tool_name,
+    contains_any_ascii_ci, extract_tool_locations_from_object, json_u64, options_from_presets,
     parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
 };
 use crate::provider_ops::{apply_env_overrides_and_unsets, set_env_key};
@@ -135,22 +136,25 @@ pub fn is_valid_effort_level(value: &str) -> bool {
 }
 
 pub fn is_claude_auth_error(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-
-    lower.contains("authentication_failed")
-        || lower.contains("billing_error")
-        || lower.contains("invalid_api_key")
-        || lower.contains("not logged in")
-        || lower.contains("please run /login")
-        || lower.contains("account_on_hold")
-        || lower.contains("account is on hold")
-        || lower.contains("oauth_org_not_allowed")
-        || lower.contains("verification_required")
-        || lower.contains("cloud_credential_error")
-        || lower.contains("gateway_signin_required")
-        || lower.contains("gateway_access_denied")
-        || lower.contains("org_config_refused")
-        || lower.contains("org_pin_api_key_conflict")
+    contains_any_ascii_ci(
+        raw,
+        &[
+            "authentication_failed",
+            "billing_error",
+            "invalid_api_key",
+            "not logged in",
+            "please run /login",
+            "account_on_hold",
+            "account is on hold",
+            "oauth_org_not_allowed",
+            "verification_required",
+            "cloud_credential_error",
+            "gateway_signin_required",
+            "gateway_access_denied",
+            "org_config_refused",
+            "org_pin_api_key_conflict",
+        ],
+    )
 }
 
 pub fn is_claude_subagent_tool_name(name: &str) -> bool {
@@ -473,15 +477,8 @@ pub fn build_claude_user_message(session_id: &str, submission: &PromptSubmission
 }
 
 pub fn classify_claude_tool_kind(tool_name: &str) -> ToolCallType {
-    match tool_name.to_ascii_lowercase().as_str() {
-        "read" | "notebookread" => ToolCallType::Read,
-        "edit" | "write" | "multiedit" | "notebookedit" => ToolCallType::Edit,
-        "bash" | "killbash" => ToolCallType::Execute,
-        "glob" | "grep" | "ls" => ToolCallType::Search,
-        "webfetch" | "websearch" => ToolCallType::Fetch,
-        "todowrite" | "todoread" | "exitplanmode" => ToolCallType::Think,
-        _ => ToolCallType::Other,
-    }
+    let lower = tool_name.to_ascii_lowercase();
+    classify_common_tool_name(&lower).unwrap_or(ToolCallType::Other)
 }
 
 pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> String {
@@ -542,29 +539,15 @@ pub fn extract_claude_tool_locations(input: Option<&Value>) -> Vec<ToolLocation>
         return Vec::new();
     };
 
-    let path = obj
-        .get("file_path")
-        .or_else(|| obj.get("path"))
-        .or_else(|| obj.get("notebook_path"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty());
-
-    let Some(path) = path else {
-        return Vec::new();
-    };
-
-    let line = obj
-        .get("line")
-        .or_else(|| obj.get("offset"))
-        .and_then(Value::as_u64)
-        .filter(|&val| val > 0)
-        .and_then(|val| u32::try_from(val).ok());
-
-    vec![ToolLocation {
-        path: path.to_string(),
-        line,
-    }]
+    extract_tool_locations_from_object(
+        obj,
+        &["file_path", "path", "notebook_path"],
+        &["line", "offset"],
+        false,
+    )
+    .into_iter()
+    .take(1)
+    .collect()
 }
 
 pub fn extract_claude_plan_steps(

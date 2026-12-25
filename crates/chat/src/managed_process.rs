@@ -13,6 +13,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use nmd_platform::KillOnCloseJob;
 use nmd_platform::ProcessTracker;
+use nmd_platform::login_env::{LoginShellEnv, apply_env_overrides_and_unsets};
 #[cfg(unix)]
 use nmd_platform::process::send_process_group_signal;
 use parking_lot::Mutex;
@@ -91,6 +92,50 @@ pub struct ProcessLaunchSpec {
     pub env: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub debug_log_path: Option<PathBuf>,
+}
+
+impl ProcessLaunchSpec {
+    /// Resolves `command` against `env`, applies Windows `.cmd`/`.bat` shim wrapping,
+    /// and returns a ready-to-spawn `ProcessLaunchSpec`.
+    pub fn prepare_cli(
+        command: &str,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        cwd: Option<PathBuf>,
+        unset_env: Vec<String>,
+        debug_log_path: Option<PathBuf>,
+    ) -> Self {
+        let trimmed = command.trim();
+        let resolved = LoginShellEnv::resolve_executable(trimmed, &env)
+            .unwrap_or_else(|| PathBuf::from(trimmed));
+        let (program, final_args) =
+            LoginShellEnv::prepare_command_with_windows_shim(resolved, args, &env);
+
+        Self {
+            program,
+            args: final_args,
+            cwd,
+            env,
+            unset_env,
+            debug_log_path,
+        }
+    }
+
+    /// Loads the user login shell environment, applies `env_overrides` and `unset_env`,
+    /// resolves `command`, and applies Windows shim wrapping in one shared pipeline.
+    pub async fn resolve_cli(
+        command: &str,
+        args: Vec<String>,
+        env_overrides: &BTreeMap<String, String>,
+        unset_env: Vec<String>,
+        cwd: Option<PathBuf>,
+        debug_log_path: Option<PathBuf>,
+    ) -> Self {
+        let mut env = LoginShellEnv::resolve_async().await;
+        apply_env_overrides_and_unsets(&mut env, env_overrides, &unset_env);
+
+        Self::prepare_cli(command, args, env, cwd, unset_env, debug_log_path)
+    }
 }
 
 /// Child process wrapper with process-group isolation, bounded stderr capture, and graceful tree shutdown.

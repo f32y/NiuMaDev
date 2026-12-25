@@ -12,7 +12,6 @@ use agent_client_protocol::{
 use gpui_tokio::spawn_blocking;
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_base::path::local_path_to_file_uri;
-use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{ChatConfigOption, McpPermissionTarget, SteeringMode, SubagentStatus};
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
@@ -52,7 +51,6 @@ use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::mcp::{HTML_RENDER_MCP_SERVER_NAME, MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
-use crate::provider_ops::apply_env_overrides_and_unsets;
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 const ANTIGRAVITY_TITLE_POLL_DELAYS_MS: &[u64] = &[2_000, 3_000];
@@ -178,22 +176,17 @@ impl AcpClient {
     pub async fn spawn(
         config: AcpLaunchConfig,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {
-        let mut env = LoginShellEnv::resolve_async().await;
-        apply_env_overrides_and_unsets(&mut env, &config.env_overrides, &config.unset_env);
-        let resolved = LoginShellEnv::resolve_executable(&config.command, &env)
-            .unwrap_or_else(|| PathBuf::from(config.command.trim()));
-        let (program, args) =
-            LoginShellEnv::prepare_command_with_windows_shim(resolved, config.args, &env);
         let env_overrides = config.env_overrides.clone();
 
-        let spec = ProcessLaunchSpec {
-            program,
-            args,
-            cwd: Some(config.cwd),
-            env,
-            unset_env: config.unset_env,
-            debug_log_path: config.debug_log_path,
-        };
+        let spec = ProcessLaunchSpec::resolve_cli(
+            &config.command,
+            config.args,
+            &config.env_overrides,
+            config.unset_env,
+            Some(config.cwd),
+            config.debug_log_path,
+        )
+        .await;
         let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
 
         let (client, events_rx) = Self::connect_streams_inner(
