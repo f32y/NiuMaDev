@@ -1,9 +1,8 @@
 //! Modal dialog opened by `/resume` to browse and restore saved conversations in a workspace.
 
 use gpui::{
-    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
+    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{
@@ -11,13 +10,13 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
-use nmd_ui::{ActiveTheme, Badge, PickerList, TextInputEvent, TextInputView, Theme};
+use nmd_ui::{ActiveTheme, Badge, SearchablePickerBody, TextInputEvent, TextInputView, Theme};
 
 use super::ShellOverlayState;
 use super::settings_helpers::{
-    OverlayToastExt, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
-    provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
-    wrap_selection_index,
+    WorkspaceHistoryLoader, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
+    provider_leading_icon, reopen_chat_and_dismiss, reset_and_focus_search_input,
+    resolve_chat_provider_meta, resolve_workspace_name, wrap_selection_index,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};
@@ -51,8 +50,7 @@ pub(crate) struct ResumeSessionDialog {
     source_chat_id: Option<ChatId>,
     entries: Vec<ResumeSessionRow>,
     entries_rev: u64,
-    reload_gen: u64,
-    reload_task: Option<Task<()>>,
+    loader: WorkspaceHistoryLoader,
     filtered_cache: Option<FilteredResumeCache>,
     query: String,
     selected_index: usize,
@@ -130,8 +128,7 @@ impl ResumeSessionDialog {
                 if is_open {
                     this.reload_entries(cx);
                 } else {
-                    this.reload_gen = this.reload_gen.wrapping_add(1);
-                    this.reload_task = None;
+                    this.loader.cancel();
                 }
 
                 cx.notify();
@@ -153,8 +150,7 @@ impl ResumeSessionDialog {
             source_chat_id: None,
             entries: Vec::new(),
             entries_rev: 0,
-            reload_gen: 0,
-            reload_task: None,
+            loader: WorkspaceHistoryLoader::default(),
             filtered_cache: None,
             query: String::new(),
             selected_index: 0,
@@ -188,33 +184,25 @@ impl ResumeSessionDialog {
     }
 
     fn reload_entries(&mut self, cx: &mut Context<Self>) {
-        self.reload_gen = self.reload_gen.wrapping_add(1);
-        let generation = self.reload_gen;
-
         let Some(workspace_id) = self.workspace_id.clone() else {
-            self.reload_task = None;
+            self.loader.cancel();
             self.entries.clear();
             self.entries_rev = self.entries_rev.wrapping_add(1);
             self.filtered_cache = None;
             return;
         };
 
-        let bridge = self.store.read(cx).runtime().clone();
+        let store = self.store.clone();
 
-        self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let records = bridge
-                .list_workspace_chat_history(&workspace_id)
-                .await
-                .unwrap_or_default();
-
-            let _ = this.update(cx, |this, cx| {
-                if this.reload_gen != generation
-                    || this.workspace_id.as_ref() != Some(&workspace_id)
-                {
+        self.loader.reload(
+            &store,
+            workspace_id,
+            cx,
+            |this, generation, ws_id, records, cx| {
+                if !this.loader.accept(generation) || this.workspace_id.as_ref() != Some(&ws_id) {
                     return;
                 }
 
-                this.reload_task = None;
                 let store = this.store.read(cx);
                 let active_chat_id = store.active_chat_id().cloned();
 
@@ -261,8 +249,8 @@ impl ResumeSessionDialog {
                 }
 
                 cx.notify();
-            });
-        }));
+            },
+        );
     }
 
     fn compute_filtered_indices(&self, cx: &App) -> Vec<usize> {
@@ -381,28 +369,15 @@ impl ResumeSessionDialog {
     }
 
     fn activate_chat(&self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let replace_chat_id = self.source_chat_id.clone();
-        let task = self.store.update(cx, |store, cx| {
-            store.reopen_chat_from_history_replacing_empty(chat_id, replace_chat_id.as_ref(), cx)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(_) => {
-                    this.overlays.update(cx, |overlays, cx| {
-                        overlays.dismiss_dialogs(cx);
-                    });
-                }
-                Err(err) => {
-                    let title = tr!(cx, "resume.restore_failed");
-                    this.overlays
-                        .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-                }
-            });
-        })
-        .detach();
+        reopen_chat_and_dismiss(
+            &self.store,
+            &self.overlays,
+            chat_id,
+            self.source_chat_id.as_ref(),
+            None,
+            "resume.restore_failed",
+            cx,
+        );
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -434,14 +409,8 @@ impl Render for ResumeSessionDialog {
         let hover_bg = theme.bg_control_hover;
         let current_ms = now_ms();
 
-        let workspace_name = self.workspace_id.as_ref().and_then(|ws_id| {
-            self.store
-                .read(cx)
-                .workspaces()
-                .iter()
-                .find(|ws| &ws.id == ws_id)
-                .map(|ws| ws.name.clone())
-        });
+        let workspace_name =
+            resolve_workspace_name(self.store.read(cx), self.workspace_id.as_ref());
 
         let title = match workspace_name {
             Some(name) if !name.trim().is_empty() => {
@@ -550,39 +519,28 @@ impl Render for ResumeSessionDialog {
             }
         }
 
-        let body = div()
-            .debug_selector(|| "resume-session-modal".to_string())
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                match event.keystroke.key.as_str() {
-                    "down" => {
-                        cx.stop_propagation();
+        let entity_move = cx.entity().downgrade();
+        let overlays_escape = self.overlays.clone();
 
-                        this.move_selection(1, cx);
-                    }
-                    "up" => {
-                        cx.stop_propagation();
-
-                        this.move_selection(-1, cx);
-                    }
-                    "escape" => {
-                        cx.stop_propagation();
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.dismiss_dialogs(cx);
-                        });
-                    }
-                    _ => {}
-                }
-            }))
-            .child(self.search_input.clone())
-            .child(PickerList::new(
-                "resume-session-scroll",
-                self.scroll_handle.clone(),
-                px(300.0),
-                list,
-            ));
+        let body = SearchablePickerBody::new(
+            self.search_input.clone(),
+            "resume-session-scroll",
+            self.scroll_handle.clone(),
+            px(300.0),
+            list,
+        )
+        .gap(px(12.0))
+        .debug_selector("resume-session-modal")
+        .on_move_selection(move |delta, _window, cx| {
+            let _ = entity_move.update(cx, |this, cx| {
+                this.move_selection(delta, cx);
+            });
+        })
+        .on_escape(move |_window, cx| {
+            overlays_escape.update(cx, |overlays, cx| {
+                overlays.dismiss_dialogs(cx);
+            });
+        });
 
         let is_open = self.overlays.read(cx).is_resume_session_open();
 

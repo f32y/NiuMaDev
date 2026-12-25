@@ -7,13 +7,14 @@ use gpui::{
     AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, ElementId, Entity,
     FileDialogFilter, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement,
     PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px,
+    Task, WeakEntity, Window, div, px,
 };
-use nmd_base::id::ProviderId;
+use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus, ProviderType};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
+use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
     SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, TextInputView, Theme,
@@ -738,6 +739,108 @@ pub(super) fn picker_modal_dialog(
     }
 
     dialog
+}
+
+/// Resolves the display name of `workspace_id` from `AppState`, if present.
+pub(super) fn resolve_workspace_name(
+    store: &AppState,
+    workspace_id: Option<&WorkspaceId>,
+) -> Option<String> {
+    let ws_id = workspace_id?;
+    store
+        .workspaces()
+        .iter()
+        .find(|ws| &ws.id == ws_id)
+        .map(|ws| ws.name.clone())
+}
+
+/// Generation-guarded loader for `list_workspace_chat_history` shared across workspace history
+/// and `/resume` picker modals.
+#[derive(Default)]
+pub(super) struct WorkspaceHistoryLoader {
+    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl WorkspaceHistoryLoader {
+    pub(super) fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.task = None;
+    }
+
+    pub(super) fn reload<V: 'static>(
+        &mut self,
+        store: &Entity<AppState>,
+        workspace_id: WorkspaceId,
+        cx: &mut Context<V>,
+        mut on_loaded: impl FnMut(&mut V, u64, WorkspaceId, Vec<ChatRecord>, &mut Context<V>) + 'static,
+    ) {
+        self.generation = self.generation.wrapping_add(1);
+        let expected_gen = self.generation;
+        let bridge = store.read(cx).runtime().clone();
+
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let records = bridge
+                .list_workspace_chat_history(&workspace_id)
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |this, cx| {
+                on_loaded(this, expected_gen, workspace_id, records, cx);
+            });
+        }));
+    }
+
+    pub(super) fn accept(&mut self, expected_generation: u64) -> bool {
+        if self.generation != expected_generation {
+            return false;
+        }
+        self.task = None;
+        true
+    }
+}
+
+/// Reopens a historical chat (optionally replacing an empty source tab), dismisses active modal
+/// dialogs on success, and emits an optional success or error toast.
+pub(super) fn reopen_chat_and_dismiss<V: 'static>(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    chat_id: &ChatId,
+    replace_chat_id: Option<&ChatId>,
+    success_toast_key: Option<&'static str>,
+    error_title_key: &'static str,
+    cx: &mut Context<V>,
+) {
+    let task = store.update(cx, |store, cx| match replace_chat_id {
+        Some(replace_id) => {
+            store.reopen_chat_from_history_replacing_empty(chat_id, Some(replace_id), cx)
+        }
+        None => store.reopen_chat_from_history(chat_id, cx),
+    });
+
+    let overlays = overlays.clone();
+
+    cx.spawn(async move |_this, cx| {
+        let result = task.await;
+
+        cx.update(|cx| match result {
+            Ok(_) => {
+                overlays.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+
+                    if let Some(toast_key) = success_toast_key {
+                        let msg = translate_in_app(cx, toast_key);
+                        overlays.push_toast(ToastTone::Success, msg, None, cx);
+                    }
+                });
+            }
+            Err(err) => {
+                let title = translate_in_app(cx, error_title_key);
+                overlays.toast_err(title, Some(SharedString::from(err.to_string())), cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Checks whether `raw.trim()` matches `cached_lower` ASCII case-insensitively without allocating.

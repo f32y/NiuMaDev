@@ -1,3 +1,10 @@
+pub use crate::analytics::{
+    HeatmapCell, HeatmapIntensity, IntensityHeatmapCard, MetricCard, ProportionBarCard,
+    ProportionLegendLayout, ProportionSegment, StackedBarChartCard, StackedBarColumn,
+    StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView,
+    analytics_card_header, compute_heatmap_intensity, compute_stacked_bar_heights,
+    heatmap_intensity_colors, mono_pill, proportion_track, table_expand_toggle,
+};
 pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
 pub use crate::bottom_sheet::BottomSheet;
@@ -42,7 +49,7 @@ pub use crate::overlay_transition::{
     AnimatedPresence, OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
 pub use crate::pane_slot::PaneSlot;
-pub use crate::picker_list::{PickerList, PickerSectionLabel};
+pub use crate::picker_list::{PickerList, PickerSectionLabel, SearchablePickerBody};
 pub use crate::placeholder_card::StatusPlaceholderCard;
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
@@ -95,6 +102,7 @@ pub use crate::tooltip::{TooltipView, tooltip_surface, tooltip_text, tooltip_wit
 pub use crate::utils::schedule_view_frame_tick;
 pub use crate::value_stepper::ValueStepper;
 
+mod analytics;
 mod assets;
 mod badge;
 mod bottom_sheet;

@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_base::format::{format_compact_tokens, format_integer_grouped};
 use nmd_base::id::WorkspaceId;
@@ -12,7 +12,10 @@ use nmd_protocol::chat_recap::{
     RecapCoreSummary, RecapHarnessRow, RecapModelRow, RecapSessionRow, RecapToolNameRow,
     RecapToolTypeRow, RecapWorkspaceRow,
 };
-use nmd_ui::{ActiveTheme, Card, Icon, IconName, Theme, tooltip_text};
+use nmd_ui::{
+    ActiveTheme, Card, Icon, IconName, MetricCard, Theme, analytics_card_header, mono_pill,
+    proportion_track, table_expand_toggle, tooltip_text,
+};
 
 use super::helpers::tool_type_label;
 use crate::app_state::display_chat_title;
@@ -28,110 +31,12 @@ pub(super) struct KpiCardProps {
     pub(super) icon: IconName,
 }
 
-pub(super) fn render_kpi_card(props: KpiCardProps, theme: &Theme) -> AnyElement {
-    let mut top_row = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .min_w_0()
-        .child(
-            div()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .truncate()
-                .child(props.value),
-        );
-
-    if let Some((delta_text, pct)) = props.delta {
-        let (bg, fg) = if pct > 0 {
-            (theme.ok.opacity(0.14), theme.ok)
-        } else if pct < 0 {
-            (theme.warn.opacity(0.14), theme.warn)
-        } else {
-            (theme.bg_control, theme.fg_muted)
-        };
-
-        top_row = top_row.child(
-            div()
-                .flex_shrink_0()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(bg)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(10.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .child(delta_text),
-        );
-    }
-
-    let mut label_row = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(6.0))
-        .gap_y(px(2.0))
-        .mt(px(2.0))
-        .text_size(px(11.0))
-        .text_color(theme.fg_muted)
-        .child(div().whitespace_nowrap().child(props.label));
-
-    if let Some(hint) = props.hint {
-        label_row = label_row.child(
-            div()
-                .flex_shrink_0()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(theme.bg_control)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(9.5))
-                .text_color(theme.fg_primary)
-                .whitespace_nowrap()
-                .child(hint),
-        );
-    }
-
-    let debug_key = props.debug_key;
-
-    Card::new()
-        .hairline()
-        .fill_height()
-        .padding(11.0)
-        .debug_selector(move || format!("chat-recap-kpi:{debug_key}"))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .gap(px(9.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(32.0))
-                        .flex_shrink_0()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
-                        .child(Icon::new(props.icon).size(px(14.5)).color(theme.fg_muted)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(top_row)
-                        .child(label_row),
-                ),
-        )
+pub(super) fn render_kpi_card(props: KpiCardProps, _theme: &Theme) -> AnyElement {
+    MetricCard::new(props.icon, props.value, props.label)
+        .hint(props.hint)
+        .delta(props.delta.map(|(text, pct)| (text.into(), pct)))
+        .compact(true)
+        .card_debug_selector(format!("chat-recap-kpi:{}", props.debug_key))
         .into_any_element()
 }
 
@@ -300,22 +205,7 @@ pub(super) fn render_harness_breakdown(
                             sessions = format_integer_grouped(row.session_count)
                         )),
                 )
-                .child(
-                    div()
-                        .mt(px(6.0))
-                        .h(px(5.0))
-                        .w_full()
-                        .rounded_full()
-                        .overflow_hidden()
-                        .bg(theme.bg_control)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(bar_ratio))
-                                .rounded_full()
-                                .bg(theme.accent),
-                        ),
-                ),
+                .child(proportion_track(bar_ratio, px(5.0), theme.accent, theme).mt(px(6.0))),
         );
     }
 
@@ -329,24 +219,13 @@ pub(super) fn render_harness_breakdown(
                     .flex()
                     .flex_col()
                     .w_full()
-                    .child(
-                        div()
-                            .mb(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "chat_recap.harnesses_title")),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.0))
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "chat_recap.harnesses_desc")),
-                            ),
-                    )
+                    .child(analytics_card_header(
+                        tr!(cx, "chat_recap.harnesses_title"),
+                        tr!(cx, "chat_recap.harnesses_desc"),
+                        None,
+                        px(10.0),
+                        theme,
+                    ))
                     .child(list),
             )
             .into_any_element(),
@@ -366,55 +245,18 @@ pub(super) fn render_tool_breakdown_card(
         tr!(cx, "chat_recap.tool_success_badge", pct = pct)
     });
 
-    let mut header = div()
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap(px(8.0))
-        .mb(px(10.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "chat_recap.tools_title")),
-                )
-                .child(
-                    div()
-                        .mt(px(2.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(
-                            cx,
-                            "chat_recap.tools_desc",
-                            subagents = summary.subagent_count,
-                            bg_tasks = summary.background_task_count
-                        )),
-                ),
-        );
-
-    if let Some(badge) = success_badge {
-        header = header.child(
-            div()
-                .flex_shrink_0()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(10.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.ok)
-                .child(badge),
-        );
-    }
+    let header = analytics_card_header(
+        tr!(cx, "chat_recap.tools_title"),
+        tr!(
+            cx,
+            "chat_recap.tools_desc",
+            subagents = summary.subagent_count,
+            bg_tasks = summary.background_task_count
+        ),
+        success_badge.map(|badge| mono_pill(badge, theme.ok, theme).into_any_element()),
+        px(10.0),
+        theme,
+    );
 
     let body: AnyElement = if tool_types.is_empty() {
         div()
@@ -468,21 +310,12 @@ pub(super) fn render_tool_breakdown_card(
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .h(px(5.0))
-                            .w_full()
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(theme.bg_control)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded_full()
-                                    .bg(theme.ok.opacity(0.80)),
-                            ),
-                    ),
+                    .child(proportion_track(
+                        ratio,
+                        px(5.0),
+                        theme.ok.opacity(0.80),
+                        theme,
+                    )),
             );
         }
 
@@ -677,21 +510,12 @@ pub(super) fn render_workspace_breakdown_card(
                                         )),
                                 ),
                         )
-                        .child(
-                            div()
-                                .h(px(4.5))
-                                .w_full()
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(theme.bg_control)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(ratio))
-                                        .rounded_full()
-                                        .bg(theme.accent.opacity(0.85)),
-                                ),
-                        )
+                        .child(proportion_track(
+                            ratio,
+                            px(4.5),
+                            theme.accent.opacity(0.85),
+                            theme,
+                        ))
                         .child(meta_row),
                 );
             }
@@ -708,24 +532,13 @@ pub(super) fn render_workspace_breakdown_card(
                 .flex()
                 .flex_col()
                 .w_full()
-                .child(
-                    div()
-                        .mb(px(10.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "chat_recap.workspaces_title")),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.0))
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "chat_recap.workspaces_desc")),
-                        ),
-                )
+                .child(analytics_card_header(
+                    tr!(cx, "chat_recap.workspaces_title"),
+                    tr!(cx, "chat_recap.workspaces_desc"),
+                    None,
+                    px(10.0),
+                    theme,
+                ))
                 .child(body),
         )
         .into_any_element()
@@ -783,21 +596,12 @@ pub(super) fn render_model_breakdown_card(models: &[RecapModelRow], cx: &App) ->
                                     .child(format!("{pct}%")),
                             ),
                     )
-                    .child(
-                        div()
-                            .h(px(5.0))
-                            .w_full()
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(theme.bg_control)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded_full()
-                                    .bg(theme.accent.opacity(0.75)),
-                            ),
-                    )
+                    .child(proportion_track(
+                        ratio,
+                        px(5.0),
+                        theme.accent.opacity(0.75),
+                        theme,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -834,24 +638,13 @@ pub(super) fn render_model_breakdown_card(models: &[RecapModelRow], cx: &App) ->
                 .flex()
                 .flex_col()
                 .w_full()
-                .child(
-                    div()
-                        .mb(px(10.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "chat_recap.models_title")),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.0))
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "chat_recap.models_desc")),
-                        ),
-                )
+                .child(analytics_card_header(
+                    tr!(cx, "chat_recap.models_title"),
+                    tr!(cx, "chat_recap.models_desc"),
+                    None,
+                    px(10.0),
+                    theme,
+                ))
                 .child(body),
         )
         .into_any_element()
@@ -1049,37 +842,14 @@ pub(super) fn render_top_sessions_card(
         }
 
         if has_more {
-            let label = if expanded {
-                format!("{INITIAL_VISIBLE_SESSIONS} / {}", sessions.len())
-            } else {
-                format!("+{}", sessions.len() - INITIAL_VISIBLE_SESSIONS)
-            };
-
-            let hover_border = theme.border_strong;
-            let fg_primary = theme.fg_primary;
-
-            table = table.child(
-                div().flex().justify_center().mt(px(8.0)).child(
-                    div()
-                        .id("chat-recap-sessions-expand")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .cursor_pointer()
-                        .hover(move |style| style.border_color(hover_border).text_color(fg_primary))
-                        .on_click(move |_event, window, cx| {
-                            on_toggle_expand(window, cx);
-                        })
-                        .child(label),
-                ),
-            );
+            table = table.child(table_expand_toggle(
+                "chat-recap-sessions-expand",
+                sessions.len(),
+                INITIAL_VISIBLE_SESSIONS,
+                expanded,
+                theme,
+                on_toggle_expand,
+            ));
         }
 
         table.into_any_element()
@@ -1092,50 +862,24 @@ pub(super) fn render_top_sessions_card(
             div()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .mb(px(10.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg_primary)
-                                        .child(tr!(cx, "chat_recap.sessions_title")),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(2.0))
-                                        .text_size(px(11.0))
-                                        .text_color(theme.fg_muted)
-                                        .child(tr!(cx, "chat_recap.sessions_desc")),
-                                ),
+                .child(analytics_card_header(
+                    tr!(cx, "chat_recap.sessions_title"),
+                    tr!(cx, "chat_recap.sessions_desc"),
+                    Some(
+                        mono_pill(
+                            tr!(
+                                cx,
+                                "chat_recap.sessions_count_badge",
+                                count = sessions.len()
+                            ),
+                            theme.fg_muted,
+                            theme,
                         )
-                        .child(
-                            div()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(theme.border_subtle)
-                                .bg(theme.bg_panel)
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(10.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(
-                                    cx,
-                                    "chat_recap.sessions_count_badge",
-                                    count = sessions.len()
-                                )),
-                        ),
-                )
+                        .into_any_element(),
+                    ),
+                    px(10.0),
+                    theme,
+                ))
                 .child(body),
         )
         .into_any_element()

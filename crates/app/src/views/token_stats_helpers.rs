@@ -5,60 +5,19 @@ pub(crate) use nmd_base::format::format_integer_grouped as format_integer_tokens
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Days, Local, NaiveDate};
-use gpui::Hsla;
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::token_usage::{
     TokenUsageAgentBreakdown, TokenUsageDayEntry, TokenUsageModelBreakdown, TokenUsageSessionEntry,
     TokenUsageSnapshot,
 };
-use nmd_ui::Theme;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TokenHeatmapIntensity {
-    Zero,
-    One,
-    Two,
-    Three,
-    Four,
-}
-
-pub(crate) fn compute_heatmap_intensity(value: u64, max_value: u64) -> TokenHeatmapIntensity {
-    if value == 0 || max_value == 0 {
-        return TokenHeatmapIntensity::Zero;
-    }
-
-    let ratio = value as f64 / max_value as f64;
-
-    if ratio <= 0.25 {
-        TokenHeatmapIntensity::One
-    } else if ratio <= 0.5 {
-        TokenHeatmapIntensity::Two
-    } else if ratio <= 0.75 {
-        TokenHeatmapIntensity::Three
-    } else {
-        TokenHeatmapIntensity::Four
-    }
-}
-
-pub(crate) fn heatmap_intensity_colors(
-    intensity: TokenHeatmapIntensity,
-    theme: &Theme,
-) -> (Hsla, Hsla) {
-    match intensity {
-        TokenHeatmapIntensity::Zero => (theme.bg_control.opacity(0.55), theme.border_subtle),
-        TokenHeatmapIntensity::One => (theme.accent.opacity(0.22), theme.accent.opacity(0.30)),
-        TokenHeatmapIntensity::Two => (theme.accent.opacity(0.45), theme.accent.opacity(0.50)),
-        TokenHeatmapIntensity::Three => (theme.accent.opacity(0.70), theme.accent.opacity(0.72)),
-        TokenHeatmapIntensity::Four => (theme.accent, theme.accent),
-    }
-}
+use nmd_ui::{HeatmapIntensity, compute_heatmap_intensity};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TokenHeatmapDay {
     pub(crate) date: String,
     pub(crate) total_tokens: u64,
     pub(crate) total_cost: f64,
-    pub(crate) intensity: TokenHeatmapIntensity,
+    pub(crate) intensity: HeatmapIntensity,
 }
 
 #[derive(Clone, Debug, PartialEq)]

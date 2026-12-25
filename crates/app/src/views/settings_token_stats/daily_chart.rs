@@ -1,19 +1,19 @@
 //! 10-day stacked daily token bar chart with interactive series legend toggles.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::token_usage::format_compact_token_count;
-use nmd_ui::{ActiveTheme, Card, Theme, tooltip_surface};
+use nmd_ui::{
+    ActiveTheme, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
+    StructuredTooltipFooterRow, StructuredTooltipRow, Theme,
+};
 
 use crate::views::token_stats_helpers::{
     TokenDailyChartPoint, format_integer_tokens, format_usd_cost,
 };
-
-const CHART_BAR_PLOT_HEIGHT_PX: f32 = 136.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DailySeriesKey {
@@ -78,143 +78,6 @@ impl DailySeriesKey {
     }
 }
 
-struct DailyBarTooltipRow {
-    color: Hsla,
-    label: SharedString,
-    value: String,
-}
-
-struct DailyBarTooltipView {
-    date: String,
-    compact_total: String,
-    rows: Vec<DailyBarTooltipRow>,
-    total_label: SharedString,
-    exact_total: String,
-    cost_label: SharedString,
-    cost_value: Option<String>,
-}
-
-impl Render for DailyBarTooltipView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let fg = theme.fg_primary;
-        let muted = theme.fg_muted;
-        let divider = theme.border_subtle;
-        let mut rows_box = div().flex().flex_col().gap(px(4.0)).py(px(6.0));
-
-        for row in &self.rows {
-            rows_box = rows_box.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .text_size(px(11.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_color(muted)
-                            .child(
-                                div()
-                                    .size(px(7.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(row.color),
-                            )
-                            .child(row.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(row.value.clone()),
-                    ),
-            );
-        }
-
-        let mut footer = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .pt(px(6.0))
-            .border_t_1()
-            .border_color(divider)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .text_size(px(11.0))
-                    .child(div().text_color(muted).child(self.total_label.clone()))
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(self.exact_total.clone()),
-                    ),
-            );
-
-        if let Some(cost) = &self.cost_value {
-            footer = footer.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .text_size(px(11.0))
-                    .child(div().text_color(muted).child(self.cost_label.clone()))
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(cost.clone()),
-                    ),
-            );
-        }
-
-        tooltip_surface(theme)
-            .flex()
-            .flex_col()
-            .min_w(px(176.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .pb(px(6.0))
-                    .border_b_1()
-                    .border_color(divider)
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(self.date.clone()),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted)
-                            .child(self.compact_total.clone()),
-                    ),
-            )
-            .child(rows_box)
-            .child(footer)
-    }
-}
-
 pub(super) fn render_daily_chart(
     days: &[TokenDailyChartPoint],
     hidden_keys: DailySeriesSet,
@@ -256,148 +119,64 @@ pub(super) fn render_daily_chart(
     };
 
     let max_stack_height = days.iter().map(&stack_total).max().unwrap_or(1).max(1);
-
     let total_tokens_label = tr!(cx, "token_usage.kpi_total_tokens");
     let est_cost_label = tr!(cx, "token_usage.est_cost_label");
-    let mut columns = div().flex().items_end().gap(px(8.0)).w_full();
 
-    for (day_idx, entry) in days.iter().enumerate() {
-        let total = displayed_total(entry);
+    let columns: Vec<StackedBarColumn> = days
+        .iter()
+        .map(|entry| {
+            let total = displayed_total(entry);
 
-        let total_label = if total > 0 {
-            format_compact_token_count(total)
-        } else {
-            "0".to_string()
-        };
+            let total_label: SharedString = if total > 0 {
+                format_compact_token_count(total).into()
+            } else {
+                SharedString::new_static("0")
+            };
 
-        let mut segment_specs: Vec<(DailySeriesKey, f32)> = visible_series
-            .iter()
-            .filter_map(|&series| {
-                let value = series.read(entry);
+            let segments: Vec<(Hsla, u64)> = visible_series
+                .iter()
+                .map(|&series| (series.color(theme), series.read(entry)))
+                .collect();
 
-                if value == 0 {
-                    return None;
-                }
-
-                let height_px = ((value as f32 / max_stack_height as f32)
-                    * CHART_BAR_PLOT_HEIGHT_PX)
-                    .clamp(2.5, CHART_BAR_PLOT_HEIGHT_PX);
-
-                Some((series, height_px))
-            })
-            .collect();
-
-        // Scale down proportionally if minimum-height clamping makes a multi-segment stack taller
-        // than the plot area.
-        let raw_sum: f32 = segment_specs.iter().map(|(_, h)| *h).sum();
-
-        if raw_sum > CHART_BAR_PLOT_HEIGHT_PX {
-            let scale = CHART_BAR_PLOT_HEIGHT_PX / raw_sum;
-            for (_, h) in &mut segment_specs {
-                *h *= scale;
-            }
-        }
-
-        let mut bar_fill = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .rounded_t(px(3.0))
-            .overflow_hidden();
-
-        // Push in reverse order inside a bottom-aligned flex column so bars grow bottom-to-top
-        // (Input at base -> Output -> Cache -> Other at top).
-        for (series, height_px) in segment_specs.into_iter().rev() {
-            bar_fill = bar_fill.child(
-                div()
-                    .w_full()
-                    .h(px(height_px))
-                    .flex_shrink_0()
-                    .bg(series.color(theme)),
-            );
-        }
-
-        let tooltip_date = entry.date.clone();
-        let tooltip_compact_total = total_label.clone();
-        let tooltip_exact_total = format_integer_tokens(total);
-        let tooltip_total_label = total_tokens_label.clone();
-        let tooltip_cost_label = est_cost_label.clone();
-        let tooltip_cost_value =
-            (entry.total_cost > 0.0).then(|| format_usd_cost(entry.total_cost));
-
-        let tooltip_rows: Vec<(Hsla, SharedString, String)> = visible_series
-            .iter()
-            .map(|&series| {
-                (
-                    series.color(theme),
-                    series.label(cx),
-                    format_integer_tokens(series.read(entry)),
-                )
-            })
-            .collect();
-
-        let stack = div()
-            .id(("token-chart-bar", day_idx))
-            .flex()
-            .flex_col()
-            .justify_end()
-            .w_full()
-            .h(px(CHART_BAR_PLOT_HEIGHT_PX))
-            .rounded_t(px(4.0))
-            .overflow_hidden()
-            .bg(theme.bg_control.opacity(0.65))
-            .tooltip(move |_window, cx| -> AnyView {
-                let rows = tooltip_rows
-                    .iter()
-                    .map(|(color, label, value)| DailyBarTooltipRow {
-                        color: *color,
-                        label: label.clone(),
-                        value: value.clone(),
-                    })
-                    .collect();
-
-                cx.new(|_| DailyBarTooltipView {
-                    date: tooltip_date.clone(),
-                    compact_total: tooltip_compact_total.clone(),
-                    rows,
-                    total_label: tooltip_total_label.clone(),
-                    exact_total: tooltip_exact_total.clone(),
-                    cost_label: tooltip_cost_label.clone(),
-                    cost_value: tooltip_cost_value.clone(),
+            let rows: Vec<StructuredTooltipRow> = visible_series
+                .iter()
+                .map(|&series| StructuredTooltipRow {
+                    color: series.color(theme),
+                    label: series.label(cx),
+                    value: format_integer_tokens(series.read(entry)).into(),
                 })
-                .into()
-            })
-            .child(bar_fill);
+                .collect();
 
-        let short_date = entry.date.get(5..).unwrap_or(&entry.date).to_string();
+            let mut footer = vec![StructuredTooltipFooterRow {
+                label: total_tokens_label.clone(),
+                value: format_integer_tokens(total).into(),
+                emphasize: true,
+            }];
 
-        columns = columns.child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .flex_1()
-                .min_w_0()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.0))
-                        .text_color(theme.fg_muted)
-                        .truncate()
-                        .child(total_label),
-                )
-                .child(div().w_full().max_w(px(40.0)).child(stack))
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.0))
-                        .text_color(theme.fg_muted)
-                        .truncate()
-                        .child(short_date),
-                ),
-        );
-    }
+            if entry.total_cost > 0.0 {
+                footer.push(StructuredTooltipFooterRow {
+                    label: est_cost_label.clone(),
+                    value: format_usd_cost(entry.total_cost).into(),
+                    emphasize: false,
+                });
+            }
+
+            let tooltip = StructuredTooltipData::new(entry.date.clone())
+                .subtitle(total_label.clone())
+                .min_width(px(176.0))
+                .rows(rows)
+                .footer(footer);
+
+            let short_date = entry.date.get(5..).unwrap_or(&entry.date).to_string();
+
+            StackedBarColumn {
+                top_label: Some(total_label),
+                x_label: short_date.into(),
+                segments,
+                tooltip,
+            }
+        })
+        .collect();
 
     let mut legend = div()
         .flex()
@@ -466,33 +245,15 @@ pub(super) fn render_daily_chart(
         )
     };
 
-    Card::new()
-        .hairline()
-        .padding(14.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .mb(px(12.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(chart_title),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.0))
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(chart_desc),
-                        ),
-                )
-                .child(columns)
-                .child(legend),
-        )
-        .into_any_element()
+    StackedBarChartCard::new(
+        "token-chart-bar",
+        chart_title,
+        chart_desc,
+        columns,
+        max_stack_height,
+    )
+    .plot_height(136.0)
+    .max_bar_width(px(40.0))
+    .legend(legend)
+    .into_any_element()
 }

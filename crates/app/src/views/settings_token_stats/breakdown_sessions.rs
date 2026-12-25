@@ -2,12 +2,15 @@
 
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::token_usage::{TokenUsageSessionEntry, format_compact_token_count};
-use nmd_ui::{ActiveTheme, Card, Spinner, tooltip_text};
+use nmd_ui::{
+    ActiveTheme, Card, Spinner, analytics_card_header, mono_pill, proportion_track,
+    table_expand_toggle, tooltip_text,
+};
 
 use crate::views::token_stats_helpers::{
     TokenModelSummaryRow, format_agent_display_name, format_session_timestamp, format_usd_cost,
@@ -79,21 +82,12 @@ pub(super) fn render_model_breakdown_card(
                                 .child(format_compact_token_count(row.total_tokens)),
                         ),
                 )
-                .child(
-                    div()
-                        .h(px(6.0))
-                        .w_full()
-                        .rounded_full()
-                        .overflow_hidden()
-                        .bg(theme.bg_control)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(bar_ratio))
-                                .rounded_full()
-                                .bg(theme.accent.opacity(0.80)),
-                        ),
-                )
+                .child(proportion_track(
+                    bar_ratio,
+                    px(6.0),
+                    theme.accent.opacity(0.80),
+                    theme,
+                ))
                 .child(
                     div()
                         .flex()
@@ -124,27 +118,13 @@ pub(super) fn render_model_breakdown_card(
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .mb(px(12.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "token_usage.by_model_title")),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.0))
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(format!(
-                                        "{} {top_label}",
-                                        tr!(cx, "token_usage.by_model_top_label")
-                                    )),
-                            ),
-                    )
+                    .child(analytics_card_header(
+                        tr!(cx, "token_usage.by_model_title"),
+                        format!("{} {top_label}", tr!(cx, "token_usage.by_model_top_label")),
+                        None,
+                        px(12.0),
+                        theme,
+                    ))
                     .child(list),
             )
             .into_any_element(),
@@ -187,37 +167,7 @@ pub(super) fn render_recent_sessions_table(
         None => tr!(cx, "token_usage.not_available").to_string(),
     };
 
-    let mut header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .mb(px(12.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "token_usage.recent_sessions_title")),
-                )
-                .child(
-                    div()
-                        .mt(px(2.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(
-                            cx,
-                            "token_usage.recent_sessions_desc",
-                            cache_pct = cache_pct_label
-                        )),
-                ),
-        );
-
-    if sessions_loaded {
+    let badge = sessions_loaded.then(|| {
         let badge_text = if sessions.len() == 1 {
             tr!(cx, "token_usage.sessions_badge_one")
         } else {
@@ -228,22 +178,20 @@ pub(super) fn render_recent_sessions_table(
             )
         };
 
-        header = header.child(
-            div()
-                .flex_shrink_0()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(10.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
-                .child(badge_text),
-        );
-    }
+        mono_pill(badge_text, theme.fg_muted, theme).into_any_element()
+    });
+
+    let header = analytics_card_header(
+        tr!(cx, "token_usage.recent_sessions_title"),
+        tr!(
+            cx,
+            "token_usage.recent_sessions_desc",
+            cache_pct = cache_pct_label
+        ),
+        badge,
+        px(12.0),
+        theme,
+    );
 
     let body: AnyElement = if is_loading_sessions && !sessions_loaded {
         div()
@@ -455,37 +403,14 @@ pub(super) fn render_recent_sessions_table(
         }
 
         if has_more {
-            let toggle_label = if expanded {
-                format!("{INITIAL_VISIBLE_SESSIONS} / {}", sessions.len())
-            } else {
-                format!("+{}", sessions.len() - INITIAL_VISIBLE_SESSIONS)
-            };
-
-            let hover_border = theme.border_strong;
-            let fg_primary = theme.fg_primary;
-
-            table = table.child(
-                div().flex().justify_center().mt(px(10.0)).child(
-                    div()
-                        .id("token-stats-sessions-expand")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .cursor_pointer()
-                        .hover(move |style| style.border_color(hover_border).text_color(fg_primary))
-                        .on_click(move |_event, window, cx| {
-                            on_toggle_expand(window, cx);
-                        })
-                        .child(toggle_label),
-                ),
-            );
+            table = table.child(table_expand_toggle(
+                "token-stats-sessions-expand",
+                sessions.len(),
+                INITIAL_VISIBLE_SESSIONS,
+                expanded,
+                theme,
+                on_toggle_expand,
+            ));
         }
 
         table.into_any_element()

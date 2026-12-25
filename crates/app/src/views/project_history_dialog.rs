@@ -2,9 +2,9 @@
 //! with search, lifecycle filtering, and one-click reopen or permanent deletion.
 
 use gpui::{
-    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, px,
+    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
@@ -12,14 +12,15 @@ use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, PickerList, TextInputEvent,
-    TextInputView, Theme, ToastTone, UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, SearchablePickerBody, TextInputEvent,
+    TextInputView, Theme, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, new_search_input_with_locale, picker_modal_dialog,
-    reset_and_focus_search_input, resolve_chat_provider_meta,
+    WorkspaceHistoryLoader, enum_segmented_control, new_search_input_with_locale,
+    picker_modal_dialog, reopen_chat_and_dismiss, reset_and_focus_search_input,
+    resolve_chat_provider_meta, resolve_workspace_name,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};
@@ -80,8 +81,7 @@ pub(crate) struct ProjectHistoryDialog {
     filter: HistoryFilter,
     records: Vec<ChatRecord>,
     records_rev: u64,
-    reload_gen: u64,
-    reload_task: Option<Task<()>>,
+    loader: WorkspaceHistoryLoader,
     indexed_cache: Option<IndexedHistoryCache>,
     filtered_cache: Option<FilteredHistoryCache>,
     was_open: bool,
@@ -160,8 +160,7 @@ impl ProjectHistoryDialog {
             if is_open && (!this.was_open || ws_changed) {
                 this.reload_records(cx);
             } else if !is_open && this.was_open {
-                this.reload_gen = this.reload_gen.wrapping_add(1);
-                this.reload_task = None;
+                this.loader.cancel();
             }
 
             if this.was_open != is_open || ws_changed {
@@ -186,8 +185,7 @@ impl ProjectHistoryDialog {
             filter: HistoryFilter::All,
             records: Vec::new(),
             records_rev: 0,
-            reload_gen: 0,
-            reload_task: None,
+            loader: WorkspaceHistoryLoader::default(),
             indexed_cache: None,
             filtered_cache: None,
             was_open: false,
@@ -252,11 +250,8 @@ impl ProjectHistoryDialog {
     }
 
     fn reload_records(&mut self, cx: &mut Context<Self>) {
-        self.reload_gen = self.reload_gen.wrapping_add(1);
-        let generation = self.reload_gen;
-
         let Some(workspace_id) = self.workspace_id.clone() else {
-            self.reload_task = None;
+            self.loader.cancel();
             self.records.clear();
             self.records_rev = self.records_rev.wrapping_add(1);
             self.indexed_cache = None;
@@ -264,29 +259,24 @@ impl ProjectHistoryDialog {
             return;
         };
 
-        let bridge = self.store.read(cx).runtime().clone();
+        let store = self.store.clone();
 
-        self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let records = bridge
-                .list_workspace_chat_history(&workspace_id)
-                .await
-                .unwrap_or_default();
-
-            let _ = this.update(cx, |this, cx| {
-                if this.reload_gen != generation
-                    || this.workspace_id.as_ref() != Some(&workspace_id)
-                {
+        self.loader.reload(
+            &store,
+            workspace_id,
+            cx,
+            |this, generation, ws_id, records, cx| {
+                if !this.loader.accept(generation) || this.workspace_id.as_ref() != Some(&ws_id) {
                     return;
                 }
 
-                this.reload_task = None;
                 this.records = records;
                 this.records_rev = this.records_rev.wrapping_add(1);
                 this.indexed_cache = None;
                 this.filtered_cache = None;
                 cx.notify();
-            });
-        }));
+            },
+        );
     }
 
     fn build_indexed_rows(&self, cx: &App) -> Vec<IndexedHistoryRow> {
@@ -424,36 +414,15 @@ impl ProjectHistoryDialog {
             return;
         }
 
-        let task = self
-            .store
-            .update(cx, |store, cx| store.reopen_chat_from_history(chat_id, cx));
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(_) => {
-                    this.overlays.update(cx, |overlays, cx| {
-                        overlays.dismiss_dialogs(cx);
-
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "history.reopened_toast"),
-                            None,
-                            cx,
-                        );
-                    });
-                }
-                Err(err) => {
-                    this.overlays.toast_err(
-                        "Failed to open conversation",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                }
-            });
-        })
-        .detach();
+        reopen_chat_and_dismiss(
+            &self.store,
+            &self.overlays,
+            chat_id,
+            None,
+            Some("history.reopened_toast"),
+            "resume.restore_failed",
+            cx,
+        );
     }
 }
 
@@ -463,18 +432,9 @@ impl Render for ProjectHistoryDialog {
         let is_open = self.overlays.read(cx).is_project_history_open();
         let current_ms = now_ms();
 
-        let workspace_name = self
-            .workspace_id
-            .as_ref()
-            .and_then(|ws_id| {
-                self.store
-                    .read(cx)
-                    .workspaces()
-                    .iter()
-                    .find(|ws| &ws.id == ws_id)
-                    .map(|ws| ws.name.clone())
-            })
-            .unwrap_or_default();
+        let workspace_name =
+            resolve_workspace_name(self.store.read(cx), self.workspace_id.as_ref())
+                .unwrap_or_default();
 
         self.ensure_filtered_indices(cx);
 
@@ -721,26 +681,21 @@ impl Render for ProjectHistoryDialog {
                 }),
             );
 
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.overlays.update(cx, |overlays, cx| {
-                        overlays.dismiss_dialogs(cx);
-                    });
-                }
-            }))
-            .child(self.search_input.clone())
-            .child(filter_row)
-            .child(PickerList::new(
-                "project-history-scroll",
-                self.scroll_handle.clone(),
-                px(340.0),
-                list,
-            ));
+        let overlays_escape = self.overlays.clone();
+
+        let body = SearchablePickerBody::new(
+            self.search_input.clone(),
+            "project-history-scroll",
+            self.scroll_handle.clone(),
+            px(340.0),
+            list,
+        )
+        .toolbar(filter_row)
+        .on_escape(move |_window, cx| {
+            overlays_escape.update(cx, |overlays, cx| {
+                overlays.dismiss_dialogs(cx);
+            });
+        });
 
         let overlays_close = self.overlays.clone();
 

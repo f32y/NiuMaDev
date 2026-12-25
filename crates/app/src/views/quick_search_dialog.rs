@@ -24,8 +24,8 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::settings_helpers::{
-    OverlayToastExt, picker_empty_state, provider_leading_icon, reset_and_focus_search_input,
-    resolve_chat_provider_meta, wrap_selection_index,
+    picker_empty_state, provider_leading_icon, reopen_chat_and_dismiss,
+    reset_and_focus_search_input, resolve_chat_provider_meta, wrap_selection_index,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};
@@ -458,7 +458,7 @@ impl QuickSearchDialog {
                 matched_seq,
                 matched_turn,
             } => {
-                let reopen_task = self.store.update(cx, |store, cx| {
+                let needs_reopen = self.store.update(cx, |store, cx| {
                     if let Some(item_id) = matched_item_id {
                         store.queue_chat_jump(
                             chat_id.clone(),
@@ -470,32 +470,22 @@ impl QuickSearchDialog {
 
                     if *lifecycle == ChatLifecycle::Open {
                         store.select_chat(chat_id, cx);
-                        None
+                        false
                     } else {
-                        Some(store.reopen_chat_from_history(chat_id, cx))
+                        true
                     }
                 });
 
-                if let Some(task) = reopen_task {
-                    cx.spawn(async move |this, cx| {
-                        let res = task.await;
-
-                        let _ = this.update(cx, |this, cx| match res {
-                            Ok(_) => {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.dismiss_dialogs(cx);
-                                });
-                            }
-                            Err(err) => {
-                                this.overlays.toast_err(
-                                    tr!(cx, "resume.restore_failed"),
-                                    Some(SharedString::from(err.to_string())),
-                                    cx,
-                                );
-                            }
-                        });
-                    })
-                    .detach();
+                if needs_reopen {
+                    reopen_chat_and_dismiss(
+                        &self.store,
+                        &self.overlays,
+                        chat_id,
+                        None,
+                        None,
+                        "resume.restore_failed",
+                        cx,
+                    );
 
                     return;
                 }
