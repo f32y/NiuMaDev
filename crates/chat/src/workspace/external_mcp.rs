@@ -139,36 +139,26 @@ pub fn resolve_effective_mcp_servers(
     let mut order_keys = Vec::new();
     let mut by_name: HashMap<String, McpServerConfig> = HashMap::new();
 
-    for server in &ordered {
-        if !server.enabled || server.scope != McpServerScope::Global {
-            continue;
+    let mut insert_matching = |predicate: &dyn Fn(&McpServerConfig) -> bool| {
+        for server in &ordered {
+            if !server.enabled || !predicate(server) {
+                continue;
+            }
+
+            let key = server.name.trim().to_lowercase();
+
+            if !by_name.contains_key(&key) {
+                order_keys.push(key.clone());
+            }
+
+            by_name.insert(key, server.clone());
         }
+    };
 
-        let key = server.name.trim().to_lowercase();
-
-        if !by_name.contains_key(&key) {
-            order_keys.push(key.clone());
-        }
-
-        by_name.insert(key, server.clone());
-    }
-
-    for server in &ordered {
-        if !server.enabled
-            || server.scope != McpServerScope::Workspace
-            || server.workspace_id.as_ref() != Some(workspace_id)
-        {
-            continue;
-        }
-
-        let key = server.name.trim().to_lowercase();
-
-        if !by_name.contains_key(&key) {
-            order_keys.push(key.clone());
-        }
-
-        by_name.insert(key, server.clone());
-    }
+    insert_matching(&|s| s.scope == McpServerScope::Global);
+    insert_matching(&|s| {
+        s.scope == McpServerScope::Workspace && s.workspace_id.as_ref() == Some(workspace_id)
+    });
 
     order_keys
         .into_iter()
@@ -393,6 +383,126 @@ fn extract_toml_string_table(item: Option<&Item>) -> BTreeMap<String, String> {
     out
 }
 
+#[derive(Clone, Copy)]
+enum ExternalMcpFileFormat {
+    ClaudeMcpServersKey,
+    StandardJson,
+    CodexToml,
+}
+
+type DiscoverySpec = (
+    ExternalMcpSource,
+    &'static [&'static str],
+    ExternalMcpFileFormat,
+);
+
+const HOME_MCP_SPECS: &[DiscoverySpec] = &[
+    (
+        ExternalMcpSource::ClaudeGlobal,
+        &[".claude.json"],
+        ExternalMcpFileFormat::ClaudeMcpServersKey,
+    ),
+    (
+        ExternalMcpSource::CursorGlobal,
+        &[".cursor", "mcp.json"],
+        ExternalMcpFileFormat::StandardJson,
+    ),
+    (
+        ExternalMcpSource::CodexGlobal,
+        &[".codex", "config.toml"],
+        ExternalMcpFileFormat::CodexToml,
+    ),
+];
+
+const WORKSPACE_MCP_SPECS: &[DiscoverySpec] = &[
+    (
+        ExternalMcpSource::WorkspaceMcpJson,
+        &[".mcp.json"],
+        ExternalMcpFileFormat::StandardJson,
+    ),
+    (
+        ExternalMcpSource::CursorWorkspace,
+        &[".cursor", "mcp.json"],
+        ExternalMcpFileFormat::StandardJson,
+    ),
+    (
+        ExternalMcpSource::CodexWorkspace,
+        &[".codex", "config.toml"],
+        ExternalMcpFileFormat::CodexToml,
+    ),
+];
+
+fn collect_external_mcp_from_root(
+    root: &Path,
+    specs: &[DiscoverySpec],
+    scope: McpServerScope,
+    workspace_id: Option<&WorkspaceId>,
+    now_ms: u64,
+    results: &mut Vec<DiscoveredExternalMcp>,
+) {
+    for &(source, rel_parts, format) in specs {
+        let mut path = root.to_path_buf();
+
+        for part in rel_parts {
+            path.push(part);
+        }
+
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+
+        let imported = match format {
+            ExternalMcpFileFormat::ClaudeMcpServersKey => {
+                let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                let Some(mcp_map) = parsed
+                    .get("mcpServers")
+                    .and_then(Value::as_object)
+                    .filter(|map| !map.is_empty())
+                else {
+                    continue;
+                };
+
+                let wrapped =
+                    serde_json::to_string(&json!({ "mcpServers": mcp_map })).unwrap_or_default();
+
+                let Ok(parsed_import) =
+                    parse_mcp_config_json(&wrapped, scope, workspace_id.cloned(), now_ms)
+                else {
+                    continue;
+                };
+
+                parsed_import
+            }
+            ExternalMcpFileFormat::StandardJson => {
+                let Ok(parsed_import) =
+                    parse_mcp_config_json(&raw, scope, workspace_id.cloned(), now_ms)
+                else {
+                    continue;
+                };
+
+                parsed_import
+            }
+            ExternalMcpFileFormat::CodexToml => {
+                let parsed_import =
+                    parse_codex_mcp_toml(&raw, scope, workspace_id.cloned(), now_ms);
+                if parsed_import.servers.is_empty() {
+                    continue;
+                }
+                parsed_import
+            }
+        };
+
+        results.push(DiscoveredExternalMcp {
+            source,
+            path,
+            servers: imported.servers,
+            warnings: imported.warnings,
+        });
+    }
+}
+
 /// Discovers external MCP server configs across Claude, Cursor, and Codex global and
 /// workspace config files without failing on missing files.
 pub fn discover_external_mcp_configs(
@@ -404,58 +514,14 @@ pub fn discover_external_mcp_configs(
     let mut results = Vec::new();
 
     if let Some(home) = home_dir {
-        // Claude global (~/.claude.json -> top-level mcpServers).
-        let claude_path = home.join(".claude.json");
-
-        if let Ok(raw) = fs::read_to_string(&claude_path)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
-            && let Some(mcp_map) = parsed.get("mcpServers").and_then(Value::as_object)
-            && !mcp_map.is_empty()
-        {
-            let wrapped =
-                serde_json::to_string(&json!({ "mcpServers": mcp_map })).unwrap_or_default();
-
-            if let Ok(imported) =
-                parse_mcp_config_json(&wrapped, McpServerScope::Global, None, now_ms)
-            {
-                results.push(DiscoveredExternalMcp {
-                    source: ExternalMcpSource::ClaudeGlobal,
-                    path: claude_path,
-                    servers: imported.servers,
-                    warnings: imported.warnings,
-                });
-            }
-        }
-
-        // Cursor global (~/.cursor/mcp.json).
-        let cursor_global = home.join(".cursor").join("mcp.json");
-
-        if let Ok(raw) = fs::read_to_string(&cursor_global)
-            && let Ok(imported) = parse_mcp_config_json(&raw, McpServerScope::Global, None, now_ms)
-        {
-            results.push(DiscoveredExternalMcp {
-                source: ExternalMcpSource::CursorGlobal,
-                path: cursor_global,
-                servers: imported.servers,
-                warnings: imported.warnings,
-            });
-        }
-
-        // Codex global (~/.codex/config.toml).
-        let codex_global = home.join(".codex").join("config.toml");
-
-        if let Ok(raw) = fs::read_to_string(&codex_global) {
-            let imported = parse_codex_mcp_toml(&raw, McpServerScope::Global, None, now_ms);
-
-            if !imported.servers.is_empty() {
-                results.push(DiscoveredExternalMcp {
-                    source: ExternalMcpSource::CodexGlobal,
-                    path: codex_global,
-                    servers: imported.servers,
-                    warnings: imported.warnings,
-                });
-            }
-        }
+        collect_external_mcp_from_root(
+            home,
+            HOME_MCP_SPECS,
+            McpServerScope::Global,
+            None,
+            now_ms,
+            &mut results,
+        );
     }
 
     if let Some(root) = workspace_root {
@@ -465,51 +531,14 @@ pub fn discover_external_mcp_configs(
             McpServerScope::Global
         };
 
-        // Workspace .mcp.json (Claude / standard MCP).
-        let ws_mcp = root.join(".mcp.json");
-
-        if let Ok(raw) = fs::read_to_string(&ws_mcp)
-            && let Ok(imported) =
-                parse_mcp_config_json(&raw, ws_scope, workspace_id.cloned(), now_ms)
-        {
-            results.push(DiscoveredExternalMcp {
-                source: ExternalMcpSource::WorkspaceMcpJson,
-                path: ws_mcp,
-                servers: imported.servers,
-                warnings: imported.warnings,
-            });
-        }
-
-        // Workspace .cursor/mcp.json.
-        let cursor_ws = root.join(".cursor").join("mcp.json");
-
-        if let Ok(raw) = fs::read_to_string(&cursor_ws)
-            && let Ok(imported) =
-                parse_mcp_config_json(&raw, ws_scope, workspace_id.cloned(), now_ms)
-        {
-            results.push(DiscoveredExternalMcp {
-                source: ExternalMcpSource::CursorWorkspace,
-                path: cursor_ws,
-                servers: imported.servers,
-                warnings: imported.warnings,
-            });
-        }
-
-        // Workspace .codex/config.toml.
-        let codex_ws = root.join(".codex").join("config.toml");
-
-        if let Ok(raw) = fs::read_to_string(&codex_ws) {
-            let imported = parse_codex_mcp_toml(&raw, ws_scope, workspace_id.cloned(), now_ms);
-
-            if !imported.servers.is_empty() {
-                results.push(DiscoveredExternalMcp {
-                    source: ExternalMcpSource::CodexWorkspace,
-                    path: codex_ws,
-                    servers: imported.servers,
-                    warnings: imported.warnings,
-                });
-            }
-        }
+        collect_external_mcp_from_root(
+            root,
+            WORKSPACE_MCP_SPECS,
+            ws_scope,
+            workspace_id,
+            now_ms,
+            &mut results,
+        );
     }
 
     results

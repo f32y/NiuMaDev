@@ -470,40 +470,17 @@ fn append_path_segments(base: &Url, extra: &[&str]) -> Url {
     next
 }
 
-/// Builds candidate model-listing URLs for OpenAI-compatible endpoints.
-/// When the base URL already ends with a version segment (such as `/v1` or `/v4`),
-/// only `{base}/models` is tried; otherwise `{base}/v1/models` is tried first with
-/// `{base}/models` as a 404 fallback.
-pub(crate) fn build_openai_models_urls(base: &Url) -> Vec<Url> {
+/// Builds candidate model-listing URLs for versioned REST endpoints (OpenAI, Anthropic, Gemini).
+///
+/// When `base` already ends with `/models`, returns `[base]`; when it ends with a version segment
+/// (such as `/v1` or `/v4`), returns `[{base}/models]`; otherwise tries
+/// `{base}/{default_version}/models` first with `{base}/models` as a 404 fallback.
+pub(crate) fn build_versioned_models_urls(base: &Url, default_version: &str) -> Vec<Url> {
     match last_non_empty_path_segment(base) {
         Some(seg) if seg.eq_ignore_ascii_case("models") => vec![base.clone()],
         Some(seg) if is_version_segment(seg) => vec![append_path_segments(base, &["models"])],
         _ => vec![
-            append_path_segments(base, &["v1", "models"]),
-            append_path_segments(base, &["models"]),
-        ],
-    }
-}
-
-/// Builds candidate model-listing URLs for Anthropic Messages endpoints.
-pub(crate) fn build_anthropic_models_urls(base: &Url) -> Vec<Url> {
-    match last_non_empty_path_segment(base) {
-        Some(seg) if seg.eq_ignore_ascii_case("models") => vec![base.clone()],
-        Some(seg) if is_version_segment(seg) => vec![append_path_segments(base, &["models"])],
-        _ => vec![
-            append_path_segments(base, &["v1", "models"]),
-            append_path_segments(base, &["models"]),
-        ],
-    }
-}
-
-/// Builds candidate model-listing URLs for Gemini Generative Language endpoints.
-pub(crate) fn build_gemini_models_urls(base: &Url) -> Vec<Url> {
-    match last_non_empty_path_segment(base) {
-        Some(seg) if seg.eq_ignore_ascii_case("models") => vec![base.clone()],
-        Some(seg) if is_version_segment(seg) => vec![append_path_segments(base, &["models"])],
-        _ => vec![
-            append_path_segments(base, &["v1beta", "models"]),
+            append_path_segments(base, &[default_version, "models"]),
             append_path_segments(base, &["models"]),
         ],
     }

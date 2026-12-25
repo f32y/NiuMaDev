@@ -387,58 +387,23 @@ impl MultiplexedProtocol for CodexProtocol {
             let (rpc, rpc_events) =
                 JsonRpcClient::start(connected.transport, connected.incoming_rx);
 
-            let init_result = rpc
-                .request(
-                    "initialize",
-                    json!({
-                        "clientInfo": {
-                            "name": config.client_identity.name,
-                            "version": config.client_identity.version,
-                        },
-                        "capabilities": {
-                            "experimentalApi": true,
-                            "requestAttestation": false,
+            let handshake =
+                match handshake_codex_rpc(&rpc, &config.client_identity, CODEX_BOOTSTRAP_TIMEOUT)
+                    .await
+                {
+                    Ok(handshake) => handshake,
+                    Err(error) => {
+                        rpc.close().await;
+                        if let Some(process) = connected.process {
+                            process.terminate(DEFAULT_TERMINATE_GRACE).await;
                         }
-                    }),
-                    CODEX_BOOTSTRAP_TIMEOUT,
-                )
-                .await;
-
-            let init_response = match init_result {
-                Ok(resp) => resp,
-                Err(error) => {
-                    rpc.close().await;
-                    if let Some(process) = connected.process {
-                        process.terminate(DEFAULT_TERMINATE_GRACE).await;
+                        return Err(error);
                     }
-                    return Err(error);
-                }
-            };
+                };
 
-            let _ = rpc.notify("initialized", Value::Null).await;
-            let agent_version = init_response
-                .get("userAgent")
-                .and_then(Value::as_str)
-                .and_then(parse_version_from_user_agent);
-
-            let account_resp = rpc
-                .request(
-                    "account/read",
-                    json!({ "refreshToken": false }),
-                    CODEX_BOOTSTRAP_TIMEOUT,
-                )
-                .await;
-
-            let (requires_auth, account) = match account_resp {
-                Ok(resp) => {
-                    let needs_auth = resp.get("requiresOpenaiAuth").and_then(Value::as_bool)
-                        == Some(true)
-                        && resp.get("account").is_none_or(Value::is_null);
-                    (needs_auth, Some(resp))
-                }
-                Err(error) if is_codex_auth_error(&error.user_message()) => (true, None),
-                Err(_) => (false, None),
-            };
+            let agent_version = handshake.agent_version;
+            let requires_auth = handshake.requires_auth;
+            let account = handshake.account;
 
             if requires_auth {
                 rpc.close().await;
@@ -945,38 +910,14 @@ impl CodexProcessPool {
         let (rpc, _rpc_events) = JsonRpcClient::start(connected.transport, connected.incoming_rx);
 
         let probe_result: Result<(Option<Value>, Option<Value>), ChatError> = async {
-            rpc.request(
-                "initialize",
-                json!({
-                    "clientInfo": {
-                        "name": self.client_identity.name,
-                        "version": self.client_identity.version,
-                    },
-                    "capabilities": {
-                        "experimentalApi": true,
-                        "requestAttestation": false,
-                    }
-                }),
-                timeout_duration,
-            )
-            .await?;
+            let handshake =
+                handshake_codex_rpc(&rpc, &self.client_identity, timeout_duration).await?;
 
-            let _ = rpc.notify("initialized", Value::Null).await;
-
-            let account = match rpc
-                .request(
-                    "account/read",
-                    json!({ "refreshToken": false }),
-                    timeout_duration,
-                )
-                .await
-            {
-                Ok(resp) => Some(resp),
-                Err(error) if is_codex_auth_error(&error.user_message()) => {
-                    Some(json!({ "account": null, "requiresOpenaiAuth": true }))
-                }
-                Err(_) => None,
-            };
+            let account = handshake.account.or_else(|| {
+                handshake
+                    .requires_auth
+                    .then(|| json!({ "account": null, "requiresOpenaiAuth": true }))
+            });
 
             if codex_account_skips_rate_limits(account.as_ref()) {
                 return Ok((None, account));
@@ -1007,6 +948,64 @@ impl CodexProcessPool {
     pub async fn shutdown(&self) {
         self.pool.shutdown().await;
     }
+}
+
+struct CodexHandshake {
+    agent_version: Option<String>,
+    requires_auth: bool,
+    account: Option<Value>,
+}
+
+async fn handshake_codex_rpc(
+    rpc: &JsonRpcClient,
+    client_identity: &ClientIdentity,
+    timeout_duration: Duration,
+) -> Result<CodexHandshake, ChatError> {
+    let init_response = rpc
+        .request(
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": client_identity.name,
+                    "version": client_identity.version,
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                    "requestAttestation": false,
+                }
+            }),
+            timeout_duration,
+        )
+        .await?;
+
+    let _ = rpc.notify("initialized", Value::Null).await;
+    let agent_version = init_response
+        .get("userAgent")
+        .and_then(Value::as_str)
+        .and_then(parse_version_from_user_agent);
+
+    let (requires_auth, account) = match rpc
+        .request(
+            "account/read",
+            json!({ "refreshToken": false }),
+            timeout_duration,
+        )
+        .await
+    {
+        Ok(resp) => {
+            let needs_auth = resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
+                && resp.get("account").is_none_or(Value::is_null);
+            (needs_auth, Some(resp))
+        }
+        Err(error) if is_codex_auth_error(&error.user_message()) => (true, None),
+        Err(_) => (false, None),
+    };
+
+    Ok(CodexHandshake {
+        agent_version,
+        requires_auth,
+        account,
+    })
 }
 
 fn codex_account_skips_rate_limits(account: Option<&Value>) -> bool {

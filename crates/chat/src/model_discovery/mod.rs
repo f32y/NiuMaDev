@@ -147,8 +147,16 @@ fn resolve_endpoint_auth(
     custom_api_key: Option<&str>,
 ) -> EndpointAuth {
     let trimmed_custom_key = custom_api_key.map(str::trim).filter(|val| !val.is_empty());
-
     let driver_key_env = provider_custom_api_env_names(&provider.options).1;
+
+    let first_env = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| get_non_empty_env(&effective_env.overrides, name))
+            .or_else(|| {
+                driver_key_env.and_then(|name| get_non_empty_env(&effective_env.overrides, name))
+            })
+    };
 
     match protocol {
         ProviderApiProtocol::Anthropic => {
@@ -162,71 +170,20 @@ fn resolve_endpoint_auth(
             {
                 return EndpointAuth::Bearer(token);
             }
-            if let Some(env_name) = driver_key_env
-                && let Some(key) = get_non_empty_env(&effective_env.overrides, env_name)
-            {
-                return EndpointAuth::AnthropicKeyWithBearerFallback(key);
-            }
 
-            EndpointAuth::None
+            first_env(&[]).map_or(
+                EndpointAuth::None,
+                EndpointAuth::AnthropicKeyWithBearerFallback,
+            )
         }
-        ProviderApiProtocol::OpenAi => {
-            if let Some(key) = trimmed_custom_key {
-                return EndpointAuth::Bearer(key.to_string());
-            }
-
-            for env_name in ["OPENAI_API_KEY", "CODEX_API_KEY", "DEEPSEEK_API_KEY"] {
-                if let Some(key) = get_non_empty_env(&effective_env.overrides, env_name) {
-                    return EndpointAuth::Bearer(key);
-                }
-            }
-
-            if let Some(env_name) = driver_key_env
-                && let Some(key) = get_non_empty_env(&effective_env.overrides, env_name)
-            {
-                return EndpointAuth::Bearer(key);
-            }
-
-            EndpointAuth::None
-        }
-        ProviderApiProtocol::Gemini => {
-            if let Some(key) = trimmed_custom_key {
-                return EndpointAuth::ApiKey(key.to_string());
-            }
-
-            for env_name in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-                if let Some(key) = get_non_empty_env(&effective_env.overrides, env_name) {
-                    return EndpointAuth::ApiKey(key);
-                }
-            }
-
-            if let Some(env_name) = driver_key_env
-                && let Some(key) = get_non_empty_env(&effective_env.overrides, env_name)
-            {
-                return EndpointAuth::ApiKey(key);
-            }
-
-            EndpointAuth::None
-        }
-        ProviderApiProtocol::CloudCode => {
-            if let Some(key) = trimmed_custom_key {
-                return EndpointAuth::ApiKey(key.to_string());
-            }
-
-            for env_name in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-                if let Some(key) = get_non_empty_env(&effective_env.overrides, env_name) {
-                    return EndpointAuth::ApiKey(key);
-                }
-            }
-
-            if let Some(env_name) = driver_key_env
-                && let Some(key) = get_non_empty_env(&effective_env.overrides, env_name)
-            {
-                return EndpointAuth::ApiKey(key);
-            }
-
-            EndpointAuth::None
-        }
+        ProviderApiProtocol::OpenAi => trimmed_custom_key
+            .map(str::to_string)
+            .or_else(|| first_env(&["OPENAI_API_KEY", "CODEX_API_KEY", "DEEPSEEK_API_KEY"]))
+            .map_or(EndpointAuth::None, EndpointAuth::Bearer),
+        ProviderApiProtocol::Gemini | ProviderApiProtocol::CloudCode => trimmed_custom_key
+            .map(str::to_string)
+            .or_else(|| first_env(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]))
+            .map_or(EndpointAuth::None, EndpointAuth::ApiKey),
     }
 }
 

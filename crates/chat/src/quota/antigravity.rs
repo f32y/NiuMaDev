@@ -494,7 +494,7 @@ pub async fn probe_antigravity_quota(
                 ProviderQuotaUnavailableReason::NotInstalled,
             ));
         }
-        Err(BoundedCommandError::Failed(err)) => return Err(err),
+        Err(other) => return Err(other.into_chat_error()),
     };
 
     let stdout_str = output.stdout;

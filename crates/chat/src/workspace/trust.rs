@@ -554,6 +554,42 @@ pub fn grant_workspace_trust_for_preset(
     }
 }
 
+/// Locks `config_path`, loads its JSON object (creating an empty map when `create_if_missing`
+/// is true), runs `mutate`, and atomically persists pretty-printed JSON when granted.
+fn mutate_json_trust_config(
+    config_path: &Path,
+    create_if_missing: bool,
+    mutate: impl FnOnce(&mut Map<String, Value>) -> TrustWriteOutcome,
+) -> TrustWriteOutcome {
+    with_path_lock(config_path, || {
+        let mut config = match fs::read_to_string(config_path) {
+            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                Ok(Value::Object(map)) => map,
+                _ => return TrustWriteOutcome::Skipped,
+            },
+            Err(err) if create_if_missing && err.kind() == ErrorKind::NotFound => Map::new(),
+            Err(_) => return TrustWriteOutcome::Skipped,
+        };
+
+        match mutate(&mut config) {
+            TrustWriteOutcome::Granted => {
+                let Ok(mut rendered) = serde_json::to_string_pretty(&Value::Object(config)) else {
+                    return TrustWriteOutcome::Skipped;
+                };
+
+                rendered.push('\n');
+
+                if write_file_atomically(config_path, rendered.as_bytes()).is_ok() {
+                    TrustWriteOutcome::Granted
+                } else {
+                    TrustWriteOutcome::Skipped
+                }
+            }
+            other => other,
+        }
+    })
+}
+
 pub fn grant_antigravity_workspace_trust(
     target_dirs: &[String],
     agent_home: &Path,
@@ -567,16 +603,7 @@ pub fn grant_antigravity_workspace_trust(
         .join("antigravity-cli")
         .join("settings.json");
 
-    with_path_lock(&config_path, || {
-        let mut config: Map<String, Value> = match fs::read_to_string(&config_path) {
-            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                Ok(Value::Object(map)) => map,
-                _ => return TrustWriteOutcome::Skipped,
-            },
-            Err(err) if err.kind() == ErrorKind::NotFound => Map::new(),
-            Err(_) => return TrustWriteOutcome::Skipped,
-        };
-
+    mutate_json_trust_config(&config_path, true, |config| {
         let mut existing: Vec<String> = match config.get("trustedWorkspaces") {
             None => Vec::new(),
             Some(Value::Array(arr)) => arr
@@ -614,17 +641,7 @@ pub fn grant_antigravity_workspace_trust(
             Value::Array(existing.into_iter().map(Value::String).collect()),
         );
 
-        let Ok(mut rendered) = serde_json::to_string_pretty(&Value::Object(config)) else {
-            return TrustWriteOutcome::Skipped;
-        };
-
-        rendered.push('\n');
-
-        if write_file_atomically(&config_path, rendered.as_bytes()).is_ok() {
-            TrustWriteOutcome::Granted
-        } else {
-            TrustWriteOutcome::Skipped
-        }
+        TrustWriteOutcome::Granted
     })
 }
 
@@ -639,15 +656,8 @@ pub fn grant_claude_workspace_trust(
 
     let config_file = resolve_claude_global_config_file(agent_home, env_map);
 
-    with_path_lock(&config_file, || {
-        // Never fabricate an empty `.claude.json` before Claude initializes its own state.
-        let Ok(raw) = fs::read_to_string(&config_file) else {
-            return TrustWriteOutcome::Skipped;
-        };
-        let Ok(Value::Object(mut config)) = serde_json::from_str::<Value>(&raw) else {
-            return TrustWriteOutcome::Skipped;
-        };
-
+    // Never fabricate an empty `.claude.json` before Claude initializes its own state.
+    mutate_json_trust_config(&config_file, false, |config| {
         let mut projects = match config.get("projects") {
             None => Map::new(),
             Some(Value::Object(map)) => map.clone(),
@@ -694,17 +704,7 @@ pub fn grant_claude_workspace_trust(
 
         config.insert("projects".to_string(), Value::Object(projects));
 
-        let Ok(mut rendered) = serde_json::to_string_pretty(&Value::Object(config)) else {
-            return TrustWriteOutcome::Skipped;
-        };
-
-        rendered.push('\n');
-
-        if write_file_atomically(&config_file, rendered.as_bytes()).is_ok() {
-            TrustWriteOutcome::Granted
-        } else {
-            TrustWriteOutcome::Skipped
-        }
+        TrustWriteOutcome::Granted
     })
 }
 

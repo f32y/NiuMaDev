@@ -43,7 +43,18 @@ pub struct BoundedCommandOutput {
 #[derive(Debug)]
 pub enum BoundedCommandError {
     NotFound,
+    SpawnFailed(ChatError),
+    TimedOut(ChatError),
     Failed(ChatError),
+}
+
+impl BoundedCommandError {
+    pub fn into_chat_error(self) -> ChatError {
+        match self {
+            Self::NotFound => ChatError::not_ready("Command executable not found"),
+            Self::SpawnFailed(err) | Self::TimedOut(err) | Self::Failed(err) => err,
+        }
+    }
 }
 
 /// Drop guard that terminates an entire subprocess tree when a probe times out or is aborted.
@@ -136,9 +147,9 @@ pub async fn run_bounded_command(
             return Err(BoundedCommandError::NotFound);
         }
         Err(err) => {
-            return Err(BoundedCommandError::Failed(ChatError::internal(format!(
-                "Failed to spawn {label} command: {err}"
-            ))));
+            return Err(BoundedCommandError::SpawnFailed(ChatError::internal(
+                format!("Failed to spawn {label} command: {err}"),
+            )));
         }
     };
 
@@ -195,7 +206,7 @@ pub async fn run_bounded_command(
         Ok(Err(err)) => Err(BoundedCommandError::Failed(err)),
         Err(_) => {
             let _ = child.kill().await;
-            Err(BoundedCommandError::Failed(ChatError::internal(format!(
+            Err(BoundedCommandError::TimedOut(ChatError::internal(format!(
                 "{label} command timed out after {}ms",
                 timeout_duration.as_millis()
             ))))

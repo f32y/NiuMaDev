@@ -177,6 +177,56 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
     out
 }
 
+struct TokenCounts {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_creation_tokens: u64,
+    cache_read_tokens: u64,
+    total_tokens: u64,
+    cost: f64,
+}
+
+impl TokenCounts {
+    fn from_record(record: &Map<String, Value>, cost_keys: (&str, &str)) -> Self {
+        let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
+        let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
+        let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
+        let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
+        let summed = input_tokens
+            .saturating_add(output_tokens)
+            .saturating_add(cache_creation_tokens)
+            .saturating_add(cache_read_tokens);
+        let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
+        let cost =
+            finite_non_negative_f64(record.get(cost_keys.0).or_else(|| record.get(cost_keys.1)));
+
+        Self {
+            input_tokens,
+            output_tokens,
+            cache_creation_tokens,
+            cache_read_tokens,
+            total_tokens,
+            cost,
+        }
+    }
+}
+
+fn resolve_models_used(
+    record: &Map<String, Value>,
+    model_breakdowns: &[TokenUsageModelBreakdown],
+) -> Vec<String> {
+    let raw_models = string_list(record.get("modelsUsed"));
+
+    if raw_models.is_empty() {
+        model_breakdowns
+            .iter()
+            .map(|entry| entry.model_name.clone())
+            .collect()
+    } else {
+        raw_models
+    }
+}
+
 fn normalize_model_breakdowns(raw: Option<&Value>) -> Vec<TokenUsageModelBreakdown> {
     let Some(items) = raw.and_then(Value::as_array) else {
         return Vec::new();
@@ -192,24 +242,16 @@ fn normalize_model_breakdowns(raw: Option<&Value>) -> Vec<TokenUsageModelBreakdo
             continue;
         };
 
-        let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
-        let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
-        let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
-        let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-        let summed = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_creation_tokens)
-            .saturating_add(cache_read_tokens);
-        let reported_total = finite_non_negative_u64(record.get("totalTokens"));
+        let counts = TokenCounts::from_record(record, ("cost", "totalCost"));
 
         out.push(TokenUsageModelBreakdown {
             model_name,
-            input_tokens,
-            output_tokens,
-            cache_creation_tokens,
-            cache_read_tokens,
-            total_tokens: reported_total.max(summed),
-            cost: finite_non_negative_f64(record.get("cost").or_else(|| record.get("totalCost"))),
+            input_tokens: counts.input_tokens,
+            output_tokens: counts.output_tokens,
+            cache_creation_tokens: counts.cache_creation_tokens,
+            cache_read_tokens: counts.cache_read_tokens,
+            total_tokens: counts.total_tokens,
+            cost: counts.cost,
         });
     }
 
@@ -218,12 +260,7 @@ fn normalize_model_breakdowns(raw: Option<&Value>) -> Vec<TokenUsageModelBreakdo
 
 struct FallbackDayAgent<'a> {
     metadata_agents: &'a [String],
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_creation_tokens: u64,
-    cache_read_tokens: u64,
-    total_tokens: u64,
-    total_cost: f64,
+    counts: &'a TokenCounts,
     models_used: &'a [String],
     model_breakdowns: &'a [TokenUsageModelBreakdown],
 }
@@ -246,37 +283,18 @@ fn normalize_agent_breakdowns(
                 continue;
             }
 
-            let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
-            let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
-            let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
-            let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-            let summed = input_tokens
-                .saturating_add(output_tokens)
-                .saturating_add(cache_creation_tokens)
-                .saturating_add(cache_read_tokens);
-            let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
+            let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
             let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
-            let models_used = string_list(record.get("modelsUsed"));
-
-            let effective_models = if models_used.is_empty() {
-                model_breakdowns
-                    .iter()
-                    .map(|entry| entry.model_name.clone())
-                    .collect()
-            } else {
-                models_used
-            };
+            let effective_models = resolve_models_used(record, &model_breakdowns);
 
             out.push(TokenUsageAgentBreakdown {
                 agent,
-                input_tokens,
-                output_tokens,
-                cache_creation_tokens,
-                cache_read_tokens,
-                total_tokens,
-                total_cost: finite_non_negative_f64(
-                    record.get("totalCost").or_else(|| record.get("cost")),
-                ),
+                input_tokens: counts.input_tokens,
+                output_tokens: counts.output_tokens,
+                cache_creation_tokens: counts.cache_creation_tokens,
+                cache_read_tokens: counts.cache_read_tokens,
+                total_tokens: counts.total_tokens,
+                total_cost: counts.cost,
                 models_used: effective_models,
                 model_breakdowns,
             });
@@ -288,15 +306,15 @@ fn normalize_agent_breakdowns(
     }
 
     // Fallback when `--by-agent` was omitted and only one agent contributed to this day.
-    if fallback.metadata_agents.len() == 1 && fallback.total_tokens > 0 {
+    if fallback.metadata_agents.len() == 1 && fallback.counts.total_tokens > 0 {
         return vec![TokenUsageAgentBreakdown {
             agent: fallback.metadata_agents[0].clone(),
-            input_tokens: fallback.input_tokens,
-            output_tokens: fallback.output_tokens,
-            cache_creation_tokens: fallback.cache_creation_tokens,
-            cache_read_tokens: fallback.cache_read_tokens,
-            total_tokens: fallback.total_tokens,
-            total_cost: fallback.total_cost,
+            input_tokens: fallback.counts.input_tokens,
+            output_tokens: fallback.counts.output_tokens,
+            cache_creation_tokens: fallback.counts.cache_creation_tokens,
+            cache_read_tokens: fallback.counts.cache_read_tokens,
+            total_tokens: fallback.counts.total_tokens,
+            total_cost: fallback.counts.cost,
             models_used: fallback.models_used.to_vec(),
             model_breakdowns: fallback.model_breakdowns.to_vec(),
         }];
@@ -313,29 +331,9 @@ fn normalize_day_entry(raw: &Value) -> Option<TokenUsageDayEntry> {
         return None;
     }
 
-    let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
-    let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
-    let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
-    let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-    let summed = input_tokens
-        .saturating_add(output_tokens)
-        .saturating_add(cache_creation_tokens)
-        .saturating_add(cache_read_tokens);
-    let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
-
-    let total_cost =
-        finite_non_negative_f64(record.get("totalCost").or_else(|| record.get("cost")));
+    let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
     let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
-    let raw_models = string_list(record.get("modelsUsed"));
-
-    let models_used = if raw_models.is_empty() {
-        model_breakdowns
-            .iter()
-            .map(|entry| entry.model_name.clone())
-            .collect()
-    } else {
-        raw_models
-    };
+    let models_used = resolve_models_used(record, &model_breakdowns);
 
     let metadata = record.get("metadata").and_then(Value::as_object);
     let metadata_agents = string_list(metadata.and_then(|m| m.get("agents")));
@@ -353,12 +351,7 @@ fn normalize_day_entry(raw: &Value) -> Option<TokenUsageDayEntry> {
         record.get("agents"),
         &FallbackDayAgent {
             metadata_agents: &fallback_agents,
-            input_tokens,
-            output_tokens,
-            cache_creation_tokens,
-            cache_read_tokens,
-            total_tokens,
-            total_cost,
+            counts: &counts,
             models_used: &models_used,
             model_breakdowns: &model_breakdowns,
         },
@@ -366,12 +359,12 @@ fn normalize_day_entry(raw: &Value) -> Option<TokenUsageDayEntry> {
 
     Some(TokenUsageDayEntry {
         date: raw_date,
-        input_tokens,
-        output_tokens,
-        cache_creation_tokens,
-        cache_read_tokens,
-        total_tokens,
-        total_cost,
+        input_tokens: counts.input_tokens,
+        output_tokens: counts.output_tokens,
+        cache_creation_tokens: counts.cache_creation_tokens,
+        cache_read_tokens: counts.cache_read_tokens,
+        total_tokens: counts.total_tokens,
+        total_cost: counts.cost,
         agents,
         models_used,
         model_breakdowns,
@@ -394,29 +387,9 @@ fn normalize_session_entry(raw: &Value) -> Option<TokenUsageSessionEntry> {
             .unwrap_or_else(|| "unknown".to_string()),
     };
 
-    let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
-    let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
-    let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
-    let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-    let summed = input_tokens
-        .saturating_add(output_tokens)
-        .saturating_add(cache_creation_tokens)
-        .saturating_add(cache_read_tokens);
-    let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
-
-    let total_cost =
-        finite_non_negative_f64(record.get("totalCost").or_else(|| record.get("cost")));
+    let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
     let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
-    let raw_models = string_list(record.get("modelsUsed"));
-
-    let models_used = if raw_models.is_empty() {
-        model_breakdowns
-            .iter()
-            .map(|entry| entry.model_name.clone())
-            .collect()
-    } else {
-        raw_models
-    };
+    let models_used = resolve_models_used(record, &model_breakdowns);
 
     let last_activity_at = metadata
         .and_then(|m| extract_str_any(m, &["lastActivity"]))
@@ -426,12 +399,12 @@ fn normalize_session_entry(raw: &Value) -> Option<TokenUsageSessionEntry> {
         session_id,
         agent,
         last_activity_at,
-        input_tokens,
-        output_tokens,
-        cache_creation_tokens,
-        cache_read_tokens,
-        total_tokens,
-        total_cost,
+        input_tokens: counts.input_tokens,
+        output_tokens: counts.output_tokens,
+        cache_creation_tokens: counts.cache_creation_tokens,
+        cache_read_tokens: counts.cache_read_tokens,
+        total_tokens: counts.total_tokens,
+        total_cost: counts.cost,
         models_used,
     })
 }
@@ -460,25 +433,15 @@ fn normalize_totals(raw_totals: Option<&Value>, daily: &[TokenUsageDayEntry]) ->
         return sum_daily_totals(daily);
     };
 
-    let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
-    let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
-    let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
-    let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-    let summed = input_tokens
-        .saturating_add(output_tokens)
-        .saturating_add(cache_creation_tokens)
-        .saturating_add(cache_read_tokens);
-    let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
-    let total_cost =
-        finite_non_negative_f64(record.get("totalCost").or_else(|| record.get("cost")));
+    let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
 
     TokenUsageTotals {
-        input_tokens,
-        output_tokens,
-        cache_creation_tokens,
-        cache_read_tokens,
-        total_tokens,
-        total_cost,
+        input_tokens: counts.input_tokens,
+        output_tokens: counts.output_tokens,
+        cache_creation_tokens: counts.cache_creation_tokens,
+        cache_read_tokens: counts.cache_read_tokens,
+        total_tokens: counts.total_tokens,
+        total_cost: counts.cost,
     }
 }
 
@@ -659,7 +622,7 @@ async fn run_ccusage_command(
             exit_code: output.exit_code,
         }),
         Err(BoundedCommandError::NotFound) => Err(CcusageRunError::NotFound),
-        Err(BoundedCommandError::Failed(err)) => Err(CcusageRunError::Failed(err)),
+        Err(other) => Err(CcusageRunError::Failed(other.into_chat_error())),
     }
 }
 

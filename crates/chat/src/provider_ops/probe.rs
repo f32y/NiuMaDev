@@ -1,17 +1,16 @@
 use std::collections::{BTreeMap, HashSet};
+use std::env;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
+use nmd_agent_core::utils::{BoundedCommandError, BoundedCommandSpec, run_bounded_command};
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot, ProviderType};
 use nmd_storage::provider::{AcpProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
-use tokio::process::Command;
-use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
@@ -292,104 +291,86 @@ async fn verify_provider_draft_with_base_env(
 async fn probe_resolved_cli_version(
     provider_id: &ProviderId,
     resolved_path: PathBuf,
-    probe_prefix_args: Vec<String>,
+    mut probe_prefix_args: Vec<String>,
     full_env: &BTreeMap<String, String>,
     is_generic_acp: bool,
     checked_at_ms: u64,
 ) -> ProviderStatusSnapshot {
     let resolved_display = resolved_path.to_string_lossy().into_owned();
 
-    let (program, mut args) = LoginShellEnv::prepare_command_with_windows_shim(
-        resolved_path,
-        probe_prefix_args,
-        full_env,
-    );
-    args.push("--version".to_string());
-    let mut cmd = Command::new(&program);
+    let make_snapshot = |status, installed, version, error| ProviderStatusSnapshot {
+        provider_id: provider_id.clone(),
+        status,
+        installed,
+        resolved_path: Some(resolved_display.clone()),
+        version,
+        checked_at_ms,
+        error,
+        discovered_models: None,
+    };
 
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear();
+    probe_prefix_args.push("--version".to_string());
+    let cwd = env::current_dir().unwrap_or_else(|_| env::temp_dir());
 
-    nmd_platform::configure_no_window(cmd.as_std_mut());
+    match run_bounded_command(BoundedCommandSpec {
+        label: "CLI version probe",
+        executable: resolved_path,
+        args: probe_prefix_args,
+        cwd: &cwd,
+        env: full_env,
+        timeout: CLI_VERIFY_TIMEOUT,
+        max_stdout_bytes: VERSION_PROBE_MAX_BYTES * 16,
+        max_stderr_bytes: VERSION_PROBE_MAX_BYTES,
+    })
+    .await
+    {
+        Ok(output) => {
+            let version = parse_cli_version(&output.stdout, &output.stderr);
+            let succeeded = output.exit_code == Some(0);
 
-    for (key, value) in full_env {
-        cmd.env(key, value);
-    }
-
-    match timeout(CLI_VERIFY_TIMEOUT, cmd.output()).await {
-        Ok(Ok(output)) => {
-            let stdout_slice = &output.stdout[..output.stdout.len().min(VERSION_PROBE_MAX_BYTES)];
-            let stderr_slice = &output.stderr[..output.stderr.len().min(VERSION_PROBE_MAX_BYTES)];
-            let stdout = String::from_utf8_lossy(stdout_slice);
-            let stderr = String::from_utf8_lossy(stderr_slice);
-            let version = parse_cli_version(&stdout, &stderr);
-
-            if output.status.success() || version.is_some() || is_generic_acp {
-                ProviderStatusSnapshot {
-                    provider_id: provider_id.clone(),
-                    status: ProviderStatus::Ready,
-                    installed: true,
-                    resolved_path: Some(resolved_display),
-                    version,
-                    checked_at_ms,
-                    error: None,
-                    discovered_models: None,
-                }
+            if succeeded || version.is_some() || is_generic_acp {
+                make_snapshot(ProviderStatus::Ready, true, version, None)
             } else {
-                let detail = first_non_empty_line(&stderr)
-                    .or_else(|| first_non_empty_line(&stdout))
+                let detail = first_non_empty_line(&output.stderr)
+                    .or_else(|| first_non_empty_line(&output.stdout))
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("Exited with status {}", output.status));
+                    .unwrap_or_else(|| match output.exit_code {
+                        Some(code) => format!("Exited with status {code}"),
+                        None => "Exited abnormally".to_string(),
+                    });
 
-                ProviderStatusSnapshot {
-                    provider_id: provider_id.clone(),
-                    status: ProviderStatus::Error,
-                    installed: true,
-                    resolved_path: Some(resolved_display),
-                    version: None,
-                    checked_at_ms,
-                    error: Some(detail),
-                    discovered_models: None,
-                }
+                make_snapshot(ProviderStatus::Error, true, None, Some(detail))
             }
         }
-        Ok(Err(error)) => ProviderStatusSnapshot {
-            provider_id: provider_id.clone(),
-            status: ProviderStatus::Error,
-            installed: false,
-            resolved_path: Some(resolved_display),
-            version: None,
-            checked_at_ms,
-            error: Some(format!("Failed to execute CLI: {error}")),
-            discovered_models: None,
-        },
-        Err(_) => {
+        Err(BoundedCommandError::NotFound) => make_snapshot(
+            ProviderStatus::Error,
+            false,
+            None,
+            Some("Failed to execute CLI: executable not found".to_string()),
+        ),
+        Err(BoundedCommandError::SpawnFailed(err)) => make_snapshot(
+            ProviderStatus::Error,
+            false,
+            None,
+            Some(format!("Failed to execute CLI: {err}")),
+        ),
+        Err(BoundedCommandError::TimedOut(_)) => {
             if is_generic_acp {
-                ProviderStatusSnapshot {
-                    provider_id: provider_id.clone(),
-                    status: ProviderStatus::Ready,
-                    installed: true,
-                    resolved_path: Some(resolved_display),
-                    version: None,
-                    checked_at_ms,
-                    error: None,
-                    discovered_models: None,
-                }
+                make_snapshot(ProviderStatus::Ready, true, None, None)
             } else {
-                ProviderStatusSnapshot {
-                    provider_id: provider_id.clone(),
-                    status: ProviderStatus::Error,
-                    installed: true,
-                    resolved_path: Some(resolved_display),
-                    version: None,
-                    checked_at_ms,
-                    error: Some("Timed out probing CLI version (2s)".to_string()),
-                    discovered_models: None,
-                }
+                make_snapshot(
+                    ProviderStatus::Error,
+                    true,
+                    None,
+                    Some("Timed out probing CLI version (2s)".to_string()),
+                )
+            }
+        }
+        Err(BoundedCommandError::Failed(err)) => {
+            if is_generic_acp {
+                make_snapshot(ProviderStatus::Ready, true, None, None)
+            } else {
+                make_snapshot(ProviderStatus::Error, true, None, Some(err.to_string()))
             }
         }
     }

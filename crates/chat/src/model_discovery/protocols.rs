@@ -1,6 +1,8 @@
 //! Per-protocol HTTP fetchers and response parsers for custom endpoint model discovery.
 
 use std::collections::HashSet;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::format::truncate_chars_ascii_ellipsis;
@@ -11,10 +13,9 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use super::parsing::{
-    build_anthropic_models_urls, build_cloud_code_models_url, build_gemini_models_urls,
-    build_openai_models_urls, extract_model_description, extract_model_is_default,
-    extract_model_name, extract_strict_thought_options, is_non_chat_openai_model,
-    push_unique_model,
+    build_cloud_code_models_url, build_versioned_models_urls, extract_model_description,
+    extract_model_is_default, extract_model_name, extract_strict_thought_options,
+    is_non_chat_openai_model, push_unique_model,
 };
 use super::{EndpointAuth, EndpointModelFetchError, read_capped_json_body};
 
@@ -24,65 +25,19 @@ const GEMINI_PAGE_SIZE: &str = "1000";
 const MAX_DISCOVERY_PAGES: usize = 10;
 const MAX_HTTP_ERROR_SNIPPET_CHARS: usize = 200;
 
-pub(crate) async fn fetch_openai_models(
-    client: &Client,
-    base_url: &Url,
-    auth: &EndpointAuth,
-) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
-    let candidates = build_openai_models_urls(base_url);
-    let mut last_unsupported: Option<EndpointModelFetchError> = None;
-
-    for (idx, url) in candidates.iter().enumerate() {
-        let mut req = client.get(url.clone()).header(ACCEPT, "application/json");
-        req = apply_bearer_auth(req, auth)?;
-        let response = req
-            .send()
-            .await
-            .map_err(|err| EndpointModelFetchError::failed(format!("Request failed: {err}")))?;
-        let status = response.status();
-
-        if is_unsupported_status(status) {
-            last_unsupported = Some(EndpointModelFetchError::unsupported(
-                Some(status.as_u16()),
-                format!("HTTP {}", status.as_u16()),
-            ));
-
-            if idx + 1 < candidates.len() && status == StatusCode::NOT_FOUND {
-                continue;
-            }
-
-            return Err(last_unsupported.unwrap());
-        }
-
-        if !status.is_success() {
-            return Err(error_for_http_status(status, response).await);
-        }
-
-        let payload = read_capped_json_body(response).await?;
-
-        return parse_openai_models_response(&payload).ok_or_else(|| {
-            EndpointModelFetchError::unsupported(
-                Some(status.as_u16()),
-                "Response did not contain a recognized OpenAI model list".to_string(),
-            )
-        });
-    }
-
-    Err(last_unsupported.unwrap_or_else(|| {
-        EndpointModelFetchError::unsupported(None, "Endpoint does not expose /models".to_string())
-    }))
-}
-
-pub(crate) async fn fetch_anthropic_models(
-    client: &Client,
-    base_url: &Url,
-    auth: &EndpointAuth,
-) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
-    let candidates = build_anthropic_models_urls(base_url);
+async fn try_candidate_urls<F, Fut>(
+    candidates: &[Url],
+    missing_message: &str,
+    mut fetch_url: F,
+) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError>
+where
+    F: FnMut(Url) -> Fut,
+    Fut: Future<Output = Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError>>,
+{
     let mut last_unsupported: Option<EndpointModelFetchError> = None;
 
     for (idx, candidate_url) in candidates.iter().enumerate() {
-        match fetch_anthropic_models_from_url(client, candidate_url, auth).await {
+        match fetch_url(candidate_url.clone()).await {
             Ok(models) => return Ok(models),
             Err(err @ EndpointModelFetchError::Unsupported { status, .. }) => {
                 last_unsupported = Some(err);
@@ -95,23 +50,53 @@ pub(crate) async fn fetch_anthropic_models(
         }
     }
 
-    Err(last_unsupported.unwrap_or_else(|| {
-        EndpointModelFetchError::unsupported(
-            None,
-            "Endpoint does not expose /v1/models".to_string(),
-        )
-    }))
+    Err(last_unsupported
+        .unwrap_or_else(|| EndpointModelFetchError::unsupported(None, missing_message.to_string())))
 }
 
-async fn fetch_anthropic_models_from_url(
-    client: &Client,
+async fn read_json_if_supported(
+    response: reqwest::Response,
+) -> Result<(StatusCode, Value), EndpointModelFetchError> {
+    let status = response.status();
+
+    if is_unsupported_status(status) {
+        return Err(EndpointModelFetchError::unsupported(
+            Some(status.as_u16()),
+            format!("HTTP {}", status.as_u16()),
+        ));
+    }
+    if !status.is_success() {
+        return Err(error_for_http_status(status, response).await);
+    }
+
+    let payload = read_capped_json_body(response).await?;
+    Ok((status, payload))
+}
+
+type ModelsPage = (Vec<DiscoveredProviderModel>, Option<String>);
+
+type ModelsPageParser = fn(&Value) -> Option<ModelsPage>;
+
+struct PaginatedFetchSpec<'a> {
+    limit_param: &'a str,
+    limit_value: &'a str,
+    cursor_param: &'a str,
+    unrecognized_message: &'a str,
+    parse_page: ModelsPageParser,
+}
+
+async fn fetch_paginated_models<F, Fut>(
     base_models_url: &Url,
-    auth: &EndpointAuth,
-) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
+    spec: PaginatedFetchSpec<'_>,
+    mut send_page: F,
+) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError>
+where
+    F: FnMut(Url) -> Fut,
+    Fut: Future<Output = Result<reqwest::Response, EndpointModelFetchError>>,
+{
     let mut all_models = Vec::new();
     let mut seen = HashSet::new();
-    let mut after_id: Option<String> = None;
-    let mut use_bearer_override = matches!(auth, EndpointAuth::Bearer(_));
+    let mut cursor: Option<String> = None;
 
     for _page in 0..MAX_DISCOVERY_PAGES {
         let mut page_url = base_models_url.clone();
@@ -119,43 +104,25 @@ async fn fetch_anthropic_models_from_url(
         {
             let mut query = page_url.query_pairs_mut();
 
-            if !base_models_url.query_pairs().any(|(key, _)| key == "limit") {
-                query.append_pair("limit", ANTHROPIC_PAGE_LIMIT);
+            if !base_models_url
+                .query_pairs()
+                .any(|(key, _)| key == spec.limit_param)
+            {
+                query.append_pair(spec.limit_param, spec.limit_value);
             }
-            if let Some(cursor) = after_id.as_deref() {
-                query.append_pair("after_id", cursor);
+
+            if let Some(current) = cursor.as_deref() {
+                query.append_pair(spec.cursor_param, current);
             }
         }
 
-        let mut response =
-            send_anthropic_page(client, &page_url, auth, use_bearer_override).await?;
+        let response = send_page(page_url).await?;
+        let (status, payload) = read_json_if_supported(response).await?;
 
-        if response.status() == StatusCode::UNAUTHORIZED
-            && !use_bearer_override
-            && matches!(auth, EndpointAuth::AnthropicKeyWithBearerFallback(_))
-        {
-            use_bearer_override = true;
-            response = send_anthropic_page(client, &page_url, auth, true).await?;
-        }
-
-        let status = response.status();
-
-        if is_unsupported_status(status) {
+        let Some((page_models, next_cursor)) = (spec.parse_page)(&payload) else {
             return Err(EndpointModelFetchError::unsupported(
                 Some(status.as_u16()),
-                format!("HTTP {}", status.as_u16()),
-            ));
-        }
-        if !status.is_success() {
-            return Err(error_for_http_status(status, response).await);
-        }
-
-        let payload = read_capped_json_body(response).await?;
-
-        let Some((page_models, next_cursor)) = parse_anthropic_models_page(&payload) else {
-            return Err(EndpointModelFetchError::unsupported(
-                Some(status.as_u16()),
-                "Response did not contain a recognized Anthropic model list".to_string(),
+                spec.unrecognized_message.to_string(),
             ));
         };
 
@@ -164,14 +131,89 @@ async fn fetch_anthropic_models_from_url(
         }
 
         match next_cursor {
-            Some(cursor) if after_id.as_deref() != Some(cursor.as_str()) => {
-                after_id = Some(cursor);
+            Some(next) if cursor.as_deref() != Some(next.as_str()) => {
+                cursor = Some(next);
             }
             _ => break,
         }
     }
 
     Ok(all_models)
+}
+
+pub(crate) async fn fetch_openai_models(
+    client: &Client,
+    base_url: &Url,
+    auth: &EndpointAuth,
+) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
+    let candidates = build_versioned_models_urls(base_url, "v1");
+
+    try_candidate_urls(
+        &candidates,
+        "Endpoint does not expose /models",
+        |url| async move {
+            let req = apply_bearer_auth(client.get(url).header(ACCEPT, "application/json"), auth)?;
+            let response = req
+                .send()
+                .await
+                .map_err(|err| EndpointModelFetchError::failed(format!("Request failed: {err}")))?;
+            let (status, payload) = read_json_if_supported(response).await?;
+
+            parse_openai_models_response(&payload).ok_or_else(|| {
+                EndpointModelFetchError::unsupported(
+                    Some(status.as_u16()),
+                    "Response did not contain a recognized OpenAI model list".to_string(),
+                )
+            })
+        },
+    )
+    .await
+}
+
+pub(crate) async fn fetch_anthropic_models(
+    client: &Client,
+    base_url: &Url,
+    auth: &EndpointAuth,
+) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
+    let candidates = build_versioned_models_urls(base_url, "v1");
+
+    try_candidate_urls(
+        &candidates,
+        "Endpoint does not expose /v1/models",
+        |candidate_url| async move {
+            let use_bearer_override = AtomicBool::new(matches!(auth, EndpointAuth::Bearer(_)));
+            let override_ref = &use_bearer_override;
+
+            fetch_paginated_models(
+                &candidate_url,
+                PaginatedFetchSpec {
+                    limit_param: "limit",
+                    limit_value: ANTHROPIC_PAGE_LIMIT,
+                    cursor_param: "after_id",
+                    unrecognized_message:
+                        "Response did not contain a recognized Anthropic model list",
+                    parse_page: parse_anthropic_models_page,
+                },
+                |page_url| async move {
+                    let initial_bearer = override_ref.load(Ordering::Relaxed);
+                    let mut response =
+                        send_anthropic_page(client, &page_url, auth, initial_bearer).await?;
+
+                    if response.status() == StatusCode::UNAUTHORIZED
+                        && !initial_bearer
+                        && matches!(auth, EndpointAuth::AnthropicKeyWithBearerFallback(_))
+                    {
+                        override_ref.store(true, Ordering::Relaxed);
+                        response = send_anthropic_page(client, &page_url, auth, true).await?;
+                    }
+
+                    Ok(response)
+                },
+            )
+            .await
+        },
+    )
+    .await
 }
 
 async fn send_anthropic_page(
@@ -191,10 +233,10 @@ async fn send_anthropic_page(
     if use_bearer {
         req = apply_bearer_auth(req, auth)?;
     } else if let Some(secret) = auth.secret_value() {
-        let header_val = HeaderValue::from_str(secret).map_err(|_| {
-            EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
-        })?;
-        req = req.header(HeaderName::from_static("x-api-key"), header_val);
+        req = req.header(
+            HeaderName::from_static("x-api-key"),
+            parse_header_value(secret)?,
+        );
     }
 
     req.send()
@@ -207,98 +249,36 @@ pub(crate) async fn fetch_gemini_models(
     base_url: &Url,
     auth: &EndpointAuth,
 ) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
-    let candidates = build_gemini_models_urls(base_url);
-    let mut last_unsupported: Option<EndpointModelFetchError> = None;
+    let candidates = build_versioned_models_urls(base_url, "v1beta");
 
-    for (idx, candidate_url) in candidates.iter().enumerate() {
-        match fetch_gemini_models_from_url(client, candidate_url, auth).await {
-            Ok(models) => return Ok(models),
-            Err(err @ EndpointModelFetchError::Unsupported { status, .. }) => {
-                last_unsupported = Some(err);
-                if idx + 1 < candidates.len() && status == Some(StatusCode::NOT_FOUND.as_u16()) {
-                    continue;
-                }
-                return Err(last_unsupported.unwrap());
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    try_candidate_urls(
+        &candidates,
+        "Endpoint does not expose Gemini /models",
+        |candidate_url| async move {
+            fetch_paginated_models(
+                &candidate_url,
+                PaginatedFetchSpec {
+                    limit_param: "pageSize",
+                    limit_value: GEMINI_PAGE_SIZE,
+                    cursor_param: "pageToken",
+                    unrecognized_message: "Response did not contain a recognized Gemini model list",
+                    parse_page: parse_gemini_models_page,
+                },
+                |page_url| async move {
+                    let req = apply_gemini_auth(
+                        client.get(page_url).header(ACCEPT, "application/json"),
+                        auth,
+                    )?;
 
-    Err(last_unsupported.unwrap_or_else(|| {
-        EndpointModelFetchError::unsupported(
-            None,
-            "Endpoint does not expose Gemini /models".to_string(),
-        )
-    }))
-}
-
-async fn fetch_gemini_models_from_url(
-    client: &Client,
-    base_models_url: &Url,
-    auth: &EndpointAuth,
-) -> Result<Vec<DiscoveredProviderModel>, EndpointModelFetchError> {
-    let mut all_models = Vec::new();
-    let mut seen = HashSet::new();
-    let mut page_token: Option<String> = None;
-
-    for _page in 0..MAX_DISCOVERY_PAGES {
-        let mut page_url = base_models_url.clone();
-
-        {
-            let mut query = page_url.query_pairs_mut();
-
-            if !base_models_url
-                .query_pairs()
-                .any(|(key, _)| key == "pageSize")
-            {
-                query.append_pair("pageSize", GEMINI_PAGE_SIZE);
-            }
-
-            if let Some(token) = page_token.as_deref() {
-                query.append_pair("pageToken", token);
-            }
-        }
-
-        let mut req = client.get(page_url).header(ACCEPT, "application/json");
-        req = apply_gemini_auth(req, auth)?;
-        let response = req
-            .send()
+                    req.send().await.map_err(|err| {
+                        EndpointModelFetchError::failed(format!("Request failed: {err}"))
+                    })
+                },
+            )
             .await
-            .map_err(|err| EndpointModelFetchError::failed(format!("Request failed: {err}")))?;
-        let status = response.status();
-
-        if is_unsupported_status(status) {
-            return Err(EndpointModelFetchError::unsupported(
-                Some(status.as_u16()),
-                format!("HTTP {}", status.as_u16()),
-            ));
-        }
-        if !status.is_success() {
-            return Err(error_for_http_status(status, response).await);
-        }
-
-        let payload = read_capped_json_body(response).await?;
-
-        let Some((page_models, next_token)) = parse_gemini_models_page(&payload) else {
-            return Err(EndpointModelFetchError::unsupported(
-                Some(status.as_u16()),
-                "Response did not contain a recognized Gemini model list".to_string(),
-            ));
-        };
-
-        for model in page_models {
-            push_unique_model(&mut all_models, &mut seen, model);
-        }
-
-        match next_token {
-            Some(token) if page_token.as_deref() != Some(token.as_str()) => {
-                page_token = Some(token);
-            }
-            _ => break,
-        }
-    }
-
-    Ok(all_models)
+        },
+    )
+    .await
 }
 
 pub(crate) async fn fetch_cloud_code_models(
@@ -359,20 +339,26 @@ async fn send_cloud_code_request(
         .body("{}");
 
     if use_bearer {
-        let header_val = HeaderValue::from_str(&format!("Bearer {secret}")).map_err(|_| {
-            EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
-        })?;
-        req = req.header(AUTHORIZATION, header_val);
+        req = req.header(
+            AUTHORIZATION,
+            parse_header_value(&format!("Bearer {secret}"))?,
+        );
     } else {
-        let header_val = HeaderValue::from_str(secret).map_err(|_| {
-            EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
-        })?;
-        req = req.header(HeaderName::from_static("x-goog-api-key"), header_val);
+        req = req.header(
+            HeaderName::from_static("x-goog-api-key"),
+            parse_header_value(secret)?,
+        );
     }
 
     req.send()
         .await
         .map_err(|err| EndpointModelFetchError::failed(format!("Request failed: {err}")))
+}
+
+fn parse_header_value(raw: &str) -> Result<HeaderValue, EndpointModelFetchError> {
+    HeaderValue::from_str(raw).map_err(|_| {
+        EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
+    })
 }
 
 fn apply_bearer_auth(
@@ -383,11 +369,10 @@ fn apply_bearer_auth(
         return Ok(req);
     };
 
-    let header_val = HeaderValue::from_str(&format!("Bearer {secret}")).map_err(|_| {
-        EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
-    })?;
-
-    Ok(req.header(AUTHORIZATION, header_val))
+    Ok(req.header(
+        AUTHORIZATION,
+        parse_header_value(&format!("Bearer {secret}"))?,
+    ))
 }
 
 fn apply_gemini_auth(
@@ -396,18 +381,15 @@ fn apply_gemini_auth(
 ) -> Result<reqwest::RequestBuilder, EndpointModelFetchError> {
     match auth {
         EndpointAuth::None => Ok(req),
-        EndpointAuth::Bearer(token) => {
-            let header_val = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
-            })?;
-            Ok(req.header(AUTHORIZATION, header_val))
-        }
-        EndpointAuth::ApiKey(key) | EndpointAuth::AnthropicKeyWithBearerFallback(key) => {
-            let header_val = HeaderValue::from_str(key).map_err(|_| {
-                EndpointModelFetchError::failed("API key contains invalid HTTP header characters")
-            })?;
-            Ok(req.header(HeaderName::from_static("x-goog-api-key"), header_val))
-        }
+        EndpointAuth::Bearer(token) => Ok(req.header(
+            AUTHORIZATION,
+            parse_header_value(&format!("Bearer {token}"))?,
+        )),
+        EndpointAuth::ApiKey(key) | EndpointAuth::AnthropicKeyWithBearerFallback(key) => Ok(req
+            .header(
+                HeaderName::from_static("x-goog-api-key"),
+                parse_header_value(key)?,
+            )),
     }
 }
 

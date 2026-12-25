@@ -21,8 +21,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::parsing::{
-    build_anthropic_models_urls, build_gemini_models_urls, build_openai_models_urls,
-    extract_strict_thought_options, normalize_http_base_url,
+    build_versioned_models_urls, extract_strict_thought_options, normalize_http_base_url,
 };
 use super::protocols::{
     parse_anthropic_models_page, parse_cloud_code_models_response, parse_gemini_models_page,
@@ -112,7 +111,7 @@ fn url_builders_handle_root_versioned_and_models_paths() {
     let exact = normalize_http_base_url("https://gateway.example/v1/models").unwrap();
 
     assert_eq!(
-        build_openai_models_urls(&root)
+        build_versioned_models_urls(&root, "v1")
             .into_iter()
             .map(|u| u.to_string())
             .collect::<Vec<_>>(),
@@ -123,7 +122,7 @@ fn url_builders_handle_root_versioned_and_models_paths() {
     );
 
     assert_eq!(
-        build_openai_models_urls(&v1)
+        build_versioned_models_urls(&v1, "v1")
             .into_iter()
             .map(|u| u.to_string())
             .collect::<Vec<_>>(),
@@ -131,7 +130,7 @@ fn url_builders_handle_root_versioned_and_models_paths() {
     );
 
     assert_eq!(
-        build_openai_models_urls(&v4)
+        build_versioned_models_urls(&v4, "v1")
             .into_iter()
             .map(|u| u.to_string())
             .collect::<Vec<_>>(),
@@ -139,7 +138,7 @@ fn url_builders_handle_root_versioned_and_models_paths() {
     );
 
     assert_eq!(
-        build_openai_models_urls(&exact)
+        build_versioned_models_urls(&exact, "v1")
             .into_iter()
             .map(|u| u.to_string())
             .collect::<Vec<_>>(),
@@ -147,18 +146,7 @@ fn url_builders_handle_root_versioned_and_models_paths() {
     );
 
     assert_eq!(
-        build_anthropic_models_urls(&root)
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>(),
-        vec![
-            "https://gateway.example/v1/models",
-            "https://gateway.example/models",
-        ]
-    );
-
-    assert_eq!(
-        build_gemini_models_urls(&root)
+        build_versioned_models_urls(&root, "v1beta")
             .into_iter()
             .map(|u| u.to_string())
             .collect::<Vec<_>>(),
