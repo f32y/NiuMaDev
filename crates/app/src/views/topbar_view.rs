@@ -1,6 +1,7 @@
 //! Minimal breadcrumb topbar (`Workspace / Chat Title`) with back/forward history,
 //! sidebar toggle, inline title rename, and overflow menu.
 
+#[cfg(test)]
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -136,6 +137,7 @@ pub(crate) struct TopbarView {
     animate_right_inset: bool,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
+    #[cfg(test)]
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -308,6 +310,7 @@ impl TopbarView {
             animate_right_inset: false,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
+            #[cfg(test)]
             render_count: Cell::new(0),
             _subscriptions: subscriptions,
         }
@@ -592,6 +595,7 @@ impl TopbarView {
 
 impl Render for TopbarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
         let theme = cx.theme();
         let slice = self.last_slice.clone();

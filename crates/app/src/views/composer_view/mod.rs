@@ -14,6 +14,7 @@ mod context_usage_popover;
 mod history;
 mod layout;
 
+#[cfg(test)]
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
@@ -294,6 +295,7 @@ pub(crate) struct ComposerView {
     last_reported_height: Pixels,
     last_input_has_text: bool,
     last_input_is_client_command: bool,
+    #[cfg(test)]
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -636,6 +638,7 @@ impl ComposerView {
             last_reported_height: initial_height,
             last_input_has_text: false,
             last_input_is_client_command: false,
+            #[cfg(test)]
             render_count: Cell::new(0),
             _subscriptions: vec![
                 input_sub,
@@ -1848,12 +1851,14 @@ impl ComposerView {
 
 impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
         let host_input_empty = self.input.read(cx).is_empty();
         let host_input_focus = self.input.focus_handle(cx);
         self.prompt_cards.update(cx, |panel, cx| {
             panel.apply_pending_focus(host_input_empty, Some(&host_input_focus), window, cx);
         });
+
         let theme = cx.theme();
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let has_text = !self.input.read(cx).text().trim().is_empty();

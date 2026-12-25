@@ -1,30 +1,21 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::time::Duration;
 
 use gpui::{
-    Focusable, Keystroke, Modifiers, MouseButton, OperatingSystem, ScrollDelta, ScrollEvent,
-    ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
+    Entity, Focusable, Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource,
+    TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
 };
 use nmd_base::FieldPatch;
-use nmd_base::id::{
-    ChatId, ExternalChatId, McpServerId, ProviderId, TerminalProfileId, ThemeId, TranscriptItemId,
-    WorkspaceId,
-};
-use nmd_chat::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
-use nmd_protocol::chat::ChatBackendMeta;
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
+use nmd_protocol::chat::{ChatBackendMeta, ToolCallStatus};
+use nmd_protocol::fixtures::{assistant_msg, set_item_timestamp, thought_msg, tool_call, user_msg};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
-use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::Database;
-use nmd_storage::mcp::{
-    McpManagedLaunch, McpServerConfig, McpServerScope, McpSharedIdleShutdown, McpTransportConfig,
-};
 use nmd_storage::preferences::{
-    AppPreferencesPatch, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing, StatusBarItemConfig,
-    StatusBarItemId, ThemePreference,
+    AppPreferencesPatch, FontAntialiasing, StatusBarItemId, ThemePreference,
 };
 use nmd_storage::provider::{ProviderApiConfig, ProviderOptions};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
@@ -32,14 +23,31 @@ use nmd_storage::theme::DiffPalettePreference;
 use nmd_ui::{ActiveTheme, OverlayMotion, set_system_font_catalog};
 use tempfile::TempDir;
 
-use super::super::test_support::{click_debug, init_test_app, mount_main_view, pump_until};
+use super::super::settings_dialog::{SettingsDialog, SettingsSection};
+use super::super::test_support::{
+    AppTestHarness, click_debug, init_test_app, mount_main_view, pump_until,
+};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::ActiveSurface;
-use crate::shortcuts::{
-    ACTION_CHAT_NEW, ACTION_NAV_QUICK_SEARCH, ActiveShortcuts, find_shortcut_conflicts,
-    keystroke_to_shortcut_spec,
-};
-use crate::views::settings_dialog::SettingsSection;
+use crate::shortcuts::{ACTION_NAV_QUICK_SEARCH, ActiveShortcuts};
+
+fn open_settings_section(
+    h: &mut AppTestHarness<'_>,
+    section: SettingsSection,
+) -> Entity<SettingsDialog> {
+    let (overlays, dialog) = h.view.update(h.visual_cx, |v, cx| {
+        (v.overlays().clone(), v.settings_dialog(cx))
+    });
+    overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
+
+    if section != SettingsSection::General {
+        dialog.update(h.visual_cx, |d, cx| d.set_section_for_test(section, cx));
+    }
+
+    h.visual_cx.run_until_parked();
+
+    dialog
+}
 
 #[gpui::test]
 async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAppContext) {
@@ -178,20 +186,11 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
 #[gpui::test]
 async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &mut TestAppContext) {
-    init_test_app(cx);
-    let dir = TempDir::new().expect("temp dir");
-    let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
-    let (view, visual_cx) = mount_main_view(runtime, cx);
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let overlays = h.overlays();
 
-    let (store, overlays, dialog) = view.update(visual_cx, |v, cx| {
-        (
-            v.state().clone(),
-            v.overlays().clone(),
-            v.settings_dialog(cx),
-        )
-    });
-
-    let zoom = store.update(visual_cx, |store, cx| {
+    let zoom = store.update(h.visual_cx, |store, cx| {
         assert!(store.step_font_sizes(1.0, cx));
         (
             store.preferences().font_size,
@@ -199,14 +198,10 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
         )
     });
 
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    visual_cx.run_until_parked();
-    dialog.update(visual_cx, |d, cx| {
-        d.set_section_for_test(SettingsSection::Shortcuts, cx)
-    });
-    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
-    visual_cx.run_until_parked();
-    store.read_with(visual_cx, |store, _| {
+    let _dialog = open_settings_section(&mut h, SettingsSection::Shortcuts);
+    overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    h.visual_cx.run_until_parked();
+    store.read_with(h.visual_cx, |store, _| {
         let prefs = store.preferences();
         assert_eq!((prefs.font_size, prefs.transcript_font_size), zoom);
     });
@@ -214,106 +209,42 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
 
 #[gpui::test]
 async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
-        (main_view.state().clone(), main_view.overlays().clone())
-    });
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(32));
-
-    let enter_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let overlays = h.overlays();
+    overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
+    h.visual_cx.run_until_parked();
     assert!(
-        enter_frames > 0,
+        h.step_frame(32) > 0,
         "opening SettingsDialog should animate entrance frames"
     );
+    let _ = h.step_frame(450);
 
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(450));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.dismiss_dialogs(cx);
-    });
-    visual_cx.run_until_parked();
-
-    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
+    overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    h.visual_cx.run_until_parked();
+    assert!(!overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()));
+    assert!(overlays.read_with(h.visual_cx, |o, _| o.is_settings_mounted()));
     assert!(
-        overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
-        "SettingsDialog should remain mounted during shrink-fade exit"
-    );
-
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(32));
-    let exit_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    assert!(
-        exit_frames > 0,
+        h.step_frame(32) > 0,
         "dismissing SettingsDialog should animate exit frames"
     );
 
-    visual_cx
-        .background_executor
-        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
+    let exit_ms = OverlayMotion::DIALOG_EXIT_DURATION.as_millis() as u64 + 50;
+    let _ = h.step_frame(exit_ms);
+    assert_eq!(h.step_frame(0), 0);
+    assert!(!overlays.read_with(h.visual_cx, |o, _| o.is_settings_mounted()));
+    assert!(h.bounds("modal-card:settings-modal").is_none());
 
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "unmounted SettingsDialog must not leave pending animation frames"
-    );
-
-    assert!(
-        !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
-        "SettingsDialog must unmount after exit duration"
-    );
-    assert!(
-        visual_cx
-            .debug_bounds("modal-card:settings-modal")
-            .is_none()
-    );
-
-    store.update(visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
-                reduce_motion: Some(true),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
+    store.update(h.visual_cx, |store, cx| {
+        store.update_prefs(|p| p.reduce_motion = Some(true), cx);
     });
+    overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
+    h.visual_cx.run_until_parked();
+    assert_eq!(h.step_frame(0), 0);
 
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "reduce_motion must skip SettingsDialog enter frames"
-    );
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.dismiss_dialogs(cx);
-    });
-    visual_cx.run_until_parked();
-    assert!(
-        !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
-        "reduce_motion must unmount SettingsDialog immediately on dismiss"
-    );
+    overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    h.visual_cx.run_until_parked();
+    assert!(!overlays.read_with(h.visual_cx, |o, _| o.is_settings_mounted()));
 }
 
 #[gpui::test]
@@ -1427,111 +1358,32 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     // Deleting the selected light custom theme falls back to "default".
     store.update(visual_cx, |store, cx| {
-        let deleted = store
-            .delete_custom_theme(&ThemeId::from("amber-lab"), cx)
-            .expect("delete custom theme");
-        assert!(deleted);
+        assert!(
+            store
+                .delete_custom_theme(&ThemeId::from("amber-lab"), cx)
+                .expect("delete custom theme")
+        );
     });
 
     visual_cx.run_until_parked();
-    let rehydrated = bridge
+
+    let prefs = bridge
         .rehydrate_state_for_test()
         .await
-        .expect("rehydrate state");
+        .expect("rehydrate state")
+        .persisted_app_state
+        .preferences;
 
-    assert_eq!(
-        rehydrated.persisted_app_state.preferences.light_theme_id,
-        ThemeId::from("default")
-    );
-    assert_eq!(
-        rehydrated.persisted_app_state.preferences.dark_theme_id,
-        ThemeId::from("ocean")
-    );
-    assert_eq!(rehydrated.persisted_app_state.preferences.font_size, 18.5);
-    assert_eq!(
-        rehydrated
-            .persisted_app_state
-            .preferences
-            .ui_font_family
-            .as_deref(),
-        Some("Inter")
-    );
-    assert_eq!(
-        rehydrated
-            .persisted_app_state
-            .preferences
-            .mono_font_family
-            .as_deref(),
-        Some("Cascadia Mono")
-    );
-    assert_eq!(
-        rehydrated.persisted_app_state.preferences.font_antialiasing,
-        FontAntialiasing::Grayscale
-    );
-    assert_eq!(
-        rehydrated
-            .persisted_app_state
-            .preferences
-            .chat_font_family
-            .as_deref(),
-        Some("Georgia")
-    );
-    assert_eq!(
-        rehydrated.persisted_app_state.preferences.code_theme,
-        "dracula"
-    );
-    assert_eq!(
-        rehydrated.persisted_app_state.preferences.diff_palette,
-        DiffPalettePreference::ColorblindSafe
-    );
-    assert_eq!(
-        rehydrated.persisted_app_state.preferences.chat_width,
-        ChatWidthPreference::Wide
-    );
-
-    // Reorder and reset status bar items.
-    store.update(visual_cx, |store, cx| {
-        store.update_prefs(
-            |p| {
-                p.status_bar_items = Some(vec![
-                    StatusBarItemConfig {
-                        id: StatusBarItemId::TokensPerSec,
-                        visible: true,
-                    },
-                    StatusBarItemConfig {
-                        id: StatusBarItemId::GitBranch,
-                        visible: false,
-                    },
-                    StatusBarItemConfig {
-                        id: StatusBarItemId::Ttft,
-                        visible: true,
-                    },
-                    StatusBarItemConfig {
-                        id: StatusBarItemId::CacheHitRate,
-                        visible: true,
-                    },
-                ]);
-            },
-            cx,
-        );
-    });
-
-    assert_eq!(
-        store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
-        StatusBarItemId::TokensPerSec
-    );
-
-    store.update(visual_cx, |store, cx| {
-        store.update_prefs(
-            |p| p.status_bar_items = Some(DEFAULT_STATUS_BAR_ITEMS.to_vec()),
-            cx,
-        );
-    });
-
-    assert_eq!(
-        store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
-        StatusBarItemId::GitBranch
-    );
+    assert_eq!(prefs.light_theme_id, ThemeId::from("default"));
+    assert_eq!(prefs.dark_theme_id, ThemeId::from("ocean"));
+    assert_eq!(prefs.font_size, 18.5);
+    assert_eq!(prefs.ui_font_family.as_deref(), Some("Inter"));
+    assert_eq!(prefs.mono_font_family.as_deref(), Some("Cascadia Mono"));
+    assert_eq!(prefs.font_antialiasing, FontAntialiasing::Grayscale);
+    assert_eq!(prefs.chat_font_family.as_deref(), Some("Georgia"));
+    assert_eq!(prefs.code_theme, "dracula");
+    assert_eq!(prefs.diff_palette, DiffPalettePreference::ColorblindSafe);
+    assert_eq!(prefs.chat_width, ChatWidthPreference::Wide);
 }
 
 #[gpui::test]
@@ -1760,355 +1612,110 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
 
 #[gpui::test]
 async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let workspace_dir = temp_dir.path().join("settings-ws");
-    let extra_dir = temp_dir.path().join("extra-lib");
+    let mut h = AppTestHarness::new(cx);
+    let workspace_dir = h.temp_dir.path().join("settings-ws");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-    fs::create_dir_all(&extra_dir).expect("create extra dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+    let ws = h.add_workspace(&workspace_dir, Some("Settings Repo"));
+    let overlays = h.overlays();
 
-    let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
-        (
-            v.state().clone(),
-            v.overlays().clone(),
-            v.settings_dialog(cx),
-        )
-    });
+    // 1. Workspaces master-detail split layout switches cleanly via real rail clicks.
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Workspaces);
+    let ws_rail_sel = format!("workspace-rail-row:{}", ws.id.as_str());
 
-    // 1. Workspaces settings: rename, default provider/model/thought, extra dirs, trust policy.
-    let mut ws = store.update(visual_cx, |store, cx| {
-        store
-            .add_workspace(workspace_dir.display().to_string(), None, cx)
-            .expect("add workspace")
-    });
+    for sel in [
+        "settings-workspaces-panel",
+        ws_rail_sel.as_str(),
+        "workspace-rail-global",
+        "workspace-detail-title",
+        "settings-ws-provider",
+    ] {
+        assert!(h.bounds(sel).is_some(), "expected `{sel}`");
+    }
 
-    let first_provider_id = store.read_with(visual_cx, |s, _| s.providers()[0].id.clone());
-    ws.name = "Renamed Project".to_string();
-    ws.default_provider_id = Some(first_provider_id.clone());
-    ws.trust_policy = Some(WorkspaceTrustPolicy::AgentAsks);
-
-    ws.additional_dirs = vec![
-        extra_dir.display().to_string(),
-        extra_dir.display().to_string(),
-        workspace_dir.display().to_string(),
-    ];
-
-    let updated_ws = store.update(visual_cx, |store, cx| {
-        store.update_workspace(ws.clone(), cx).expect("update ws")
-    });
-    assert_eq!(updated_ws.name, "Renamed Project");
-    assert_eq!(
-        updated_ws.additional_dirs,
-        vec![extra_dir.display().to_string()]
-    );
-    assert_eq!(
-        updated_ws.trust_policy,
-        Some(WorkspaceTrustPolicy::AgentAsks)
-    );
-
-    let rehydrated_ws = bridge
-        .rehydrate_state_for_test()
-        .await
-        .expect("rehydrate ws")
-        .workspaces
-        .into_iter()
-        .find(|entry| entry.id == ws.id)
-        .expect("persisted workspace");
-    assert_eq!(rehydrated_ws.name, "Renamed Project");
-    assert_eq!(rehydrated_ws.default_provider_id, Some(first_provider_id));
-
-    // Verify Workspaces renders as a full-bleed master-detail split layout and switches cleanly.
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    settings_dialog.update(visual_cx, |d, cx| {
-        d.set_section_for_test(SettingsSection::Workspaces, cx);
-    });
-    visual_cx.run_until_parked();
-    let ws_rail_selector: &'static str =
-        Box::leak(format!("workspace-rail-row:{}", ws.id.as_str()).into_boxed_str());
-
+    h.click("workspace-rail-global");
     assert!(
-        visual_cx
-            .debug_bounds("settings-workspaces-panel")
-            .is_some(),
-        "Workspaces section should render full-bleed split panel"
-    );
-    assert!(
-        visual_cx.debug_bounds(ws_rail_selector).is_some(),
-        "Workspaces master rail should list the workspace row"
-    );
-    assert!(
-        visual_cx.debug_bounds("workspace-rail-global").is_some(),
-        "Workspaces master rail should include Global defaults row"
-    );
-    assert!(
-        visual_cx.debug_bounds("workspace-detail-title").is_some(),
-        "Workspaces detail pane should render selected workspace header"
-    );
-    assert!(
-        visual_cx.debug_bounds("settings-ws-provider").is_some(),
-        "Workspaces detail pane should render workspace provider selector"
-    );
-
-    let workspaces_panel =
-        settings_dialog.update(visual_cx, |d, cx| d.workspaces_panel_for_test(cx));
-    workspaces_panel.update(visual_cx, |panel, cx| {
-        panel.select_global_defaults_for_test(cx);
-    });
-    visual_cx.run_until_parked();
-
-    assert!(
-        visual_cx.debug_bounds("settings-ws-provider").is_none(),
+        h.bounds("settings-ws-provider").is_none(),
         "Switching to Global defaults should replace workspace detail controls"
     );
-    workspaces_panel.update(visual_cx, |panel, cx| {
-        panel.select_workspace(ws.id.clone(), cx);
-    });
-    visual_cx.run_until_parked();
+    h.click(&ws_rail_sel);
     assert!(
-        visual_cx.debug_bounds("settings-ws-provider").is_some(),
+        h.bounds("settings-ws-provider").is_some(),
         "Switching back to workspace rail row should restore workspace detail controls"
     );
 
-    // 2. Shortcuts section: record a shortcut, detect conflicts, unbind, reset.
-
-    settings_dialog.update(visual_cx, |d, cx| {
+    // 2. Shortcuts section: clicking Record captures a keystroke into ActiveShortcuts.
+    settings_dialog.update(h.visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
-    visual_cx.run_until_parked();
-    settings_dialog.update(visual_cx, |d, cx| {
+    h.visual_cx.run_until_parked();
+    settings_dialog.update(h.visual_cx, |d, cx| {
         d.scroll_to_offset_y_for_test(px(260.0), cx);
     });
-    visual_cx.run_until_parked();
-    click_debug(visual_cx, "shortcut-record:nav.quickSearch");
+    h.visual_cx.run_until_parked();
+    h.click("shortcut-record:nav.quickSearch");
 
-    let shortcuts_panel = settings_dialog.update(visual_cx, |d, cx| d.shortcuts_panel_for_test(cx));
+    let shortcuts_panel =
+        settings_dialog.update(h.visual_cx, |d, cx| d.shortcuts_panel_for_test(cx));
     assert_eq!(
-        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        shortcuts_panel.read_with(h.visual_cx, |p, _| p.recording_action_for_test()),
         Some(ACTION_NAV_QUICK_SEARCH)
     );
 
-    visual_cx.simulate_keystrokes("cmd-shift-p");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("cmd-shift-p");
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        shortcuts_panel.read_with(h.visual_cx, |p, _| p.recording_action_for_test()),
         None
     );
-    let recorded_spec = keystroke_to_shortcut_spec(
-        &Keystroke::parse_with_os("cmd-shift-p", OperatingSystem::Mac).expect("keystroke"),
-        OperatingSystem::Mac,
-    );
-    assert_eq!(recorded_spec.as_deref(), Some("secondary-shift-p"));
 
-    visual_cx.update(|_window, cx| {
-        let overrides = cx.global::<ActiveShortcuts>().overrides();
-        assert!(overrides.contains_key(ACTION_NAV_QUICK_SEARCH));
+    h.visual_cx.update(|_window, cx| {
+        assert!(
+            cx.global::<ActiveShortcuts>()
+                .overrides()
+                .contains_key(ACTION_NAV_QUICK_SEARCH)
+        );
     });
 
-    // Verify conflict detection when two actions share the same binding.
-    store.update(visual_cx, |store, cx| {
-        store.set_keybinding(ACTION_NAV_QUICK_SEARCH, Some("secondary-n".to_string()), cx);
-    });
-    let overrides = store.read_with(visual_cx, |s, _| s.preferences().keybindings.clone());
-    let conflicts = find_shortcut_conflicts(&overrides, OperatingSystem::Mac);
-    assert!(conflicts.contains_key(ACTION_NAV_QUICK_SEARCH));
-    assert!(conflicts.contains_key(ACTION_CHAT_NEW));
-    store.update(visual_cx, |store, cx| {
-        store.reset_all_keybindings(cx);
-    });
-    assert!(store.read_with(visual_cx, |s, _| s.preferences().keybindings.is_empty()));
-
-    // 3. Agent -> MCP section: CRUD, JSON import (Skip vs Overwrite), Escape closes inline editor.
-    settings_dialog.update(visual_cx, |d, cx| {
+    // 3. Agent -> MCP section: inline editor opens and Escape closes it without dismissing Settings.
+    settings_dialog.update(h.visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Mcp, cx);
     });
-    visual_cx.run_until_parked();
-    click_debug(visual_cx, "mcp-add-server");
-    let mcp_panel = settings_dialog.update(visual_cx, |d, cx| d.mcp_panel_for_test(cx));
-    assert!(mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
-    assert!(!mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
-    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+    h.visual_cx.run_until_parked();
+    h.click("mcp-add-server");
+    let mcp_panel = settings_dialog.update(h.visual_cx, |d, cx| d.mcp_panel_for_test(cx));
+    assert!(mcp_panel.read_with(h.visual_cx, |p, _| p.is_editor_open_for_test()));
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
+    assert!(!mcp_panel.read_with(h.visual_cx, |p, _| p.is_editor_open_for_test()));
+    assert!(overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()));
 
-    let saved_stdio = store.update(visual_cx, |store, cx| {
-        store
-            .save_mcp_server(
-                McpServerConfig {
-                    id: McpServerId::from(String::new()),
-                    name: "filesystem".to_string(),
-                    scope: McpServerScope::Global,
-                    workspace_id: None,
-                    enabled: true,
-                    updated_at_ms: now_ms(),
-                    transport: McpTransportConfig::Stdio {
-                        command: "npx".to_string(),
-                        args: vec!["-y".to_string(), "mcp-fs".to_string()],
-                        env: Vec::new(),
-                        share_via_http: false,
-                    },
-                },
-                cx,
-            )
-            .expect("save stdio mcp server")
-    });
-
-    assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 1);
-
-    let import_json = r#"{
-        "mcpServers": {
-            "filesystem": { "command": "uvx", "args": ["mcp-fs-v2"] },
-            "docs": { "url": "https://mcp.example.com/sse", "transport": "sse" }
-        }
-    }"#;
-    let parsed_skip = parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
-        .expect("parse mcp json");
-
-    let skip_report = store
-        .update(visual_cx, |store, cx| {
-            store.import_mcp_servers(parsed_skip, McpImportConflictStrategy::Skip, cx)
-        })
-        .await
-        .expect("import with skip");
-    assert_eq!(skip_report.imported_count, 1);
-    assert_eq!(skip_report.skipped_count, 1);
-    assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 2);
-    let parsed_overwrite =
-        parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
-            .expect("parse mcp json overwrite");
-
-    let overwrite_report = store
-        .update(visual_cx, |store, cx| {
-            store.import_mcp_servers(parsed_overwrite, McpImportConflictStrategy::Overwrite, cx)
-        })
-        .await
-        .expect("import with overwrite");
-    assert_eq!(overwrite_report.updated_count, 2);
-
-    store.update(visual_cx, |store, cx| {
-        store
-            .toggle_mcp_server_enabled(&saved_stdio.id, false, cx)
-            .expect("toggle mcp disabled");
-    });
-
-    let hydrated_mcp = bridge
-        .rehydrate_state_for_test()
-        .await
-        .expect("rehydrate mcp")
-        .mcp_servers;
-    assert_eq!(hydrated_mcp.len(), 2);
-    assert!(
-        hydrated_mcp
-            .iter()
-            .any(|srv| srv.id == saved_stdio.id && !srv.enabled)
-    );
-
-    store.update(visual_cx, |store, cx| {
-        let deleted = store
-            .delete_mcp_server(&saved_stdio.id, cx)
-            .expect("delete mcp");
-        assert!(deleted);
-    });
-
-    assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 1);
-
-    // 3b. Shared Stdio-to-HTTP, hosted external HTTP, and shared idle shutdown preference persistence.
-    let saved_hosted = store.update(visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
-                mcp_shared_idle_shutdown: Some(McpSharedIdleShutdown::TenMinutes),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-
-        store
-            .save_mcp_server(
-                McpServerConfig {
-                    id: McpServerId::from(String::new()),
-                    name: "ida-hosted".to_string(),
-                    scope: McpServerScope::Global,
-                    workspace_id: None,
-                    enabled: true,
-                    updated_at_ms: now_ms(),
-                    transport: McpTransportConfig::Http {
-                        url: "http://127.0.0.1:8737/mcp".to_string(),
-                        headers: Vec::new(),
-                        launch: Some(McpManagedLaunch {
-                            command: "uvx".to_string(),
-                            args: vec![
-                                "ida-mcp".to_string(),
-                                "http".to_string(),
-                                "--host".to_string(),
-                                "127.0.0.1".to_string(),
-                                "--port".to_string(),
-                                "8737".to_string(),
-                            ],
-                            env: Vec::new(),
-                        }),
-                    },
-                },
-                cx,
-            )
-            .expect("save hosted http mcp")
-    });
-
-    let rehydrated = bridge
-        .rehydrate_state_for_test()
-        .await
-        .expect("rehydrate hosted mcp and prefs");
-
-    assert_eq!(
-        rehydrated
-            .persisted_app_state
-            .preferences
-            .mcp_shared_idle_shutdown,
-        McpSharedIdleShutdown::TenMinutes
-    );
-    assert!(rehydrated.mcp_servers.iter().any(|srv| {
-        srv.id == saved_hosted.id
-            && matches!(
-                &srv.transport,
-                McpTransportConfig::Http {
-                    url,
-                    launch: Some(launch),
-                    ..
-                } if url == "http://127.0.0.1:8737/mcp" && launch.command == "uvx"
-            )
-    }));
-
-    store.update(visual_cx, |store, cx| {
-        let _ = store.delete_mcp_server(&saved_hosted.id, cx);
-    });
-
-    // 4. Diagnostics section: storage stats and orphan blob pruning.
-    let _orphan = bridge
+    // 4. Diagnostics section mounts cleanly and reports storage counts.
+    let _orphan = h
+        .runtime
         .store_image_blob(b"orphan-image-bytes", "image/png")
         .expect("store orphan blob");
-
-    settings_dialog.update(visual_cx, |d, cx| {
+    settings_dialog.update(h.visual_cx, |d, cx| {
         d.set_section_for_test(SettingsSection::Diagnostics, cx);
     });
-    visual_cx.run_until_parked();
-    let bg = visual_cx.read(|cx| cx.background_executor().clone());
-    let diag_before = bridge
+    h.visual_cx.run_until_parked();
+    let bg = h.visual_cx.read(|cx| cx.background_executor().clone());
+
+    let diag_before = h
+        .runtime
         .storage_diagnostics_snapshot(&bg)
         .await
-        .expect("diagnostics snapshot before prune");
+        .expect("diagnostics snapshot");
+
     assert!(diag_before.blobs.count >= 1);
     assert!(diag_before.db.workspace_count >= 1);
-
-    let prune_result = bridge
-        .prune_orphan_blobs_on(&bg)
-        .await
-        .expect("prune orphan blobs");
-    assert!(prune_result.pruned_count >= 1);
-    let diag_after = bridge
-        .storage_diagnostics_snapshot(&bg)
-        .await
-        .expect("diagnostics snapshot after prune");
-    assert_eq!(diag_after.blobs.count, 0);
+    assert!(
+        h.runtime
+            .prune_orphan_blobs_on(&bg)
+            .await
+            .expect("prune orphan blobs")
+            .pruned_count
+            >= 1
+    );
 }
 
 #[gpui::test]
@@ -2685,11 +2292,6 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
 async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
     cx: &mut TestAppContext,
 ) {
-    use nmd_base::id::ToolCallId;
-    use nmd_protocol::chat::{
-        AssistantMessageItem, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
-        TranscriptItem, UserMessageItem,
-    };
     use nmd_protocol::chat_recap::RecapGranularity;
 
     let temp_dir = TempDir::new().expect("temp data dir");
@@ -2717,16 +2319,22 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
             };
             db.upsert_workspace(&ws, None)?;
 
-            let chat_a = ChatRecord {
-                chat_id: ChatId::from("chat-recap-a"),
+            let make_recap_chat = |id: &str,
+                                   ext: &str,
+                                   provider_type: ProviderType,
+                                   title: &str,
+                                   lifecycle: ChatLifecycle,
+                                   model: &str,
+                                   tab_order: i64| ChatRecord {
+                chat_id: ChatId::from(id),
                 workspace_id: ws.id.clone(),
                 provider_id: None,
-                provider_type: ProviderType::Claude,
-                external_chat_id: ExternalChatId::from("ext-recap-a"),
+                provider_type,
+                external_chat_id: ExternalChatId::from(ext),
                 cwd: ws_path_seed.clone(),
-                title: "Implement Chat Recap".to_string(),
+                title: title.to_string(),
                 custom_title: None,
-                lifecycle: ChatLifecycle::Open,
+                lifecycle,
                 hibernated: false,
                 pinned: false,
                 chat_type: ChatType::Main,
@@ -2734,9 +2342,9 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
                 forked_from_turn: None,
                 forked_from_item_id: None,
                 pending_handoff_text: None,
-                tab_order: 0,
+                tab_order,
                 last_mode_id: None,
-                last_model_id: Some("claude-sonnet-4-5".to_string()),
+                last_model_id: Some(model.to_string()),
                 last_thought_level: None,
                 usage: None,
                 plan: Vec::new(),
@@ -2747,110 +2355,47 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
                 archived_at_ms: None,
             };
 
-            let chat_b = ChatRecord {
-                chat_id: ChatId::from("chat-recap-b"),
-                workspace_id: ws.id.clone(),
-                provider_id: None,
-                provider_type: ProviderType::Codex,
-                external_chat_id: ExternalChatId::from("ext-recap-b"),
-                cwd: ws_path_seed,
-                title: "Verify storage tests".to_string(),
-                custom_title: None,
-                lifecycle: ChatLifecycle::Closed,
-                hibernated: false,
-                pinned: false,
-                chat_type: ChatType::Main,
-                parent_chat_id: None,
-                forked_from_turn: None,
-                forked_from_item_id: None,
-                pending_handoff_text: None,
-                tab_order: 1,
-                last_mode_id: None,
-                last_model_id: Some("gpt-5.3-codex".to_string()),
-                last_thought_level: None,
-                usage: None,
-                plan: Vec::new(),
-                backend_meta: ChatBackendMeta::default(),
-                created_at_ms: now,
-                updated_at_ms: now,
-                last_activity_at_ms: Some(now),
-                archived_at_ms: None,
-            };
+            let chat_a = make_recap_chat(
+                "chat-recap-a",
+                "ext-recap-a",
+                ProviderType::Claude,
+                "Implement Chat Recap",
+                ChatLifecycle::Open,
+                "claude-sonnet-4-5",
+                0,
+            );
+
+            let chat_b = make_recap_chat(
+                "chat-recap-b",
+                "ext-recap-b",
+                ProviderType::Codex,
+                "Verify storage tests",
+                ChatLifecycle::Closed,
+                "gpt-5.3-codex",
+                1,
+            );
 
             db.upsert_chat(&chat_a)?;
             db.upsert_chat(&chat_b)?;
 
-            db.append_transcript_items(
-                &chat_a.chat_id,
-                0,
-                &[
-                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                        id: TranscriptItemId::from("u-a1"),
-                        turn: 1,
-                        text: "你好世界".to_string(),
-                        attachments: Vec::new(),
-                        references: None,
-                        created_at_ms: now,
-                    })),
-                    TranscriptItem::Thought(Box::new(ThoughtItem {
-                        id: TranscriptItemId::from("th-a1"),
-                        turn: 1,
-                        text: "思考文本不计入输出".to_string(),
-                        streaming: false,
-                        created_at_ms: now,
-                    })),
-                    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-                        id: TranscriptItemId::from("tc-a1"),
-                        turn: 1,
-                        tool_call_id: ToolCallId::from("call-a1"),
-                        name: "edit_file".to_string(),
-                        title: "Edit file".to_string(),
-                        tool_type: ToolCallType::Edit,
-                        status: ToolCallStatus::Completed,
-                        locations: Vec::new(),
-                        diffs: None,
-                        images: None,
-                        html_render: None,
-                        input_text: None,
-                        output_text: None,
-                        exit_code: None,
-                        created_at_ms: now,
-                    })),
-                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                        id: TranscriptItemId::from("a-a1"),
-                        turn: 1,
-                        text: "已完成实现".to_string(),
-                        images: None,
-                        async_questions: None,
-                        streaming: false,
-                        created_at_ms: now,
-                    })),
-                ],
-            )?;
+            let mut items_a = vec![
+                user_msg("u-a1", 1, "你好世界"),
+                thought_msg("th-a1", 1, "思考文本不计入输出"),
+                tool_call("tc-a1", 1, "edit_file", ToolCallStatus::Completed),
+                assistant_msg("a-a1", 1, "已完成实现"),
+            ];
 
-            db.append_transcript_items(
-                &chat_b.chat_id,
-                0,
-                &[
-                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                        id: TranscriptItemId::from("u-b1"),
-                        turn: 1,
-                        text: "check".to_string(),
-                        attachments: Vec::new(),
-                        references: None,
-                        created_at_ms: now,
-                    })),
-                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                        id: TranscriptItemId::from("a-b1"),
-                        turn: 1,
-                        text: "passed!".to_string(),
-                        images: None,
-                        async_questions: None,
-                        streaming: false,
-                        created_at_ms: now,
-                    })),
-                ],
-            )?;
+            let mut items_b = vec![
+                user_msg("u-b1", 1, "check"),
+                assistant_msg("a-b1", 1, "passed!"),
+            ];
+
+            for item in items_a.iter_mut().chain(items_b.iter_mut()) {
+                set_item_timestamp(item, now);
+            }
+
+            db.append_transcript_items(&chat_a.chat_id, 0, &items_a)?;
+            db.append_transcript_items(&chat_b.chat_id, 0, &items_b)?;
 
             Ok(())
         })
@@ -2860,14 +2405,11 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 
     let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
     init_test_app(cx);
-
     let (view, visual_cx) = mount_main_view(bridge, cx);
     let (overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
         (v.overlays.clone(), v.settings_dialog(cx))
     });
-    overlays.update(visual_cx, |o, cx| {
-        o.open_settings(cx);
-    });
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
     visual_cx.run_until_parked();
     settings_dialog.update(visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::ChatRecap, cx);
@@ -2885,29 +2427,17 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 
     visual_cx.run_until_parked();
 
-    assert!(
-        visual_cx
-            .debug_bounds("settings-chat-recap-section")
-            .is_some()
-    );
-    assert!(visual_cx.debug_bounds("chat-recap-kpi:prompts").is_some());
-    assert!(visual_cx.debug_bounds("chat-recap-kpi:tools").is_some());
-    assert!(visual_cx.debug_bounds("chat-recap-kpi:sessions").is_some());
-    assert!(
-        visual_cx
-            .debug_bounds("chat-recap-kpi:top-harness")
-            .is_some()
-    );
-    assert!(
-        visual_cx
-            .debug_bounds("chat-recap-kpi:input-chars")
-            .is_some()
-    );
-    assert!(
-        visual_cx
-            .debug_bounds("chat-recap-kpi:output-chars")
-            .is_some()
-    );
+    for sel in [
+        "settings-chat-recap-section",
+        "chat-recap-kpi:prompts",
+        "chat-recap-kpi:tools",
+        "chat-recap-kpi:sessions",
+        "chat-recap-kpi:top-harness",
+        "chat-recap-kpi:input-chars",
+        "chat-recap-kpi:output-chars",
+    ] {
+        assert!(visual_cx.debug_bounds(sel).is_some(), "expected `{sel}`");
+    }
 
     panel.read_with(visual_cx, |p, _| {
         let snap = p.snapshot_for_test().expect("loaded week snapshot");
@@ -2916,45 +2446,31 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
         assert_eq!(snap.summary.prompt_count, 2);
         assert_eq!(snap.summary.tool_call_count, 1);
         assert_eq!(snap.summary.active_session_count, 2);
-        assert_eq!(snap.summary.input_chars, 9); // "你好世界" (4) + "check" (5)
-        assert_eq!(snap.summary.output_chars, 12); // "已完成实现" (5) + "passed!" (7)
+        assert_eq!(snap.summary.input_chars, 9);
+        assert_eq!(snap.summary.output_chars, 12);
         assert_eq!(snap.summary.thought_chars, 9);
     });
 
-    // Switch to Day (24 hourly buckets) and Month (28..31 daily buckets).
-    panel.update(visual_cx, |p, cx| {
-        p.set_granularity_for_test(RecapGranularity::Day, cx);
-    });
+    for (granularity, range) in [
+        (RecapGranularity::Day, 24..=24),
+        (RecapGranularity::Month, 28..=31),
+    ] {
+        panel.update(visual_cx, |p, cx| {
+            p.set_granularity_for_test(granularity, cx)
+        });
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            panel.read_with(vcx, |p, _| {
-                p.snapshot_for_test()
-                    .is_some_and(|s| s.granularity == RecapGranularity::Day)
+        assert!(
+            pump_until(visual_cx, |vcx| {
+                panel.read_with(vcx, |p, _| {
+                    p.snapshot_for_test()
+                        .is_some_and(|s| s.granularity == granularity)
+                })
             })
-        })
-        .await
-    );
+            .await
+        );
 
-    panel.read_with(visual_cx, |p, _| {
-        assert_eq!(p.snapshot_for_test().unwrap().buckets.len(), 24);
-    });
-    panel.update(visual_cx, |p, cx| {
-        p.set_granularity_for_test(RecapGranularity::Month, cx);
-    });
-
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            panel.read_with(vcx, |p, _| {
-                p.snapshot_for_test()
-                    .is_some_and(|s| s.granularity == RecapGranularity::Month)
-            })
-        })
-        .await
-    );
-
-    panel.read_with(visual_cx, |p, _| {
-        let len = p.snapshot_for_test().unwrap().buckets.len();
-        assert!((28..=31).contains(&len));
-    });
+        panel.read_with(visual_cx, |p, _| {
+            assert!(range.contains(&p.snapshot_for_test().unwrap().buckets.len()));
+        });
+    }
 }

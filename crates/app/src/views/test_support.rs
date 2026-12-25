@@ -1,25 +1,76 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
-    WindowAppearance,
+    AppContext, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, Render,
+    TestAppContext, VisualTestContext, Window, WindowAppearance,
 };
 use gpui_tokio::Tokio;
+use nmd_base::id::ProviderId;
 use nmd_chat::runtime::AgentClientFactory;
+use nmd_chat_ui::ChatView;
 use nmd_i18n::ResolvedLocale;
+use nmd_storage::records::WorkspaceConfig;
+use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::time::sleep;
 
+use super::composer_view::ComposerView;
 use super::{MainView, ShellOverlayState};
 use crate::app_runtime::AppRuntime;
-use crate::app_state::{AppState, sync_ui_labels};
+use crate::app_state::{AppState, ChatSummary, sync_ui_labels};
+
+static INTERNED_SELECTORS: LazyLock<Mutex<HashSet<&'static str>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Interns a dynamic debug selector string once per unique value so tests avoid raw `Box::leak`.
+pub(super) fn selector_str(selector: &str) -> &'static str {
+    let mut set = INTERNED_SELECTORS.lock();
+
+    if let Some(&existing) = set.get(selector) {
+        return existing;
+    }
+
+    let leaked: &'static str = Box::leak(selector.to_string().into_boxed_str());
+    set.insert(leaked);
+
+    leaked
+}
+
+/// Looks up debug bounds for any static or dynamically formatted selector string.
+pub(super) fn debug_bounds_of(
+    visual_cx: &mut VisualTestContext,
+    selector: &str,
+) -> Option<Bounds<Pixels>> {
+    visual_cx.debug_bounds(selector_str(selector))
+}
+
+/// Encodes a solid-color PNG image in memory for image attachment and gallery tests.
+pub(super) fn make_solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut img_buf = image::RgbaImage::new(width, height);
+
+    for pixel in img_buf.pixels_mut() {
+        *pixel = image::Rgba(rgba);
+    }
+
+    let mut bytes = Vec::new();
+    let mut cursor = Cursor::new(&mut bytes);
+    image::DynamicImage::ImageRgba8(img_buf)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .expect("encode png");
+
+    bytes
+}
 
 /// Builder for [`AppTestHarness`] that centralizes TempDir, `AppRuntime`, `init_test_app`, and
-/// `MainView` mounting so GPUI integration tests avoid repeated boilerplate.
+/// `MainView` mounting so GPUI integration tests avoid repeated setup code.
 #[allow(dead_code)]
 pub(super) struct AppTestBuilder {
     use_disk_db: bool,
+    park_on_mount: bool,
     client_factory: Option<Arc<dyn AgentClientFactory>>,
 }
 
@@ -27,6 +78,11 @@ pub(super) struct AppTestBuilder {
 impl AppTestBuilder {
     pub(super) fn disk_db(mut self) -> Self {
         self.use_disk_db = true;
+        self
+    }
+
+    pub(super) fn raw(mut self) -> Self {
+        self.park_on_mount = false;
         self
     }
 
@@ -47,7 +103,12 @@ impl AppTestBuilder {
         };
 
         init_test_app(cx);
-        let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
+
+        let (view, visual_cx) = if self.park_on_mount {
+            mount_main_view(runtime.clone(), cx)
+        } else {
+            mount_main_view_raw(runtime.clone(), cx)
+        };
 
         AppTestHarness {
             temp_dir,
@@ -73,8 +134,24 @@ impl<'a> AppTestHarness<'a> {
     pub(super) fn builder() -> AppTestBuilder {
         AppTestBuilder {
             use_disk_db: false,
+            park_on_mount: true,
             client_factory: None,
         }
+    }
+
+    pub(super) fn new(cx: &'a mut TestAppContext) -> Self {
+        Self::builder().mount(cx)
+    }
+
+    pub(super) fn disk(cx: &'a mut TestAppContext) -> Self {
+        Self::builder().disk_db().mount(cx)
+    }
+
+    pub(super) fn with_factory(
+        factory: Arc<dyn AgentClientFactory>,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        Self::builder().raw().with_factory(factory).mount(cx)
     }
 
     pub(super) fn store(&mut self) -> Entity<AppState> {
@@ -82,24 +159,125 @@ impl<'a> AppTestHarness<'a> {
             .read_with(self.visual_cx, |view, _| view.store.clone())
     }
 
+    pub(super) fn overlays(&mut self) -> Entity<ShellOverlayState> {
+        self.view
+            .read_with(self.visual_cx, |view, _| view.overlays.clone())
+    }
+
+    pub(super) fn composer(&mut self) -> Entity<ComposerView> {
+        self.view.read_with(self.visual_cx, |view, cx| {
+            view.workspace_view().read(cx).composer_view().clone()
+        })
+    }
+
+    pub(super) fn active_chat_view(&mut self) -> Entity<ChatView> {
+        self.view.read_with(self.visual_cx, |view, cx| {
+            view.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .expect("active chat view")
+        })
+    }
+
+    pub(super) fn add_workspace(&mut self, path: &Path, name: Option<&str>) -> WorkspaceConfig {
+        let store = self.store();
+
+        store.update(self.visual_cx, |store, cx| {
+            store
+                .add_workspace(
+                    path.to_string_lossy().to_string(),
+                    name.map(str::to_string),
+                    cx,
+                )
+                .expect("add workspace")
+        })
+    }
+
+    pub(super) fn create_workspace_and_chat(
+        &mut self,
+        path: &Path,
+        ws_name: Option<&str>,
+        provider_id: Option<ProviderId>,
+        chat_title: Option<&str>,
+    ) -> (WorkspaceConfig, ChatSummary) {
+        let ws = self.add_workspace(path, ws_name);
+        let store = self.store();
+
+        let chat = store.update(self.visual_cx, |store, cx| {
+            store
+                .create_chat(
+                    Some(ws.id.clone()),
+                    provider_id,
+                    chat_title.map(str::to_string),
+                    cx,
+                )
+                .expect("create chat")
+        });
+
+        self.visual_cx.run_until_parked();
+
+        (ws, chat)
+    }
+
+    pub(super) fn submit_prompt(&mut self, text: &str) {
+        let composer = self.composer();
+        composer.update_in(self.visual_cx, |composer, window, cx| {
+            composer.set_draft_text(text, window, cx);
+            composer.submit_current(window, cx);
+        });
+    }
+
     pub(super) async fn wait_ready(&mut self) {
         wait_for_runtime(&self.runtime, self.visual_cx).await;
     }
 
-    pub(super) fn click(&mut self, selector: &'static str) {
+    pub(super) fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+        debug_bounds_of(self.visual_cx, selector)
+    }
+
+    pub(super) fn click(&mut self, selector: &str) {
         click_debug(self.visual_cx, selector);
     }
 
-    pub(super) async fn wait_visible(&mut self, selector: &'static str) {
+    pub(super) fn drag(&mut self, start: Point<Pixels>, end: Point<Pixels>) {
+        self.visual_cx
+            .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        self.visual_cx
+            .simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        self.visual_cx
+            .simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn step_frame(&mut self, advance_ms: u64) -> usize {
+        if advance_ms > 0 {
+            self.visual_cx
+                .background_executor
+                .advance_clock(Duration::from_millis(advance_ms));
+        }
+
+        let frames = self
+            .visual_cx
+            .update(|window, cx| window.simulate_next_frame(cx));
+        self.visual_cx.run_until_parked();
+
+        frames
+    }
+
+    pub(super) async fn wait_visible(&mut self, selector: &str) {
         assert!(
-            pump_until(self.visual_cx, |vcx| vcx.debug_bounds(selector).is_some()).await,
+            pump_until(self.visual_cx, |vcx| debug_bounds_of(vcx, selector)
+                .is_some())
+            .await,
             "expected debug selector `{selector}` to become visible"
         );
     }
 
-    pub(super) async fn wait_hidden(&mut self, selector: &'static str) {
+    pub(super) async fn wait_hidden(&mut self, selector: &str) {
         assert!(
-            pump_until(self.visual_cx, |vcx| vcx.debug_bounds(selector).is_none()).await,
+            pump_until(self.visual_cx, |vcx| debug_bounds_of(vcx, selector)
+                .is_none())
+            .await,
             "expected debug selector `{selector}` to become hidden"
         );
     }
@@ -185,17 +363,15 @@ pub(super) fn mount_main_view(
     (view, visual_cx)
 }
 
-pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static str) {
-    let bounds = visual_cx
-        .debug_bounds(selector)
+pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &str) {
+    let bounds = debug_bounds_of(visual_cx, selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 }
 
-pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &'static str) {
-    let bounds = visual_cx
-        .debug_bounds(selector)
+pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &str) {
+    let bounds = debug_bounds_of(visual_cx, selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
 }

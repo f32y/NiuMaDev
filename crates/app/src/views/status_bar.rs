@@ -2,6 +2,7 @@
 //! latest turn performance metrics, with placeholder states, detailed tooltips, and a hover
 //! configuration popover.
 
+#[cfg(test)]
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -37,6 +38,7 @@ pub(crate) struct StatusBar {
     phase: ChatPhase,
     metrics: Option<ChatTurnMetrics>,
     window_visible: bool,
+    #[cfg(test)]
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -77,6 +79,7 @@ impl StatusBar {
             phase: ChatPhase::Idle,
             metrics: None,
             window_visible,
+            #[cfg(test)]
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
@@ -356,6 +359,7 @@ impl StatusBar {
 
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
         let theme = cx.theme();
         let entries = self.render_visible_items(cx);

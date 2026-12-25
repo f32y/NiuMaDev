@@ -3,9 +3,11 @@
 use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
 
 use crate::chat::{
-    AssistantMessageItem, ChatConfigOption, ChatPhase, ChatSnapshot, ConfigSelectOption,
-    ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome,
-    TurnStatusItem, UserMessageItem, ViewCursor, ViewSlots,
+    AssistantMessageItem, BlobRef, ChatConfigOption, ChatPhase, ChatSnapshot, ConfigSelectOption,
+    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
+    QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ThoughtItem,
+    ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome, TurnStatusItem,
+    UrlPrompt, UserMessageItem, ViewCursor, ViewSlots,
 };
 
 /// Minimal valid 1x1 transparent PNG shared across attachment, blob, and image pipeline tests.
@@ -180,4 +182,163 @@ impl ChatSnapshotBuilder {
 
 pub fn chat_snapshot(chat_id: impl Into<ChatId>, items: Vec<TranscriptItem>) -> ChatSnapshot {
     ChatSnapshotBuilder::new(chat_id).items(items).build()
+}
+
+pub fn set_item_timestamp(item: &mut TranscriptItem, created_at_ms: u64) {
+    match item {
+        TranscriptItem::UserMessage(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::AssistantMessage(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::Thought(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::ToolCall(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::QuestionAnswer(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::Notice(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::TurnStatus(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::Subagent(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::BackgroundTask(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::Artifact(i) => i.created_at_ms = created_at_ms,
+    }
+}
+
+pub fn user_msg_with_attachments(
+    id: impl Into<TranscriptItemId>,
+    turn: u32,
+    text: impl Into<String>,
+    attachments: Vec<BlobRef>,
+) -> TranscriptItem {
+    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: id.into(),
+        turn,
+        text: text.into(),
+        attachments,
+        references: None,
+        created_at_ms: u64::from(turn) * 1_000,
+    }))
+}
+
+pub fn assistant_msg_with_images(
+    id: impl Into<TranscriptItemId>,
+    turn: u32,
+    text: impl Into<String>,
+    images: Option<Vec<BlobRef>>,
+    streaming: bool,
+) -> TranscriptItem {
+    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+        id: id.into(),
+        turn,
+        text: text.into(),
+        images,
+        async_questions: None,
+        streaming,
+        created_at_ms: u64::from(turn) * 1_000 + 100,
+    }))
+}
+
+pub fn question_option(id: &str, label: &str) -> QuestionOption {
+    QuestionOption {
+        id: id.to_string(),
+        label: label.to_string(),
+        description: None,
+        recommended: None,
+    }
+}
+
+pub fn question_field_single(
+    id: &str,
+    prompt: &str,
+    options: Vec<QuestionOption>,
+) -> QuestionField {
+    QuestionField {
+        id: id.to_string(),
+        header: None,
+        prompt: prompt.to_string(),
+        input_type: QuestionFieldType::SingleSelect,
+        options,
+        required: true,
+        allow_other: false,
+        other_field_id: None,
+        other_placeholder: None,
+        default_value: None,
+        min_length: None,
+        min_items: None,
+        max_items: None,
+    }
+}
+
+pub fn question_field_multi(id: &str, prompt: &str, options: Vec<QuestionOption>) -> QuestionField {
+    QuestionField {
+        input_type: QuestionFieldType::MultiSelect,
+        ..question_field_single(id, prompt, options)
+    }
+}
+
+pub fn question_field_text(id: &str, prompt: &str, required: bool) -> QuestionField {
+    QuestionField {
+        input_type: QuestionFieldType::Text,
+        required,
+        ..question_field_single(id, prompt, Vec::new())
+    }
+}
+
+pub fn question_prompt(
+    request_id: &str,
+    source: QuestionPromptSource,
+    questions: Vec<QuestionField>,
+) -> QuestionPrompt {
+    QuestionPrompt {
+        question_request_id: request_id.to_string(),
+        source,
+        delivery_mode: QuestionPromptDeliveryMode::Blocking,
+        source_message_id: None,
+        tool_call_id: None,
+        message: None,
+        questions,
+        subagent_id: None,
+        subagent_label: None,
+    }
+}
+
+pub fn permission_prompt(
+    request_id: &str,
+    tool_call_id: &str,
+    title: &str,
+    raw_input_preview: Option<&str>,
+) -> PermissionPrompt {
+    PermissionPrompt {
+        permission_request_id: request_id.to_string(),
+        tool_call_id: ToolCallId::from(tool_call_id),
+        title: title.to_string(),
+        tool_type: ToolCallType::Execute,
+        is_question: false,
+        raw_input_preview: raw_input_preview.map(str::to_string),
+        options: vec![
+            PermissionOption {
+                option_id: "allow_once".to_string(),
+                name: "Allow once".to_string(),
+                option_type: PermissionOptionType::AllowOnce,
+                warning: None,
+            },
+            PermissionOption {
+                option_id: "reject_once".to_string(),
+                name: "Deny".to_string(),
+                option_type: PermissionOptionType::RejectOnce,
+                warning: None,
+            },
+        ],
+        subagent_id: None,
+        subagent_label: None,
+        mcp_target: None,
+    }
+}
+
+pub fn url_prompt(request_id: &str, message: &str, url: &str, display_host: &str) -> UrlPrompt {
+    UrlPrompt {
+        elicitation_request_id: request_id.to_string(),
+        elicitation_id: format!("elicit-{request_id}"),
+        tool_call_id: None,
+        message: message.to_string(),
+        url: url.to_string(),
+        display_host: display_host.to_string(),
+        subagent_id: None,
+        subagent_label: None,
+    }
 }

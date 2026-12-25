@@ -121,11 +121,6 @@ impl WorkspacesSettingsPanel {
         false
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_global_defaults_for_test(&mut self, cx: &mut Context<Self>) {
-        self.select_global_defaults(cx);
-    }
-
     fn reconcile_selection(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let (next_selection, had_workspaces, dismiss_select) = {
             let store_ref = store.read(cx);

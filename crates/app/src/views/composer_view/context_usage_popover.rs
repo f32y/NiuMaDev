@@ -3,6 +3,7 @@
 //! Owns hover open/close timers, painted-bounds probing, and popover transition state so
 //! hover interactions and streaming usage updates never force full `ComposerView` redraws.
 
+#[cfg(test)]
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::time::Duration;
@@ -91,6 +92,7 @@ pub(crate) struct ContextUsagePopover {
     session_stats: Option<ChatSessionStats>,
     last_trigger_visual: TriggerVisualFingerprint,
     popover: HoverPopoverController,
+    #[cfg(test)]
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -116,6 +118,7 @@ impl ContextUsagePopover {
             session_stats: None,
             last_trigger_visual: TriggerVisualFingerprint::from_usage(None),
             popover: HoverPopoverController::new(HOVER_OPEN_DELAY, HOVER_CLOSE_DELAY),
+            #[cfg(test)]
             render_count: Cell::new(0),
             _subscriptions: vec![theme_sub, locale_sub],
         }
@@ -376,6 +379,7 @@ impl ContextUsagePopover {
 
 impl Render for ContextUsagePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
 
         let Some(usage) = self.usage.filter(|u| is_context_usage_visible(Some(*u))) else {

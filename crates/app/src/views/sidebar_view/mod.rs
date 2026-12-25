@@ -216,6 +216,7 @@ pub(crate) struct SidebarView {
     token_usage_button: Entity<SidebarTokenUsageButton>,
     window_visible: bool,
     relative_time_task: Option<Task<()>>,
+    #[cfg(test)]
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -374,6 +375,7 @@ impl SidebarView {
             token_usage_button,
             window_visible,
             relative_time_task: None,
+            #[cfg(test)]
             render_count: Cell::new(0),
             _subscriptions: vec![
                 store_sub,
@@ -583,6 +585,7 @@ impl SidebarView {
 
 impl Render for SidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
         let theme = cx.theme();
         let palette = sidebar_row_palette(theme);
