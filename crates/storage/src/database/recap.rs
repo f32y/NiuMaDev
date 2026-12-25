@@ -14,8 +14,8 @@ use nmd_protocol::chat_recap::{
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
+use super::query_helpers::{BackfillCursor, RowCursor};
 use super::{Database, DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::RECAP_STATS_BACKFILL_STATE_KEY;
@@ -37,14 +37,6 @@ pub struct RecapBackfillProgress {
     pub indexed_items: usize,
     pub remaining_items: usize,
     pub done: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RecapBackfillState {
-    done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    before_rowid: Option<i64>,
 }
 
 struct BackfillRawRow {
@@ -111,7 +103,7 @@ struct ChatRecapRawInputs {
     previous: RecapPreviousSummary,
 }
 
-struct HarnessAgg {
+struct HarnessAgg<'a> {
     filter_key: String,
     provider_id: Option<ProviderId>,
     provider_type: ProviderType,
@@ -119,20 +111,20 @@ struct HarnessAgg {
     icon_key: String,
     prompt_count: u64,
     tool_call_count: u64,
-    sessions: HashSet<String>,
+    sessions: HashSet<&'a str>,
     input_chars: u64,
     output_chars: u64,
-    model_prompts: HashMap<String, u64>,
+    model_prompts: HashMap<&'a str, u64>,
 }
 
-struct WorkspaceAgg {
+struct WorkspaceAgg<'a> {
     workspace_id: WorkspaceId,
     name: String,
     root_path: String,
     removed: bool,
     prompt_count: u64,
     tool_call_count: u64,
-    sessions: HashSet<String>,
+    sessions: HashSet<&'a str>,
     input_chars: u64,
     output_chars: u64,
     diff_added_lines: u64,
@@ -140,10 +132,10 @@ struct WorkspaceAgg {
 }
 
 #[derive(Default)]
-struct ModelAgg {
+struct ModelAgg<'a> {
     model_id: String,
     prompt_count: u64,
-    sessions: HashSet<String>,
+    sessions: HashSet<&'a str>,
     output_chars: u64,
 }
 
@@ -225,11 +217,13 @@ fn resolve_chat_fork_cutoff_seq(
              LIMIT 1",
         )?
         .query_row([chat_id], |row| {
+            let mut c = RowCursor::new(row);
+
             Ok(ChatForkMetaRow {
-                created_at_ms: row.get(0)?,
-                parent_chat_id: row.get(1)?,
-                forked_from_turn: row.get(2)?,
-                forked_from_item_id: row.get(3)?,
+                created_at_ms: c.next()?,
+                parent_chat_id: c.opt_text()?,
+                forked_from_turn: c.next()?,
+                forked_from_item_id: c.opt_text()?,
             })
         })
         .optional()?;
@@ -452,68 +446,17 @@ pub(super) fn copy_recap_stats_prefix(
     Ok(())
 }
 
-fn read_backfill_state(conn: &Connection) -> Result<RecapBackfillState, StorageError> {
-    let raw: Option<String> = conn
-        .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?
-        .query_row([RECAP_STATS_BACKFILL_STATE_KEY], |row| row.get(0))
-        .optional()?;
-
-    let Some(raw) = raw else {
-        return Ok(RecapBackfillState {
-            done: true,
-            before_rowid: None,
-        });
-    };
-
-    let trimmed = raw.trim();
-
-    if trimmed == "true" {
-        return Ok(RecapBackfillState {
-            done: true,
-            before_rowid: None,
-        });
-    }
-    if trimmed == "false" {
-        return Ok(RecapBackfillState {
-            done: false,
-            before_rowid: None,
-        });
-    }
-
-    Ok(
-        serde_json::from_str::<RecapBackfillState>(trimmed).unwrap_or(RecapBackfillState {
-            done: true,
-            before_rowid: None,
-        }),
-    )
-}
-
-fn write_backfill_state(conn: &Connection, state: &RecapBackfillState) -> Result<(), StorageError> {
-    let encoded = serde_json::to_string(state)?;
-    let updated_at = u64_to_i64(now_ms());
-
-    conn.prepare_cached(
-        "INSERT INTO app_state (key, value_json, updated_at_ms)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET
-           value_json = excluded.value_json,
-           updated_at_ms = excluded.updated_at_ms",
-    )?
-    .execute(params![RECAP_STATS_BACKFILL_STATE_KEY, encoded, updated_at])?;
-
-    Ok(())
-}
-
 fn load_providers_map(conn: &Connection) -> Result<HashMap<String, ProviderLookup>, StorageError> {
     let mut stmt = conn.prepare_cached("SELECT id, kind, name, icon FROM providers")?;
     let mut rows = stmt.query([])?;
     let mut map = HashMap::new();
 
     while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let kind: String = row.get(1)?;
-        let name: String = row.get(2)?;
-        let icon: String = row.get(3)?;
+        let mut c = RowCursor::new(row);
+        let id = c.text()?;
+        let kind = c.text()?;
+        let name = c.text()?;
+        let icon = c.text()?;
         let provider_type = ProviderType::parse(&kind).unwrap_or(ProviderType::Acp);
 
         let display_name = if name.trim().is_empty() {
@@ -550,11 +493,12 @@ fn load_workspaces_map(
     let mut map = HashMap::new();
 
     while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let name: String = row.get(1)?;
-        let root_path: String = row.get(2)?;
-        let ws_type_raw: Option<String> = row.get(3)?;
-        let removed_at_ms: Option<i64> = row.get(4)?;
+        let mut c = RowCursor::new(row);
+        let id = c.text()?;
+        let name = c.text()?;
+        let root_path = c.text()?;
+        let ws_type_raw = c.opt_text()?;
+        let removed_at_ms: Option<i64> = c.next()?;
 
         map.insert(
             id,
@@ -584,17 +528,18 @@ fn load_chats_map(
     let mut map = HashMap::new();
 
     while let Some(row) = rows.next()? {
-        let chat_id: String = row.get(0)?;
-        let workspace_id_raw: String = row.get(1)?;
-        let provider_id_raw: Option<String> = row.get(2)?;
-        let provider_kind_raw: String = row.get(3)?;
-        let cwd: String = row.get(4)?;
-        let title: String = row.get(5)?;
-        let custom_title: Option<String> = row.get(6)?;
-        let lifecycle_raw: String = row.get(7)?;
-        let chat_kind_raw: Option<String> = row.get(8)?;
-        let last_model_id: Option<String> = row.get(9)?;
-        let created_at_ms: i64 = row.get(10)?;
+        let mut c = RowCursor::new(row);
+        let chat_id = c.text()?;
+        let workspace_id_raw = c.text()?;
+        let provider_id_raw = c.opt_text()?;
+        let provider_kind_raw = c.text()?;
+        let cwd = c.text()?;
+        let title = c.text()?;
+        let custom_title = c.opt_text()?;
+        let lifecycle_raw = c.text()?;
+        let chat_kind_raw = c.opt_text()?;
+        let last_model_id = c.opt_text()?;
+        let created_at_ms = c.u64_ms()?;
 
         let provider_type = ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp);
         let provider_id = provider_id_raw.filter(|id| !id.trim().is_empty());
@@ -665,7 +610,7 @@ fn load_chats_map(
                 lifecycle: ChatLifecycle::parse(&lifecycle_raw),
                 chat_type: ChatType::parse(chat_kind_raw.as_deref()),
                 last_model_id: normalized_model,
-                created_at_ms: i64_to_u64(created_at_ms),
+                created_at_ms,
             },
         );
     }
@@ -694,22 +639,24 @@ fn load_stat_rows_in_range(
     )?;
 
     let mapped = stmt.query_map(params![u64_to_i64(start_ms), u64_to_i64(end_ms)], |row| {
+        let mut c = RowCursor::new(row);
+
         Ok(StatRow {
-            chat_id: row.get(0)?,
-            kind: row.get(1)?,
-            created_at_ms: i64_to_u64(row.get(2)?),
-            char_count: i64_to_u64(row.get(3)?),
-            attachment_count: i64_to_u64(row.get(4)?),
-            file_ref_count: i64_to_u64(row.get(5)?),
-            tool_name: row.get(6)?,
-            tool_type: row.get(7)?,
-            tool_status: row.get(8)?,
-            diff_added_lines: i64_to_u64(row.get(9)?),
-            diff_deleted_lines: i64_to_u64(row.get(10)?),
-            diff_file_count: i64_to_u64(row.get(11)?),
-            turn_outcome: row.get(12)?,
-            turn_duration_ms: i64_to_u64(row.get(13)?),
-            subagent_tool_count: i64_to_u64(row.get(14)?),
+            chat_id: c.text()?,
+            kind: c.text()?,
+            created_at_ms: c.u64_ms()?,
+            char_count: c.u64_ms()?,
+            attachment_count: c.u64_ms()?,
+            file_ref_count: c.u64_ms()?,
+            tool_name: c.opt_text()?,
+            tool_type: c.opt_text()?,
+            tool_status: c.opt_text()?,
+            diff_added_lines: c.u64_ms()?,
+            diff_deleted_lines: c.u64_ms()?,
+            diff_file_count: c.u64_ms()?,
+            turn_outcome: c.opt_text()?,
+            turn_duration_ms: c.u64_ms()?,
+            subagent_tool_count: c.u64_ms()?,
         })
     })?;
 
@@ -777,12 +724,22 @@ fn query_previous_summary(
         return Ok(RecapPreviousSummary::default());
     }
 
+    // Aggregate per chat inside SQLite so previous-period deltas only transfer one row per chat.
     let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, kind, char_count, diff_added_lines, diff_deleted_lines
+        "SELECT chat_id,
+                SUM(CASE WHEN kind = 'user_message' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN kind = 'user_message' THEN char_count ELSE 0 END),
+                SUM(CASE WHEN kind = 'assistant_message' THEN char_count ELSE 0 END),
+                SUM(CASE WHEN kind = 'tool_call' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN kind = 'tool_call' THEN diff_added_lines ELSE 0 END),
+                SUM(CASE WHEN kind = 'tool_call' THEN diff_deleted_lines ELSE 0 END),
+                MAX(CASE WHEN kind IN ('user_message', 'assistant_message', 'tool_call', 'thought')
+                    THEN 1 ELSE 0 END)
          FROM transcript_item_stats
          WHERE is_fork_inherited = 0
            AND created_at_ms >= ?1
-           AND created_at_ms < ?2",
+           AND created_at_ms < ?2
+         GROUP BY chat_id",
     )?;
 
     let mut rows = stmt.query(params![
@@ -790,10 +747,10 @@ fn query_previous_summary(
         u64_to_i64(query.prev_end_ms)
     ])?;
     let mut prev = RecapPreviousSummary::default();
-    let mut active_sessions: HashSet<String> = HashSet::new();
 
     while let Some(row) = rows.next()? {
-        let chat_id: String = row.get(0)?;
+        let mut c = RowCursor::new(row);
+        let chat_id = c.text()?;
 
         let Some(chat) = chats.get(&chat_id) else {
             continue;
@@ -812,46 +769,28 @@ fn query_previous_summary(
             continue;
         }
 
-        let kind: String = row.get(1)?;
-        let char_count = i64_to_u64(row.get(2)?);
-        let diff_added = i64_to_u64(row.get(3)?);
-        let diff_deleted = i64_to_u64(row.get(4)?);
+        prev.prompt_count = prev.prompt_count.saturating_add(c.u64_ms()?);
+        prev.input_chars = prev.input_chars.saturating_add(c.u64_ms()?);
+        prev.output_chars = prev.output_chars.saturating_add(c.u64_ms()?);
+        prev.tool_call_count = prev.tool_call_count.saturating_add(c.u64_ms()?);
+        prev.diff_added_lines = prev.diff_added_lines.saturating_add(c.u64_ms()?);
+        prev.diff_deleted_lines = prev.diff_deleted_lines.saturating_add(c.u64_ms()?);
 
-        match kind.as_str() {
-            "user_message" => {
-                prev.prompt_count = prev.prompt_count.saturating_add(1);
-                prev.input_chars = prev.input_chars.saturating_add(char_count);
-                active_sessions.insert(chat_id);
-            }
-            "assistant_message" => {
-                prev.output_chars = prev.output_chars.saturating_add(char_count);
-                active_sessions.insert(chat_id);
-            }
-            "tool_call" => {
-                prev.tool_call_count = prev.tool_call_count.saturating_add(1);
-                prev.diff_added_lines = prev.diff_added_lines.saturating_add(diff_added);
-                prev.diff_deleted_lines = prev.diff_deleted_lines.saturating_add(diff_deleted);
-                active_sessions.insert(chat_id);
-            }
-            "thought" => {
-                active_sessions.insert(chat_id);
-            }
-            _ => {}
+        if c.bool_nonzero()? {
+            prev.active_session_count = prev.active_session_count.saturating_add(1);
         }
     }
-
-    prev.active_session_count = active_sessions.len() as u64;
 
     Ok(prev)
 }
 
 impl DbRead<'_> {
     pub fn is_recap_stats_backfill_pending(&self) -> Result<bool, StorageError> {
-        Ok(!read_backfill_state(self.raw())?.done)
+        Ok(!BackfillCursor::read(self.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?.done)
     }
 
     pub fn get_recap_backfill_status(&self) -> Result<RecapBackfillStatus, StorageError> {
-        let state = read_backfill_state(self.raw())?;
+        let state = BackfillCursor::read(self.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
 
         if state.done {
             return Ok(RecapBackfillStatus {
@@ -957,12 +896,12 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
 
     // Harness breakdown respects workspace & bot filters, ignoring harness_filter so cards
     // remain comparable and selectable.
-    let mut harness_agg: HashMap<String, HarnessAgg> = HashMap::new();
+    let mut harness_agg: HashMap<String, HarnessAgg<'_>> = HashMap::new();
     let mut workspace_options_map: HashMap<WorkspaceId, RecapWorkspaceOption> = HashMap::new();
-    let mut workspace_agg: HashMap<WorkspaceId, WorkspaceAgg> = HashMap::new();
+    let mut workspace_agg: HashMap<WorkspaceId, WorkspaceAgg<'_>> = HashMap::new();
     let mut tool_type_agg: HashMap<ToolCallType, (u64, u64)> = HashMap::new();
     let mut tool_name_agg: HashMap<(String, ToolCallType), (u64, u64)> = HashMap::new();
-    let mut model_agg: HashMap<String, ModelAgg> = HashMap::new();
+    let mut model_agg: HashMap<String, ModelAgg<'_>> = HashMap::new();
     let mut session_agg: HashMap<&str, SessionAgg> = HashMap::new();
 
     for row in &stat_rows {
@@ -1012,21 +951,21 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
             "user_message" => {
                 h_entry.prompt_count = h_entry.prompt_count.saturating_add(1);
                 h_entry.input_chars = h_entry.input_chars.saturating_add(row.char_count);
-                h_entry.sessions.insert(row.chat_id.clone());
-                if let Some(model) = &chat.last_model_id {
-                    *h_entry.model_prompts.entry(model.clone()).or_insert(0) += 1;
+                h_entry.sessions.insert(row.chat_id.as_str());
+                if let Some(model) = chat.last_model_id.as_deref() {
+                    *h_entry.model_prompts.entry(model).or_insert(0) += 1;
                 }
             }
             "assistant_message" => {
                 h_entry.output_chars = h_entry.output_chars.saturating_add(row.char_count);
-                h_entry.sessions.insert(row.chat_id.clone());
+                h_entry.sessions.insert(row.chat_id.as_str());
             }
             "tool_call" => {
                 h_entry.tool_call_count = h_entry.tool_call_count.saturating_add(1);
-                h_entry.sessions.insert(row.chat_id.clone());
+                h_entry.sessions.insert(row.chat_id.as_str());
             }
             "thought" => {
-                h_entry.sessions.insert(row.chat_id.clone());
+                h_entry.sessions.insert(row.chat_id.as_str());
             }
             _ => {}
         }
@@ -1076,7 +1015,7 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
                 active_session_ids.insert(row.chat_id.as_str());
                 ws_entry.prompt_count = ws_entry.prompt_count.saturating_add(1);
                 ws_entry.input_chars = ws_entry.input_chars.saturating_add(row.char_count);
-                ws_entry.sessions.insert(row.chat_id.clone());
+                ws_entry.sessions.insert(row.chat_id.as_str());
                 sess_entry.prompt_count = sess_entry.prompt_count.saturating_add(1);
                 sess_entry.input_chars = sess_entry.input_chars.saturating_add(row.char_count);
 
@@ -1088,7 +1027,7 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
                             ..ModelAgg::default()
                         });
                     m.prompt_count = m.prompt_count.saturating_add(1);
-                    m.sessions.insert(row.chat_id.clone());
+                    m.sessions.insert(row.chat_id.as_str());
                 }
 
                 if let Some(idx) = bucket_idx {
@@ -1102,7 +1041,7 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
                 summary.output_chars = summary.output_chars.saturating_add(row.char_count);
                 active_session_ids.insert(row.chat_id.as_str());
                 ws_entry.output_chars = ws_entry.output_chars.saturating_add(row.char_count);
-                ws_entry.sessions.insert(row.chat_id.clone());
+                ws_entry.sessions.insert(row.chat_id.as_str());
                 sess_entry.output_chars = sess_entry.output_chars.saturating_add(row.char_count);
 
                 if let Some(model_id) = &chat.last_model_id {
@@ -1113,7 +1052,7 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
                             ..ModelAgg::default()
                         });
                     m.output_chars = m.output_chars.saturating_add(row.char_count);
-                    m.sessions.insert(row.chat_id.clone());
+                    m.sessions.insert(row.chat_id.as_str());
                 }
 
                 if let Some(idx) = bucket_idx {
@@ -1201,7 +1140,7 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
                 ws_entry.diff_deleted_lines = ws_entry
                     .diff_deleted_lines
                     .saturating_add(row.diff_deleted_lines);
-                ws_entry.sessions.insert(row.chat_id.clone());
+                ws_entry.sessions.insert(row.chat_id.as_str());
 
                 sess_entry.tool_call_count = sess_entry.tool_call_count.saturating_add(1);
                 sess_entry.diff_added_lines = sess_entry
@@ -1295,7 +1234,7 @@ fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> C
                 .model_prompts
                 .into_iter()
                 .max_by(|(ma, ca), (mb, cb)| ca.cmp(cb).then_with(|| mb.cmp(ma)))
-                .map(|(model, _)| model);
+                .map(|(model, _)| model.to_string());
 
             RecapHarnessRow {
                 filter_key: agg.filter_key,
@@ -1517,7 +1456,7 @@ impl DbWrite<'_> {
         &mut self,
         batch_size: usize,
     ) -> Result<RecapBackfillProgress, StorageError> {
-        let state = read_backfill_state(self.raw())?;
+        let state = BackfillCursor::read(self.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
 
         if state.done {
             return Ok(RecapBackfillProgress {
@@ -1540,12 +1479,14 @@ impl DbWrite<'_> {
                 )?;
 
                 let mapped = stmt.query_map(params![state.before_rowid, safe_batch], |row| {
+                    let mut c = RowCursor::new(row);
+
                     Ok(BackfillRawRow {
-                        rowid: row.get(0)?,
-                        chat_id: row.get(1)?,
-                        seq: row.get(2)?,
-                        payload_json: row.get(3)?,
-                        created_at_ms: row.get(4)?,
+                        rowid: c.next()?,
+                        chat_id: c.text()?,
+                        seq: c.next()?,
+                        payload_json: c.text()?,
+                        created_at_ms: c.next()?,
                     })
                 })?;
 
@@ -1553,13 +1494,11 @@ impl DbWrite<'_> {
             };
 
             if rows.is_empty() {
-                write_backfill_state(
-                    tx.raw(),
-                    &RecapBackfillState {
-                        done: true,
-                        before_rowid: None,
-                    },
-                )?;
+                BackfillCursor {
+                    done: true,
+                    before_rowid: None,
+                }
+                .write(tx.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
 
                 return Ok(RecapBackfillProgress {
                     indexed_items: 0,
@@ -1624,13 +1563,11 @@ impl DbWrite<'_> {
 
             let done = reached_end || remaining_items == 0;
 
-            write_backfill_state(
-                tx.raw(),
-                &RecapBackfillState {
-                    done,
-                    before_rowid: (!done).then_some(min_rowid),
-                },
-            )?;
+            BackfillCursor {
+                done,
+                before_rowid: (!done).then_some(min_rowid),
+            }
+            .write(tx.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
 
             Ok(RecapBackfillProgress {
                 indexed_items,

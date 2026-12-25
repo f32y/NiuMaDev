@@ -1,0 +1,624 @@
+//! SQLite persistence for `bot_items` and `bot_item_events` with optimistic version checking.
+
+use std::collections::HashMap;
+
+use nmd_base::FieldPatch;
+use nmd_base::id::{BotId, BotItemId, ChatId};
+use nmd_protocol::bot::{
+    BotActorType, BotItemCreateInput, BotItemEventRecord, BotItemEventType, BotItemLink,
+    BotItemQuestion, BotItemRecord, BotItemStatus, BotItemUpdateInput,
+};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
+use serde_json::{Value, json};
+
+use super::clamp_opt_limit;
+use crate::database::query_helpers::{RowCursor, parse_json_logged};
+use crate::database::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
+use crate::error::StorageError;
+
+const BOT_ITEM_SELECT_COLUMNS: &str = "id, bot_id, number, origin_chat_id, title, description,
+  done_means, status, wait_note, question_json, links_json, version, last_activity_ms,
+  created_at_ms, updated_at_ms";
+
+const BOT_ITEM_EVENT_SELECT_COLUMNS: &str =
+    "id, item_id, event_type, actor_type, payload_json, created_at_ms";
+
+fn map_bot_item_row(row: &Row<'_>) -> SqliteResult<BotItemRecord> {
+    let mut c = RowCursor::new(row);
+    let id: BotItemId = c.id()?;
+    let bot_id: BotId = c.id()?;
+    let number = c.u64_ms()?;
+    let origin_chat_id: Option<ChatId> = c.opt_id()?;
+    let title = c.text()?;
+    let description = c.text()?;
+    let done_means = c.text()?;
+    let status_raw = c.text()?;
+    let wait_note = c.opt_non_empty_text()?;
+    let question: Option<BotItemQuestion> = c.opt_json("bot_items.question_json")?;
+    let links: Vec<BotItemLink> = c.json_array("bot_items.links_json")?;
+    let version = c.u64_ms()?.max(1);
+    let last_activity_at_ms = c.u64_ms()?;
+    let created_at_ms = c.u64_ms()?;
+    let updated_at_ms = c.u64_ms()?;
+
+    Ok(BotItemRecord {
+        id,
+        bot_id,
+        number,
+        origin_chat_id,
+        title,
+        description,
+        done_means,
+        status: BotItemStatus::parse(&status_raw).unwrap_or(BotItemStatus::Planned),
+        wait_note,
+        question,
+        links,
+        version,
+        last_activity_at_ms,
+        created_at_ms,
+        updated_at_ms,
+    })
+}
+
+fn map_bot_item_event_row(row: &Row<'_>) -> SqliteResult<BotItemEventRecord> {
+    let mut c = RowCursor::new(row);
+    let id: i64 = c.next()?;
+    let item_id: BotItemId = c.id()?;
+    let event_type_raw = c.text()?;
+    let actor_type_raw = c.text()?;
+    let payload_raw = c.text()?;
+    let created_at_ms = c.u64_ms()?;
+    let payload = parse_json_logged::<Value>(&payload_raw, "bot_item_events.payload_json")
+        .unwrap_or_else(|| json!({}));
+
+    Ok(BotItemEventRecord {
+        id,
+        item_id,
+        event_type: BotItemEventType::parse(&event_type_raw),
+        actor_type: BotActorType::parse(&actor_type_raw),
+        payload,
+        created_at_ms,
+    })
+}
+
+fn check_expected_version(
+    item: &BotItemRecord,
+    expected_version: Option<u64>,
+) -> Result<(), StorageError> {
+    if let Some(expected) = expected_version
+        && item.version != expected
+    {
+        return Err(StorageError::Conflict(format!(
+            "bot item #{} version mismatch (expected {}, current {})",
+            item.number, expected, item.version
+        )));
+    }
+
+    Ok(())
+}
+
+/// Applies `input` onto `item` in memory, bumps its version and timestamps when changed, and
+/// returns the audit timeline events to append (empty when `input` was a no-op).
+fn apply_bot_item_update(
+    item: &mut BotItemRecord,
+    input: BotItemUpdateInput,
+) -> Result<Vec<(BotItemEventType, Value)>, StorageError> {
+    check_expected_version(item, input.expected_version)?;
+
+    let prev_status = item.status;
+    let mut mutated = false;
+
+    if let Some(title) = input.title {
+        let trimmed = title.trim().to_string();
+
+        if trimmed.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "bot item title cannot be empty".to_string(),
+            ));
+        }
+        if trimmed != item.title {
+            item.title = trimmed;
+            mutated = true;
+        }
+    }
+
+    if let Some(description) = input.description
+        && description != item.description
+    {
+        item.description = description;
+        mutated = true;
+    }
+
+    if let Some(done_means) = input.done_means
+        && done_means != item.done_means
+    {
+        item.done_means = done_means;
+        mutated = true;
+    }
+
+    let status_changed = input.status.is_some_and(|next| next != prev_status);
+
+    if let Some(status) = input.status {
+        item.status = status;
+        if status != prev_status {
+            mutated = true;
+        }
+    }
+
+    let mut next_wait_note = item.wait_note.clone();
+    input.wait_note.apply_to(&mut next_wait_note);
+
+    if next_wait_note != item.wait_note {
+        item.wait_note = next_wait_note;
+        mutated = true;
+    }
+
+    let new_question = match &input.question {
+        FieldPatch::Set(question) => Some(question.clone()),
+        _ => None,
+    };
+
+    let mut next_question = item.question.clone();
+    input.question.apply_to(&mut next_question);
+
+    if next_question != item.question {
+        item.question = next_question;
+        mutated = true;
+    }
+
+    let mut added_links = Vec::new();
+
+    for link in input.append_links {
+        if !item.links.contains(&link) {
+            item.links.push(link.clone());
+            added_links.push(link);
+            mutated = true;
+        }
+    }
+
+    let comment_text = input
+        .comment
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty());
+
+    if comment_text.is_some() {
+        mutated = true;
+    }
+    if !mutated {
+        return Ok(Vec::new());
+    }
+
+    item.version = item.version.saturating_add(1);
+    item.last_activity_at_ms = input.now_ms;
+    item.updated_at_ms = input.now_ms;
+
+    let mut events = Vec::new();
+
+    if status_changed {
+        events.push((
+            BotItemEventType::StatusChanged,
+            json!({
+                "from": prev_status.as_str(),
+                "to": item.status.as_str(),
+                "waitNote": item.wait_note,
+            }),
+        ));
+    }
+
+    if let Some(comment) = comment_text {
+        events.push((BotItemEventType::Comment, json!({ "text": comment })));
+    }
+
+    if let Some(question) = new_question {
+        events.push((
+            BotItemEventType::Asked,
+            json!({ "ask": question.ask, "options": question.options }),
+        ));
+    }
+
+    if !added_links.is_empty() {
+        events.push((BotItemEventType::Linked, json!({ "links": added_links })));
+    }
+
+    if events.is_empty() {
+        events.push((
+            BotItemEventType::Updated,
+            json!({ "version": item.version }),
+        ));
+    }
+
+    Ok(events)
+}
+
+impl DbRead<'_> {
+    pub fn list_bot_items(
+        &self,
+        bot_id: Option<&BotId>,
+        status: Option<BotItemStatus>,
+        limit: Option<usize>,
+    ) -> Result<Vec<BotItemRecord>, StorageError> {
+        let mut clauses: Vec<&'static str> = Vec::new();
+        let mut values: Vec<SqlValue> = Vec::new();
+
+        if let Some(bot_id) = bot_id {
+            clauses.push("bot_id = ?");
+            values.push(SqlValue::Text(bot_id.as_str().to_string()));
+        }
+        if let Some(status) = status {
+            clauses.push("status = ?");
+            values.push(SqlValue::Text(status.as_str().to_string()));
+        }
+
+        values.push(SqlValue::Integer(clamp_opt_limit(limit)));
+
+        let where_clause = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+
+        let sql = format!(
+            "SELECT {BOT_ITEM_SELECT_COLUMNS}
+             FROM bot_items
+             {where_clause}
+             ORDER BY updated_at_ms DESC, number DESC
+             LIMIT ?"
+        );
+        let mut statement = self.raw().prepare_cached(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), map_bot_item_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_bot_item(&self, item_id: &BotItemId) -> Result<Option<BotItemRecord>, StorageError> {
+        let sql = format!(
+            "SELECT {BOT_ITEM_SELECT_COLUMNS}
+             FROM bot_items
+             WHERE id = ?1"
+        );
+        let mut statement = self.raw().prepare_cached(&sql)?;
+        statement
+            .query_row([item_id.as_str()], map_bot_item_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_bot_item_by_number(
+        &self,
+        bot_id: &BotId,
+        number: u64,
+    ) -> Result<Option<BotItemRecord>, StorageError> {
+        let sql = format!(
+            "SELECT {BOT_ITEM_SELECT_COLUMNS}
+             FROM bot_items
+             WHERE bot_id = ?1 AND number = ?2"
+        );
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        statement
+            .query_row(
+                params![bot_id.as_str(), u64_to_i64(number)],
+                map_bot_item_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_bot_item_events(
+        &self,
+        item_id: &BotItemId,
+        limit: Option<usize>,
+    ) -> Result<Vec<BotItemEventRecord>, StorageError> {
+        let sql = format!(
+            "SELECT {BOT_ITEM_EVENT_SELECT_COLUMNS}
+             FROM bot_item_events
+             WHERE item_id = ?1
+             ORDER BY id ASC
+             LIMIT ?2"
+        );
+        let mut statement = self.raw().prepare_cached(&sql)?;
+        let rows = statement.query_map(
+            params![item_id.as_str(), clamp_opt_limit(limit)],
+            map_bot_item_event_row,
+        )?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Returns the count of `needs_you` items grouped by `BotId`.
+    pub fn count_bot_needs_you_items(&self) -> Result<HashMap<BotId, u32>, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "SELECT bot_id, COUNT(*)
+             FROM bot_items
+             WHERE status = 'needs_you'
+             GROUP BY bot_id",
+        )?;
+
+        let rows = statement.query_map([], |row| {
+            let mut c = RowCursor::new(row);
+            let bot_id: BotId = c.id()?;
+            let count: i64 = c.next()?;
+            Ok((bot_id, u32::try_from(count).unwrap_or(u32::MAX)))
+        })?;
+
+        let mut counts = HashMap::new();
+
+        for row in rows {
+            let (bot_id, count) = row?;
+            counts.insert(bot_id, count);
+        }
+
+        Ok(counts)
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn create_bot_item(
+        &mut self,
+        input: BotItemCreateInput,
+    ) -> Result<BotItemRecord, StorageError> {
+        let title = input.title.trim().to_string();
+
+        if title.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "bot item title cannot be empty".to_string(),
+            ));
+        }
+
+        self.transaction(|tx| {
+            let next_number: i64 = {
+                let mut statement = tx.raw().prepare_cached(
+                    "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items WHERE bot_id = ?1",
+                )?;
+                statement.query_row([input.bot_id.as_str()], |row| row.get(0))?
+            };
+
+            let question_json = input
+                .question
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+
+            let links_json = serde_json::to_string(&input.links)?;
+
+            {
+                let mut statement = tx.raw().prepare_cached(
+                    "INSERT INTO bot_items (
+                       id, bot_id, number, origin_chat_id, title, description, done_means,
+                       status, wait_note, question_json, links_json, version, last_activity_ms,
+                       created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12, ?12)",
+                )?;
+
+                statement.execute(params![
+                    input.id.as_str(),
+                    input.bot_id.as_str(),
+                    next_number,
+                    input.origin_chat_id.as_deref(),
+                    title,
+                    input.description,
+                    input.done_means,
+                    input.status.as_str(),
+                    input.wait_note.as_deref(),
+                    question_json.as_deref(),
+                    links_json,
+                    u64_to_i64(input.now_ms),
+                ])?;
+            }
+
+            tx.insert_bot_item_event(
+                &input.id,
+                BotItemEventType::Created,
+                input.actor_type,
+                &json!({ "title": title, "status": input.status.as_str() }),
+                input.now_ms,
+            )?;
+
+            if let Some(question) = &input.question {
+                tx.insert_bot_item_event(
+                    &input.id,
+                    BotItemEventType::Asked,
+                    input.actor_type,
+                    &json!({ "ask": question.ask, "options": question.options }),
+                    input.now_ms,
+                )?;
+            }
+
+            Ok(BotItemRecord {
+                id: input.id,
+                bot_id: input.bot_id,
+                number: i64_to_u64(next_number),
+                origin_chat_id: input.origin_chat_id,
+                title,
+                description: input.description,
+                done_means: input.done_means,
+                status: input.status,
+                wait_note: input.wait_note,
+                question: input.question,
+                links: input.links,
+                version: 1,
+                last_activity_at_ms: input.now_ms,
+                created_at_ms: input.now_ms,
+                updated_at_ms: input.now_ms,
+            })
+        })
+    }
+
+    /// Updates a Bot item inside a savepoint, rejecting stale `expected_version` with
+    /// `StorageError::Conflict`, incrementing `version`, and appending audit timeline events.
+    pub fn update_bot_item(
+        &mut self,
+        item_id: &BotItemId,
+        input: BotItemUpdateInput,
+    ) -> Result<BotItemRecord, StorageError> {
+        let actor = input.actor_type.unwrap_or(BotActorType::Bot);
+        let now_ms = input.now_ms;
+
+        self.transaction(|tx| {
+            let mut item = tx
+                .read()
+                .get_bot_item(item_id)?
+                .ok_or_else(|| StorageError::NotFound(format!("bot item `{item_id}` not found")))?;
+
+            let events = apply_bot_item_update(&mut item, input)?;
+
+            if events.is_empty() {
+                return Ok(item);
+            }
+
+            let question_json = item
+                .question
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+
+            let links_json = serde_json::to_string(&item.links)?;
+
+            {
+                let mut statement = tx.raw().prepare_cached(
+                    "UPDATE bot_items
+                     SET title = ?1,
+                         description = ?2,
+                         done_means = ?3,
+                         status = ?4,
+                         wait_note = ?5,
+                         question_json = ?6,
+                         links_json = ?7,
+                         version = ?8,
+                         last_activity_ms = ?9,
+                         updated_at_ms = ?9
+                     WHERE id = ?10",
+                )?;
+
+                statement.execute(params![
+                    item.title,
+                    item.description,
+                    item.done_means,
+                    item.status.as_str(),
+                    item.wait_note.as_deref(),
+                    question_json.as_deref(),
+                    links_json,
+                    u64_to_i64(item.version),
+                    u64_to_i64(item.updated_at_ms),
+                    item.id.as_str(),
+                ])?;
+            }
+
+            for (event_type, payload) in events {
+                tx.insert_bot_item_event(&item.id, event_type, actor, &payload, now_ms)?;
+            }
+
+            Ok(item)
+        })
+    }
+
+    /// Records the owner's answer on a `NeedsYou` item, transitions it back to `Working`,
+    /// bumps `version`, and logs an `Answered` timeline event.
+    pub fn answer_bot_item_question(
+        &mut self,
+        item_id: &BotItemId,
+        answer_text: &str,
+        expected_version: Option<u64>,
+        now_ms: u64,
+    ) -> Result<BotItemRecord, StorageError> {
+        let trimmed = answer_text.trim().to_string();
+
+        if trimmed.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "answer text cannot be empty".to_string(),
+            ));
+        }
+
+        self.transaction(|tx| {
+            let mut item = tx
+                .read()
+                .get_bot_item(item_id)?
+                .ok_or_else(|| StorageError::NotFound(format!("bot item `{item_id}` not found")))?;
+
+            check_expected_version(&item, expected_version)?;
+
+            let mut question = item.question.take().unwrap_or(BotItemQuestion {
+                ask: String::new(),
+                options: Vec::new(),
+                answered_text: None,
+                answered_at_ms: None,
+            });
+            question.answered_text = Some(trimmed.clone());
+            question.answered_at_ms = Some(now_ms);
+
+            let prev_status = item.status;
+            item.question = Some(question);
+            item.status = BotItemStatus::Working;
+            item.version = item.version.saturating_add(1);
+            item.last_activity_at_ms = now_ms;
+            item.updated_at_ms = now_ms;
+
+            let question_json = item
+                .question
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+
+            {
+                let mut statement = tx.raw().prepare_cached(
+                    "UPDATE bot_items
+                     SET status = ?1,
+                         question_json = ?2,
+                         version = ?3,
+                         last_activity_ms = ?4,
+                         updated_at_ms = ?4
+                     WHERE id = ?5",
+                )?;
+
+                statement.execute(params![
+                    item.status.as_str(),
+                    question_json.as_deref(),
+                    u64_to_i64(item.version),
+                    u64_to_i64(now_ms),
+                    item.id.as_str(),
+                ])?;
+            }
+
+            tx.insert_bot_item_event(
+                &item.id,
+                BotItemEventType::Answered,
+                BotActorType::Owner,
+                &json!({
+                    "answer": trimmed,
+                    "fromStatus": prev_status.as_str(),
+                    "toStatus": item.status.as_str(),
+                }),
+                now_ms,
+            )?;
+
+            Ok(item)
+        })
+    }
+
+    fn insert_bot_item_event(
+        &mut self,
+        item_id: &BotItemId,
+        event_type: BotItemEventType,
+        actor_type: BotActorType,
+        payload: &Value,
+        created_at_ms: u64,
+    ) -> Result<i64, StorageError> {
+        let payload_json = serde_json::to_string(payload)?;
+        let mut statement = self.raw().prepare_cached(
+            "INSERT INTO bot_item_events (item_id, event_type, actor_type, payload_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+
+        statement.execute(params![
+            item_id.as_str(),
+            event_type.as_str(),
+            actor_type.as_str(),
+            payload_json,
+            u64_to_i64(created_at_ms),
+        ])?;
+
+        Ok(self.raw().last_insert_rowid())
+    }
+}

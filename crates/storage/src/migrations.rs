@@ -305,28 +305,6 @@ CREATE TABLE chat_background_tasks (
 CREATE INDEX idx_chat_bg_tasks_order
   ON chat_background_tasks(chat_id, started_at_ms ASC, task_id ASC);
 
-CREATE TABLE terminals (
-  id            TEXT PRIMARY KEY,
-  workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-  chat_id       TEXT REFERENCES chats(chat_id) ON DELETE CASCADE,
-  profile_id    TEXT,
-  cwd           TEXT NOT NULL,
-  shell         TEXT NOT NULL,
-  title         TEXT NOT NULL DEFAULT '',
-  custom_title  TEXT,
-  hibernated    INTEGER NOT NULL DEFAULT 0 CHECK (hibernated IN (0, 1)),
-  drawer_open   INTEGER NOT NULL DEFAULT 0 CHECK (drawer_open IN (0, 1)),
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  CHECK (chat_id IS NOT NULL OR drawer_open = 0)
-);
-
-CREATE UNIQUE INDEX idx_terminals_chat_drawer
-  ON terminals(chat_id) WHERE chat_id IS NOT NULL;
-
-CREATE INDEX idx_terminals_workspace
-  ON terminals(workspace_id, created_at_ms ASC);
-
 CREATE TABLE app_state (
   key             TEXT PRIMARY KEY,
   value_json      TEXT NOT NULL,
@@ -398,45 +376,6 @@ CREATE TABLE remote_paired_devices (
 
 CREATE INDEX idx_remote_devices_last_seen
   ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);
-
-CREATE TABLE transcript_search_docs (
-  doc_id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  chat_id        TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-  seq            INTEGER NOT NULL,
-  item_id        TEXT NOT NULL,
-  turn           INTEGER NOT NULL DEFAULT 0,
-  kind           TEXT NOT NULL,
-  tier           INTEGER NOT NULL DEFAULT 0 CHECK (tier IN (0, 1)),
-  search_text    TEXT NOT NULL,
-  created_at_ms  INTEGER NOT NULL,
-  UNIQUE(chat_id, seq)
-);
-
-CREATE INDEX idx_search_docs_chat_tier_seq
-  ON transcript_search_docs(chat_id, tier, seq DESC);
-
-CREATE VIRTUAL TABLE transcript_search_fts USING fts5(
-  search_text,
-  content='transcript_search_docs',
-  content_rowid='doc_id',
-  tokenize='trigram'
-);
-
-CREATE TRIGGER trg_search_docs_ai AFTER INSERT ON transcript_search_docs BEGIN
-  INSERT INTO transcript_search_fts(rowid, search_text) VALUES (new.doc_id, new.search_text);
-END;
-
-CREATE TRIGGER trg_search_docs_ad AFTER DELETE ON transcript_search_docs BEGIN
-  INSERT INTO transcript_search_fts(transcript_search_fts, rowid, search_text)
-    VALUES ('delete', old.doc_id, old.search_text);
-END;
-
-CREATE TRIGGER trg_search_docs_au AFTER UPDATE OF search_text ON transcript_search_docs
-WHEN old.search_text != new.search_text BEGIN
-  INSERT INTO transcript_search_fts(transcript_search_fts, rowid, search_text)
-    VALUES ('delete', old.doc_id, old.search_text);
-  INSERT INTO transcript_search_fts(rowid, search_text) VALUES (new.doc_id, new.search_text);
-END;
 "#;
 
 const V12_TO_V13_BOT_TABLES_SQL: &str = r#"
@@ -692,6 +631,38 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Stor
     Ok(false)
 }
 
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), StorageError> {
+    if !has_column(conn, table, column)? {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+        ))?;
+    }
+
+    Ok(())
+}
+
+fn seed_backfill_flag(conn: &Connection, state_key: &str) -> Result<(), StorageError> {
+    let existing_items: i64 =
+        conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
+            row.get(0)
+        })?;
+    let backfill_done = if existing_items > 0 { "false" } else { "true" };
+
+    conn.execute(
+        "INSERT INTO app_state (key, value_json, updated_at_ms)
+         VALUES (?1, ?2, 0)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        rusqlite::params![state_key, backfill_done],
+    )?;
+
+    Ok(())
+}
+
 struct MigrationStep {
     from_version: u32,
     target_version: u32,
@@ -892,9 +863,12 @@ fn run_transaction(
 
 fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V3_BASELINE_SCHEMA_SQL)?;
+    conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
+    conn.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
     conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
+
     Ok(())
 }
 
@@ -949,9 +923,7 @@ fn apply_v2_to_v3_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "chats", "custom_title")? {
-        conn.execute_batch("ALTER TABLE chats ADD COLUMN custom_title TEXT;")?;
-    }
+    ensure_column(conn, "chats", "custom_title", "TEXT")?;
 
     // Clear the old untitled English sentinel so untitled chats follow localized UI fallback
     // and remain eligible for automatic harness title generation.
@@ -960,13 +932,12 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "remote_host_config", "lan_announce")? {
-        conn.execute_batch(
-            "ALTER TABLE remote_host_config ADD COLUMN lan_announce INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1));",
-        )?;
-    }
-
-    Ok(())
+    ensure_column(
+        conn,
+        "remote_host_config",
+        "lan_announce",
+        "INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1))",
+    )
 }
 
 fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
@@ -983,11 +954,7 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
     ];
 
     for (col, def) in new_columns {
-        if !has_column(conn, "remote_host_config", col)? {
-            conn.execute_batch(&format!(
-                "ALTER TABLE remote_host_config ADD COLUMN {col} {def};"
-            ))?;
-        }
+        ensure_column(conn, "remote_host_config", col, def)?;
     }
 
     // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
@@ -1027,45 +994,33 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v6_to_v7_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "workspaces", "temporary")? {
-        conn.execute_batch(
-            "ALTER TABLE workspaces ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1));",
-        )?;
-    }
-
-    Ok(())
+    ensure_column(
+        conn,
+        "workspaces",
+        "temporary",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))",
+    )
 }
 
 fn apply_v7_to_v8_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
-    let existing_items: i64 =
-        conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
-            row.get(0)
-        })?;
-    let backfill_done = if existing_items > 0 { "false" } else { "true" };
-
-    conn.execute(
-        "INSERT INTO app_state (key, value_json, updated_at_ms)
-         VALUES (?1, ?2, 0)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-        rusqlite::params![SEARCH_INDEX_BACKFILL_STATE_KEY, backfill_done],
-    )?;
-
-    Ok(())
+    seed_backfill_flag(conn, SEARCH_INDEX_BACKFILL_STATE_KEY)
 }
 
 fn apply_v8_to_v9_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "workspaces", "pinned")? {
-        conn.execute_batch(
-            "ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1));",
-        )?;
-    }
+    ensure_column(
+        conn,
+        "workspaces",
+        "pinned",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))",
+    )?;
 
-    if !has_column(conn, "chats", "pinned")? {
-        conn.execute_batch(
-            "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1));",
-        )?;
-    }
+    ensure_column(
+        conn,
+        "chats",
+        "pinned",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))",
+    )?;
 
     conn.execute_batch(
         "DROP INDEX IF EXISTS idx_workspaces_sort;
@@ -1080,9 +1035,7 @@ fn apply_v8_to_v9_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "chats", "last_activity_at_ms")? {
-        conn.execute_batch("ALTER TABLE chats ADD COLUMN last_activity_at_ms INTEGER;")?;
-    }
+    ensure_column(conn, "chats", "last_activity_at_ms", "INTEGER")?;
 
     // Backfill existing chats that already have transcript items or came from external imports
     // so fresh empty chats remain NULL and omit active timestamps in sidebar tabs.
@@ -1104,29 +1057,22 @@ fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v10_to_v11_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "remote_host_config", "relay_fallback_url")? {
-        conn.execute_batch("ALTER TABLE remote_host_config ADD COLUMN relay_fallback_url TEXT;")?;
-    }
-    Ok(())
+    ensure_column(conn, "remote_host_config", "relay_fallback_url", "TEXT")
 }
 
 fn apply_v11_to_v12_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "workspaces", "removed_at_ms")? {
-        conn.execute_batch("ALTER TABLE workspaces ADD COLUMN removed_at_ms INTEGER;")?;
-    }
-    Ok(())
+    ensure_column(conn, "workspaces", "removed_at_ms", "INTEGER")
 }
 
 fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "workspaces", "workspace_type")? {
-        conn.execute_batch(
-            "ALTER TABLE workspaces ADD COLUMN workspace_type TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'));",
-        )?;
-    }
+    ensure_column(
+        conn,
+        "workspaces",
+        "workspace_type",
+        "TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'))",
+    )?;
 
-    if !has_column(conn, "workspaces", "bot_id")? {
-        conn.execute_batch("ALTER TABLE workspaces ADD COLUMN bot_id TEXT;")?;
-    }
+    ensure_column(conn, "workspaces", "bot_id", "TEXT")?;
 
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
 
@@ -1135,18 +1081,5 @@ fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
 
 fn apply_v13_to_v14_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
-    let existing_items: i64 =
-        conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
-            row.get(0)
-        })?;
-    let backfill_done = if existing_items > 0 { "false" } else { "true" };
-
-    conn.execute(
-        "INSERT INTO app_state (key, value_json, updated_at_ms)
-         VALUES (?1, ?2, 0)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-        rusqlite::params![RECAP_STATS_BACKFILL_STATE_KEY, backfill_done],
-    )?;
-
-    Ok(())
+    seed_backfill_flag(conn, RECAP_STATS_BACKFILL_STATE_KEY)
 }
