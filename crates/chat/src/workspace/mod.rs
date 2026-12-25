@@ -29,4 +29,5 @@ pub use trust::{
 mod external_mcp;
 mod file_index;
 mod git_branch;
+mod singleflight_cache;
 mod trust;

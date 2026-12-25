@@ -46,6 +46,7 @@ pub(crate) mod client_factory;
 pub(crate) mod handoff;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod metrics_tracker;
+pub(crate) mod probe_actor;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod prompt_queue;
 pub(crate) mod subagent_coordinator;

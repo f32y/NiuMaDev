@@ -15,11 +15,13 @@ use nmd_protocol::token_usage::{
     TokenUsageUnavailableReason, clamp_token_usage_range_days,
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 
 use super::ccusage::{
     CCUSAGE_PROBE_TIMEOUT, compute_since_date, format_iso_date, local_date_from_ms,
     probe_ccusage_token_usage,
+};
+use crate::probe_actor::{
+    ActiveProbeSlot, next_error_backoff, next_probe_token, request_watch_actor, within_ttl,
 };
 
 pub const TOKEN_USAGE_AUTO_REFRESH_TTL_MS: u64 = 5 * 60_000;
@@ -107,12 +109,6 @@ impl ProbeScope {
     }
 }
 
-struct ActiveProbe {
-    token: u64,
-    scope: ProbeScope,
-    handle: JoinHandle<()>,
-}
-
 enum TokenUsageActorMsg {
     Refresh {
         options: RefreshTokenUsageOptions,
@@ -185,23 +181,10 @@ impl TokenUsageService {
         &self,
         options: RefreshTokenUsageOptions,
     ) -> Result<TokenUsageSnapshot, ChatError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        if self
-            .cmd_tx
-            .send(TokenUsageActorMsg::Refresh {
-                options,
-                reply: reply_tx,
-            })
-            .is_err()
-        {
-            return Ok(self.get_snapshot());
-        }
-
-        match reply_rx.await {
-            Ok(result) => result,
-            Err(_) => Ok(self.get_snapshot()),
-        }
+        request_watch_actor(&self.cmd_tx, &self.watch_rx, |reply| {
+            TokenUsageActorMsg::Refresh { options, reply }
+        })
+        .await
     }
 
     /// Aborts any active probe and shuts down the backing actor.
@@ -242,7 +225,7 @@ struct TokenUsageActor {
     backend: Arc<dyn TokenUsageProbeBackend>,
     config: TokenUsageServiceConfig,
     snapshot: TokenUsageSnapshot,
-    active_probe: Option<ActiveProbe>,
+    active_probe: Option<ActiveProbeSlot<ProbeScope>>,
     pending_replies: Vec<oneshot::Sender<Result<TokenUsageSnapshot, ChatError>>>,
     failure_streak: usize,
     next_token: u64,
@@ -291,7 +274,7 @@ impl TokenUsageActor {
         };
 
         if let Some(active) = self.active_probe.as_ref() {
-            if !options.force && active.scope.covers(requested_scope) {
+            if !options.force && active.meta.covers(requested_scope) {
                 self.pending_replies.push(reply);
                 return;
             }
@@ -307,6 +290,12 @@ impl TokenUsageActor {
             format_iso_date(compute_since_date(requested_range_days, anchor_date));
 
         if !options.force {
+            let fresh = within_ttl(
+                current_ms,
+                self.snapshot.checked_at_ms,
+                self.config.auto_refresh_ttl_ms,
+            );
+
             let same_day_window = self.snapshot.timezone == timezone
                 && self.snapshot.range_days >= requested_range_days
                 && self.snapshot.since_date <= expected_since_date
@@ -316,8 +305,7 @@ impl TokenUsageActor {
             if self.snapshot.status == TokenUsageStatus::Ok
                 && same_day_window
                 && (!options.include_sessions || self.snapshot.sessions_loaded)
-                && current_ms.saturating_sub(self.snapshot.checked_at_ms)
-                    < self.config.auto_refresh_ttl_ms
+                && fresh
             {
                 let _ = reply.send(Ok(self.snapshot.clone()));
                 return;
@@ -325,8 +313,7 @@ impl TokenUsageActor {
             if self.snapshot.status == TokenUsageStatus::Unavailable
                 && self.snapshot.unavailable_reason
                     == Some(TokenUsageUnavailableReason::NpxNotFound)
-                && current_ms.saturating_sub(self.snapshot.checked_at_ms)
-                    < self.config.auto_refresh_ttl_ms
+                && fresh
             {
                 let _ = reply.send(Ok(self.snapshot.clone()));
                 return;
@@ -340,8 +327,7 @@ impl TokenUsageActor {
             }
         }
 
-        let token = self.next_token;
-        self.next_token = self.next_token.wrapping_add(1).max(1);
+        let token = next_probe_token(&mut self.next_token);
 
         let fetching = TokenUsageSnapshot {
             status: TokenUsageStatus::Fetching,
@@ -378,11 +364,7 @@ impl TokenUsageActor {
             });
         });
 
-        self.active_probe = Some(ActiveProbe {
-            token,
-            scope: requested_scope,
-            handle,
-        });
+        self.active_probe = Some(ActiveProbeSlot::new(token, requested_scope, handle));
     }
 
     fn handle_probe_completed(
@@ -424,10 +406,8 @@ impl TokenUsageActor {
                 let message = error.user_message();
                 tracing::debug!(error = %message, "ccusage token usage probe failed");
                 let retain_previous = previous.has_display_data();
-                let next_streak = self.failure_streak + 1;
-                let backoff_idx = (next_streak - 1).min(ERROR_BACKOFF_STEPS_MS.len() - 1);
-                let retry_at_ms =
-                    finished_at_ms.saturating_add(ERROR_BACKOFF_STEPS_MS[backoff_idx]);
+                let (next_streak, retry_at_ms) =
+                    next_error_backoff(ERROR_BACKOFF_STEPS_MS, self.failure_streak, finished_at_ms);
 
                 let timezone = if retain_previous {
                     previous.timezone.clone()
@@ -492,7 +472,7 @@ impl TokenUsageActor {
 
     fn abort_active_probe(&mut self) {
         if let Some(active) = self.active_probe.take() {
-            active.handle.abort();
+            active.abort();
         }
     }
 

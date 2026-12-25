@@ -19,12 +19,12 @@ use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaExtraUsage, is_quota_supported_kind, merge_quota_windows,
+    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, is_quota_supported_kind,
+    merge_quota_windows,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
 use super::antigravity::{ANTIGRAVITY_QUOTA_PROBE_TIMEOUT, probe_antigravity_quota};
@@ -34,6 +34,9 @@ use super::claude::{
 };
 use super::codex::{
     extract_codex_account_meta, normalize_codex_rate_limit_update, normalize_codex_rate_limits,
+};
+use crate::probe_actor::{
+    ActiveProbeSlot, next_error_backoff, next_probe_token, request_watch_actor, within_ttl,
 };
 
 pub const QUOTA_AUTO_REFRESH_TTL_MS: u64 = 5 * 60_000;
@@ -345,24 +348,14 @@ impl ProviderQuotaService {
         provider_id: Option<ProviderId>,
         force: bool,
     ) -> Result<Vec<ProviderQuotaSnapshot>, ChatError> {
-        let (tx, rx) = oneshot::channel();
-
-        if self
-            .cmd_tx
-            .send(QuotaActorMsg::Refresh {
+        request_watch_actor(&self.cmd_tx, &self.snapshots_rx, |reply| {
+            QuotaActorMsg::Refresh {
                 provider_id,
                 force,
-                reply: Some(tx),
-            })
-            .is_err()
-        {
-            return Ok(self.get_quotas());
-        }
-
-        match rx.await {
-            Ok(result) => result,
-            Err(_) => Ok(self.get_quotas()),
-        }
+                reply: Some(reply),
+            }
+        })
+        .await
     }
 
     /// Fire-and-forget live rate-limit ingestion from an active Claude or Codex chat.
@@ -396,11 +389,6 @@ impl ProviderTelemetrySink for ProviderQuotaService {
     }
 }
 
-struct ActiveProbe {
-    token: u64,
-    handle: JoinHandle<()>,
-}
-
 struct PendingRefreshRequest {
     pending_ids: HashSet<ProviderId>,
     reply: oneshot::Sender<Result<Vec<ProviderQuotaSnapshot>, ChatError>>,
@@ -411,7 +399,7 @@ struct ProviderQuotaState {
     snapshot: Option<ProviderQuotaSnapshot>,
     claude_scoped_names: Option<ClaudeScopedLimitNames>,
     failure_streak: usize,
-    active_probe: Option<ActiveProbe>,
+    active_probe: Option<ActiveProbeSlot>,
 }
 
 struct QuotaActor {
@@ -481,7 +469,7 @@ impl QuotaActor {
 
         for (_, state) in self.provider_states.drain() {
             if let Some(probe) = state.active_probe {
-                probe.handle.abort();
+                probe.abort();
             }
         }
     }
@@ -664,16 +652,19 @@ impl QuotaActor {
                     .get(&provider.id)
                     .and_then(|s| s.snapshot.as_ref())
             {
-                let within_ttl = now_ms_val.saturating_sub(cached.checked_at_ms)
-                    < self.config.auto_refresh_ttl_ms;
+                let fresh = within_ttl(
+                    now_ms_val,
+                    cached.checked_at_ms,
+                    self.config.auto_refresh_ttl_ms,
+                );
 
-                if cached.status == ProviderQuotaStatus::Ok && within_ttl {
+                if cached.status == ProviderQuotaStatus::Ok && fresh {
                     continue;
                 }
                 if cached.status == ProviderQuotaStatus::Unavailable
                     && cached.unavailable_reason
                         != Some(ProviderQuotaUnavailableReason::ProbeFailed)
-                    && within_ttl
+                    && fresh
                 {
                     continue;
                 }
@@ -710,8 +701,7 @@ impl QuotaActor {
             };
 
             state_changed = true;
-            let token = self.next_probe_token;
-            self.next_probe_token = self.next_probe_token.wrapping_add(1);
+            let token = next_probe_token(&mut self.next_probe_token);
             let provider_id = provider.id.clone();
             let provider_id_for_task = provider_id.clone();
             let backend = Arc::clone(&self.backend);
@@ -734,7 +724,7 @@ impl QuotaActor {
 
             let state = self.provider_states.entry(provider_id.clone()).or_default();
             state.snapshot = Some(fetching_snapshot);
-            state.active_probe = Some(ActiveProbe { token, handle });
+            state.active_probe = Some(ActiveProbeSlot::new(token, (), handle));
             waiting_ids.insert(provider_id);
         }
 
@@ -802,10 +792,12 @@ impl QuotaActor {
 
                     let cached = state.snapshot.as_ref();
                     let retain = cached.is_some_and(ProviderQuotaSnapshot::has_display_data);
-                    let next_streak = state.failure_streak + 1;
-                    let backoff_idx = (next_streak - 1).min(ERROR_BACKOFF_STEPS_MS.len() - 1);
-                    let retry_at_ms =
-                        checked_at_ms.saturating_add(ERROR_BACKOFF_STEPS_MS[backoff_idx]);
+
+                    let (next_streak, retry_at_ms) = next_error_backoff(
+                        ERROR_BACKOFF_STEPS_MS,
+                        state.failure_streak,
+                        checked_at_ms,
+                    );
 
                     let error_snapshot = ProviderQuotaSnapshot {
                         provider_id: provider_id.clone(),
@@ -890,12 +882,14 @@ impl QuotaActor {
             return;
         }
 
+        let provider_type = provider.ty();
+
         match event {
             LiveRateLimitEvent::Claude {
                 rate_limit_info,
                 account,
             } => {
-                if provider.ty() != ProviderType::Claude {
+                if provider_type != ProviderType::Claude {
                     return;
                 }
 
@@ -910,60 +904,23 @@ impl QuotaActor {
                     return;
                 }
 
-                let previous = self
-                    .provider_states
-                    .get(&provider_id)
-                    .and_then(|s| s.snapshot.as_ref());
-                let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
-                let (merged_windows, windows_changed) = merge_quota_windows(prev_windows, &updates);
                 let (acct_plan, acct_email) = extract_claude_account_meta(account.as_ref());
-                let next_plan = acct_plan.or_else(|| previous.and_then(|p| p.plan_type.clone()));
-                let next_email = acct_email.or_else(|| previous.and_then(|p| p.email.clone()));
 
-                if !windows_changed
-                    && previous.is_some_and(|p| {
-                        p.status == ProviderQuotaStatus::Ok
-                            && p.plan_type == next_plan
-                            && p.email == next_email
-                    })
-                {
-                    return;
-                }
-
-                let now_ms_val = now_ms();
-                let was_ok = previous.is_some_and(|p| p.status == ProviderQuotaStatus::Ok);
-                let reached_exhaustion = updates.iter().any(|w| w.used_percent >= 100.0);
-                let extra_usage = previous.and_then(|p| p.extra_usage.clone());
-                let state = self.provider_states.entry(provider_id.clone()).or_default();
-                state.failure_streak = 0;
-
-                state.snapshot = Some(ProviderQuotaSnapshot {
+                self.commit_live_update(
                     provider_id,
-                    provider_type: ProviderType::Claude,
-                    status: ProviderQuotaStatus::Ok,
-                    source: Some(ProviderQuotaSource::Live),
-                    plan_type: next_plan,
-                    email: next_email,
-                    windows: merged_windows,
-                    extra_usage,
-                    checked_at_ms: now_ms_val,
-                    updated_at_ms: Some(now_ms_val),
-                    unavailable_reason: None,
-                    error: None,
-                    retry_at_ms: None,
-                });
-
-                if !was_ok || reached_exhaustion {
-                    self.emit_now();
-                } else {
-                    self.schedule_live_emit();
-                }
+                    ProviderType::Claude,
+                    &updates,
+                    None,
+                    acct_plan,
+                    acct_email,
+                    false,
+                );
             }
             LiveRateLimitEvent::Codex {
                 rate_limits,
                 account,
             } => {
-                if provider.ty() != ProviderType::Codex {
+                if provider_type != ProviderType::Codex {
                     return;
                 }
 
@@ -973,72 +930,91 @@ impl QuotaActor {
                     return;
                 }
 
-                let previous = self
-                    .provider_states
-                    .get(&provider_id)
-                    .and_then(|s| s.snapshot.as_ref());
-                let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
-                let (merged_windows, windows_changed) =
-                    merge_quota_windows(prev_windows, &normalized.windows);
-
-                let next_extra = match normalized.extra_usage {
-                    Some(extra) => extra,
-                    None => previous.and_then(|p| p.extra_usage.clone()),
-                };
-
                 let (acct_plan, acct_email) = extract_codex_account_meta(account.as_ref());
-                let next_plan = normalized
-                    .plan_type
-                    .or(acct_plan)
-                    .or_else(|| previous.and_then(|p| p.plan_type.clone()));
-                let next_email = acct_email.or_else(|| previous.and_then(|p| p.email.clone()));
 
-                let extra_changed = previous.map(|p| &p.extra_usage) != Some(&next_extra);
-                let has_data = !merged_windows.is_empty()
-                    || next_extra.as_ref().is_some_and(QuotaExtraUsage::is_enabled);
-
-                if !has_data {
-                    return;
-                }
-                if !windows_changed
-                    && !extra_changed
-                    && previous.is_some_and(|p| {
-                        p.status == ProviderQuotaStatus::Ok
-                            && p.plan_type == next_plan
-                            && p.email == next_email
-                    })
-                {
-                    return;
-                }
-
-                let now_ms_val = now_ms();
-                let was_ok = previous.is_some_and(|p| p.status == ProviderQuotaStatus::Ok);
-                let reached_exhaustion = normalized.windows.iter().any(|w| w.used_percent >= 100.0);
-                let state = self.provider_states.entry(provider_id.clone()).or_default();
-                state.failure_streak = 0;
-
-                state.snapshot = Some(ProviderQuotaSnapshot {
+                self.commit_live_update(
                     provider_id,
-                    provider_type: ProviderType::Codex,
-                    status: ProviderQuotaStatus::Ok,
-                    source: Some(ProviderQuotaSource::Live),
-                    plan_type: next_plan,
-                    email: next_email,
-                    windows: merged_windows,
-                    extra_usage: next_extra,
-                    checked_at_ms: now_ms_val,
-                    updated_at_ms: Some(now_ms_val),
-                    unavailable_reason: None,
-                    error: None,
-                    retry_at_ms: None,
-                });
-
-                if !was_ok || reached_exhaustion {
-                    self.emit_now();
-                } else {
-                    self.schedule_live_emit();
-                }
+                    ProviderType::Codex,
+                    &normalized.windows,
+                    normalized.extra_usage,
+                    normalized.plan_type.or(acct_plan),
+                    acct_email,
+                    true,
+                );
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_live_update(
+        &mut self,
+        provider_id: ProviderId,
+        provider_type: ProviderType,
+        updates: &[QuotaWindow],
+        extra_override: Option<Option<QuotaExtraUsage>>,
+        incoming_plan: Option<String>,
+        incoming_email: Option<String>,
+        require_display_data: bool,
+    ) {
+        let previous = self
+            .provider_states
+            .get(&provider_id)
+            .and_then(|s| s.snapshot.as_ref());
+        let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
+        let (merged_windows, windows_changed) = merge_quota_windows(prev_windows, updates);
+
+        let next_extra = match extra_override {
+            Some(extra) => extra,
+            None => previous.and_then(|p| p.extra_usage.clone()),
+        };
+
+        let next_plan = incoming_plan.or_else(|| previous.and_then(|p| p.plan_type.clone()));
+        let next_email = incoming_email.or_else(|| previous.and_then(|p| p.email.clone()));
+        let extra_changed = previous.map(|p| &p.extra_usage) != Some(&next_extra);
+
+        if require_display_data
+            && merged_windows.is_empty()
+            && !next_extra.as_ref().is_some_and(QuotaExtraUsage::is_enabled)
+        {
+            return;
+        }
+        if !windows_changed
+            && !extra_changed
+            && previous.is_some_and(|p| {
+                p.status == ProviderQuotaStatus::Ok
+                    && p.plan_type == next_plan
+                    && p.email == next_email
+            })
+        {
+            return;
+        }
+
+        let now_ms_val = now_ms();
+        let was_ok = previous.is_some_and(|p| p.status == ProviderQuotaStatus::Ok);
+        let reached_exhaustion = updates.iter().any(|w| w.used_percent >= 100.0);
+        let state = self.provider_states.entry(provider_id.clone()).or_default();
+        state.failure_streak = 0;
+
+        state.snapshot = Some(ProviderQuotaSnapshot {
+            provider_id,
+            provider_type,
+            status: ProviderQuotaStatus::Ok,
+            source: Some(ProviderQuotaSource::Live),
+            plan_type: next_plan,
+            email: next_email,
+            windows: merged_windows,
+            extra_usage: next_extra,
+            checked_at_ms: now_ms_val,
+            updated_at_ms: Some(now_ms_val),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        });
+
+        if !was_ok || reached_exhaustion {
+            self.emit_now();
+        } else {
+            self.schedule_live_emit();
         }
     }
 
@@ -1047,7 +1023,7 @@ impl QuotaActor {
             return;
         };
         if let Some(active) = removed.active_probe {
-            active.handle.abort();
+            active.abort();
         }
 
         self.emit_now();
@@ -1089,7 +1065,7 @@ impl QuotaActor {
                     if let Some(removed) = self.provider_states.remove(&existing_id)
                         && let Some(active) = removed.active_probe
                     {
-                        active.handle.abort();
+                        active.abort();
                     }
 
                     removed_ids.push(existing_id);
@@ -1098,7 +1074,7 @@ impl QuotaActor {
                 Some(current) if !current.enabled => {
                     if let Some(state) = self.provider_states.get_mut(&existing_id) {
                         if let Some(active) = state.active_probe.take() {
-                            active.handle.abort();
+                            active.abort();
                         }
                         if !is_disabled_snapshot(state.snapshot.as_ref()) {
                             state.snapshot = Some(Self::make_idle_snapshot(current, now_ms_val));

@@ -1,14 +1,12 @@
-use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_tokio::spawn_blocking;
 use nmd_protocol::workspace::WorkspaceGitBranch;
-use parking_lot::Mutex;
-use tokio::sync::watch;
+
+use super::singleflight_cache::SingleflightLruCache;
 
 const MAX_ASCEND_DEPTH: usize = 64;
 const MAX_DOT_GIT_FILE_BYTES: usize = 8 * 1024;
@@ -183,176 +181,59 @@ pub fn read_git_branch_for_dir(dir_path: &Path) -> WorkspaceGitBranch {
     to_branch_info(cwd, head.as_deref())
 }
 
-struct InFlightProbe {
-    id: u64,
-    rx: watch::Receiver<Option<WorkspaceGitBranch>>,
-}
-
-struct InFlightProbeGuard<'a> {
-    state: &'a Mutex<BranchReaderState>,
-    key: String,
-    id: u64,
-    armed: bool,
-}
-
-impl InFlightProbeGuard<'_> {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for InFlightProbeGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-
-        let mut guard = self.state.lock();
-
-        if guard
-            .in_flight
-            .get(&self.key)
-            .is_some_and(|entry| entry.id == self.id)
-        {
-            guard.in_flight.remove(&self.key);
-        }
-    }
-}
-
-struct BranchReaderState {
-    git_dir_cache: HashMap<String, PathBuf>,
-    cache_order: VecDeque<String>,
-    in_flight: HashMap<String, InFlightProbe>,
-}
-
 /// Deduplicates concurrent `.git/HEAD` probes per directory and caches resolved `gitdir`
 /// paths with bounded LRU eviction.
 pub struct GitBranchReader {
-    next_probe_id: AtomicU64,
-    state: Mutex<BranchReaderState>,
+    cache: SingleflightLruCache<String, PathBuf, WorkspaceGitBranch>,
 }
 
 impl GitBranchReader {
     pub fn new() -> Self {
         Self {
-            next_probe_id: AtomicU64::new(1),
-            state: Mutex::new(BranchReaderState {
-                git_dir_cache: HashMap::new(),
-                cache_order: VecDeque::new(),
-                in_flight: HashMap::new(),
-            }),
+            cache: SingleflightLruCache::new(MAX_CACHED_GIT_DIRS),
         }
     }
 
     pub async fn get_branch(&self, dir_path: &Path) -> WorkspaceGitBranch {
         let key = normalize_cache_key(dir_path);
 
-        enum ProbeAction {
-            Wait(watch::Receiver<Option<WorkspaceGitBranch>>),
-            Run(
-                watch::Sender<Option<WorkspaceGitBranch>>,
-                Option<PathBuf>,
-                u64,
-            ),
-        }
+        self.cache
+            .get_or_run(
+                key,
+                |_| None,
+                |_| false,
+                |cached_dir| async move {
+                    let owned_dir = dir_path.to_path_buf();
 
-        let action = {
-            let mut guard = self.state.lock();
-
-            if let Some(existing) = guard.in_flight.get(&key) {
-                ProbeAction::Wait(existing.rx.clone())
-            } else {
-                let cached_dir = guard.git_dir_cache.get(&key).cloned();
-                let (tx, rx) = watch::channel(None);
-                let probe_id = self.next_probe_id.fetch_add(1, Ordering::Relaxed);
-                guard
-                    .in_flight
-                    .insert(key.clone(), InFlightProbe { id: probe_id, rx });
-
-                ProbeAction::Run(tx, cached_dir, probe_id)
-            }
-        };
-
-        match action {
-            ProbeAction::Wait(mut rx) => {
-                loop {
-                    if let Some(result) = rx.borrow().clone() {
-                        return result;
-                    }
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                }
-
-                let owned = dir_path.to_path_buf();
-
-                spawn_blocking(move || read_git_branch_for_dir(&owned))
-                    .await
-                    .unwrap_or_else(|_| WorkspaceGitBranch {
-                        cwd: dir_path.to_string_lossy().to_string(),
-                        branch: None,
-                        detached: false,
-                        commit_short: None,
-                        commit_full: None,
+                    spawn_blocking(move || {
+                        read_with_cached_git_dir(&owned_dir, cached_dir.as_deref())
                     })
-            }
-            ProbeAction::Run(tx, cached_dir, probe_id) => {
-                let mut in_flight_guard = InFlightProbeGuard {
-                    state: &self.state,
-                    key: key.clone(),
-                    id: probe_id,
-                    armed: true,
-                };
+                    .await
+                    .unwrap_or_else(|_| (empty_branch(dir_path), None))
+                },
+                || async move {
+                    let owned = dir_path.to_path_buf();
 
-                let owned_dir = dir_path.to_path_buf();
-
-                let (result, next_git_dir) = spawn_blocking(move || {
-                    read_with_cached_git_dir(&owned_dir, cached_dir.as_deref())
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    (
-                        WorkspaceGitBranch {
-                            cwd: dir_path.to_string_lossy().to_string(),
-                            branch: None,
-                            detached: false,
-                            commit_short: None,
-                            commit_full: None,
-                        },
-                        None,
-                    )
-                });
-
-                {
-                    let mut guard = self.state.lock();
-
-                    if guard
-                        .in_flight
-                        .get(&key)
-                        .is_some_and(|entry| entry.id == probe_id)
-                    {
-                        guard.in_flight.remove(&key);
-                    }
-
-                    in_flight_guard.disarm();
-
-                    if let Some(git_dir) = next_git_dir {
-                        remember_git_dir(&mut guard, &key, git_dir);
-                    } else {
-                        guard.git_dir_cache.remove(&key);
-                        guard.cache_order.retain(|k| k != &key);
-                    }
-                }
-
-                let _ = tx.send(Some(result.clone()));
-
-                result
-            }
-        }
+                    spawn_blocking(move || read_git_branch_for_dir(&owned))
+                        .await
+                        .unwrap_or_else(|_| empty_branch(dir_path))
+                },
+            )
+            .await
     }
 
     pub fn cached_dir_count(&self) -> usize {
-        self.state.lock().git_dir_cache.len()
+        self.cache.len()
+    }
+}
+
+fn empty_branch(dir_path: &Path) -> WorkspaceGitBranch {
+    WorkspaceGitBranch {
+        cwd: dir_path.to_string_lossy().to_string(),
+        branch: None,
+        detached: false,
+        commit_short: None,
+        commit_full: None,
     }
 }
 
@@ -445,72 +326,4 @@ fn is_hex_commit_sha(raw: &str) -> bool {
 fn normalize_cache_key(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
     text.trim_end_matches('/').to_string()
-}
-
-fn remember_git_dir(state: &mut BranchReaderState, key: &str, git_dir: PathBuf) {
-    state.git_dir_cache.insert(key.to_string(), git_dir);
-    state.cache_order.retain(|existing| existing != key);
-    state.cache_order.push_back(key.to_string());
-
-    while state.git_dir_cache.len() > MAX_CACHED_GIT_DIRS {
-        let Some(oldest) = state.cache_order.pop_front() else {
-            break;
-        };
-        state.git_dir_cache.remove(&oldest);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn in_flight_probe_guard_cleans_up_on_drop_and_preserves_newer_entry() {
-        let reader = GitBranchReader::new();
-        let key = "repo-key".to_string();
-
-        let (_tx1, rx1) = watch::channel(None);
-
-        reader
-            .state
-            .lock()
-            .in_flight
-            .insert(key.clone(), InFlightProbe { id: 1, rx: rx1 });
-
-        {
-            let _guard = InFlightProbeGuard {
-                state: &reader.state,
-                key: key.clone(),
-                id: 1,
-                armed: true,
-            };
-        }
-
-        assert!(
-            !reader.state.lock().in_flight.contains_key(&key),
-            "dropped guard must remove its own in_flight entry"
-        );
-        let (_tx2, rx2) = watch::channel(None);
-
-        reader
-            .state
-            .lock()
-            .in_flight
-            .insert(key.clone(), InFlightProbe { id: 2, rx: rx2 });
-
-        {
-            let _stale_guard = InFlightProbeGuard {
-                state: &reader.state,
-                key: key.clone(),
-                id: 1,
-                armed: true,
-            };
-        }
-
-        assert_eq!(
-            reader.state.lock().in_flight.get(&key).map(|e| e.id),
-            Some(2),
-            "stale guard must not evict a newer in_flight probe"
-        );
-    }
 }

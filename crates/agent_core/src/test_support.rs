@@ -322,6 +322,27 @@ type DefaultTurnFn = Arc<dyn Fn(PromptSubmission) -> TurnScript + Send + Sync>;
 
 type SteerHandlerFn = Arc<dyn Fn(PromptSubmission) -> SteerOutcome + Send + Sync>;
 
+type ConfigOptionHandlerFn = Arc<
+    dyn Fn(String, String, &mut Vec<ChatConfigOption>) -> Result<Vec<ChatConfigOption>, ChatError>
+        + Send
+        + Sync,
+>;
+
+type RewindHandlerFn =
+    Arc<dyn Fn(RewindChatRequest) -> Result<RewindChatOutcome, ChatError> + Send + Sync>;
+
+type StopSubagentHandlerFn =
+    Arc<dyn Fn(SubagentId) -> Result<SubagentStopOutcome, ChatError> + Send + Sync>;
+
+type StopBgTaskHandlerFn =
+    Arc<dyn Fn(BackgroundTaskId) -> Result<SubagentStopOutcome, ChatError> + Send + Sync>;
+
+type LoadSubagentHistoryFn =
+    Arc<dyn Fn(SubagentId) -> Result<Option<LoadedSubagentHistory>, ChatError> + Send + Sync>;
+
+type OpenSessionHandlerFn =
+    Arc<dyn Fn(OpenSessionRequest) -> Result<ChatSessionStart, ChatError> + Send + Sync>;
+
 type CustomTurnFn = Arc<
     dyn Fn(
             PromptSubmission,
@@ -383,21 +404,32 @@ pub enum TurnScript {
 struct ScriptedAgentState {
     capabilities: ClientCapabilities,
     external_chat_id: ExternalChatId,
-    config_options: Vec<ChatConfigOption>,
+    config_options: Mutex<Vec<ChatConfigOption>>,
     commands: Vec<SlashCommand>,
+    listed_chats: Vec<ListedExternalChat>,
     turn_queue: Mutex<VecDeque<TurnScript>>,
     default_turn: Option<DefaultTurnFn>,
     steer_handler: Option<SteerHandlerFn>,
+    config_handler: Option<ConfigOptionHandlerFn>,
+    rewind_handler: Option<RewindHandlerFn>,
+    stop_subagent_handler: Option<StopSubagentHandlerFn>,
+    stop_bg_task_handler: Option<StopBgTaskHandlerFn>,
+    load_subagent_history_handler: Option<LoadSubagentHistoryFn>,
+    open_session_handler: Option<OpenSessionHandlerFn>,
     event_tx: Mutex<Option<mpsc::UnboundedSender<ClientEvent>>>,
     latch_tx: mpsc::UnboundedSender<TurnLatch>,
     latch_rx: AsyncMutex<mpsc::UnboundedReceiver<TurnLatch>>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
     cancel_count: AtomicUsize,
+    close_count: AtomicUsize,
+    open_sessions: Mutex<Vec<OpenSessionRequest>>,
     prompts: Mutex<Vec<PromptSubmission>>,
     steers: Mutex<Vec<PromptSubmission>>,
     config_calls: Mutex<Vec<(String, String)>>,
     modes: Mutex<Vec<String>>,
     renames: Mutex<Vec<String>>,
+    subagent_stops: Mutex<Vec<SubagentId>>,
+    bg_task_stops: Mutex<Vec<BackgroundTaskId>>,
 }
 
 /// Test handle paired with [`ScriptedAgentClient`] for pushing live events, awaiting turn latches,
@@ -451,6 +483,22 @@ impl ScriptedAgentHandle {
     pub fn cancel_count(&self) -> usize {
         self.state.cancel_count.load(Ordering::Acquire)
     }
+
+    pub fn close_count(&self) -> usize {
+        self.state.close_count.load(Ordering::Acquire)
+    }
+
+    pub fn recorded_open_sessions(&self) -> Vec<OpenSessionRequest> {
+        self.state.open_sessions.lock().clone()
+    }
+
+    pub fn recorded_subagent_stops(&self) -> Vec<SubagentId> {
+        self.state.subagent_stops.lock().clone()
+    }
+
+    pub fn recorded_bg_task_stops(&self) -> Vec<BackgroundTaskId> {
+        self.state.bg_task_stops.lock().clone()
+    }
 }
 
 /// Declarative builder for [`ScriptedAgentClient`].
@@ -459,9 +507,16 @@ pub struct ScriptedAgentClientBuilder {
     external_chat_id: ExternalChatId,
     config_options: Vec<ChatConfigOption>,
     commands: Vec<SlashCommand>,
+    listed_chats: Vec<ListedExternalChat>,
     turns: VecDeque<TurnScript>,
     default_turn: Option<DefaultTurnFn>,
     steer_handler: Option<SteerHandlerFn>,
+    config_handler: Option<ConfigOptionHandlerFn>,
+    rewind_handler: Option<RewindHandlerFn>,
+    stop_subagent_handler: Option<StopSubagentHandlerFn>,
+    stop_bg_task_handler: Option<StopBgTaskHandlerFn>,
+    load_subagent_history_handler: Option<LoadSubagentHistoryFn>,
+    open_session_handler: Option<OpenSessionHandlerFn>,
 }
 
 impl Default for ScriptedAgentClientBuilder {
@@ -475,9 +530,16 @@ impl Default for ScriptedAgentClientBuilder {
             external_chat_id: ExternalChatId::from("scripted-chat"),
             config_options: Vec::new(),
             commands: Vec::new(),
+            listed_chats: Vec::new(),
             turns: VecDeque::new(),
             default_turn: None,
             steer_handler: None,
+            config_handler: None,
+            rewind_handler: None,
+            stop_subagent_handler: None,
+            stop_bg_task_handler: None,
+            load_subagent_history_handler: None,
+            open_session_handler: None,
         }
     }
 }
@@ -503,6 +565,11 @@ impl ScriptedAgentClientBuilder {
         self
     }
 
+    pub fn listed_chats(mut self, chats: Vec<ListedExternalChat>) -> Self {
+        self.listed_chats = chats;
+        self
+    }
+
     pub fn on_next_turn(mut self, script: TurnScript) -> Self {
         self.turns.push_back(script);
         self
@@ -524,27 +591,96 @@ impl ScriptedAgentClientBuilder {
         self
     }
 
+    pub fn on_set_config_option<F>(mut self, f: F) -> Self
+    where
+        F: Fn(
+                String,
+                String,
+                &mut Vec<ChatConfigOption>,
+            ) -> Result<Vec<ChatConfigOption>, ChatError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.config_handler = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_rewind<F>(mut self, f: F) -> Self
+    where
+        F: Fn(RewindChatRequest) -> Result<RewindChatOutcome, ChatError> + Send + Sync + 'static,
+    {
+        self.rewind_handler = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_stop_subagent<F>(mut self, f: F) -> Self
+    where
+        F: Fn(SubagentId) -> Result<SubagentStopOutcome, ChatError> + Send + Sync + 'static,
+    {
+        self.stop_subagent_handler = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_stop_background_task<F>(mut self, f: F) -> Self
+    where
+        F: Fn(BackgroundTaskId) -> Result<SubagentStopOutcome, ChatError> + Send + Sync + 'static,
+    {
+        self.stop_bg_task_handler = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_load_subagent_history<F>(mut self, f: F) -> Self
+    where
+        F: Fn(SubagentId) -> Result<Option<LoadedSubagentHistory>, ChatError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.load_subagent_history_handler = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_open_session<F>(mut self, f: F) -> Self
+    where
+        F: Fn(OpenSessionRequest) -> Result<ChatSessionStart, ChatError> + Send + Sync + 'static,
+    {
+        self.open_session_handler = Some(Arc::new(f));
+        self
+    }
+
     fn build_state(self) -> Arc<ScriptedAgentState> {
         let (latch_tx, latch_rx) = mpsc::unbounded_channel();
 
         Arc::new(ScriptedAgentState {
             capabilities: self.capabilities,
             external_chat_id: self.external_chat_id,
-            config_options: self.config_options,
+            config_options: Mutex::new(self.config_options),
             commands: self.commands,
+            listed_chats: self.listed_chats,
             turn_queue: Mutex::new(self.turns),
             default_turn: self.default_turn,
             steer_handler: self.steer_handler,
+            config_handler: self.config_handler,
+            rewind_handler: self.rewind_handler,
+            stop_subagent_handler: self.stop_subagent_handler,
+            stop_bg_task_handler: self.stop_bg_task_handler,
+            load_subagent_history_handler: self.load_subagent_history_handler,
+            open_session_handler: self.open_session_handler,
             event_tx: Mutex::new(None),
             latch_tx,
             latch_rx: AsyncMutex::new(latch_rx),
             active_cancel: Mutex::new(None),
             cancel_count: AtomicUsize::new(0),
+            close_count: AtomicUsize::new(0),
+            open_sessions: Mutex::new(Vec::new()),
             prompts: Mutex::new(Vec::new()),
             steers: Mutex::new(Vec::new()),
             config_calls: Mutex::new(Vec::new()),
             modes: Mutex::new(Vec::new()),
             renames: Mutex::new(Vec::new()),
+            subagent_stops: Mutex::new(Vec::new()),
+            bg_task_stops: Mutex::new(Vec::new()),
         })
     }
 
@@ -608,9 +744,38 @@ impl ScriptedAgentClient {
     fn session_start(&self, external_chat_id: ExternalChatId) -> ChatSessionStart {
         ChatSessionStart {
             external_chat_id,
-            config_options: self.state.config_options.clone(),
+            config_options: self.state.config_options.lock().clone(),
             commands: self.state.commands.clone(),
         }
+    }
+
+    fn open_session_with(
+        &self,
+        mode: OpenSessionMode,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<ChatSessionStart, ChatError> {
+        let request = OpenSessionRequest {
+            mode: mode.clone(),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        };
+        self.state.open_sessions.lock().push(request.clone());
+
+        if let Some(handler) = &self.state.open_session_handler {
+            return handler(request);
+        }
+
+        let external_chat_id = match mode {
+            OpenSessionMode::Start => self.state.external_chat_id.clone(),
+            OpenSessionMode::Load(id) | OpenSessionMode::Resume(id) | OpenSessionMode::Fork(id) => {
+                id
+            }
+        };
+
+        Ok(self.session_start(external_chat_id))
     }
 }
 
@@ -629,23 +794,72 @@ impl TestAgentClient for ScriptedAgentClient {
 
     fn start_chat(
         &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        let start = self.session_start(self.state.external_chat_id.clone());
-        Box::pin(async move { Ok(start) })
+        let result =
+            self.open_session_with(OpenSessionMode::Start, cwd, additional_dirs, mcp_servers);
+        Box::pin(async move { result })
     }
 
     fn load_chat(
         &self,
         external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        let start = self.session_start(external_chat_id);
-        Box::pin(async move { Ok(start) })
+        let result = self.open_session_with(
+            OpenSessionMode::Load(external_chat_id),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        );
+
+        Box::pin(async move { result })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        let result = self.open_session_with(
+            OpenSessionMode::Resume(external_chat_id),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        );
+
+        Box::pin(async move { result })
+    }
+
+    fn fork_chat(
+        &self,
+        source_external_chat_id: ExternalChatId,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        let result = self.open_session_with(
+            OpenSessionMode::Fork(source_external_chat_id),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        );
+
+        Box::pin(async move { result })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, ChatError>> {
+        let chats = self.state.listed_chats.clone();
+        Box::pin(async move { Ok(chats) })
     }
 
     fn send_prompt(
@@ -776,9 +990,82 @@ impl TestAgentClient for ScriptedAgentClient {
         config_id: String,
         value: String,
     ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-        self.state.config_calls.lock().push((config_id, value));
-        let options = self.state.config_options.clone();
-        Box::pin(async move { Ok(options) })
+        self.state
+            .config_calls
+            .lock()
+            .push((config_id.clone(), value.clone()));
+
+        let result = {
+            let mut options = self.state.config_options.lock();
+
+            if let Some(handler) = &self.state.config_handler {
+                handler(config_id, value, &mut options)
+            } else {
+                if let Some(opt) = options.iter_mut().find(|opt| opt.id == config_id) {
+                    opt.current_value = value;
+                }
+                Ok(options.clone())
+            }
+        };
+
+        Box::pin(async move { result })
+    }
+
+    fn rewind_chat(
+        &self,
+        request: RewindChatRequest,
+    ) -> BoxFuture<'_, Result<RewindChatOutcome, ChatError>> {
+        let result = match &self.state.rewind_handler {
+            Some(handler) => handler(request),
+            None => Err(ChatError::invalid_request(
+                "Native rewind is not supported by this provider",
+            )),
+        };
+
+        Box::pin(async move { result })
+    }
+
+    fn stop_subagent(
+        &self,
+        _external_chat_id: ExternalChatId,
+        subagent_id: SubagentId,
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
+        self.state.subagent_stops.lock().push(subagent_id.clone());
+
+        let result = match &self.state.stop_subagent_handler {
+            Some(handler) => handler(subagent_id),
+            None => Ok(SubagentStopOutcome::Unsupported),
+        };
+
+        Box::pin(async move { result })
+    }
+
+    fn stop_background_task(
+        &self,
+        _external_chat_id: ExternalChatId,
+        task_id: BackgroundTaskId,
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
+        self.state.bg_task_stops.lock().push(task_id.clone());
+
+        let result = match &self.state.stop_bg_task_handler {
+            Some(handler) => handler(task_id),
+            None => Ok(SubagentStopOutcome::Unsupported),
+        };
+
+        Box::pin(async move { result })
+    }
+
+    fn load_subagent_history(
+        &self,
+        _external_chat_id: ExternalChatId,
+        subagent_id: SubagentId,
+    ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, ChatError>> {
+        let result = match &self.state.load_subagent_history_handler {
+            Some(handler) => handler(subagent_id),
+            None => Ok(None),
+        };
+
+        Box::pin(async move { result })
     }
 
     fn rename_session(
@@ -787,6 +1074,11 @@ impl TestAgentClient for ScriptedAgentClient {
         title: String,
     ) -> BoxFuture<'_, ()> {
         self.state.renames.lock().push(title);
+        Box::pin(async {})
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        self.state.close_count.fetch_add(1, Ordering::AcqRel);
         Box::pin(async {})
     }
 }
