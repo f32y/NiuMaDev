@@ -51,7 +51,7 @@ struct ConnectedClient {
     channel: EncryptedChannel,
 }
 
-struct PendingBlobUpload {
+pub(crate) struct PendingBlobUpload {
     media_type: String,
     byte_length: u64,
     sha256: String,

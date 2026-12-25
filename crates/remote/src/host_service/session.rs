@@ -1,6 +1,5 @@
 //! Incoming connection handshakes (pairing and Noise encrypted channels) and live stream forwarders.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -19,7 +18,8 @@ use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use super::config::sanitize_device_name;
-use super::{ConnectedClient, PendingBlobUpload, RemoteHostService, now_ms};
+use super::rpc::RpcSessionState;
+use super::{ConnectedClient, RemoteHostService, now_ms};
 use crate::ws_channel::{
     ChannelInbound, EncryptedChannel, HostSocket, WS_CLOSE_DEVICE_REVOKED,
     spawn_host_encrypted_channel,
@@ -292,26 +292,14 @@ impl RemoteHostService {
         let _ = channel.send_control(&ready);
 
         // Per-connection subscription handles and pending binary uploads.
-        let mut attached_chats: HashMap<ChatId, JoinHandle<()>> = HashMap::new();
-        let mut attached_subagents: HashMap<(ChatId, SubagentId), JoinHandle<()>> = HashMap::new();
-        let mut attached_bgtasks: HashMap<(ChatId, BackgroundTaskId), JoinHandle<()>> =
-            HashMap::new();
-        let mut pending_uploads: HashMap<u64, PendingBlobUpload> = HashMap::new();
+        let mut session = RpcSessionState::default();
 
         while let Some(inbound) = rx.recv().await {
             match inbound {
                 ChannelInbound::Control(msg) => {
                     if let RemoteControlMessage::Request { id, command } = *msg {
                         let response = self
-                            .handle_rpc_command(
-                                &device_id,
-                                &channel,
-                                *command,
-                                &mut attached_chats,
-                                &mut attached_subagents,
-                                &mut attached_bgtasks,
-                                &mut pending_uploads,
-                            )
+                            .handle_rpc_command(&device_id, &channel, *command, &mut session)
                             .await;
 
                         let reply = RemoteControlMessage::Response {
@@ -322,7 +310,7 @@ impl RemoteHostService {
                     }
                 }
                 ChannelInbound::Binary { transfer_id, bytes } => {
-                    if let Some(meta) = pending_uploads.remove(&transfer_id) {
+                    if let Some(meta) = session.pending_uploads.remove(&transfer_id) {
                         self.finish_blob_upload(meta, bytes).await;
                     }
                 }
@@ -330,17 +318,7 @@ impl RemoteHostService {
             }
         }
 
-        for (_, task) in attached_chats {
-            task.abort();
-        }
-
-        for (_, task) in attached_subagents {
-            task.abort();
-        }
-
-        for (_, task) in attached_bgtasks {
-            task.abort();
-        }
+        session.abort_all();
 
         {
             let mut clients = self.inner.clients.lock();
