@@ -12,6 +12,7 @@ use nmd_agent_core::utils::{
     BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
     run_bounded_command,
 };
+use nmd_base::format::slugify_ascii;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
@@ -40,20 +41,7 @@ struct WindowSpec {
 }
 
 fn slug_token(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut prev_sep = true;
-
-    for ch in value.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if !prev_sep {
-            out.push('-');
-            prev_sep = true;
-        }
-    }
-
-    out.trim_matches('-').to_string()
+    slugify_ascii(value, '-')
 }
 
 fn is_antigravity_auth_error(text: &str) -> bool {

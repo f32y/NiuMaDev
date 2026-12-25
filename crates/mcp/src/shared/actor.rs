@@ -533,32 +533,11 @@ impl SharedMcpActor {
 
             changed = true;
 
-            if entry.active_chats.is_empty() && matches!(entry.state, EntryState::Running { .. }) {
-                match idle_duration {
-                    Some(dur) if dur.is_zero() => {
-                        immediate_stops.push(server_id);
-                    }
-                    Some(dur) => {
-                        entry.idle_armed = true;
-                        entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
-                        let gen_id = entry.generation;
-                        let epoch = entry.idle_epoch;
-                        let tx = self.internal_tx.clone();
-                        let sid = server_id.clone();
-
-                        tokio::spawn(async move {
-                            sleep(dur).await;
-                            let _ = tx.send(ActorInternalEvent::IdleTimerFired {
-                                server_id: sid,
-                                generation: gen_id,
-                                idle_epoch: epoch,
-                            });
-                        });
-                    }
-                    None => {
-                        entry.idle_armed = false;
-                    }
-                }
+            if entry.active_chats.is_empty()
+                && matches!(entry.state, EntryState::Running { .. })
+                && arm_idle_timer(&self.internal_tx, &server_id, entry, idle_duration)
+            {
+                immediate_stops.push(server_id);
             }
         }
 
@@ -588,30 +567,8 @@ impl SharedMcpActor {
                 continue;
             }
 
-            entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
-
-            match new_duration {
-                Some(dur) if dur.is_zero() => {
-                    immediate_stops.push(server_id.clone());
-                }
-                Some(dur) => {
-                    let gen_id = entry.generation;
-                    let epoch = entry.idle_epoch;
-                    let tx = self.internal_tx.clone();
-                    let sid = server_id.clone();
-
-                    tokio::spawn(async move {
-                        sleep(dur).await;
-                        let _ = tx.send(ActorInternalEvent::IdleTimerFired {
-                            server_id: sid,
-                            generation: gen_id,
-                            idle_epoch: epoch,
-                        });
-                    });
-                }
-                None => {
-                    entry.idle_armed = false;
-                }
+            if arm_idle_timer(&self.internal_tx, server_id, entry, new_duration) {
+                immediate_stops.push(server_id.clone());
             }
         }
 
@@ -646,54 +603,48 @@ impl SharedMcpActor {
     }
 
     fn stop_entry_bg(&mut self, server_id: &McpServerId) {
-        let Some(entry) = self.entries.remove(server_id) else {
-            return;
-        };
-
-        for cid in &entry.active_chats {
-            if let Some(set) = self.chat_leases.get_mut(cid) {
-                set.remove(server_id);
-            }
-        }
-
-        match entry.state {
-            EntryState::Starting { waiters } => {
-                for waiter in waiters {
-                    let _ = waiter
-                        .reply
-                        .send(Err(ChatError::not_ready("Shared MCP server stopped")));
-                }
-            }
-            EntryState::Running { backend, .. } => {
-                self.enqueue_backend_shutdown(server_id.clone(), backend);
-            }
-            EntryState::Failed { .. } => {}
-        }
+        self.stop_entry(server_id, false, "Shared MCP server stopped");
     }
 
     fn stop_entry_keep_leases_bg(&mut self, server_id: &McpServerId) {
-        let Some(entry) = self.entries.get_mut(server_id) else {
-            return;
+        self.stop_entry(server_id, true, "Shared MCP server restarted");
+    }
+
+    fn stop_entry(&mut self, server_id: &McpServerId, keep_leases: bool, waiter_msg: &str) {
+        let prev = if keep_leases {
+            let Some(entry) = self.entries.get_mut(server_id) else {
+                return;
+            };
+
+            entry.generation = self.next_generation;
+            self.next_generation = self.next_generation.wrapping_add(1).max(1);
+            entry.idle_armed = false;
+            entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
+
+            mem::replace(
+                &mut entry.state,
+                EntryState::Failed {
+                    detail: String::new(),
+                },
+            )
+        } else {
+            let Some(entry) = self.entries.remove(server_id) else {
+                return;
+            };
+
+            for cid in &entry.active_chats {
+                if let Some(set) = self.chat_leases.get_mut(cid) {
+                    set.remove(server_id);
+                }
+            }
+
+            entry.state
         };
-
-        entry.generation = self.next_generation;
-        self.next_generation = self.next_generation.wrapping_add(1).max(1);
-        entry.idle_armed = false;
-        entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
-
-        let prev = mem::replace(
-            &mut entry.state,
-            EntryState::Failed {
-                detail: String::new(),
-            },
-        );
 
         match prev {
             EntryState::Starting { waiters } => {
                 for waiter in waiters {
-                    let _ = waiter
-                        .reply
-                        .send(Err(ChatError::not_ready("Shared MCP server restarted")));
+                    let _ = waiter.reply.send(Err(ChatError::not_ready(waiter_msg)));
                 }
             }
             EntryState::Running { backend, .. } => {
@@ -775,6 +726,42 @@ impl SharedMcpActor {
         if current.as_ref() != next.as_slice() {
             drop(current);
             self.snapshot_tx.send_replace(Arc::from(next));
+        }
+    }
+}
+
+/// Arms or clears an entry's idle timer, returning `true` if the server should stop immediately.
+fn arm_idle_timer(
+    internal_tx: &mpsc::UnboundedSender<ActorInternalEvent>,
+    server_id: &McpServerId,
+    entry: &mut ManagedEntry,
+    idle_duration: Option<Duration>,
+) -> bool {
+    entry.idle_epoch = entry.idle_epoch.wrapping_add(1);
+
+    match idle_duration {
+        Some(dur) if dur.is_zero() => true,
+        Some(dur) => {
+            entry.idle_armed = true;
+            let gen_id = entry.generation;
+            let epoch = entry.idle_epoch;
+            let tx = internal_tx.clone();
+            let sid = server_id.clone();
+
+            tokio::spawn(async move {
+                sleep(dur).await;
+                let _ = tx.send(ActorInternalEvent::IdleTimerFired {
+                    server_id: sid,
+                    generation: gen_id,
+                    idle_epoch: epoch,
+                });
+            });
+
+            false
+        }
+        None => {
+            entry.idle_armed = false;
+            false
         }
     }
 }

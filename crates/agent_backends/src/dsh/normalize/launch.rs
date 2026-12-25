@@ -17,6 +17,7 @@ use nmd_agent_core::provider_env::{
     resolve_custom_endpoint_base_url, resolve_effective_thought_option,
     resolve_provider_api_protocol, validate_custom_endpoint_url,
 };
+use nmd_base::format::sanitize_ascii_ident;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
@@ -570,17 +571,7 @@ pub fn remove_dsh_patch_file(path: &Path) {
 }
 
 fn normalize_dsh_server_name(raw: &str, used: &mut HashSet<String>, index: usize) -> String {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let cleaned = sanitize_ascii_ident(raw.trim(), '_');
     let trimmed = cleaned.trim_matches('_');
 
     let mut base = if trimmed.is_empty() {

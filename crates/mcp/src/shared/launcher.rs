@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nmd_agent_core::error::ChatError;
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_agent_core::utils::extract_http_host_port;
+use nmd_base::format::sanitize_ascii_ident;
 use nmd_platform::login_env::{LoginShellEnv, set_env_key};
 use nmd_platform::path::resolve_home_dir;
 use nmd_storage::mcp::{
@@ -15,6 +17,7 @@ use nmd_storage::mcp::{
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tracing::info;
@@ -192,26 +195,15 @@ async fn start_hosted_http_or_sse(
         });
     }
 
-    let trimmed_cmd = launch.command.trim();
-
-    if trimmed_cmd.is_empty() {
-        return Err("Managed HTTP MCP server requires a non-empty launch command".to_string());
-    }
-
-    let mut env = LoginShellEnv::resolve_async().await;
-
-    for entry in &launch.env {
-        let name = entry.name.trim();
-        if !name.is_empty() {
-            set_env_key(&mut env, name.to_string(), entry.value.clone());
-        }
-    }
-
-    let spec =
-        ProcessLaunchSpec::prepare_cli(trimmed_cmd, resolved_args, env, cwd, Vec::new(), None);
-
-    let (process, stdin, stdout) = ManagedProcess::spawn(&spec).map_err(|err| err.to_string())?;
-    let process = Arc::new(process);
+    let (process, stdin, stdout) = spawn_mcp_process(
+        &launch.command,
+        resolved_args,
+        &launch.env,
+        cwd,
+        "Managed HTTP MCP server requires a non-empty launch command",
+    )
+    .await
+    .map_err(|err| err.to_string())?;
 
     // Drain stdout continuously so verbose HTTP MCP servers never hit SIGPIPE or full pipe buffers.
     let exit_tx = internal_tx.clone();
@@ -358,17 +350,35 @@ pub(super) fn resolve_effective_cwd(
     }
 }
 
+pub(super) async fn spawn_mcp_process(
+    command: &str,
+    args: Vec<String>,
+    env_entries: &[McpKeyValueEntry],
+    cwd: Option<PathBuf>,
+    empty_command_error: &str,
+) -> Result<(Arc<ManagedProcess>, ChildStdin, ChildStdout), ChatError> {
+    let trimmed_cmd = command.trim();
+
+    if trimmed_cmd.is_empty() {
+        return Err(ChatError::invalid_request(empty_command_error));
+    }
+
+    let mut env = LoginShellEnv::resolve_async().await;
+
+    for entry in env_entries {
+        let name = entry.name.trim();
+        if !name.is_empty() {
+            set_env_key(&mut env, name.to_string(), entry.value.clone());
+        }
+    }
+
+    let spec = ProcessLaunchSpec::prepare_cli(trimmed_cmd, args, env, cwd, Vec::new(), None);
+    let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
+    Ok((Arc::new(process), stdin, stdout))
+}
+
 fn sanitize_route_id(server_id: &str) -> String {
-    let cleaned: String = server_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let cleaned = sanitize_ascii_ident(server_id, '-');
 
     if cleaned.is_empty() {
         "mcp".to_string()

@@ -1,40 +1,26 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
-use nmd_platform::login_env::{LoginShellEnv, set_env_key};
+use nmd_agent_core::json_rpc::{JsonRpcClient, JsonRpcEvent, JsonRpcRawReply};
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
+use nmd_agent_core::stdio_transport::{StdioLineTransport, StdioTransportConfig};
 use nmd_storage::mcp::McpKeyValueEntry;
 use parking_lot::Mutex;
-use serde_json::{Map, Value, json};
-use tokio::sync::{mpsc, oneshot};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
 use tracing::debug;
 use url::Url;
 
+use super::launcher::spawn_mcp_process;
 use crate::http_rpc::{json_rpc_error, json_rpc_result, parse_json_rpc_message};
 
 const UPSTREAM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
-
-enum RawJsonRpcReply {
-    Result(Value),
-    Error(Value),
-    TransportClosed(String),
-}
-
-struct UpstreamState {
-    pending: HashMap<i64, oneshot::Sender<RawJsonRpcReply>>,
-    inflight_by_client_id: HashMap<String, i64>,
-    closed: bool,
-    close_reason: Option<String>,
-}
 
 /// Shared upstream Stdio MCP subprocess multiplexed across concurrent Streamable HTTP clients.
 ///
@@ -43,11 +29,10 @@ struct UpstreamState {
 /// forwarding tool/resource/prompt requests with lossless JSON-RPC error preservation.
 pub(crate) struct StdioMcpUpstream {
     process: Arc<ManagedProcess>,
-    transport: Arc<StdioLineTransport>,
-    next_id: AtomicI64,
+    rpc: Arc<JsonRpcClient>,
     initialize_result: Value,
-    state: Arc<Mutex<UpstreamState>>,
-    pump_task: Mutex<Option<JoinHandle<()>>>,
+    inflight_by_client_id: Arc<Mutex<HashMap<String, i64>>>,
+    events_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl StdioMcpUpstream {
@@ -58,63 +43,28 @@ impl StdioMcpUpstream {
         cwd: Option<PathBuf>,
         on_closed: impl FnOnce(String) + Send + 'static,
     ) -> Result<Arc<Self>, ChatError> {
-        let trimmed_cmd = command.trim();
-
-        if trimmed_cmd.is_empty() {
-            return Err(ChatError::invalid_request(
-                "Stdio MCP server requires a non-empty command",
-            ));
-        }
-
-        let mut env = LoginShellEnv::resolve_async().await;
-
-        for entry in env_entries {
-            let name = entry.name.trim();
-            if !name.is_empty() {
-                set_env_key(&mut env, name.to_string(), entry.value.clone());
-            }
-        }
-
-        let spec = ProcessLaunchSpec::prepare_cli(
-            trimmed_cmd,
+        let (process, stdin, stdout) = spawn_mcp_process(
+            command,
             args.to_vec(),
-            env,
+            env_entries,
             cwd.clone(),
-            Vec::new(),
-            None,
-        );
+            "Stdio MCP server requires a non-empty command",
+        )
+        .await?;
 
-        let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
-        let process = Arc::new(process);
         let (transport, incoming_rx) =
             StdioLineTransport::start(stdout, stdin, StdioTransportConfig::default());
-
-        let state = Arc::new(Mutex::new(UpstreamState {
-            pending: HashMap::new(),
-            inflight_by_client_id: HashMap::new(),
-            closed: false,
-            close_reason: None,
-        }));
-
+        let (rpc, events_rx) = JsonRpcClient::start(transport, incoming_rx);
+        let inflight_by_client_id = Arc::new(Mutex::new(HashMap::new()));
         let roots_payload = build_roots_list_result(cwd.as_deref());
 
-        let pump_task = spawn_upstream_pump(
+        let events_task = spawn_events_task(
             Arc::clone(&process),
-            Arc::clone(&state),
-            Arc::clone(&transport),
-            incoming_rx,
+            Arc::clone(&inflight_by_client_id),
+            events_rx,
             roots_payload,
             on_closed,
         );
-
-        let upstream = Arc::new(Self {
-            process,
-            transport,
-            next_id: AtomicI64::new(1),
-            initialize_result: Value::Null,
-            state,
-            pump_task: Mutex::new(Some(pump_task)),
-        });
 
         let init_params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -127,59 +77,72 @@ impl StdioMcpUpstream {
             }
         });
 
-        let init_reply = upstream
-            .send_raw_request(
-                "initialize",
-                Some(init_params),
-                None,
-                UPSTREAM_HANDSHAKE_TIMEOUT,
-            )
-            .await;
+        let init_reply =
+            match rpc.enqueue_raw_request("initialize", init_params, UPSTREAM_HANDSHAKE_TIMEOUT) {
+                Ok(call) => call.response.await,
+                Err(err) => JsonRpcRawReply::TransportClosed(err.to_string()),
+            };
 
         let init_result = match init_reply {
-            RawJsonRpcReply::Result(res) => res,
-            RawJsonRpcReply::Error(err) => {
-                let stderr = format_stderr_tail(&upstream.process.recent_stderr());
-                upstream.shutdown().await;
+            JsonRpcRawReply::Result(res) => res,
+            JsonRpcRawReply::Error(err) => {
+                let stderr = format_stderr_tail(&process.recent_stderr());
+                events_task.abort();
+                rpc.close().await;
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+
                 return Err(ChatError::internal(append_stderr(
                     format!("Upstream Stdio MCP initialize failed: {err}"),
                     stderr,
                 )));
             }
-            RawJsonRpcReply::TransportClosed(reason) => {
-                let stderr = format_stderr_tail(&upstream.process.recent_stderr());
-                upstream.shutdown().await;
+            JsonRpcRawReply::TransportClosed(reason) => {
+                let stderr = format_stderr_tail(&process.recent_stderr());
+                events_task.abort();
+                rpc.close().await;
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+
                 return Err(ChatError::not_ready(append_stderr(
                     format!("Upstream Stdio MCP exited during initialize: {reason}"),
                     stderr,
                 )));
             }
+            JsonRpcRawReply::TimedOut => {
+                let stderr = format_stderr_tail(&process.recent_stderr());
+                events_task.abort();
+                rpc.close().await;
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+
+                return Err(ChatError::internal(append_stderr(
+                    "Timed out waiting for upstream Stdio MCP initialize".to_string(),
+                    stderr,
+                )));
+            }
         };
 
-        let initialized_note = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-        });
+        if let Err(err) = rpc.notify("notifications/initialized", Value::Null).await {
+            let stderr = format_stderr_tail(&process.recent_stderr());
+            events_task.abort();
+            rpc.close().await;
+            process.terminate(DEFAULT_TERMINATE_GRACE).await;
 
-        if let Err(err) = upstream.write_json(&initialized_note).await {
-            let stderr = format_stderr_tail(&upstream.process.recent_stderr());
-            upstream.shutdown().await;
             return Err(ChatError::internal(append_stderr(
                 format!("Failed sending notifications/initialized: {err}"),
                 stderr,
             )));
         }
 
-        // Reconstruct with immutable cached `initialize_result` by unwrapping the unique Arc.
-        let mut inner = Arc::try_unwrap(upstream)
-            .map_err(|_| ChatError::internal("Unexpected shared reference during MCP init"))?;
-        inner.initialize_result = init_result;
-
-        Ok(Arc::new(inner))
+        Ok(Arc::new(Self {
+            process,
+            rpc,
+            initialize_result: init_result,
+            inflight_by_client_id,
+            events_task: Mutex::new(Some(events_task)),
+        }))
     }
 
     pub(crate) fn is_alive(&self) -> bool {
-        !self.state.lock().closed && self.process.try_exit_status().is_none()
+        !self.rpc.is_closed() && self.process.try_exit_status().is_none()
     }
 
     /// Handles a single JSON-RPC 2.0 message from a Streamable HTTP client.
@@ -203,7 +166,9 @@ impl StdioMcpUpstream {
                     return None;
                 }
                 _ => {
-                    let _ = self.write_json(raw).await;
+                    if let Ok(encoded) = serde_json::to_string(raw) {
+                        let _ = self.rpc.transport().write_line(&encoded).await;
+                    }
                     return None;
                 }
             }
@@ -230,23 +195,60 @@ impl StdioMcpUpstream {
 
         let client_id_key = canonical_id_key(&req_id);
 
-        match self
-            .send_raw_request(
-                method_name,
-                params,
-                Some(client_id_key),
-                UPSTREAM_REQUEST_TIMEOUT,
-            )
-            .await
-        {
-            RawJsonRpcReply::Result(result) => Some(json_rpc_result(req_id, result)),
-            RawJsonRpcReply::Error(error_obj) => Some(json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": error_obj,
-            })),
-            RawJsonRpcReply::TransportClosed(reason) => {
+        let call = match self.rpc.enqueue_raw_request(
+            method_name,
+            params.unwrap_or(Value::Null),
+            UPSTREAM_REQUEST_TIMEOUT,
+        ) {
+            Ok(call) => call,
+            Err(_) => {
+                let reason = self.closed_reason();
+                return Some(json_rpc_error(req_id, -32000, &reason));
+            }
+        };
+
+        let upstream_id = call.id;
+        self.inflight_by_client_id
+            .lock()
+            .insert(client_id_key.clone(), upstream_id);
+
+        let mut guard = InflightRequestGuard {
+            rpc: Arc::clone(&self.rpc),
+            inflight_by_client_id: Arc::clone(&self.inflight_by_client_id),
+            upstream_id,
+            client_id_key,
+            completed: false,
+        };
+
+        match call.response.await {
+            JsonRpcRawReply::Result(result) => {
+                guard.completed = true;
+                guard.cleanup_client_id();
+                Some(json_rpc_result(req_id, result))
+            }
+            JsonRpcRawReply::Error(error_obj) => {
+                guard.completed = true;
+                guard.cleanup_client_id();
+
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": error_obj,
+                }))
+            }
+            JsonRpcRawReply::TransportClosed(_) => {
+                guard.completed = true;
+                guard.cleanup_client_id();
+                let reason = self.closed_reason();
                 Some(json_rpc_error(req_id, -32000, &reason))
+            }
+            JsonRpcRawReply::TimedOut => {
+                // Keep `guard.completed == false` so dropping the guard also cancels upstream.
+                Some(json_rpc_error(
+                    req_id,
+                    -32001,
+                    &format!("Timed out waiting for MCP server response to '{method_name}'"),
+                ))
             }
         }
     }
@@ -260,8 +262,7 @@ impl StdioMcpUpstream {
         };
 
         let key = canonical_id_key(client_req_id);
-
-        let upstream_id = self.state.lock().inflight_by_client_id.get(&key).copied();
+        let upstream_id = self.inflight_by_client_id.lock().get(&key).copied();
 
         let Some(upstream_id) = upstream_id else {
             return;
@@ -270,147 +271,56 @@ impl StdioMcpUpstream {
         let mut forwarded_params = params_obj.clone();
         forwarded_params.insert("requestId".to_string(), Value::Number(upstream_id.into()));
 
-        let note = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/cancelled",
-            "params": Value::Object(forwarded_params),
-        });
-        let _ = self.write_json(&note).await;
-    }
-
-    async fn send_raw_request(
-        &self,
-        method: &str,
-        params: Option<Value>,
-        client_id_key: Option<String>,
-        request_timeout: Duration,
-    ) -> RawJsonRpcReply {
-        let upstream_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut payload = Map::new();
-        payload.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
-        payload.insert("id".to_string(), Value::Number(upstream_id.into()));
-        payload.insert("method".to_string(), Value::String(method.to_string()));
-
-        if let Some(params_val) = params
-            && !params_val.is_null()
-        {
-            payload.insert("params".to_string(), params_val);
-        }
-
-        let encoded = match serde_json::to_string(&Value::Object(payload)) {
-            Ok(text) => text,
-            Err(err) => {
-                return RawJsonRpcReply::Error(json!({
-                    "code": -32603,
-                    "message": format!("Failed serializing JSON-RPC request: {err}"),
-                }));
-            }
-        };
-
-        let (resp_tx, resp_rx) = oneshot::channel();
-
-        {
-            let mut guard = self.state.lock();
-
-            if guard.closed {
-                let reason = guard
-                    .close_reason
-                    .clone()
-                    .unwrap_or_else(|| "Shared Stdio MCP server is closed".to_string());
-                return RawJsonRpcReply::TransportClosed(reason);
-            }
-
-            guard.pending.insert(upstream_id, resp_tx);
-
-            if let Some(ref key) = client_id_key {
-                guard.inflight_by_client_id.insert(key.clone(), upstream_id);
-            }
-        }
-
-        let mut guard = InflightRequestGuard {
-            state: Arc::clone(&self.state),
-            transport: Arc::clone(&self.transport),
-            upstream_id,
-            client_id_key,
-            completed: false,
-        };
-
-        if let Err(err) = self.transport.write_line(&encoded).await {
-            guard.completed = true;
-            guard.cleanup_maps();
-            return RawJsonRpcReply::TransportClosed(err.to_string());
-        }
-
-        match timeout(request_timeout, resp_rx).await {
-            Ok(Ok(reply)) => {
-                guard.completed = true;
-                guard.cleanup_maps();
-                reply
-            }
-            Ok(Err(_)) => {
-                guard.completed = true;
-                guard.cleanup_maps();
-                RawJsonRpcReply::TransportClosed(self.closed_reason())
-            }
-            Err(_) => {
-                // Keep `guard.completed == false` so dropping the guard also cancels upstream.
-                RawJsonRpcReply::Error(json!({
-                    "code": -32001,
-                    "message": format!("Timed out waiting for MCP server response to '{method}'"),
-                }))
-            }
-        }
-    }
-
-    async fn write_json(&self, value: &Value) -> Result<(), ChatError> {
-        let encoded = serde_json::to_string(value)?;
-        self.transport.write_line(&encoded).await
+        let _ = self
+            .rpc
+            .notify("notifications/cancelled", Value::Object(forwarded_params))
+            .await;
     }
 
     fn closed_reason(&self) -> String {
-        self.state
-            .lock()
-            .close_reason
-            .clone()
-            .unwrap_or_else(|| "Shared Stdio MCP server is not running".to_string())
+        let base = self
+            .rpc
+            .closed_reason()
+            .unwrap_or_else(|| "Shared Stdio MCP server is not running".to_string());
+        append_stderr(base, format_stderr_tail(&self.process.recent_stderr()))
     }
 
     pub(crate) async fn shutdown(&self) {
-        fail_all_pending(&self.state, "Shared Stdio MCP server shut down");
-        if let Some(handle) = self.pump_task.lock().take() {
+        self.inflight_by_client_id.lock().clear();
+
+        if let Some(handle) = self.events_task.lock().take() {
             handle.abort();
         }
-        self.transport.close().await;
+
+        self.rpc.close().await;
         self.process.terminate(DEFAULT_TERMINATE_GRACE).await;
     }
 }
 
 impl Drop for StdioMcpUpstream {
     fn drop(&mut self) {
-        fail_all_pending(&self.state, "Shared Stdio MCP server dropped");
-        if let Some(handle) = self.pump_task.get_mut().take() {
+        self.inflight_by_client_id.lock().clear();
+
+        if let Some(handle) = self.events_task.get_mut().take() {
             handle.abort();
         }
     }
 }
 
 struct InflightRequestGuard {
-    state: Arc<Mutex<UpstreamState>>,
-    transport: Arc<StdioLineTransport>,
+    rpc: Arc<JsonRpcClient>,
+    inflight_by_client_id: Arc<Mutex<HashMap<String, i64>>>,
     upstream_id: i64,
-    client_id_key: Option<String>,
+    client_id_key: String,
     completed: bool,
 }
 
 impl InflightRequestGuard {
-    fn cleanup_maps(&self) {
-        let mut guard = self.state.lock();
-        guard.pending.remove(&self.upstream_id);
+    fn cleanup_client_id(&self) {
+        let mut map = self.inflight_by_client_id.lock();
 
-        if let Some(ref key) = self.client_id_key
-            && guard.inflight_by_client_id.get(key) == Some(&self.upstream_id)
-        {
-            guard.inflight_by_client_id.remove(key);
+        if map.get(&self.client_id_key) == Some(&self.upstream_id) {
+            map.remove(&self.client_id_key);
         }
     }
 }
@@ -421,7 +331,8 @@ impl Drop for InflightRequestGuard {
             return;
         }
 
-        self.cleanup_maps();
+        self.rpc.cancel_pending(self.upstream_id);
+        self.cleanup_client_id();
 
         let note = json!({
             "jsonrpc": "2.0",
@@ -433,52 +344,52 @@ impl Drop for InflightRequestGuard {
         });
 
         if let Ok(encoded) = serde_json::to_string(&note) {
-            let _ = self.transport.enqueue_line(&encoded);
+            let _ = self.rpc.transport().enqueue_line(&encoded);
         }
     }
 }
 
-fn spawn_upstream_pump(
+fn spawn_events_task(
     process: Arc<ManagedProcess>,
-    state: Arc<Mutex<UpstreamState>>,
-    transport: Arc<StdioLineTransport>,
-    mut incoming_rx: mpsc::Receiver<StdioIncoming>,
+    inflight_by_client_id: Arc<Mutex<HashMap<String, i64>>>,
+    mut events_rx: mpsc::UnboundedReceiver<JsonRpcEvent>,
     roots_payload: Value,
     on_closed: impl FnOnce(String) + Send + 'static,
 ) -> JoinHandle<()> {
     let mut on_closed = Some(on_closed);
 
     tokio::spawn(async move {
-        while let Some(frame) = incoming_rx.recv().await {
-            match frame {
-                StdioIncoming::Line(line) => {
-                    let trimmed = line.trim();
-
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
-                        debug!("ignoring non-JSON line on shared Stdio MCP stdout");
-                        continue;
-                    };
-
-                    dispatch_upstream_message(&state, &transport, &roots_payload, parsed);
-                }
-                StdioIncoming::OversizedFrame { dropped_bytes } => {
-                    tracing::warn!(
-                        dropped_bytes,
-                        "dropped oversized JSON-RPC frame from shared Stdio MCP server"
+        while let Some(event) = events_rx.recv().await {
+            match event {
+                JsonRpcEvent::Notification { method, .. } => {
+                    debug!(
+                        method = method.as_str(),
+                        "received notification from shared Stdio MCP server"
                     );
                 }
-                StdioIncoming::Closed { error } => {
-                    let base_reason =
-                        error.unwrap_or_else(|| "Shared Stdio MCP server exited".to_string());
-                    let reason =
-                        append_stderr(base_reason, format_stderr_tail(&process.recent_stderr()));
-                    fail_all_pending(&state, &reason);
+                JsonRpcEvent::ServerRequest {
+                    method, responder, ..
+                } => match method.as_str() {
+                    "ping" => {
+                        let _ = responder.respond_ok(json!({}));
+                    }
+                    "roots/list" => {
+                        let _ = responder.respond_ok(roots_payload.clone());
+                    }
+                    other => {
+                        let _ = responder.respond_error(
+                            -32601,
+                            &format!("Method '{other}' is not supported by shared MCP proxy"),
+                        );
+                    }
+                },
+                JsonRpcEvent::Closed { reason } => {
+                    inflight_by_client_id.lock().clear();
+                    let full_reason =
+                        append_stderr(reason, format_stderr_tail(&process.recent_stderr()));
 
                     if let Some(cb) = on_closed.take() {
-                        cb(reason);
+                        cb(full_reason);
                     }
 
                     break;
@@ -486,82 +397,6 @@ fn spawn_upstream_pump(
             }
         }
     })
-}
-
-fn dispatch_upstream_message(
-    state: &Arc<Mutex<UpstreamState>>,
-    transport: &Arc<StdioLineTransport>,
-    roots_payload: &Value,
-    message: Value,
-) {
-    let Some(obj) = message.as_object() else {
-        return;
-    };
-
-    let method = obj.get("method").and_then(Value::as_str);
-    let raw_id = obj.get("id");
-
-    // Upstream notification (method without id).
-    if let Some(method_name) = method
-        && raw_id.is_none()
-    {
-        debug!(
-            method = method_name,
-            "received notification from shared Stdio MCP server"
-        );
-        return;
-    }
-
-    // Upstream server-initiated request (method + id).
-    if let Some(method_name) = method
-        && let Some(id_val) = raw_id
-    {
-        let reply = match method_name {
-            "ping" => json_rpc_result(id_val.clone(), json!({})),
-            "roots/list" => json_rpc_result(id_val.clone(), roots_payload.clone()),
-            other => json_rpc_error(
-                id_val.clone(),
-                -32601,
-                &format!("Method '{other}' is not supported by shared MCP proxy"),
-            ),
-        };
-
-        if let Ok(encoded) = serde_json::to_string(&reply) {
-            let _ = transport.enqueue_line(&encoded);
-        }
-
-        return;
-    }
-
-    // Response to an outgoing client request (id without method).
-    if let Some(id_num) = raw_id.and_then(Value::as_i64) {
-        let Some(waiter) = state.lock().pending.remove(&id_num) else {
-            return;
-        };
-
-        if let Some(err_val) = obj.get("error") {
-            let _ = waiter.send(RawJsonRpcReply::Error(err_val.clone()));
-        } else {
-            let result = obj.get("result").cloned().unwrap_or(Value::Null);
-
-            let _ = waiter.send(RawJsonRpcReply::Result(result));
-        }
-    }
-}
-
-fn fail_all_pending(state: &Arc<Mutex<UpstreamState>>, reason: &str) {
-    let mut guard = state.lock();
-    guard.closed = true;
-
-    if guard.close_reason.is_none() {
-        guard.close_reason = Some(reason.to_string());
-    }
-
-    guard.inflight_by_client_id.clear();
-
-    for (_, waiter) in guard.pending.drain() {
-        let _ = waiter.send(RawJsonRpcReply::TransportClosed(reason.to_string()));
-    }
 }
 
 fn canonical_id_key(id: &Value) -> String {

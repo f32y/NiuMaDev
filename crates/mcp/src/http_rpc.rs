@@ -1,16 +1,26 @@
 //! Shared loopback HTTP transport, Bearer auth, Host validation, and JSON-RPC 2.0 helpers
 //! used by both the built-in MCP server and the shared MCP gateway/proxy.
 
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST};
+use http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body as HttpBody, Incoming};
+use hyper::server::conn::http1::Builder as Http1ServerBuilder;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
 use nmd_agent_core::error::ChatError;
+use parking_lot::Mutex;
 use reqwest::Client as HttpClient;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use url::Url;
 
@@ -23,6 +33,158 @@ pub(crate) struct ParsedJsonRpcMessage<'a> {
     pub(crate) id: Option<Value>,
     pub(crate) method: &'a str,
     pub(crate) params: Option<&'a Value>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LoopbackServerConfig {
+    pub(crate) max_header_bytes: usize,
+    pub(crate) connection_timeout: Option<Duration>,
+}
+
+/// Loopback-only HTTP/1.1 server with Origin/Host protection and graceful accept-loop shutdown,
+/// shared by `BuiltinMcpServer` and `SharedMcpHttpGateway`.
+pub(crate) struct LoopbackMcpHttpServer {
+    port: u16,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+    accept_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LoopbackMcpHttpServer {
+    pub(crate) async fn start<F, Fut>(
+        config: LoopbackServerConfig,
+        handler: F,
+    ) -> Result<Self, ChatError>
+    where
+        F: Fn(Request<Incoming>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response<Full<Bytes>>> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let handler = Arc::new(handler);
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => {
+                        break;
+                    }
+
+                    accepted = listener.accept() => {
+                        let Ok((stream, _peer)) = accepted else {
+                            break;
+                        };
+
+                        let conn_handler = Arc::clone(&handler);
+
+                        tokio::spawn(async move {
+                            let io = TokioIo::new(stream);
+
+                            let service = service_fn(move |req: Request<Incoming>| {
+                                let handler = Arc::clone(&conn_handler);
+
+                                async move {
+                                    if let Some(rejected) =
+                                        reject_untrusted_origin_or_host(req.headers(), port)
+                                    {
+                                        return Ok::<Response<Full<Bytes>>, Infallible>(rejected);
+                                    }
+
+                                    Ok::<Response<Full<Bytes>>, Infallible>(handler(req).await)
+                                }
+                            });
+
+                            let conn = Http1ServerBuilder::new()
+                                .keep_alive(false)
+                                .max_buf_size(config.max_header_bytes)
+                                .serve_connection(io, service);
+
+                            if let Some(limit) = config.connection_timeout {
+                                let _ = timeout(limit, conn).await;
+                            } else {
+                                let _ = conn.await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            port,
+            shutdown_tx: Mutex::new(Some(shutdown_tx)),
+            accept_task: Mutex::new(Some(task)),
+        })
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        if let Some(tx) = self.shutdown_tx.lock().take() {
+            let _ = tx.send(());
+        }
+
+        let accept_task = self.accept_task.lock().take();
+
+        if let Some(task) = accept_task {
+            let _ = task.await;
+        }
+    }
+}
+
+pub(crate) fn reject_untrusted_origin_or_host(
+    headers: &HeaderMap,
+    listening_port: u16,
+) -> Option<Response<Full<Bytes>>> {
+    if headers.contains_key(ORIGIN) || !is_allowed_host(headers, listening_port) {
+        Some(build_json_response(
+            StatusCode::FORBIDDEN,
+            &json!({ "error": "Forbidden" }),
+        ))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_bearer_header)
+}
+
+/// Dispatches a JSON-RPC 2.0 single message or batch array into an HTTP response (`200 OK` with
+/// JSON body or `202 Accepted` when every item was a notification).
+pub(crate) async fn dispatch_http_json_rpc_body<F, Fut>(
+    body_json: Value,
+    mut dispatch_item: F,
+) -> Response<Full<Bytes>>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: Future<Output = Option<Value>>,
+{
+    if let Value::Array(batch) = body_json {
+        let mut replies = Vec::new();
+
+        for item in batch {
+            if let Some(reply) = dispatch_item(item).await {
+                replies.push(reply);
+            }
+        }
+
+        return if replies.is_empty() {
+            build_empty_response(StatusCode::ACCEPTED, None)
+        } else {
+            build_json_response(StatusCode::OK, &Value::Array(replies))
+        };
+    }
+
+    match dispatch_item(body_json).await {
+        Some(reply) => build_json_response(StatusCode::OK, &reply),
+        None => build_empty_response(StatusCode::ACCEPTED, None),
+    }
 }
 
 /// Returns whether `url` targets a loopback HTTP endpoint accepted by local MCP bridges.

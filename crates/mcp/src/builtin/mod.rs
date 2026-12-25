@@ -12,20 +12,15 @@ mod local_images;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
-use std::convert::Infallible;
 use std::mem::take;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use gpui_tokio::spawn_blocking;
-use http::header::{AUTHORIZATION, ORIGIN};
 use http::{Request, Response, StatusCode};
 use http_body_util::Full;
 use hyper::body::Incoming;
-use hyper::server::conn::http1::Builder as Http1ServerBuilder;
-use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
 use nmd_base::id::{BotId, ChatId, HtmlRenderId, McpServerId};
@@ -35,16 +30,13 @@ use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTra
 use parking_lot::{Mutex, RwLock};
 use rmcp::model::{CallToolResult, ContentBlock, Tool};
 use serde_json::{Map, Value, json};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
-use tokio::time::timeout;
 
 use self::html_render::execute_html_render;
 use super::http_rpc::{
-    HTTP_IO_TIMEOUT, MAX_HTTP_HEADER_BYTES, MAX_MCP_REQUEST_BODY_BYTES, build_empty_response,
-    build_json_response, constant_time_eq, generate_bearer_token, is_allowed_host, json_rpc_error,
-    json_rpc_result, parse_bearer_header, parse_json_rpc_message, read_mcp_post_json,
+    HTTP_IO_TIMEOUT, LoopbackMcpHttpServer, LoopbackServerConfig, MAX_HTTP_HEADER_BYTES,
+    MAX_MCP_REQUEST_BODY_BYTES, build_json_response, constant_time_eq, dispatch_http_json_rpc_body,
+    extract_bearer_token, generate_bearer_token, json_rpc_error, json_rpc_result,
+    parse_json_rpc_message, read_mcp_post_json,
 };
 
 pub const HTML_RENDER_MCP_SERVER_NAME: &str = "niumadev_ui";
@@ -225,12 +217,10 @@ impl GrantStore {
 /// Loopback-only HTTP MCP server exposing built-in UI and runtime tools with per-chat
 /// 256-bit Bearer tokens, Origin/Host checks, and bounded request bodies.
 pub struct BuiltinMcpServer {
-    port: u16,
+    server: LoopbackMcpHttpServer,
     url: String,
     grants: Arc<Mutex<GrantStore>>,
     tool_providers: SharedBuiltinToolProviders,
-    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
-    accept_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl BuiltinMcpServer {
@@ -242,53 +232,34 @@ impl BuiltinMcpServer {
         html_renders: Arc<HtmlRenderStore>,
         tool_providers: SharedBuiltinToolProviders,
     ) -> Result<Arc<Self>, ChatError> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        let url = format!("http://127.0.0.1:{port}{MCP_PATH}");
         let grants = Arc::new(Mutex::new(GrantStore::new()));
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let loop_grants = Arc::clone(&grants);
         let loop_renders = Arc::clone(&html_renders);
         let loop_providers = Arc::clone(&tool_providers);
 
-        let task = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => {
-                        break;
-                    }
+        let server = LoopbackMcpHttpServer::start(
+            LoopbackServerConfig {
+                max_header_bytes: MAX_HTTP_HEADER_BYTES,
+                connection_timeout: Some(HTTP_IO_TIMEOUT),
+            },
+            move |req| {
+                handle_http_request(
+                    req,
+                    Arc::clone(&loop_grants),
+                    Arc::clone(&loop_renders),
+                    Arc::clone(&loop_providers),
+                )
+            },
+        )
+        .await?;
 
-                    accepted = listener.accept() => {
-                        let Ok((stream, _peer)) = accepted else {
-                            break;
-                        };
-
-                        let conn_grants = Arc::clone(&loop_grants);
-                        let conn_renders = Arc::clone(&loop_renders);
-                        let conn_providers = Arc::clone(&loop_providers);
-
-                        tokio::spawn(async move {
-                            let _ = handle_connection(
-                                stream,
-                                port,
-                                conn_grants,
-                                conn_renders,
-                                conn_providers,
-                            )
-                            .await;
-                        });
-                    }
-                }
-            }
-        });
+        let url = format!("http://127.0.0.1:{}{MCP_PATH}", server.port());
 
         Ok(Arc::new(Self {
-            port,
+            server,
             url,
             grants,
             tool_providers,
-            shutdown_tx: Mutex::new(Some(shutdown_tx)),
-            accept_task: Mutex::new(Some(task)),
         }))
     }
 
@@ -301,7 +272,7 @@ impl BuiltinMcpServer {
     }
 
     pub fn port(&self) -> u16 {
-        self.port
+        self.server.port()
     }
 
     pub fn issue_grant(&self, grant: BuiltinMcpGrant) -> Result<BuiltinMcpEndpoint, ChatError> {
@@ -310,7 +281,7 @@ impl BuiltinMcpServer {
 
         Ok(BuiltinMcpEndpoint {
             url: self.url.clone(),
-            port: self.port,
+            port: self.port(),
             token,
         })
     }
@@ -325,7 +296,7 @@ impl BuiltinMcpServer {
         let token = self.grants.lock().issue_shared(scope_key, grant)?;
         Ok(BuiltinMcpEndpoint {
             url: self.url.clone(),
-            port: self.port,
+            port: self.port(),
             token,
         })
     }
@@ -336,73 +307,22 @@ impl BuiltinMcpServer {
 
     pub async fn shutdown(&self) {
         self.grants.lock().dispose();
-
-        if let Some(tx) = self.shutdown_tx.lock().take() {
-            let _ = tx.send(());
-        }
-
-        let accept_task = self.accept_task.lock().take();
-
-        if let Some(task) = accept_task {
-            let _ = task.await;
-        }
+        self.server.shutdown().await;
     }
-}
-
-async fn handle_connection(
-    stream: TcpStream,
-    listening_port: u16,
-    grants: Arc<Mutex<GrantStore>>,
-    html_renders: Arc<HtmlRenderStore>,
-    tool_providers: SharedBuiltinToolProviders,
-) -> Result<(), ChatError> {
-    let io = TokioIo::new(stream);
-
-    let service = service_fn(move |req: Request<Incoming>| {
-        let grants = Arc::clone(&grants);
-        let html_renders = Arc::clone(&html_renders);
-        let tool_providers = Arc::clone(&tool_providers);
-
-        async move {
-            Ok::<Response<Full<Bytes>>, Infallible>(
-                handle_http_request(req, listening_port, grants, html_renders, tool_providers)
-                    .await,
-            )
-        }
-    });
-
-    let _ = timeout(
-        HTTP_IO_TIMEOUT,
-        Http1ServerBuilder::new()
-            .keep_alive(false)
-            .max_buf_size(MAX_HTTP_HEADER_BYTES)
-            .serve_connection(io, service),
-    )
-    .await;
-
-    Ok(())
 }
 
 async fn handle_http_request(
     req: Request<Incoming>,
-    listening_port: u16,
     grants: Arc<Mutex<GrantStore>>,
     html_renders: Arc<HtmlRenderStore>,
     tool_providers: SharedBuiltinToolProviders,
 ) -> Response<Full<Bytes>> {
-    if req.headers().contains_key(ORIGIN) || !is_allowed_host(req.headers(), listening_port) {
-        return build_json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }));
-    }
     if req.uri().path() != MCP_PATH {
         return build_json_response(StatusCode::NOT_FOUND, &json!({ "error": "Not found" }));
     }
 
-    let grant = req
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_bearer_header)
-        .and_then(|token| grants.lock().authenticate(token));
+    let grant =
+        extract_bearer_token(req.headers()).and_then(|token| grants.lock().authenticate(token));
 
     let Some(grant) = grant else {
         return build_json_response(
@@ -417,28 +337,15 @@ async fn handle_http_request(
         Err(response) => return response,
     };
 
-    if let Value::Array(batch) = body_json {
-        let mut replies = Vec::new();
+    dispatch_http_json_rpc_body(body_json, |item| {
+        let grant = grant.clone();
+        let grants = Arc::clone(&grants);
+        let html_renders = Arc::clone(&html_renders);
+        let tool_providers = Arc::clone(&tool_providers);
 
-        for item in batch {
-            if let Some(reply) =
-                dispatch_json_rpc(&item, &grant, &grants, &html_renders, &tool_providers).await
-            {
-                replies.push(reply);
-            }
-        }
-
-        return if replies.is_empty() {
-            build_empty_response(StatusCode::ACCEPTED, None)
-        } else {
-            build_json_response(StatusCode::OK, &Value::Array(replies))
-        };
-    }
-
-    match dispatch_json_rpc(&body_json, &grant, &grants, &html_renders, &tool_providers).await {
-        Some(reply) => build_json_response(StatusCode::OK, &reply),
-        None => build_empty_response(StatusCode::ACCEPTED, None),
-    }
+        async move { dispatch_json_rpc(&item, &grant, &grants, &html_renders, &tool_providers).await }
+    })
+    .await
 }
 
 async fn dispatch_json_rpc(

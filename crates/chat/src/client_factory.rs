@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nmd_base::format::sanitize_ascii_ident;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionDescriptor};
 use nmd_storage::mcp::McpServerConfig;
@@ -526,18 +527,7 @@ pub(crate) fn resolve_provider_debug_log_path(
         .map(PathBuf::from)
         .unwrap_or_else(|| env::temp_dir().join("niumadev-logs"));
 
-    let sanitized: String = provider
-        .id
-        .as_str()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let sanitized = sanitize_ascii_ident(provider.id.as_str(), '_');
 
     let prefix = if sanitized.is_empty() {
         "provider"

@@ -11,6 +11,7 @@ use nmd_agent_core::provider_env::set_env_key;
 use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_agent_core::utils::extract_str_any;
+use nmd_base::format::slugify_ascii;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
@@ -79,20 +80,7 @@ fn standard_window_spec(key: &str) -> Option<&'static StandardWindowSpec> {
 }
 
 fn scoped_window_id(display_name: &str) -> String {
-    let mut token = String::with_capacity(display_name.len());
-    let mut prev_sep = true;
-
-    for ch in display_name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            token.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if !prev_sep {
-            token.push('_');
-            prev_sep = true;
-        }
-    }
-
-    let trimmed = token.trim_matches('_');
+    let trimmed = slugify_ascii(display_name, '_');
 
     if trimmed.is_empty() {
         format!("{SCOPED_WINDOW_PREFIX}scoped")

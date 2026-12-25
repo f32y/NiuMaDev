@@ -1,28 +1,20 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{AUTHORIZATION, ORIGIN};
 use http::{HeaderValue, Request, Response, StatusCode};
 use http_body_util::Full;
 use hyper::body::Incoming;
-use hyper::server::conn::http1::Builder as Http1ServerBuilder;
-use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
 use nmd_agent_core::error::ChatError;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::stdio_proxy::StdioMcpUpstream;
 use crate::http_rpc::{
-    build_empty_response, build_json_response, constant_time_eq, is_allowed_host,
-    parse_bearer_header, read_mcp_post_json,
+    LoopbackMcpHttpServer, LoopbackServerConfig, build_json_response, constant_time_eq,
+    dispatch_http_json_rpc_body, extract_bearer_token, read_mcp_post_json,
 };
 
 const MCP_ROUTE_PREFIX: &str = "/mcp/";
@@ -40,48 +32,28 @@ struct RegisteredRoute {
 /// Single loopback Streamable HTTP server multiplexing all Stdio MCP servers configured with
 /// `share_via_http = true` under `/mcp/<route_id>` paths on one auto-assigned `127.0.0.1` port.
 pub(crate) struct SharedMcpHttpGateway {
-    port: u16,
+    server: LoopbackMcpHttpServer,
     routes: Arc<RwLock<HashMap<String, RegisteredRoute>>>,
-    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
-    accept_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SharedMcpHttpGateway {
     pub(crate) async fn start() -> Result<Arc<Self>, ChatError> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
         let routes: Arc<RwLock<HashMap<String, RegisteredRoute>>> =
             Arc::new(RwLock::new(HashMap::new()));
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let loop_routes = Arc::clone(&routes);
 
-        let task = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => {
-                        break;
-                    }
+        // External `tools/call` requests can legitimately run for several minutes, so keep
+        // connection lifetime unbounded while still bounding request body reads.
+        let server = LoopbackMcpHttpServer::start(
+            LoopbackServerConfig {
+                max_header_bytes: MAX_HTTP_HEADER_BYTES,
+                connection_timeout: None,
+            },
+            move |req| handle_http_request(req, Arc::clone(&loop_routes)),
+        )
+        .await?;
 
-                    accepted = listener.accept() => {
-                        let Ok((stream, _peer)) = accepted else {
-                            break;
-                        };
-
-                        let conn_routes = Arc::clone(&loop_routes);
-                        tokio::spawn(async move {
-                            let _ = handle_connection(stream, port, conn_routes).await;
-                        });
-                    }
-                }
-            }
-        });
-
-        Ok(Arc::new(Self {
-            port,
-            routes,
-            shutdown_tx: Mutex::new(Some(shutdown_tx)),
-            accept_task: Mutex::new(Some(task)),
-        }))
+        Ok(Arc::new(Self { server, routes }))
     }
 
     pub(crate) fn register_route(
@@ -91,7 +63,10 @@ impl SharedMcpHttpGateway {
         upstream: Arc<StdioMcpUpstream>,
     ) -> String {
         let session_id = Uuid::new_v4().to_string();
-        let url = format!("http://127.0.0.1:{}{MCP_ROUTE_PREFIX}{route_id}", self.port);
+        let url = format!(
+            "http://127.0.0.1:{}{MCP_ROUTE_PREFIX}{route_id}",
+            self.server.port()
+        );
 
         self.routes.write().insert(
             route_id,
@@ -111,54 +86,14 @@ impl SharedMcpHttpGateway {
 
     pub(crate) async fn shutdown(&self) {
         self.routes.write().clear();
-
-        if let Some(tx) = self.shutdown_tx.lock().take() {
-            let _ = tx.send(());
-        }
-
-        let accept_task = self.accept_task.lock().take();
-
-        if let Some(task) = accept_task {
-            let _ = task.await;
-        }
+        self.server.shutdown().await;
     }
-}
-
-async fn handle_connection(
-    stream: TcpStream,
-    listening_port: u16,
-    routes: Arc<RwLock<HashMap<String, RegisteredRoute>>>,
-) -> Result<(), ChatError> {
-    let io = TokioIo::new(stream);
-
-    let service = service_fn(move |req: Request<Incoming>| {
-        let routes = Arc::clone(&routes);
-        async move {
-            Ok::<Response<Full<Bytes>>, Infallible>(
-                handle_http_request(req, listening_port, routes).await,
-            )
-        }
-    });
-
-    // Do not wrap `serve_connection` in a short timeout: downstream `tools/call` requests on
-    // external MCP servers may legitimately run for several minutes.
-    let _ = Http1ServerBuilder::new()
-        .keep_alive(false)
-        .max_buf_size(MAX_HTTP_HEADER_BYTES)
-        .serve_connection(io, service)
-        .await;
-
-    Ok(())
 }
 
 async fn handle_http_request(
     req: Request<Incoming>,
-    listening_port: u16,
     routes: Arc<RwLock<HashMap<String, RegisteredRoute>>>,
 ) -> Response<Full<Bytes>> {
-    if req.headers().contains_key(ORIGIN) || !is_allowed_host(req.headers(), listening_port) {
-        return build_json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }));
-    }
     let Some(route_id) = req
         .uri()
         .path()
@@ -174,11 +109,7 @@ async fn handle_http_request(
         return build_json_response(StatusCode::NOT_FOUND, &json!({ "error": "Not found" }));
     };
 
-    let authed = req
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_bearer_header)
+    let authed = extract_bearer_token(req.headers())
         .is_some_and(|token| constant_time_eq(route.bearer_token.as_bytes(), token.as_bytes()));
 
     if !authed {
@@ -194,44 +125,24 @@ async fn handle_http_request(
             Err(response) => return response,
         };
 
-    if let Value::Array(batch) = body_json {
-        let mut replies = Vec::new();
-        let mut saw_initialize = false;
+    let is_batch = matches!(body_json, Value::Array(_));
 
-        for item in &batch {
-            if is_initialize_request(item) {
-                saw_initialize = true;
-            }
-            if let Some(reply) = route.upstream.handle_json_rpc(item).await {
-                replies.push(reply);
-            }
-        }
+    let saw_initialize = match &body_json {
+        Value::Array(batch) => batch.iter().any(is_initialize_request),
+        single => is_initialize_request(single),
+    };
 
-        let mut response = if replies.is_empty() {
-            build_empty_response(StatusCode::ACCEPTED, None)
-        } else {
-            build_json_response(StatusCode::OK, &Value::Array(replies))
-        };
+    let mut response = dispatch_http_json_rpc_body(body_json, |item| {
+        let upstream = Arc::clone(&route.upstream);
+        async move { upstream.handle_json_rpc(&item).await }
+    })
+    .await;
 
-        if saw_initialize {
-            attach_session_header(&mut response, &route.session_id);
-        }
-
-        return response;
+    if saw_initialize && (is_batch || response.status() == StatusCode::OK) {
+        attach_session_header(&mut response, &route.session_id);
     }
 
-    let is_init = is_initialize_request(&body_json);
-
-    match route.upstream.handle_json_rpc(&body_json).await {
-        Some(reply) => {
-            let mut response = build_json_response(StatusCode::OK, &reply);
-            if is_init {
-                attach_session_header(&mut response, &route.session_id);
-            }
-            response
-        }
-        None => build_empty_response(StatusCode::ACCEPTED, None),
-    }
+    response
 }
 
 fn is_initialize_request(raw: &Value) -> bool {

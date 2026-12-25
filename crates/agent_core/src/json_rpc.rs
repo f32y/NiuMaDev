@@ -98,13 +98,26 @@ pub enum JsonRpcEvent {
     },
 }
 
+pub enum JsonRpcRawReply {
+    Result(Value),
+    Error(Value),
+    TransportClosed(String),
+    TimedOut,
+}
+
+pub struct PendingRawJsonRpcCall {
+    pub id: i64,
+    pub cancel_token: WriteCancelToken,
+    pub response: BoxFuture<'static, JsonRpcRawReply>,
+}
+
 pub struct PendingJsonRpcCall {
     pub cancel_token: WriteCancelToken,
     pub response: BoxFuture<'static, Result<Value, ChatError>>,
 }
 
 struct JsonRpcState {
-    pending: HashMap<i64, oneshot::Sender<Result<Value, ChatError>>>,
+    pending: HashMap<i64, oneshot::Sender<JsonRpcRawReply>>,
     closed: bool,
     close_reason: Option<String>,
 }
@@ -180,6 +193,18 @@ impl JsonRpcClient {
         self.state.lock().closed
     }
 
+    pub fn closed_reason(&self) -> Option<String> {
+        self.state.lock().close_reason.clone()
+    }
+
+    pub fn transport(&self) -> &Arc<StdioLineTransport> {
+        &self.transport
+    }
+
+    pub fn cancel_pending(&self, id: i64) {
+        self.state.lock().pending.remove(&id);
+    }
+
     /// Sends a JSON-RPC 2.0 notification without expecting a response.
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), ChatError> {
         let payload = if params.is_null() {
@@ -199,14 +224,14 @@ impl JsonRpcClient {
         self.transport.write_line(&encoded).await
     }
 
-    /// Enqueues a JSON-RPC 2.0 request and returns both a `WriteCancelToken` (to cancel
-    /// before transmission) and a future resolving to the JSON-RPC `result`.
-    pub fn enqueue_request(
+    /// Enqueues a JSON-RPC 2.0 request and preserves the lossless JSON-RPC `error` payload,
+    /// transport closure reason, or timeout status.
+    pub fn enqueue_raw_request(
         &self,
         method: &str,
         params: Value,
         request_timeout: Duration,
-    ) -> Result<PendingJsonRpcCall, ChatError> {
+    ) -> Result<PendingRawJsonRpcCall, ChatError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) as i64;
 
         let payload = if params.is_null() {
@@ -251,7 +276,6 @@ impl JsonRpcClient {
 
         let cancel_token = ticket.cancel_token.clone();
         let state_ref = Arc::clone(&self.state);
-        let method_owned = method.to_string();
 
         let response = Box::pin(async move {
             let write_outcome = match ticket.completion.await {
@@ -263,25 +287,57 @@ impl JsonRpcClient {
 
             if let Err(error) = write_outcome {
                 state_ref.lock().pending.remove(&id);
-                return Err(error);
+                return JsonRpcRawReply::TransportClosed(error.to_string());
             }
 
             match timeout(request_timeout, resp_rx).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err(ChatError::not_ready(format!(
-                    "JSON-RPC connection closed while awaiting '{method_owned}'"
-                ))),
+                Ok(Ok(reply)) => reply,
+                Ok(Err(_)) => {
+                    let reason = state_ref
+                        .lock()
+                        .close_reason
+                        .clone()
+                        .unwrap_or_else(|| "JSON-RPC connection closed".to_string());
+                    JsonRpcRawReply::TransportClosed(reason)
+                }
                 Err(_) => {
                     state_ref.lock().pending.remove(&id);
-                    Err(ChatError::internal(format!(
-                        "Timed out waiting for JSON-RPC response to '{method_owned}'"
-                    )))
+                    JsonRpcRawReply::TimedOut
                 }
             }
         });
 
-        Ok(PendingJsonRpcCall {
+        Ok(PendingRawJsonRpcCall {
+            id,
             cancel_token,
+            response,
+        })
+    }
+
+    /// Enqueues a JSON-RPC 2.0 request and returns both a `WriteCancelToken` (to cancel
+    /// before transmission) and a future resolving to the JSON-RPC `result`.
+    pub fn enqueue_request(
+        &self,
+        method: &str,
+        params: Value,
+        request_timeout: Duration,
+    ) -> Result<PendingJsonRpcCall, ChatError> {
+        let raw_call = self.enqueue_raw_request(method, params, request_timeout)?;
+        let method_owned = method.to_string();
+
+        let response = Box::pin(async move {
+            match raw_call.response.await {
+                JsonRpcRawReply::Result(result) => Ok(result),
+                JsonRpcRawReply::Error(err_val) => Err(raw_error_to_chat_error(&err_val)),
+                JsonRpcRawReply::TransportClosed(reason) => Err(ChatError::not_ready(reason)),
+                JsonRpcRawReply::TimedOut => Err(ChatError::internal(format!(
+                    "Timed out waiting for JSON-RPC response to '{method_owned}'"
+                ))),
+            }
+        });
+
+        Ok(PendingJsonRpcCall {
+            cancel_token: raw_call.cancel_token,
             response,
         })
     }
@@ -369,29 +425,32 @@ fn dispatch_json_rpc_message(
             return;
         };
 
-        if let Some(err_obj) = obj.get("error").and_then(Value::as_object) {
-            let code = err_obj
-                .get("code")
-                .and_then(Value::as_i64)
-                .unwrap_or(-32603);
-            let msg = err_obj
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("JSON-RPC request failed");
-
-            let runtime_err = if code == -32601 {
-                ChatError::unsupported(msg)
-            } else if code == -32602 {
-                ChatError::invalid_request(msg)
-            } else {
-                ChatError::internal(format!("JSON-RPC error ({code}): {msg}"))
-            };
-
-            let _ = waiter.send(Err(runtime_err));
+        if let Some(err_val) = obj.get("error") {
+            let _ = waiter.send(JsonRpcRawReply::Error(err_val.clone()));
         } else {
             let result = obj.get("result").cloned().unwrap_or(Value::Null);
-            let _ = waiter.send(Ok(result));
+            let _ = waiter.send(JsonRpcRawReply::Result(result));
         }
+    }
+}
+
+fn raw_error_to_chat_error(err_val: &Value) -> ChatError {
+    let err_obj = err_val.as_object();
+    let code = err_obj
+        .and_then(|obj| obj.get("code"))
+        .and_then(Value::as_i64)
+        .unwrap_or(-32603);
+    let msg = err_obj
+        .and_then(|obj| obj.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("JSON-RPC request failed");
+
+    if code == -32601 {
+        ChatError::unsupported(msg)
+    } else if code == -32602 {
+        ChatError::invalid_request(msg)
+    } else {
+        ChatError::internal(format!("JSON-RPC error ({code}): {msg}"))
     }
 }
 
@@ -404,6 +463,6 @@ fn fail_all_pending(state: &Arc<Mutex<JsonRpcState>>, reason: &str) {
     }
 
     for (_, waiter) in guard.pending.drain() {
-        let _ = waiter.send(Err(ChatError::not_ready(reason)));
+        let _ = waiter.send(JsonRpcRawReply::TransportClosed(reason.to_string()));
     }
 }

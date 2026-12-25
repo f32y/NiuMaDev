@@ -59,6 +59,80 @@ impl<K> PendingInteractionMap<K> {
     }
 }
 
+enum BridgeDispatch<D> {
+    Dispatched {
+        resp_rx: oneshot::Receiver<D>,
+        cancel_rx: oneshot::Receiver<()>,
+    },
+    ChannelClosed,
+}
+
+fn begin_cancellable_interaction<S, K, D, FMap, FEvent>(
+    state: &Arc<Mutex<S>>,
+    map_mut: &FMap,
+    key: &K,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    make_event: FEvent,
+) -> BridgeDispatch<D>
+where
+    K: Eq + Hash + Clone,
+    FMap: Fn(&mut S) -> &mut PendingInteractionMap<K>,
+    FEvent: FnOnce(oneshot::Sender<D>) -> ClientEvent,
+{
+    let (resp_tx, resp_rx) = oneshot::channel::<D>();
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+    {
+        let mut guard = state.lock();
+        map_mut(&mut guard).insert(key.clone(), cancel_tx);
+    }
+
+    if events_tx.send(make_event(resp_tx)).is_err() {
+        let mut guard = state.lock();
+        map_mut(&mut guard).remove(key);
+        return BridgeDispatch::ChannelClosed;
+    }
+
+    BridgeDispatch::Dispatched { resp_rx, cancel_rx }
+}
+
+fn spawn_bridge_waiter<S, K, D, FMap, FReply, Fut>(
+    state: &Arc<Mutex<S>>,
+    map_mut: FMap,
+    key: K,
+    resp_rx: oneshot::Receiver<D>,
+    cancel_rx: oneshot::Receiver<()>,
+    cancelled_decision: D,
+    reply: FReply,
+) where
+    S: Send + 'static,
+    K: Eq + Hash + Clone + Send + 'static,
+    D: Send + 'static,
+    FMap: Fn(&mut S) -> &mut PendingInteractionMap<K> + Send + Sync + 'static,
+    FReply: FnOnce(D) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let state_clone = Arc::clone(state);
+
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = cancel_rx => {
+                let mut guard = state_clone.lock();
+                map_mut(&mut guard).remove(&key);
+            }
+
+            res = resp_rx => {
+                {
+                    let mut guard = state_clone.lock();
+                    map_mut(&mut guard).remove(&key);
+                }
+                let decision = res.unwrap_or(cancelled_decision);
+                reply(decision).await;
+            }
+        }
+    });
+}
+
 /// Bridges one driver interactive request (permission, question, or URL elicitation) to
 /// `ClientEvent`, registering cancellation in `PendingInteractionMap` and delivering the
 /// resulting decision via `reply` (synchronously when the event channel is already closed).
@@ -78,42 +152,18 @@ pub fn bridge_cancellable_interaction<S, K, D, FMap, FEvent, FReply>(
     FEvent: FnOnce(oneshot::Sender<D>) -> ClientEvent,
     FReply: FnOnce(D) + Send + 'static,
 {
-    let (resp_tx, resp_rx) = oneshot::channel::<D>();
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-    {
-        let mut guard = state.lock();
-        map_mut(&mut guard).insert(key.clone(), cancel_tx);
+    match begin_cancellable_interaction(state, &map_mut, &key, events_tx, make_event) {
+        BridgeDispatch::ChannelClosed => reply(cancelled_decision),
+        BridgeDispatch::Dispatched { resp_rx, cancel_rx } => spawn_bridge_waiter(
+            state,
+            map_mut,
+            key,
+            resp_rx,
+            cancel_rx,
+            cancelled_decision,
+            move |decision| async move { reply(decision) },
+        ),
     }
-
-    if events_tx.send(make_event(resp_tx)).is_err() {
-        let mut guard = state.lock();
-        map_mut(&mut guard).remove(&key);
-        drop(guard);
-
-        reply(cancelled_decision);
-        return;
-    }
-
-    let state_clone = Arc::clone(state);
-
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = cancel_rx => {
-                let mut guard = state_clone.lock();
-                map_mut(&mut guard).remove(&key);
-            }
-
-            res = resp_rx => {
-                {
-                    let mut guard = state_clone.lock();
-                    map_mut(&mut guard).remove(&key);
-                }
-                let decision = res.unwrap_or(cancelled_decision);
-                reply(decision);
-            }
-        }
-    });
 }
 
 /// Async variant of `bridge_cancellable_interaction` for drivers whose reply path awaits an
@@ -135,42 +185,20 @@ pub fn bridge_cancellable_interaction_async<S, K, D, FMap, FEvent, FReply, Fut>(
     FReply: FnOnce(D) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let (resp_tx, resp_rx) = oneshot::channel::<D>();
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-    {
-        let mut guard = state.lock();
-        map_mut(&mut guard).insert(key.clone(), cancel_tx);
-    }
-
-    if events_tx.send(make_event(resp_tx)).is_err() {
-        {
-            let mut guard = state.lock();
-            map_mut(&mut guard).remove(&key);
+    match begin_cancellable_interaction(state, &map_mut, &key, events_tx, make_event) {
+        BridgeDispatch::ChannelClosed => {
+            tokio::spawn(reply(cancelled_decision));
         }
-        tokio::spawn(reply(cancelled_decision));
-        return;
+        BridgeDispatch::Dispatched { resp_rx, cancel_rx } => spawn_bridge_waiter(
+            state,
+            map_mut,
+            key,
+            resp_rx,
+            cancel_rx,
+            cancelled_decision,
+            reply,
+        ),
     }
-
-    let state_clone = Arc::clone(state);
-
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = cancel_rx => {
-                let mut guard = state_clone.lock();
-                map_mut(&mut guard).remove(&key);
-            }
-
-            res = resp_rx => {
-                {
-                    let mut guard = state_clone.lock();
-                    map_mut(&mut guard).remove(&key);
-                }
-                let decision = res.unwrap_or(cancelled_decision);
-                reply(decision).await;
-            }
-        }
-    });
 }
 
 #[cfg(test)]

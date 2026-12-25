@@ -243,6 +243,38 @@ pub fn truncate_chars_ascii_ellipsis(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Converts `raw` to a lowercase ASCII slug, collapsing non-alphanumeric runs to `sep` and
+/// trimming leading or trailing separators.
+pub fn slugify_ascii(raw: &str, sep: char) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = true;
+
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep {
+            out.push(sep);
+            prev_sep = true;
+        }
+    }
+
+    out.trim_matches(sep).to_string()
+}
+
+/// Replaces any character outside `[A-Za-z0-9_-]` with `replacement`, preserving original case.
+pub fn sanitize_ascii_ident(raw: &str, replacement: char) -> String {
+    raw.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                replacement
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +318,13 @@ mod tests {
 
         assert_eq!(truncate_chars("hello", 10), "hello");
         assert_eq!(truncate_chars("hello world", 5), "hello…");
+
+        assert_eq!(
+            slugify_ascii("Claude 3.7 Sonnet!", '_'),
+            "claude_3_7_sonnet"
+        );
+        assert_eq!(slugify_ascii("  ---  ", '-'), "");
+        assert_eq!(sanitize_ascii_ident("srv/my.mcp:1", '-'), "srv-my-mcp-1");
     }
 
     #[test]
