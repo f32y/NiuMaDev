@@ -39,6 +39,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
+use super::super::settings_dialog::SettingsSection;
 use super::super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
     pump_until, wait_for_runtime,
@@ -1397,7 +1398,10 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     visual_cx.run_until_parked();
     click_debug(visual_cx, "sidebar-ws-menu-settings");
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
-    assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_workspaces_section_for_test()));
+    assert_eq!(
+        settings_dialog.read_with(visual_cx, |d, _| d.section()),
+        SettingsSection::Workspaces
+    );
 
     overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
     visual_cx

@@ -678,13 +678,13 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     });
 
     let (side_chat_view, side_input_focus) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        let pane = panel
+            .active_side_chat_pane()
+            .expect("active side chat pane");
+        let pane_ref = pane.read(cx);
         (
-            panel
-                .active_side_chat_view_for_test(cx)
-                .expect("active side chat view"),
-            panel
-                .active_side_chat_focus_handle_for_test(cx)
-                .expect("active side chat focus handle"),
+            pane_ref.chat_view().clone(),
+            pane_ref.input_focus_handle(cx),
         )
     });
 
@@ -804,13 +804,13 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
     });
 
     let (side_chat_view, side_input_focus) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        let pane = panel
+            .active_side_chat_pane()
+            .expect("active side chat pane");
+        let pane_ref = pane.read(cx);
         (
-            panel
-                .active_side_chat_view_for_test(cx)
-                .expect("active side chat view"),
-            panel
-                .active_side_chat_focus_handle_for_test(cx)
-                .expect("active side chat focus handle"),
+            pane_ref.chat_view().clone(),
+            pane_ref.input_focus_handle(cx),
         )
     });
 
@@ -899,13 +899,13 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
     });
 
     let (side_input, side_input_focus) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        let pane = panel
+            .active_side_chat_pane()
+            .expect("active side chat pane");
+        let pane_ref = pane.read(cx);
         (
-            panel
-                .active_side_chat_input_for_test(cx)
-                .expect("active side chat input"),
-            panel
-                .active_side_chat_focus_handle_for_test(cx)
-                .expect("active side chat focus handle"),
+            pane_ref.input_view().clone(),
+            pane_ref.input_focus_handle(cx),
         )
     });
 
@@ -1041,8 +1041,11 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
 
     let side_1_input = right_sidebar.read_with(visual_cx, |panel, cx| {
         panel
-            .active_side_chat_input_for_test(cx)
-            .expect("side 1 input")
+            .active_side_chat_pane()
+            .expect("side 1 pane")
+            .read(cx)
+            .input_view()
+            .clone()
     });
 
     side_1_input.update_in(visual_cx, |input, window, cx| {
@@ -1060,8 +1063,11 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
 
     let side_2_input = right_sidebar.read_with(visual_cx, |panel, cx| {
         panel
-            .active_side_chat_input_for_test(cx)
-            .expect("side 2 input")
+            .active_side_chat_pane()
+            .expect("side 2 pane")
+            .read(cx)
+            .input_view()
+            .clone()
     });
 
     side_2_input.update_in(visual_cx, |input, window, cx| {
@@ -1102,8 +1108,10 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
 
     let restored_side_1 = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
         panel
-            .active_side_chat_input_for_test(cx)
-            .expect("restored side 1 input")
+            .active_side_chat_pane()
+            .expect("restored side 1 pane")
+            .read(cx)
+            .input_view()
             .read(cx)
             .text()
             .to_string()
@@ -1118,8 +1126,11 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
 
     let reopened_side_2_input = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
         panel
-            .active_side_chat_input_for_test(cx)
-            .expect("restored side 2 input")
+            .active_side_chat_pane()
+            .expect("restored side 2 pane")
+            .read(cx)
+            .input_view()
+            .clone()
     });
 
     assert_eq!(
@@ -1354,16 +1365,15 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
 
     visual_cx.run_until_parked();
 
-    let side_input_focus = right_sidebar.read_with(visual_cx, |panel, cx| {
-        panel
-            .active_side_chat_focus_handle_for_test(cx)
-            .expect("active side chat focus handle")
-    });
-
-    let side_input = right_sidebar.read_with(visual_cx, |panel, cx| {
-        panel
-            .active_side_chat_input_for_test(cx)
-            .expect("active side chat input")
+    let (side_input_focus, side_input) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        let pane = panel
+            .active_side_chat_pane()
+            .expect("active side chat pane");
+        let pane_ref = pane.read(cx);
+        (
+            pane_ref.input_focus_handle(cx),
+            pane_ref.input_view().clone(),
+        )
     });
 
     assert!(
@@ -1498,8 +1508,11 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
     // 8. Selecting text inside SideChatPane's own ChatView must NOT show selection-menu-ask-in-side.
     let side_chat_view = right_sidebar.read_with(visual_cx, |panel, cx| {
         panel
-            .active_side_chat_view_for_test(cx)
-            .expect("active side chat view")
+            .active_side_chat_pane()
+            .expect("active side chat pane")
+            .read(cx)
+            .chat_view()
+            .clone()
     });
 
     let side_chat_id = store
@@ -1777,7 +1790,9 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
     assert!(
         pump_until(visual_cx, |vcx| {
             right_sidebar.read_with(vcx, |panel, cx| {
-                panel.active_side_chat_history_len_for_test(cx) == 2
+                panel
+                    .active_side_chat_pane()
+                    .is_some_and(|pane| pane.read(cx).prompt_history_len_for_test() == 2)
             })
         })
         .await,
@@ -1786,8 +1801,11 @@ async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut Te
 
     let side_input = right_sidebar.read_with(visual_cx, |panel, cx| {
         panel
-            .active_side_chat_input_for_test(cx)
-            .expect("active side chat input")
+            .active_side_chat_pane()
+            .expect("active side chat pane")
+            .read(cx)
+            .input_view()
+            .clone()
     });
 
     side_input.update_in(visual_cx, |input, window, cx| {
@@ -1981,7 +1999,8 @@ async fn right_panel_wide_ratio_persistence_maximize_restore_left_inset_and_chat
                 .read(cx)
                 .right_sidebar()
                 .read(cx)
-                .active_side_chat_view_for_test(cx)
+                .active_side_chat_pane()
+                .map(|pane| pane.read(cx).chat_view().clone())
         })
         .expect("active side chat view");
 

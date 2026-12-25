@@ -11,6 +11,7 @@ use gpui::{
     MouseUpEvent, OperatingSystem, TestAppContext, VisualTestContext, WindowBounds,
     WindowVisibility, point, px, size,
 };
+use nmd_app_core::HIDDEN_PUBLISHER_COALESCE_MS;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
 use nmd_chat::agent_client::{
     BoxFuture, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
@@ -39,9 +40,7 @@ use super::super::test_support::{
     click_debug, init_test_app, mount_main_view, mount_main_view_raw, wait_for_runtime, wait_until,
 };
 use crate::app_runtime::AppRuntime;
-use crate::app_state::{
-    ActiveSurface, HIDDEN_PUBLISHER_COALESCE_MS, detect_os_system_locale, parse_locale_tag,
-};
+use crate::app_state::{ActiveSurface, detect_os_system_locale, parse_locale_tag};
 #[cfg(target_os = "windows")]
 use crate::views::MainView;
 use crate::window::{

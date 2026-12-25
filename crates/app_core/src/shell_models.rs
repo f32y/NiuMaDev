@@ -2,6 +2,7 @@
 //! background view LRU, right-panel split geometry, and workspace tab ordering helpers.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{
@@ -12,6 +13,7 @@ use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, StoredComposerDraft};
 use nmd_protocol::provider::ProviderType;
+use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
 };
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::window_bounds::PersistedWindowBounds;
 
 pub const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
+pub const HIDDEN_PUBLISHER_COALESCE_MS: u64 = 150;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 400.0;
@@ -894,6 +897,37 @@ pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) 
     remaining_ms.saturating_add(SAFETY_BUFFER_MS).max(1_000)
 }
 
+/// Computes the stream patch coalescing interval in milliseconds for a display refresh rate and
+/// configured frame rate cap.
+pub fn publisher_coalesce_ms_for_display(
+    limit: FrameRateLimit,
+    display_refresh_interval: Option<Duration>,
+) -> u64 {
+    match limit {
+        FrameRateLimit::Vsync => display_refresh_interval
+            .map_or(16, |interval| interval.as_millis() as u64)
+            .clamp(4, 16),
+        FrameRateLimit::Fps144 => 6,
+        FrameRateLimit::Fps120 => 8,
+        FrameRateLimit::Fps60 => 16,
+        FrameRateLimit::Fps30 => 33,
+    }
+}
+
+/// Returns the effective stream patch coalescing interval, relaxing to
+/// [`HIDDEN_PUBLISHER_COALESCE_MS`] while the window is hidden.
+pub fn effective_coalesce_ms(
+    limit: FrameRateLimit,
+    window_visible: bool,
+    display_refresh_interval: Option<Duration>,
+) -> u64 {
+    if !window_visible {
+        HIDDEN_PUBLISHER_COALESCE_MS
+    } else {
+        publisher_coalesce_ms_for_display(limit, display_refresh_interval)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUiState {
@@ -1047,7 +1081,8 @@ mod tests {
         ActiveSurface, BackgroundViewLru, DesktopUiState, DesktopUiStatePatch,
         MAIN_COLUMN_MIN_WIDTH, NavHistory, NavTarget, RIGHT_PANEL_DEFAULT_RATIO,
         RIGHT_PANEL_MIN_WIDTH, RightPanelSizing, format_relative_time, hydrate_right_panel_sizing,
-        resolve_right_panel_split_bounds, right_panel_bps_to_ratio, right_panel_ratio_to_bps,
+        next_relative_time_refresh_delay_ms, resolve_right_panel_split_bounds,
+        right_panel_bps_to_ratio, right_panel_ratio_to_bps,
     };
 
     #[test]
@@ -1165,10 +1200,90 @@ mod tests {
     }
 
     #[test]
-    fn relative_time_formats_expected_buckets() {
+    fn relative_time_formats_expected_buckets_and_rollovers() {
+        let base = 1_700_000_000_000;
         assert_eq!(format_relative_time(1_000, 30_000), "now");
         assert_eq!(format_relative_time(0, 5 * 60_000), "5m");
         assert_eq!(format_relative_time(0, 3 * 3_600_000), "3h");
         assert_eq!(format_relative_time(0, 2 * 86_400_000), "2d");
+
+        assert_eq!(format_relative_time(base, base), "now");
+        assert_eq!(next_relative_time_refresh_delay_ms(base, base), 60_250);
+        let after_first_rollover = base + next_relative_time_refresh_delay_ms(base, base);
+        assert_eq!(format_relative_time(base, after_first_rollover), "1m");
+
+        let after_second_rollover =
+            after_first_rollover + next_relative_time_refresh_delay_ms(base, after_first_rollover);
+        assert_eq!(format_relative_time(base, after_second_rollover), "2m");
+        let one_hour_in = base + 3_600_250;
+        assert_eq!(format_relative_time(base, one_hour_in), "1h");
+        assert_eq!(
+            next_relative_time_refresh_delay_ms(base, one_hour_in),
+            3_600_000
+        );
+    }
+
+    #[test]
+    fn frame_rate_limit_coalesce_covers_display_rates_and_hidden_state() {
+        use std::time::Duration;
+
+        use nmd_protocol::state::FrameRateLimit;
+
+        use super::{
+            HIDDEN_PUBLISHER_COALESCE_MS, effective_coalesce_ms, publisher_coalesce_ms_for_display,
+        };
+
+        let hz_144 = Some(Duration::from_secs(1) / 144);
+        let hz_120 = Some(Duration::from_secs(1) / 120);
+        let hz_60 = Some(Duration::from_secs(1) / 60);
+        let hz_240 = Some(Duration::from_secs(1) / 240);
+
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_144),
+            6
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_120),
+            8
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_60),
+            16
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_240),
+            4
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, None),
+            16
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps144, hz_60),
+            6
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps120, hz_60),
+            8
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps60, hz_144),
+            16
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps30, hz_144),
+            33
+        );
+
+        for variant in FrameRateLimit::ALL {
+            assert_eq!(
+                effective_coalesce_ms(*variant, false, hz_144),
+                HIDDEN_PUBLISHER_COALESCE_MS
+            );
+            assert_eq!(
+                effective_coalesce_ms(*variant, true, hz_144),
+                publisher_coalesce_ms_for_display(*variant, hz_144)
+            );
+        }
     }
 }

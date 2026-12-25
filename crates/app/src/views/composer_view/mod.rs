@@ -1270,37 +1270,13 @@ impl ComposerView {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_model_dropdown_open_for_test(&self, cx: &App) -> bool {
-        self.model_picker.read(cx).is_open()
+    pub(crate) fn model_picker(&self) -> &Entity<ModelOptionsPicker> {
+        &self.model_picker
     }
 
     #[cfg(test)]
-    pub(crate) fn model_highlight_index_for_test(&self, cx: &App) -> usize {
-        self.model_picker.read(cx).highlight_index()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_model_search_query_for_test(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.model_picker.update(cx, |picker, cx| {
-            picker.set_search_query(query, cx);
-        });
-    }
-
-    #[cfg(test)]
-    pub(crate) fn handle_drop_queued_prompt_for_test(
-        &mut self,
-        dragged_id: &str,
-        target_idx: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.queued_panel.update(cx, |panel, cx| {
-            panel.handle_drop(dragged_id, target_idx, cx);
-        });
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_queued_expanded_for_test(&self, item_id: &str, cx: &App) -> bool {
-        self.queued_panel.read(cx).is_expanded(item_id)
+    pub(crate) fn queued_panel(&self) -> &Entity<QueuedPromptsPanel> {
+        &self.queued_panel
     }
 
     #[cfg(test)]

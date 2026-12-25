@@ -1,8 +1,6 @@
 //! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
 //! background view LRU eviction, and persisted preferences.
 
-#[cfg(test)]
-pub use self::models::MAX_CACHED_BACKGROUND_VIEWS;
 pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
     DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
@@ -49,6 +47,7 @@ use gpui::{
     App, AppContext, BorrowAppContext, Context, Entity, Global, SharedString, Task,
     WindowAppearance,
 };
+use nmd_app_core::effective_coalesce_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::usage::RefreshTokenUsageOptions;
@@ -58,6 +57,7 @@ use nmd_platform::fonts::probe_installed_font_families;
 use nmd_protocol::bot::BotCatalogSnapshot;
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
+#[cfg(test)]
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
@@ -94,8 +94,6 @@ use crate::notifications::DesktopNotificationSink;
 use crate::notifications::dismiss_os_notification;
 use crate::shortcuts::apply_keybindings;
 use crate::window::PersistedWindowBounds;
-
-pub const HIDDEN_PUBLISHER_COALESCE_MS: u64 = 150;
 
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_CAPTION_FONT_CANDIDATES: &[&str] =
@@ -242,33 +240,6 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
 
     if !state.resolved {
         state._probe_task = Some(task);
-    }
-}
-
-fn publisher_coalesce_ms_for_display(
-    limit: FrameRateLimit,
-    display_refresh_interval: Option<Duration>,
-) -> u64 {
-    match limit {
-        FrameRateLimit::Vsync => display_refresh_interval
-            .map_or(16, |interval| interval.as_millis() as u64)
-            .clamp(4, 16),
-        FrameRateLimit::Fps144 => 6,
-        FrameRateLimit::Fps120 => 8,
-        FrameRateLimit::Fps60 => 16,
-        FrameRateLimit::Fps30 => 33,
-    }
-}
-
-fn effective_coalesce_ms(
-    limit: FrameRateLimit,
-    window_visible: bool,
-    display_refresh_interval: Option<Duration>,
-) -> u64 {
-    if !window_visible {
-        HIDDEN_PUBLISHER_COALESCE_MS
-    } else {
-        publisher_coalesce_ms_for_display(limit, display_refresh_interval)
     }
 }
 
@@ -2181,71 +2152,10 @@ mod tests {
 
     use gpui::{AppContext as _, TestAppContext, WindowAppearance};
     use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatus, ProviderStatusSnapshot};
-    use nmd_protocol::state::FrameRateLimit;
     use tempfile::TempDir;
 
-    use super::{
-        AppState, HIDDEN_PUBLISHER_COALESCE_MS, ProviderModelNotice, effective_coalesce_ms,
-        publisher_coalesce_ms_for_display,
-    };
+    use super::{AppState, ProviderModelNotice};
     use crate::app_runtime::AppRuntime;
-
-    #[test]
-    fn frame_rate_limit_coalesce_covers_display_rates_and_hidden_state() {
-        let hz_144 = Some(Duration::from_secs(1) / 144);
-        let hz_120 = Some(Duration::from_secs(1) / 120);
-        let hz_60 = Some(Duration::from_secs(1) / 60);
-        let hz_240 = Some(Duration::from_secs(1) / 240);
-
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_144),
-            6
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_120),
-            8
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_60),
-            16
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_240),
-            4
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, None),
-            16
-        );
-
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Fps144, hz_60),
-            6
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Fps120, hz_60),
-            8
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Fps60, hz_144),
-            16
-        );
-        assert_eq!(
-            publisher_coalesce_ms_for_display(FrameRateLimit::Fps30, hz_144),
-            33
-        );
-
-        for variant in FrameRateLimit::ALL {
-            assert_eq!(
-                effective_coalesce_ms(*variant, false, hz_144),
-                HIDDEN_PUBLISHER_COALESCE_MS
-            );
-            assert_eq!(
-                effective_coalesce_ms(*variant, true, hz_144),
-                publisher_coalesce_ms_for_display(*variant, hz_144)
-            );
-        }
-    }
 
     #[gpui::test]
     async fn terminal_cwd_stays_in_memory_and_resets_to_workspace_root_on_hydrate(
@@ -3627,52 +3537,6 @@ mod tests {
         assert_eq!(after_toggle.0, before_toggle.0);
         assert_eq!(after_toggle.1, before_toggle.1);
         assert_eq!(after_toggle.2, before_toggle.2 + 1);
-    }
-
-    #[test]
-    fn background_view_lru_evicts_oldest_beyond_capacity() {
-        use nmd_base::id::ChatId;
-
-        use super::{BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS};
-
-        let mut lru = BackgroundViewLru::new(MAX_CACHED_BACKGROUND_VIEWS);
-        let ids: Vec<_> = (0..7).map(|i| ChatId::from(format!("chat-{i}"))).collect();
-
-        for id in &ids[..5] {
-            assert_eq!(lru.touch(id.clone()), None);
-        }
-
-        assert_eq!(lru.len(), 5);
-
-        // Touching chat-0 refreshes it so chat-1 becomes the oldest candidate for eviction.
-        assert_eq!(lru.touch(ids[0].clone()), None);
-        assert_eq!(lru.touch(ids[5].clone()), Some(ids[1].clone()));
-        assert_eq!(lru.touch(ids[6].clone()), Some(ids[2].clone()));
-        assert!(lru.contains(&ids[0]));
-        assert!(!lru.contains(&ids[1]));
-        assert!(!lru.contains(&ids[2]));
-        assert_eq!(lru.len(), 5);
-    }
-
-    #[test]
-    fn relative_time_refresh_delay_tracks_bucket_rollovers() {
-        use super::{format_relative_time, next_relative_time_refresh_delay_ms};
-
-        let base = 1_700_000_000_000;
-        assert_eq!(format_relative_time(base, base), "now");
-        assert_eq!(next_relative_time_refresh_delay_ms(base, base), 60_250);
-        let after_first_rollover = base + next_relative_time_refresh_delay_ms(base, base);
-        assert_eq!(format_relative_time(base, after_first_rollover), "1m");
-
-        let after_second_rollover =
-            after_first_rollover + next_relative_time_refresh_delay_ms(base, after_first_rollover);
-        assert_eq!(format_relative_time(base, after_second_rollover), "2m");
-        let one_hour_in = base + 3_600_250;
-        assert_eq!(format_relative_time(base, one_hour_in), "1h");
-        assert_eq!(
-            next_relative_time_refresh_delay_ms(base, one_hour_in),
-            3_600_000
-        );
     }
 
     #[gpui::test]

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use gpui_tokio::Tokio;
+use nmd_app_core::MAX_CACHED_BACKGROUND_VIEWS;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, SubagentId, ToolCallId};
 use nmd_chat::agent_client::{
@@ -42,7 +43,6 @@ use super::helpers::{
     ScriptedSubagentClient, ScriptedSubagentState, mock_capture_factory, mock_streaming_factory,
 };
 use crate::app_runtime::{AppRuntime, now_ms};
-use crate::app_state::MAX_CACHED_BACKGROUND_VIEWS;
 use crate::views::composer_view::ComposerEvent;
 
 #[gpui::test]

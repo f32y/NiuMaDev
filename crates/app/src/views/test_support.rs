@@ -1,14 +1,17 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
+use gpui::{
+    AppContext, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
+    WindowAppearance,
+};
 use gpui_tokio::Tokio;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_i18n::ResolvedLocale;
 use tempfile::TempDir;
 use tokio::time::sleep;
 
-use super::MainView;
+use super::{MainView, ShellOverlayState};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{AppState, sync_ui_labels};
 
@@ -99,6 +102,59 @@ impl<'a> AppTestHarness<'a> {
             pump_until(self.visual_cx, |vcx| vcx.debug_bounds(selector).is_none()).await,
             "expected debug selector `{selector}` to become hidden"
         );
+    }
+}
+
+/// Lightweight test harness for mounting a single panel view directly with hydrated `AppState`
+/// and `ShellOverlayState` without constructing the full `MainView` shell.
+#[allow(dead_code)]
+pub(super) struct PanelTestHarness<'a, V: 'static> {
+    pub(super) temp_dir: TempDir,
+    pub(super) runtime: AppRuntime,
+    pub(super) store: Entity<AppState>,
+    pub(super) overlays: Entity<ShellOverlayState>,
+    pub(super) panel: Entity<V>,
+    pub(super) visual_cx: &'a mut VisualTestContext,
+}
+
+#[allow(dead_code)]
+impl<'a, V: Render + 'static> PanelTestHarness<'a, V> {
+    pub(super) fn mount(
+        cx: &'a mut TestAppContext,
+        build: impl FnOnce(
+            Entity<AppState>,
+            Entity<ShellOverlayState>,
+            &mut Window,
+            &mut Context<V>,
+        ) -> V,
+    ) -> Self {
+        let temp_dir = TempDir::new().expect("temp data dir");
+        let runtime = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory runtime");
+        let hydrated = runtime.hydrate_initial_state().expect("hydrate state");
+        init_test_app(cx);
+
+        let (store, overlays) = cx.update(|cx| {
+            let store = cx.new(|cx| {
+                AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx)
+            });
+            let overlays = cx.new(ShellOverlayState::new);
+            (store, overlays)
+        });
+
+        let panel_store = store.clone();
+        let panel_overlays = overlays.clone();
+        let (panel, visual_cx) =
+            cx.add_window_view(|window, cx| build(panel_store, panel_overlays, window, cx));
+        visual_cx.run_until_parked();
+
+        Self {
+            temp_dir,
+            runtime,
+            store,
+            overlays,
+            panel,
+            visual_cx,
+        }
     }
 }
 

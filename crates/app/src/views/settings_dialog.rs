@@ -807,13 +807,8 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_providers_section_for_test(&self) -> bool {
-        self.section == SettingsSection::Providers
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_workspaces_section_for_test(&self) -> bool {
-        self.section == SettingsSection::Workspaces
+    pub(crate) fn section(&self) -> SettingsSection {
+        self.section
     }
 
     #[cfg(test)]

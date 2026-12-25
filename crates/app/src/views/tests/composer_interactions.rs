@@ -763,8 +763,11 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     // Multi-term filter matching name + description narrows visible list.
     composer.update(visual_cx, |composer, cx| {
-        composer.set_model_search_query_for_test("gemini flash", cx);
+        composer
+            .model_picker()
+            .update(cx, |picker, cx| picker.set_search_query("gemini flash", cx));
     });
+
     visual_cx.run_until_parked();
 
     assert!(
@@ -780,8 +783,11 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     // Unmatched query renders empty state.
     composer.update(visual_cx, |composer, cx| {
-        composer.set_model_search_query_for_test("nonexistent-xyz", cx);
+        composer.model_picker().update(cx, |picker, cx| {
+            picker.set_search_query("nonexistent-xyz", cx)
+        });
     });
+
     visual_cx.run_until_parked();
 
     assert!(
@@ -792,13 +798,20 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     // Clear filter and use ArrowDown + Enter to pick the second model (Claude Sonnet 4).
     composer.update(visual_cx, |composer, cx| {
-        composer.set_model_search_query_for_test("", cx);
+        composer
+            .model_picker()
+            .update(cx, |picker, cx| picker.set_search_query("", cx));
     });
+
     visual_cx.run_until_parked();
     visual_cx.simulate_keystrokes("down");
     visual_cx.run_until_parked();
+
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.model_highlight_index_for_test(cx)),
+        composer.read_with(visual_cx, |c, cx| c
+            .model_picker()
+            .read(cx)
+            .highlight_index()),
         1
     );
 
@@ -808,7 +821,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
         config_events.lock().as_slice(),
         &[("model".to_string(), "claude-sonnet-4".to_string())]
     );
-    assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
+    assert!(!composer.read_with(visual_cx, |c, cx| c.model_picker().read(cx).is_open()));
 
     // With <= 5 models, search input stays hidden while keyboard Up/Down/Enter still works.
     let short_slots = ViewSlots {
@@ -850,7 +863,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             ("model".to_string(), "claude-haiku-4".to_string()),
         ]
     );
-    assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
+    assert!(!composer.read_with(visual_cx, |c, cx| c.model_picker().read(cx).is_open()));
 }
 
 #[gpui::test]

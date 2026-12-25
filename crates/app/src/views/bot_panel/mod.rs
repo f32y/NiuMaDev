@@ -519,3 +519,193 @@ impl Render for BotPanelView {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use gpui::TestAppContext;
+    use nmd_base::id::{BotAutomationId, BotId, BotItemId, ProviderId, WorkspaceId};
+    use nmd_protocol::bot::{
+        BotAutomationRecord, BotAutomationSchedule, BotAutomationTargetMode,
+        BotAutomationsSnapshot, BotCatalogSnapshot, BotItemRecord, BotItemStatus, BotItemsSnapshot,
+        BotRecord, BotSummary,
+    };
+    use serde_json::json;
+
+    use super::{BotPanelSubTab, BotPanelView};
+    use crate::views::test_support::PanelTestHarness;
+
+    #[gpui::test]
+    async fn bot_panel_instantiates_tabs_lazily_and_isolates_domain_store_updates(
+        cx: &mut TestAppContext,
+    ) {
+        let bot_id = BotId::from("bot-lazy-test");
+        let bot_id_for_panel = bot_id.clone();
+
+        let harness = PanelTestHarness::mount(cx, move |store, overlays, window, cx| {
+            let summary = BotSummary {
+                bot: BotRecord {
+                    id: bot_id_for_panel.clone(),
+                    name: "Lazy Bot".to_string(),
+                    slug: "lazy-bot".to_string(),
+                    workspace_id: WorkspaceId::from("ws-lazy-bot"),
+                    provider_id: ProviderId::from("claude"),
+                    model_override: None,
+                    thought_level_override: None,
+                    permission_mode: None,
+                    avatar_emoji: None,
+                    avatar_color: None,
+                    home_chat_id: None,
+                    first_run: false,
+                    paused: false,
+                    sort_order: 0,
+                    config: json!({}),
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                },
+                specialty_preview: Some("Automation".to_string()),
+                needs_you_count: 0,
+                active_run_count: 0,
+            };
+
+            store.update(cx, |s, cx| {
+                s.apply_bot_catalog(
+                    Arc::new(BotCatalogSnapshot {
+                        bots: vec![summary],
+                    }),
+                    cx,
+                );
+            });
+
+            BotPanelView::new(
+                bot_id_for_panel,
+                store,
+                overlays,
+                window.window_handle(),
+                cx,
+            )
+        });
+
+        let (has_items, has_autos, has_memory) =
+            harness.panel.read_with(harness.visual_cx, |p, _| {
+                (
+                    p.items_tab.is_some(),
+                    p.automations_tab.is_some(),
+                    p.memory_tab.is_some(),
+                )
+            });
+        assert!(has_items, "initial Items tab must mount on first render");
+        assert!(
+            !has_autos && !has_memory,
+            "unvisited Automations and Memory tabs must stay lazy"
+        );
+
+        let panel_notifies = Rc::new(Cell::new(0usize));
+        let panel_notifies_c = Rc::clone(&panel_notifies);
+        let store_notifies = Rc::new(Cell::new(0usize));
+        let store_notifies_c = Rc::clone(&store_notifies);
+
+        let _subs = harness.visual_cx.update(|_window, cx| {
+            let panel_sub = cx.observe(&harness.panel, move |_, _| {
+                panel_notifies_c.set(panel_notifies_c.get() + 1);
+            });
+            let store_sub = cx.observe(&harness.store, move |_, _| {
+                store_notifies_c.set(store_notifies_c.get() + 1);
+            });
+
+            (panel_sub, store_sub)
+        });
+
+        let (items_store, auto_store) = harness.store.read_with(harness.visual_cx, |s, _| {
+            (
+                s.bot_items_store().clone(),
+                s.bot_automations_store().clone(),
+            )
+        });
+
+        items_store.update(harness.visual_cx, |s, cx| {
+            s.apply_snapshot(
+                Arc::new(BotItemsSnapshot {
+                    items: vec![BotItemRecord {
+                        id: BotItemId::from("item-1"),
+                        bot_id: bot_id.clone(),
+                        number: 1,
+                        origin_chat_id: None,
+                        title: "Check status".to_string(),
+                        description: String::new(),
+                        done_means: String::new(),
+                        status: BotItemStatus::Planned,
+                        wait_note: None,
+                        question: None,
+                        links: Vec::new(),
+                        version: 1,
+                        last_activity_at_ms: 200,
+                        created_at_ms: 200,
+                        updated_at_ms: 200,
+                    }],
+                }),
+                cx,
+            );
+        });
+
+        auto_store.update(harness.visual_cx, |s, cx| {
+            s.apply_snapshot(
+                Arc::new(BotAutomationsSnapshot {
+                    automations: vec![BotAutomationRecord {
+                        id: BotAutomationId::from("auto-1"),
+                        bot_id: bot_id.clone(),
+                        name: "Daily report".to_string(),
+                        prompt: "Report".to_string(),
+                        schedule: BotAutomationSchedule::Daily { hour: 9, minute: 0 },
+                        timezone: None,
+                        target_mode: BotAutomationTargetMode::NewChat,
+                        precheck: None,
+                        enabled: true,
+                        once: false,
+                        missed_run_grace_ms: 60_000,
+                        next_run_at_ms: Some(1_000),
+                        last_run_at_ms: None,
+                        created_at_ms: 100,
+                        updated_at_ms: 100,
+                    }],
+                    recent_runs: Vec::new(),
+                }),
+                cx,
+            );
+        });
+
+        harness.visual_cx.run_until_parked();
+
+        assert_eq!(
+            store_notifies.get(),
+            0,
+            "narrow bot item/automation updates must not notify AppState"
+        );
+        assert_eq!(
+            panel_notifies.get(),
+            0,
+            "narrow bot item/automation updates must not redraw BotPanelView shell"
+        );
+
+        harness.panel.update(harness.visual_cx, |panel, cx| {
+            panel.select_tab(BotPanelSubTab::Automations, cx);
+        });
+        harness.visual_cx.run_until_parked();
+
+        assert!(
+            harness
+                .panel
+                .read_with(harness.visual_cx, |p, _| p.automations_tab.is_some()),
+            "visiting Automations tab must initialize it lazily"
+        );
+        assert!(
+            harness
+                .panel
+                .read_with(harness.visual_cx, |p, _| p.memory_tab.is_none()),
+            "Memory tab must remain uninitialized until visited"
+        );
+    }
+}

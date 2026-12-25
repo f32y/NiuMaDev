@@ -25,6 +25,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
+use super::super::settings_dialog::SettingsSection;
 use super::super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view_raw, pump_until,
     wait_for_runtime, wait_until,
@@ -693,7 +694,8 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
             v.settings_dialog().clone(),
         )
     });
-    let is_providers_tab = dialog.read_with(visual_cx, |d, _| d.is_providers_section_for_test());
+    let is_providers_tab =
+        dialog.read_with(visual_cx, |d, _| d.section() == SettingsSection::Providers);
     let providers_panel = dialog.update(visual_cx, |d, cx| d.providers_panel_for_test(cx));
     let selected_provider =
         providers_panel.read_with(visual_cx, |p, _| p.selected_provider_id_for_test());

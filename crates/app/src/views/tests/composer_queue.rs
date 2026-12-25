@@ -1332,7 +1332,9 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
     let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
     click_debug(visual_cx, "queued-expand:0");
-    assert!(composer.read_with(visual_cx, |c, cx| c.is_queued_expanded_for_test("q1", cx)));
+    assert!(composer.read_with(visual_cx, |c, cx| {
+        c.queued_panel().read(cx).is_expanded("q1")
+    }));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_some());
 
     let expanded_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
@@ -1342,7 +1344,9 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     );
 
     click_debug(visual_cx, "queued-expand:0");
-    assert!(!composer.read_with(visual_cx, |c, cx| c.is_queued_expanded_for_test("q1", cx)));
+    assert!(!composer.read_with(visual_cx, |c, cx| {
+        c.queued_panel().read(cx).is_expanded("q1")
+    }));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.desired_height(cx)),
@@ -1351,9 +1355,12 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
 
     // 2. Drag-and-drop reorder emits exact delta from source to target index.
     composer.update(visual_cx, |composer, cx| {
-        composer.handle_drop_queued_prompt_for_test("q1", 2, cx);
-        composer.handle_drop_queued_prompt_for_test("q3", 0, cx);
+        composer.queued_panel().update(cx, |panel, cx| {
+            panel.handle_drop("q1", 2, cx);
+            panel.handle_drop("q3", 0, cx);
+        });
     });
+
     visual_cx.run_until_parked();
     assert_eq!(
         captured_moves.lock().as_slice(),

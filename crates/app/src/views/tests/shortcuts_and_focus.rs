@@ -1442,18 +1442,18 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
     });
 
     visual_cx.run_until_parked();
-    assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
+    assert!(!composer.read_with(visual_cx, |c, cx| c.model_picker().read(cx).is_open()));
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-m"));
     visual_cx.run_until_parked();
     assert!(
-        composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)),
+        composer.read_with(visual_cx, |c, cx| c.model_picker().read(cx).is_open()),
         "secondary-shift-m must open the model picker"
     );
 
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-m"));
     visual_cx.run_until_parked();
     assert!(
-        !composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)),
+        !composer.read_with(visual_cx, |c, cx| c.model_picker().read(cx).is_open()),
         "pressing secondary-shift-m again must close the model picker"
     );
 
