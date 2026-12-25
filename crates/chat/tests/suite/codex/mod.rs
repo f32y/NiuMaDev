@@ -10,8 +10,8 @@ use std::time::Duration;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat::agent_client::{
-    AgentClient, PermissionDecision, PromptStopReason, PromptSubmission, QuestionDecision,
-    UrlDecision,
+    AgentClient, OpenSessionMode, OpenSessionRequest, PermissionDecision, PromptStopReason,
+    PromptSubmission, QuestionDecision, UrlDecision,
 };
 use nmd_chat::codex::{CodexClient, CodexPoolKey, CodexProcessPool};
 use nmd_chat::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
@@ -899,11 +899,20 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     client_b.initialize().await.expect("init B");
 
     let start_a = client_a
-        .start_chat("/tmp/ws".to_string(), Vec::new(), Vec::new())
+        .open_session(OpenSessionRequest::start(
+            "/tmp/ws".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ))
         .await
         .expect("start A");
+
     let start_b = client_b
-        .start_chat("/tmp/ws".to_string(), Vec::new(), Vec::new())
+        .open_session(OpenSessionRequest::start(
+            "/tmp/ws".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ))
         .await
         .expect("start B");
 
@@ -924,12 +933,12 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
 
     // Missing thread resume returns NotFound without breaking shared server.
     let missing_err = client_a
-        .resume_chat(
-            ExternalChatId::from("missing-thread"),
+        .open_session(OpenSessionRequest::with_mode(
+            OpenSessionMode::Resume(ExternalChatId::from("missing-thread")),
             "/tmp/ws".to_string(),
             Vec::new(),
             Vec::new(),
-        )
+        ))
         .await
         .expect_err("missing thread should return not found");
     assert_eq!(missing_err.code(), DomainErrorCode::NotFound);

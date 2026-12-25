@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
-use nmd_chat::agent_client::{AgentClient, PermissionDecision, QuestionDecision};
+use nmd_chat::agent_client::{
+    AgentClient, OpenSessionMode, OpenSessionRequest, PermissionDecision, QuestionDecision,
+};
 use nmd_chat::dsh::normalize::{
     build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
     parse_dsh_launch_url_line,
@@ -877,12 +879,12 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     probe.initialize().await.expect("probe init");
 
     let nf_err = probe
-        .resume_chat(
-            ExternalChatId::from("missing-session"),
+        .open_session(OpenSessionRequest::with_mode(
+            OpenSessionMode::Resume(ExternalChatId::from("missing-session")),
             cwd,
             Vec::new(),
             Vec::new(),
-        )
+        ))
         .await
         .expect_err("missing session should return not found");
     assert_eq!(nf_err.code(), DomainErrorCode::NotFound);

@@ -1,12 +1,13 @@
 //! Pending permission, question, and URL interaction resolution and MCP auto-approval helpers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use nmd_base::id::TranscriptItemId;
+use nmd_base::id::{SubagentId, TranscriptItemId};
 use nmd_chat_core::{
     AsyncQuestionReplyEntry, async_question_item_id, build_async_question_prompt,
-    format_async_question_reply_message, normalize_question_receipt_entries,
+    format_async_question_reply_message, is_async_question_message_answered,
+    normalize_question_receipt_entries,
 };
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
@@ -56,7 +57,8 @@ impl Drop for QuestionSubmission<'_> {
         let mut core = self.chat.core.lock();
 
         if let Some(entry) = core
-            .pending_questions
+            .interactions
+            .questions
             .iter_mut()
             .find(|entry| entry.prompt.question_request_id == self.request_id)
             && let PendingQuestionChannel::Async { submitting, .. } = &mut entry.channel
@@ -79,40 +81,226 @@ pub(super) struct PendingUrl {
     pub(super) responder: oneshot::Sender<UrlDecision>,
 }
 
-pub(super) fn drain_matching_mcp_pending_permissions(
-    core: &mut ChatCore,
-    mut matches_server_key: impl FnMut(&str) -> bool,
+/// Holds pending permission, question, and URL interaction queues for a chat session.
+#[derive(Default)]
+pub(super) struct PendingInteractionStore {
+    pub(super) permissions: Vec<PendingPermission>,
+    pub(super) questions: Vec<PendingQuestion>,
+    pub(super) urls: Vec<PendingUrl>,
+}
+
+fn rebind_prompt_subagent(
+    subagent_id: &mut Option<SubagentId>,
+    subagent_label: &mut Option<String>,
+    from: &SubagentId,
+    to: &SubagentId,
+    resolved_label: Option<&str>,
 ) -> bool {
-    let mut remaining = Vec::with_capacity(core.pending_permissions.len());
-    let mut approved_any = false;
+    if subagent_id.as_ref() != Some(from) {
+        return false;
+    }
 
-    for pending in core.pending_permissions.drain(..) {
-        let matched_allow = if !pending.prompt.is_question
-            && let Some(target) = pending.prompt.mcp_target.as_ref()
-            && let Some(server_key) = normalize_mcp_server_key(&target.server_name)
-            && matches_server_key(&server_key)
-        {
-            pending
-                .mcp_native_allow_option_id
-                .clone()
-                .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options))
-        } else {
-            None
-        };
+    *subagent_id = Some(to.clone());
 
-        if let Some(option_id) = matched_allow {
-            let _ = pending
-                .responder
-                .send(PermissionDecision::Selected { option_id });
-            approved_any = true;
-        } else {
-            remaining.push(pending);
+    if let Some(label) = resolved_label {
+        *subagent_label = Some(label.to_string());
+    }
+
+    true
+}
+
+impl PendingInteractionStore {
+    pub(super) fn has_blocking(&self) -> bool {
+        !self.permissions.is_empty()
+            || !self.urls.is_empty()
+            || self
+                .questions
+                .iter()
+                .any(|entry| entry.prompt.blocks_turn())
+    }
+
+    pub(super) fn slot_snapshots(
+        &mut self,
+    ) -> (
+        Vec<PermissionPrompt>,
+        Vec<QuestionPrompt>,
+        Vec<UrlPrompt>,
+        bool,
+    ) {
+        // Blocking/optional RPC questions always precede async message questions while preserving
+        // arrival order within each group.
+        self.questions.sort_by_key(|entry| entry.prompt.is_async());
+
+        let perms = self
+            .permissions
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let questions = self
+            .questions
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let urls = self.urls.iter().map(|entry| entry.prompt.clone()).collect();
+        let has_blocking = self.has_blocking();
+
+        (perms, questions, urls, has_blocking)
+    }
+
+    pub(super) fn cancel_blocking(&mut self) {
+        for pending in self.permissions.drain(..) {
+            let _ = pending.responder.send(PermissionDecision::Cancelled);
+        }
+
+        let mut remaining_questions = Vec::new();
+
+        for pending in self.questions.drain(..) {
+            if pending.prompt.blocks_turn() {
+                pending.cancel_if_blocking();
+            } else {
+                remaining_questions.push(pending);
+            }
+        }
+
+        self.questions = remaining_questions;
+
+        for pending in self.urls.drain(..) {
+            let _ = pending.responder.send(UrlDecision::Cancelled);
         }
     }
 
-    core.pending_permissions = remaining;
+    pub(super) fn cancel_all(&mut self) {
+        for pending in self.permissions.drain(..) {
+            let _ = pending.responder.send(PermissionDecision::Cancelled);
+        }
 
-    approved_any
+        for pending in self.questions.drain(..) {
+            pending.cancel_if_blocking();
+        }
+
+        for pending in self.urls.drain(..) {
+            let _ = pending.responder.send(UrlDecision::Cancelled);
+        }
+    }
+
+    pub(super) fn rebind_subagent(
+        &mut self,
+        from: &SubagentId,
+        to: &SubagentId,
+        resolved_label: Option<&str>,
+    ) -> bool {
+        let mut changed = false;
+
+        for entry in &mut self.permissions {
+            changed |= rebind_prompt_subagent(
+                &mut entry.prompt.subagent_id,
+                &mut entry.prompt.subagent_label,
+                from,
+                to,
+                resolved_label,
+            );
+        }
+
+        for entry in &mut self.questions {
+            changed |= rebind_prompt_subagent(
+                &mut entry.prompt.subagent_id,
+                &mut entry.prompt.subagent_label,
+                from,
+                to,
+                resolved_label,
+            );
+        }
+
+        for entry in &mut self.urls {
+            changed |= rebind_prompt_subagent(
+                &mut entry.prompt.subagent_id,
+                &mut entry.prompt.subagent_label,
+                from,
+                to,
+                resolved_label,
+            );
+        }
+
+        changed
+    }
+
+    pub(super) fn prune_orphaned_async_questions(&mut self, items: &[TranscriptItem]) -> bool {
+        let before = self.questions.len();
+
+        self.questions.retain(|entry| {
+            if !entry.prompt.is_async() {
+                return true;
+            }
+            let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
+                return true;
+            };
+
+            items.iter().any(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::AssistantMessage(msg)
+                        if msg.async_questions.as_ref().is_some_and(|aq| aq.message_id == msg_id)
+                )
+            })
+        });
+
+        self.questions.len() != before
+    }
+
+    pub(super) fn prune_answered_async_questions(&mut self, answered: &HashSet<String>) -> bool {
+        let before = self.questions.len();
+
+        self.questions.retain(|entry| {
+            if !entry.prompt.is_async() {
+                return true;
+            }
+            let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
+                return true;
+            };
+
+            !is_async_question_message_answered(answered, msg_id, entry.prompt.questions.len())
+        });
+
+        self.questions.len() != before
+    }
+
+    pub(super) fn drain_matching_mcp_permissions(
+        &mut self,
+        mut matches_server_key: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let mut remaining = Vec::with_capacity(self.permissions.len());
+        let mut approved_any = false;
+
+        for pending in self.permissions.drain(..) {
+            let matched_allow = if !pending.prompt.is_question
+                && let Some(target) = pending.prompt.mcp_target.as_ref()
+                && let Some(server_key) = normalize_mcp_server_key(&target.server_name)
+                && matches_server_key(&server_key)
+            {
+                pending
+                    .mcp_native_allow_option_id
+                    .clone()
+                    .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options))
+            } else {
+                None
+            };
+
+            if let Some(option_id) = matched_allow {
+                let _ = pending
+                    .responder
+                    .send(PermissionDecision::Selected { option_id });
+                approved_any = true;
+            } else {
+                remaining.push(pending);
+            }
+        }
+
+        self.permissions = remaining;
+
+        approved_any
+    }
 }
 
 impl ActiveChat {
@@ -130,7 +318,8 @@ impl ActiveChat {
             let mut core = self.lock_core_mut();
 
             let Some(pos) = core
-                .pending_permissions
+                .interactions
+                .permissions
                 .iter()
                 .position(|entry| entry.prompt.permission_request_id == permission_request_id)
             else {
@@ -139,38 +328,15 @@ impl ActiveChat {
                 ));
             };
 
-            let pending = core.pending_permissions.remove(pos);
+            let pending = core.interactions.permissions.remove(pos);
 
             let (forwarded_decision, newly_allowed_server_key, persisted_snapshot) = match decision
             {
                 PermissionDecision::Selected { ref option_id }
-                    if option_id == MCP_ALLOW_SESSION_OPTION_ID =>
+                    if option_id == MCP_ALLOW_SESSION_OPTION_ID
+                        || option_id == MCP_ALLOW_ALWAYS_OPTION_ID =>
                 {
-                    let native_allow = pending
-                        .mcp_native_allow_option_id
-                        .clone()
-                        .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options));
-
-                    let server_key = pending
-                        .prompt
-                        .mcp_target
-                        .as_ref()
-                        .and_then(|target| normalize_mcp_server_key(&target.server_name));
-
-                    if let Some(ref key) = server_key {
-                        core.session_allowed_mcp_servers.insert(key.clone());
-                    }
-
-                    let forwarded = match native_allow {
-                        Some(id) => PermissionDecision::Selected { option_id: id },
-                        None => PermissionDecision::Cancelled,
-                    };
-
-                    (forwarded, server_key, None)
-                }
-                PermissionDecision::Selected { ref option_id }
-                    if option_id == MCP_ALLOW_ALWAYS_OPTION_ID =>
-                {
+                    let is_always = option_id == MCP_ALLOW_ALWAYS_OPTION_ID;
                     let native_allow = pending
                         .mcp_native_allow_option_id
                         .clone()
@@ -183,18 +349,25 @@ impl ActiveChat {
                         .map(|target| target.server_name.clone());
                     let server_key = server_name.as_deref().and_then(normalize_mcp_server_key);
 
-                    let persisted = if let Some(ref server) = server_name {
-                        if let Some(ref store) = core.mcp_approvals {
-                            let mut guard = store.lock();
-                            guard.grant_always_allow(server, now);
-                            Some(guard.to_persisted())
-                        } else {
-                            if let Some(ref key) = server_key {
-                                core.session_allowed_mcp_servers.insert(key.clone());
+                    let persisted = if is_always {
+                        if let Some(ref server) = server_name {
+                            if let Some(ref store) = core.mcp_approvals {
+                                let mut guard = store.lock();
+                                guard.grant_always_allow(server, now);
+                                Some(guard.to_persisted())
+                            } else {
+                                if let Some(ref key) = server_key {
+                                    core.session_allowed_mcp_servers.insert(key.clone());
+                                }
+                                None
                             }
+                        } else {
                             None
                         }
                     } else {
+                        if let Some(ref key) = server_key {
+                            core.session_allowed_mcp_servers.insert(key.clone());
+                        }
                         None
                     };
 
@@ -211,7 +384,8 @@ impl ActiveChat {
             let _ = pending.responder.send(forwarded_decision);
 
             if let Some(ref allowed_key) = newly_allowed_server_key {
-                drain_matching_mcp_pending_permissions(&mut core, |key| key == allowed_key);
+                core.interactions
+                    .drain_matching_mcp_permissions(|key| key == allowed_key);
             }
 
             core.sync_metrics_external_wait(now);
@@ -252,21 +426,14 @@ impl ActiveChat {
         self.core.lock().session_allowed_mcp_servers.clear();
     }
 
-    /// Updates whether Antigravity Auto mode automatically approves all MCP tool calls.
-    /// When enabled while already in Antigravity Auto mode, any queued MCP permission prompts
-    /// are immediately auto-approved.
-    pub fn set_auto_allow_mcp_in_auto_mode(self: &Arc<Self>, enabled: bool) {
+    fn drain_and_flush_mcp_permissions(
+        self: &Arc<Self>,
+        drain: impl FnOnce(&mut ChatCore) -> bool,
+    ) {
         let reschedule = {
             let mut core = self.lock_core_mut();
-            core.auto_allow_mcp_in_auto_mode = enabled;
 
-            if !core.should_auto_allow_all_mcp() {
-                return;
-            }
-
-            let approved_any = drain_matching_mcp_pending_permissions(&mut core, |_| true);
-
-            if !approved_any {
+            if !drain(&mut core) {
                 return;
             }
 
@@ -282,37 +449,28 @@ impl ActiveChat {
         }
     }
 
+    /// Updates whether Antigravity Auto mode automatically approves all MCP tool calls.
+    /// When enabled while already in Antigravity Auto mode, any queued MCP permission prompts
+    /// are immediately auto-approved.
+    pub fn set_auto_allow_mcp_in_auto_mode(self: &Arc<Self>, enabled: bool) {
+        self.drain_and_flush_mcp_permissions(|core| {
+            core.auto_allow_mcp_in_auto_mode = enabled;
+            core.should_auto_allow_all_mcp()
+                && core.interactions.drain_matching_mcp_permissions(|_| true)
+        });
+    }
+
     /// Auto-approves any queued MCP permission prompts whose server has just been granted
     /// persistent approval (e.g., from another open chat).
     pub fn auto_approve_allowed_mcp_permissions(self: &Arc<Self>) {
-        let reschedule = {
-            let mut core = self.lock_core_mut();
-
+        self.drain_and_flush_mcp_permissions(|core| {
             let Some(store) = core.mcp_approvals.as_ref().map(Arc::clone) else {
-                return;
+                return false;
             };
-
-            let approved_any = {
-                let guard = store.lock();
-                drain_matching_mcp_pending_permissions(&mut core, |key| {
-                    guard.is_always_allowed(key)
-                })
-            };
-
-            if !approved_any {
-                return;
-            }
-
-            core.sync_metrics_external_wait(now_ms());
-            core.sync_pending_slots();
-            core.publisher.flush();
-
-            core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
-        };
-
-        if let Some((epoch, delay_ms)) = reschedule {
-            self.schedule_reactive_settle(epoch, delay_ms);
-        }
+            let guard = store.lock();
+            core.interactions
+                .drain_matching_mcp_permissions(|key| guard.is_always_allowed(key))
+        });
     }
 
     pub async fn respond_question(
@@ -350,7 +508,8 @@ impl ActiveChat {
                 return Err(ChatError::not_ready("Chat is closed"));
             }
             let Some(pos) = core
-                .pending_questions
+                .interactions
+                .questions
                 .iter()
                 .position(|entry| entry.prompt.question_request_id == question_request_id)
             else {
@@ -359,11 +518,11 @@ impl ActiveChat {
                 ));
             };
 
-            let pending = &mut core.pending_questions[pos];
+            let pending = &mut core.interactions.questions[pos];
 
             match &mut pending.channel {
                 PendingQuestionChannel::Blocking(_) => {
-                    let pending = core.pending_questions.remove(pos);
+                    let pending = core.interactions.questions.remove(pos);
 
                     let receipt = build_question_receipt(
                         &pending.prompt,
@@ -400,7 +559,7 @@ impl ActiveChat {
                             // Dismissing/deferring an async question hides the floating card
                             // without cancelling the active turn; the user can reopen it later
                             // from the transcript message card.
-                            core.pending_questions.remove(pos);
+                            core.interactions.questions.remove(pos);
 
                             core.sync_pending_slots();
                             core.publisher.flush();
@@ -452,7 +611,7 @@ impl ActiveChat {
                     resume.await?;
                     let core = self.core.lock();
 
-                    if !core.pending_questions.iter().any(|entry| {
+                    if !core.interactions.questions.iter().any(|entry| {
                         entry.prompt.question_request_id == question_request_id
                             && matches!(
                                 entry.channel,
@@ -533,14 +692,15 @@ impl ActiveChat {
         let request_id = prompt.question_request_id.clone();
 
         if let Some(pos) = core
-            .pending_questions
+            .interactions
+            .questions
             .iter()
             .position(|entry| entry.prompt.question_request_id == request_id)
         {
-            let existing = core.pending_questions.remove(pos);
-            core.pending_questions.insert(0, existing);
+            let existing = core.interactions.questions.remove(pos);
+            core.interactions.questions.insert(0, existing);
         } else {
-            core.pending_questions.insert(
+            core.interactions.questions.insert(
                 0,
                 PendingQuestion {
                     prompt,
@@ -567,13 +727,13 @@ impl ActiveChat {
             {
                 let mut core = self.lock_core_mut();
 
-                let Some(pos) = core.pending_urls.iter().position(|entry| {
+                let Some(pos) = core.interactions.urls.iter().position(|entry| {
                     entry.prompt.elicitation_request_id == elicitation_request_id
                 }) else {
                     return Err(ChatError::already_resolved("URL request already resolved"));
                 };
 
-                let pending = core.pending_urls.remove(pos);
+                let pending = core.interactions.urls.remove(pos);
 
                 let outcome = match decision {
                     UrlDecision::Accepted => QuestionAnswerOutcome::Accepted,

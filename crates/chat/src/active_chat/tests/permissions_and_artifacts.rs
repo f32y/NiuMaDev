@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use nmd_protocol::chat::{
     ChatBackendMeta, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
-    PermissionOptionType, PlanStepStatus,
+    PermissionOptionType, PermissionPrompt, PlanStepStatus,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
@@ -12,7 +12,7 @@ use tokio::time::sleep;
 
 use super::super::*;
 use super::ImmediateReplyClient;
-use crate::agent_client::{ArtifactUpsertData, BoxFuture};
+use crate::agent_client::{ArtifactUpsertData, BoxFuture, PermissionDecision};
 use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
 
 #[tokio::test]

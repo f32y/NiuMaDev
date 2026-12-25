@@ -101,6 +101,7 @@ pub enum JsonRpcEvent {
 pub enum JsonRpcRawReply {
     Result(Value),
     Error(Value),
+    WriteFailed(ChatError),
     TransportClosed(String),
     TimedOut,
 }
@@ -287,7 +288,7 @@ impl JsonRpcClient {
 
             if let Err(error) = write_outcome {
                 state_ref.lock().pending.remove(&id);
-                return JsonRpcRawReply::TransportClosed(error.to_string());
+                return JsonRpcRawReply::WriteFailed(error);
             }
 
             match timeout(request_timeout, resp_rx).await {
@@ -329,6 +330,7 @@ impl JsonRpcClient {
             match raw_call.response.await {
                 JsonRpcRawReply::Result(result) => Ok(result),
                 JsonRpcRawReply::Error(err_val) => Err(raw_error_to_chat_error(&err_val)),
+                JsonRpcRawReply::WriteFailed(err) => Err(err),
                 JsonRpcRawReply::TransportClosed(reason) => Err(ChatError::not_ready(reason)),
                 JsonRpcRawReply::TimedOut => Err(ChatError::internal(format!(
                     "Timed out waiting for JSON-RPC response to '{method_owned}'"

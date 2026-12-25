@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
-use nmd_base::id::{BackgroundTaskId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
     SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use super::background_tasks::upsert_background_task;
 use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::{ActiveChat, ChatCore, ReactiveSettleAction};
-use crate::agent_client::SubagentDelta;
+use crate::agent_client::{SharedAgentClient, SubagentDelta};
 use crate::error::ChatError;
 use crate::subagent_coordinator::{
     DirtySubagentPersist, SubagentPageLookup, SubagentStreamHandle, load_dormant_subagent_page,
@@ -291,49 +291,38 @@ impl ActiveChat {
             .flatten()
     }
 
-    pub async fn stop_subagent(
+    async fn stop_active_work_item<F, Fut>(
         self: &Arc<Self>,
-        subagent_id: SubagentId,
-    ) -> Result<SubagentStopOutcome, ChatError> {
-        let (client, external_chat_id, is_active) = {
+        is_active: impl FnOnce(&ChatCore) -> bool,
+        stop_rpc: F,
+        mark_stopped: impl FnOnce(&mut ChatCore, u64),
+    ) -> Result<SubagentStopOutcome, ChatError>
+    where
+        F: FnOnce(SharedAgentClient, ExternalChatId) -> Fut,
+        Fut: Future<Output = Result<SubagentStopOutcome, ChatError>>,
+    {
+        let (client, external_chat_id, active) = {
             let core = self.core.lock();
-            let active = core
-                .subagents
-                .get_summary(&subagent_id)
-                .is_some_and(|summary| summary.status.is_active());
-            (core.client.clone(), core.external_chat_id.clone(), active)
+            (
+                core.client.clone(),
+                core.external_chat_id.clone(),
+                is_active(&core),
+            )
         };
 
-        if !is_active {
+        if !active {
             return Ok(SubagentStopOutcome::NotRunning);
         }
         let Some(client) = client else {
             return Ok(SubagentStopOutcome::NotRunning);
         };
 
-        let outcome = client
-            .stop_subagent(external_chat_id, subagent_id.clone())
-            .await?;
+        let outcome = stop_rpc(client, external_chat_id).await?;
 
         if outcome == SubagentStopOutcome::Stopped {
             let reschedule = {
                 let mut core = self.lock_core_mut();
-                let now = now_ms();
-                let main_turn = core.publisher.turn_counter();
-                let mut delta = SubagentDelta::new(subagent_id);
-                delta.status = Some(SubagentStatus::Stopped);
-                delta.settled_at_ms = Some(now);
-                delta.can_stop = Some(false);
-                delta.current_operation = FieldPatch::Clear;
-
-                let ChatCore {
-                    publisher,
-                    subagents,
-                    ..
-                } = &mut *core;
-                subagents.upsert(delta, main_turn, now, publisher, None);
-                publisher.flush();
-
+                mark_stopped(&mut core, now_ms());
                 core.note_background_work_updated()
             };
 
@@ -347,38 +336,56 @@ impl ActiveChat {
         Ok(outcome)
     }
 
+    pub async fn stop_subagent(
+        self: &Arc<Self>,
+        subagent_id: SubagentId,
+    ) -> Result<SubagentStopOutcome, ChatError> {
+        let id_check = subagent_id.clone();
+        let id_rpc = subagent_id.clone();
+
+        self.stop_active_work_item(
+            |core| {
+                core.subagents
+                    .get_summary(&id_check)
+                    .is_some_and(|summary| summary.status.is_active())
+            },
+            move |client, ext_id| async move { client.stop_subagent(ext_id, id_rpc).await },
+            |core, now| {
+                let main_turn = core.publisher.turn_counter();
+                let mut delta = SubagentDelta::new(subagent_id);
+                delta.status = Some(SubagentStatus::Stopped);
+                delta.settled_at_ms = Some(now);
+                delta.can_stop = Some(false);
+                delta.current_operation = FieldPatch::Clear;
+
+                let ChatCore {
+                    publisher,
+                    subagents,
+                    ..
+                } = core;
+                subagents.upsert(delta, main_turn, now, publisher, None);
+                publisher.flush();
+            },
+        )
+        .await
+    }
+
     pub async fn stop_background_task(
         self: &Arc<Self>,
         task_id: BackgroundTaskId,
     ) -> Result<SubagentStopOutcome, ChatError> {
-        let (client, external_chat_id, is_active) = {
-            let core = self.core.lock();
+        let id_check = task_id.clone();
+        let id_rpc = task_id.clone();
 
-            let active = core
-                .background_tasks
-                .get(&task_id)
-                .and_then(|slot| slot.task.as_ref())
-                .is_some_and(|task| task.status.is_active());
-
-            (core.client.clone(), core.external_chat_id.clone(), active)
-        };
-
-        if !is_active {
-            return Ok(SubagentStopOutcome::NotRunning);
-        }
-        let Some(client) = client else {
-            return Ok(SubagentStopOutcome::NotRunning);
-        };
-
-        let outcome = client
-            .stop_background_task(external_chat_id, task_id.clone())
-            .await?;
-
-        if outcome == SubagentStopOutcome::Stopped {
-            let reschedule = {
-                let mut core = self.lock_core_mut();
-                let now = now_ms();
-
+        self.stop_active_work_item(
+            |core| {
+                core.background_tasks
+                    .get(&id_check)
+                    .and_then(|slot| slot.task.as_ref())
+                    .is_some_and(|task| task.status.is_active())
+            },
+            move |client, ext_id| async move { client.stop_background_task(ext_id, id_rpc).await },
+            |core, now| {
                 if let Some(mut task) = core
                     .background_tasks
                     .get(&task_id)
@@ -387,21 +394,12 @@ impl ActiveChat {
                     task.status = BackgroundTaskStatus::Stopped;
                     task.settled_at_ms = Some(now);
                     task.can_stop = Some(false);
-                    upsert_background_task(&mut core, task, now);
+                    upsert_background_task(core, task, now);
                     core.publisher.flush();
                 }
-
-                core.note_background_work_updated()
-            };
-
-            self.checkpoint_to_storage().await;
-
-            if let ReactiveSettleAction::Schedule { epoch, delay_ms } = reschedule {
-                self.schedule_reactive_settle(epoch, delay_ms);
-            }
-        }
-
-        Ok(outcome)
+            },
+        )
+        .await
     }
 
     pub fn subscribe_subagent_events(&self) -> broadcast::Receiver<SubagentStreamEvent> {

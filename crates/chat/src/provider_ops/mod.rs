@@ -12,9 +12,9 @@ pub use nmd_agent_core::provider_env::{
     is_sensitive_env_name, normalize_provider_mode_id, parse_dotenv, parse_shell_args,
     provider_custom_api_env_names, provider_has_custom_endpoint, remove_env_key,
     resolve_custom_endpoint_base_url, resolve_effective_provider_env,
-    resolve_effective_thought_option, resolve_provider_api_protocol, resolve_provider_command,
-    resolve_provider_default_mode, resolve_saved_model_choice, sanitize_endpoint_for_log,
-    set_env_key,
+    resolve_effective_thought_option, resolve_effective_thought_option_with_policy,
+    resolve_provider_api_protocol, resolve_provider_command, resolve_provider_default_mode,
+    resolve_saved_model_choice, sanitize_endpoint_for_log, set_env_key,
 };
 pub use probe::{
     OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,

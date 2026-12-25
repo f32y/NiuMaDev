@@ -41,10 +41,10 @@ use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactStatus, ArtifactType, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
-    NoticeItem, NoticeLevel, NoticeType, PermissionPrompt, PlanStep, QuestionPrompt,
-    QueuePauseReason, QueuedPromptItem, SlashCommand, SubagentStatus, TranscriptItem,
-    TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
-    ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
+    NoticeItem, NoticeLevel, NoticeType, PlanStep, QueuePauseReason, QueuedPromptItem,
+    SlashCommand, SubagentStatus, TranscriptItem, TurnCheckpointRecord, TurnOutcome,
+    TurnStatusItem, UserMessageItem, ViewSlotPatch, ViewSlots, derive_last_model_activity_at_ms,
+    settle_turn_plan_steps,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
@@ -64,13 +64,13 @@ use self::config::{
 };
 use self::external_sync::ExternalSyncState;
 use self::inline_images::{is_duplicate_error_text, load_prompt_images};
-use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
+use self::interactions::PendingInteractionStore;
 use self::status::{CoreGuard, SessionStatusSnapshot, SupervisorActivityFlags};
 use self::supervisor::{SupervisorBoot, SupervisorCmd, SupervisorLocal};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree,
-    PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient,
-    SteerOutcome, UrlDecision, is_nameable_prompt_text, normalize_chat_title,
+    PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient, SteerOutcome,
+    is_nameable_prompt_text, normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
@@ -116,10 +116,8 @@ struct ChatCore {
     reactive_activity_epoch: u64,
     background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot>,
     artifact_indices: HashMap<String, usize>,
-    pending_permissions: Vec<PendingPermission>,
-    pending_questions: Vec<PendingQuestion>,
+    interactions: PendingInteractionStore,
     answered_async_questions: HashSet<String>,
-    pending_urls: Vec<PendingUrl>,
     pending_handoff_text: Option<String>,
     handoff_in_flight: Option<String>,
     turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
@@ -239,87 +237,29 @@ impl ChatCore {
     }
 
     pub(super) fn prune_orphaned_async_questions(&mut self) -> bool {
-        let before = self.pending_questions.len();
-        let items = self.publisher.items();
-
-        self.pending_questions.retain(|entry| {
-            if !entry.prompt.is_async() {
-                return true;
-            }
-            let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
-                return true;
-            };
-
-            items.iter().any(|item| {
-                matches!(
-                    item,
-                    TranscriptItem::AssistantMessage(msg)
-                        if msg.async_questions.as_ref().is_some_and(|aq| aq.message_id == msg_id)
-                )
-            })
-        });
-
-        self.pending_questions.len() != before
+        self.interactions
+            .prune_orphaned_async_questions(self.publisher.items())
     }
 
     fn prune_answered_async_questions(&mut self) -> bool {
-        let before = self.pending_questions.len();
-
-        let answered_set = &self.answered_async_questions;
-
-        self.pending_questions.retain(|entry| {
-            if !entry.prompt.is_async() {
-                return true;
-            }
-            let Some(msg_id) = entry.prompt.source_message_id.as_deref() else {
-                return true;
-            };
-
-            !is_async_question_message_answered(answered_set, msg_id, entry.prompt.questions.len())
-        });
-
-        self.pending_questions.len() != before
-    }
-
-    fn order_pending_questions(&mut self) {
-        // Blocking/optional RPC questions always precede async message questions while preserving
-        // arrival order within each group.
-        self.pending_questions
-            .sort_by_key(|entry| entry.prompt.is_async());
+        self.interactions
+            .prune_answered_async_questions(&self.answered_async_questions)
     }
 
     fn settle_async_question(&mut self, source: AsyncQuestionSource<'_>) {
         self.answered_async_questions.insert(source.message_id);
 
         if let Some(request_id) = source.pending_request_id {
-            self.pending_questions
+            self.interactions
+                .questions
                 .retain(|entry| entry.prompt.question_request_id != request_id);
             self.sync_pending_slots();
         }
     }
 
     fn sync_pending_slots(&mut self) {
-        self.order_pending_questions();
+        let (perms, questions, urls, has_waiting) = self.interactions.slot_snapshots();
 
-        let perms: Vec<PermissionPrompt> = self
-            .pending_permissions
-            .iter()
-            .map(|entry| entry.prompt.clone())
-            .collect();
-
-        let questions: Vec<QuestionPrompt> = self
-            .pending_questions
-            .iter()
-            .map(|entry| entry.prompt.clone())
-            .collect();
-
-        let urls: Vec<UrlPrompt> = self
-            .pending_urls
-            .iter()
-            .map(|entry| entry.prompt.clone())
-            .collect();
-
-        let has_waiting = self.has_blocking_pending_interactions();
         self.publisher
             .replace_slot(ViewSlotPatch::PendingPermissions(perms));
         self.publisher
@@ -361,56 +301,86 @@ impl ChatCore {
     }
 
     fn cancel_blocking_pending_interactions(&mut self) {
-        for pending in self.pending_permissions.drain(..) {
-            let _ = pending.responder.send(PermissionDecision::Cancelled);
-        }
-
-        let mut remaining_questions = Vec::new();
-
-        for pending in self.pending_questions.drain(..) {
-            if pending.prompt.blocks_turn() {
-                pending.cancel_if_blocking();
-            } else {
-                remaining_questions.push(pending);
-            }
-        }
-
-        self.pending_questions = remaining_questions;
-
-        for pending in self.pending_urls.drain(..) {
-            let _ = pending.responder.send(UrlDecision::Cancelled);
-        }
-
+        self.interactions.cancel_blocking();
         self.sync_pending_slots();
     }
 
     fn cancel_all_pending_interactions(&mut self) {
-        for pending in self.pending_permissions.drain(..) {
-            let _ = pending.responder.send(PermissionDecision::Cancelled);
-        }
-
-        for pending in self.pending_questions.drain(..) {
-            pending.cancel_if_blocking();
-        }
-
-        for pending in self.pending_urls.drain(..) {
-            let _ = pending.responder.send(UrlDecision::Cancelled);
-        }
-
+        self.interactions.cancel_all();
         self.sync_pending_slots();
     }
 
     fn has_blocking_pending_interactions(&self) -> bool {
-        !self.pending_permissions.is_empty()
-            || !self.pending_urls.is_empty()
-            || self
-                .pending_questions
-                .iter()
-                .any(|entry| entry.prompt.blocks_turn())
+        self.interactions.has_blocking()
     }
 
     fn has_pending_interactions(&self) -> bool {
-        self.has_blocking_pending_interactions()
+        self.interactions.has_blocking()
+    }
+
+    fn settle_turn_state(
+        &mut self,
+        turn_outcome: TurnOutcome,
+        next_phase: ChatPhase,
+        pause_reason: Option<QueuePauseReason>,
+        explicit_started_at_ms: Option<u64>,
+        ended_at_ms: u64,
+    ) -> Option<QueuedPromptItem> {
+        let started_at_ms = explicit_started_at_ms
+            .unwrap_or_else(|| self.active_turn_started_at_ms.take().unwrap_or(ended_at_ms));
+        self.active_turn_started_at_ms = None;
+        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+        let turn = self.publisher.turn_counter();
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+        let turn_plan = self.take_turn_plan_snapshot(turn_outcome);
+
+        self.publisher
+            .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                turn,
+                status: turn_outcome,
+                started_at_ms,
+                ended_at_ms,
+                duration_ms,
+                plan: turn_plan,
+                created_at_ms: ended_at_ms,
+            })));
+
+        let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
+
+        if let MetricsUpdate::EmitNow(metrics) =
+            self.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
+        {
+            self.publisher
+                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+        }
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+        self.publisher
+            .replace_slot(ViewSlotPatch::Phase(next_phase));
+
+        let popped = if let Some(steered) = self.pending_steer.take() {
+            if turn_outcome == TurnOutcome::Error {
+                self.queue.push_front(steered);
+                self.queue.pause(QueuePauseReason::Error);
+                None
+            } else {
+                Some(steered)
+            }
+        } else if let Some(reason) = pause_reason {
+            self.queue.pause(reason);
+            None
+        } else {
+            self.queue.pop_next()
+        };
+
+        self.sync_queue_slots();
+        self.publisher.flush();
+
+        popped
     }
 
     fn has_active_background_work(&self) -> bool {
@@ -575,39 +545,7 @@ impl ChatCore {
         to: &SubagentId,
         resolved_label: Option<&str>,
     ) {
-        let mut changed = false;
-
-        for entry in &mut self.pending_permissions {
-            if entry.prompt.subagent_id.as_ref() == Some(from) {
-                entry.prompt.subagent_id = Some(to.clone());
-                if let Some(label) = resolved_label {
-                    entry.prompt.subagent_label = Some(label.to_string());
-                }
-                changed = true;
-            }
-        }
-
-        for entry in &mut self.pending_questions {
-            if entry.prompt.subagent_id.as_ref() == Some(from) {
-                entry.prompt.subagent_id = Some(to.clone());
-                if let Some(label) = resolved_label {
-                    entry.prompt.subagent_label = Some(label.to_string());
-                }
-                changed = true;
-            }
-        }
-
-        for entry in &mut self.pending_urls {
-            if entry.prompt.subagent_id.as_ref() == Some(from) {
-                entry.prompt.subagent_id = Some(to.clone());
-                if let Some(label) = resolved_label {
-                    entry.prompt.subagent_label = Some(label.to_string());
-                }
-                changed = true;
-            }
-        }
-
-        if changed {
+        if self.interactions.rebind_subagent(from, to, resolved_label) {
             self.sync_pending_slots();
         }
     }
@@ -883,10 +821,8 @@ impl ActiveChat {
             reactive_activity_epoch: 0,
             background_tasks,
             artifact_indices,
-            pending_permissions: Vec::new(),
-            pending_questions: Vec::new(),
+            interactions: PendingInteractionStore::default(),
             answered_async_questions,
-            pending_urls: Vec::new(),
             pending_handoff_text: record.pending_handoff_text.clone(),
             handoff_in_flight: None,
             turn_checkpoints,
@@ -1418,9 +1354,6 @@ impl ActiveChat {
 
             if core.waiting_for_background_work && !core.turn_in_flight {
                 let ended_at_ms = now_ms();
-                let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
-                let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
-                let turn = core.publisher.turn_counter();
                 core.waiting_for_background_work = false;
                 core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
                 core.publisher.finish_streaming_blocks();
@@ -1432,39 +1365,13 @@ impl ActiveChat {
                     ended_at_ms,
                 );
 
-                core.publisher
-                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-                let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Cancelled);
-
-                core.publisher
-                    .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                        turn,
-                        status: TurnOutcome::Cancelled,
-                        started_at_ms,
-                        ended_at_ms,
-                        duration_ms,
-                        plan: turn_plan,
-                        created_at_ms: ended_at_ms,
-                    })));
-
-                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
-
-                if let MetricsUpdate::EmitNow(metrics) = core
-                    .metrics_tracker
-                    .settle_turn(TurnOutcome::Cancelled, ended_at_ms)
-                {
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-                }
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-                core.queue.pause(QueuePauseReason::Cancelled);
-                core.sync_queue_slots();
-                core.publisher.flush();
+                core.settle_turn_state(
+                    TurnOutcome::Cancelled,
+                    ChatPhase::Ready,
+                    Some(QueuePauseReason::Cancelled),
+                    None,
+                    ended_at_ms,
+                );
 
                 (client, core.external_chat_id.clone(), true)
             } else {
@@ -1910,6 +1817,38 @@ impl ActiveChat {
         }
     }
 
+    async fn run_post_settle_effects(
+        self: &Arc<Self>,
+        clear_persisted_handoff_chat: Option<ChatId>,
+        settled_outcome: Option<TurnOutcome>,
+        next_queued: Option<QueuedPromptItem>,
+    ) {
+        if let Some(chat_id) = clear_persisted_handoff_chat {
+            let _ = self
+                .db
+                .write(move |db| {
+                    let patch = ChatRecordPatch {
+                        pending_handoff_text: FieldPatch::Clear,
+                        ..ChatRecordPatch::default()
+                    };
+                    db.update_chat(&chat_id, &patch)
+                })
+                .await;
+        }
+
+        if let Some(outcome) = settled_outcome
+            && let Some(injector) = self.prompt_injector()
+        {
+            injector
+                .on_turn_finished(&self.chat_id, &self.workspace_id, outcome)
+                .await;
+        }
+
+        if let Some(item) = next_queued {
+            let _ = self.start_queued_item(item);
+        }
+    }
+
     async fn try_settle_reactive_turn(
         self: &Arc<Self>,
         expected_epoch: u64,
@@ -1933,43 +1872,15 @@ impl ActiveChat {
 
             core.waiting_for_background_work = false;
             core.publisher.finish_streaming_blocks();
-            let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
-            let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
-            let turn = core.publisher.turn_counter();
-            core.publisher
-                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
             let clear_handoff_chat = core.handoff_in_flight.take().map(|_| self.chat_id.clone());
-            let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Completed);
 
-            core.publisher
-                .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                    turn,
-                    status: TurnOutcome::Completed,
-                    started_at_ms,
-                    ended_at_ms,
-                    duration_ms,
-                    plan: turn_plan,
-                    created_at_ms: ended_at_ms,
-                })));
-
-            let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
-
-            if let MetricsUpdate::EmitNow(metrics) = core
-                .metrics_tracker
-                .settle_turn(TurnOutcome::Completed, ended_at_ms)
-            {
-                core.publisher
-                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-            }
-
-            core.publisher
-                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-            core.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-            let popped = core.queue.pop_next();
-            core.sync_queue_slots();
-            core.publisher.flush();
+            let popped = core.settle_turn_state(
+                TurnOutcome::Completed,
+                ChatPhase::Ready,
+                None,
+                None,
+                ended_at_ms,
+            );
 
             (true, popped, clear_handoff_chat)
         };
@@ -1981,28 +1892,12 @@ impl ActiveChat {
         local.cancel_background_poller();
         self.execute_checkpoint_inline(false, true, local).await;
 
-        if let Some(chat_id) = clear_persisted_handoff_chat {
-            let _ = self
-                .db
-                .write(move |db| {
-                    let patch = ChatRecordPatch {
-                        pending_handoff_text: FieldPatch::Clear,
-                        ..ChatRecordPatch::default()
-                    };
-                    db.update_chat(&chat_id, &patch)
-                })
-                .await;
-        }
-
-        if let Some(injector) = self.prompt_injector() {
-            injector
-                .on_turn_finished(&self.chat_id, &self.workspace_id, TurnOutcome::Completed)
-                .await;
-        }
-
-        if let Some(item) = next_queued {
-            let _ = self.start_queued_item(item);
-        }
+        self.run_post_settle_effects(
+            clear_persisted_handoff_chat,
+            Some(TurnOutcome::Completed),
+            next_queued,
+        )
+        .await;
     }
 
     async fn finish_turn(
@@ -2011,7 +1906,6 @@ impl ActiveChat {
         started_at_ms: u64,
     ) {
         let ended_at_ms = now_ms();
-        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
 
         let (next_queued, clear_persisted_handoff_chat, held_for_background, settled_outcome) = {
             let _steers_finished = self.steer_barrier.write().await;
@@ -2052,9 +1946,6 @@ impl ActiveChat {
                 (None, None, true, None)
             } else {
                 core.waiting_for_background_work = false;
-                core.active_turn_started_at_ms = None;
-                core.publisher
-                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
                 let (turn_outcome, next_phase, pause_reason) = match result {
                     Ok(outcome) => {
@@ -2151,57 +2042,13 @@ impl ActiveChat {
                     None
                 };
 
-                let turn_plan = core.take_turn_plan_snapshot(turn_outcome);
-
-                core.publisher
-                    .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                        turn,
-                        status: turn_outcome,
-                        started_at_ms,
-                        ended_at_ms,
-                        duration_ms,
-                        plan: turn_plan,
-                        created_at_ms: ended_at_ms,
-                    })));
-
-                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
-
-                if let MetricsUpdate::EmitNow(metrics) =
-                    core.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
-                {
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-                }
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Phase(next_phase));
-
-                let popped = if let Some(steered) = core.pending_steer.take() {
-                    if turn_outcome == TurnOutcome::Error {
-                        core.queue.push_front(steered);
-                        core.queue.pause(QueuePauseReason::Error);
-                        core.sync_queue_slots();
-                        core.publisher.flush();
-                        None
-                    } else {
-                        core.sync_queue_slots();
-                        core.publisher.flush();
-                        Some(steered)
-                    }
-                } else if let Some(reason) = pause_reason {
-                    core.queue.pause(reason);
-                    core.sync_queue_slots();
-                    core.publisher.flush();
-                    None
-                } else {
-                    let next = core.queue.pop_next();
-                    core.sync_queue_slots();
-                    core.publisher.flush();
-                    next
-                };
+                let popped = core.settle_turn_state(
+                    turn_outcome,
+                    next_phase,
+                    pause_reason,
+                    Some(started_at_ms),
+                    ended_at_ms,
+                );
 
                 (popped, clear_handoff_chat, false, Some(turn_outcome))
             }
@@ -2214,30 +2061,8 @@ impl ActiveChat {
             return;
         }
 
-        if let Some(chat_id) = clear_persisted_handoff_chat {
-            let _ = self
-                .db
-                .write(move |db| {
-                    let patch = ChatRecordPatch {
-                        pending_handoff_text: FieldPatch::Clear,
-                        ..ChatRecordPatch::default()
-                    };
-                    db.update_chat(&chat_id, &patch)
-                })
-                .await;
-        }
-
-        if let Some(outcome) = settled_outcome
-            && let Some(injector) = self.prompt_injector()
-        {
-            injector
-                .on_turn_finished(&self.chat_id, &self.workspace_id, outcome)
-                .await;
-        }
-
-        if let Some(item) = next_queued {
-            let _ = self.start_queued_item(item);
-        }
+        self.run_post_settle_effects(clear_persisted_handoff_chat, settled_outcome, next_queued)
+            .await;
     }
 }
 

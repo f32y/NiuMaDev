@@ -96,6 +96,17 @@ impl StdioMcpUpstream {
                     stderr,
                 )));
             }
+            JsonRpcRawReply::WriteFailed(err) => {
+                let stderr = format_stderr_tail(&process.recent_stderr());
+                events_task.abort();
+                rpc.close().await;
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+
+                return Err(ChatError::not_ready(append_stderr(
+                    format!("Upstream Stdio MCP exited during initialize: {err}"),
+                    stderr,
+                )));
+            }
             JsonRpcRawReply::TransportClosed(reason) => {
                 let stderr = format_stderr_tail(&process.recent_stderr());
                 events_task.abort();
@@ -236,7 +247,7 @@ impl StdioMcpUpstream {
                     "error": error_obj,
                 }))
             }
-            JsonRpcRawReply::TransportClosed(_) => {
+            JsonRpcRawReply::WriteFailed(_) | JsonRpcRawReply::TransportClosed(_) => {
                 guard.completed = true;
                 guard.cleanup_client_id();
                 let reason = self.closed_reason();

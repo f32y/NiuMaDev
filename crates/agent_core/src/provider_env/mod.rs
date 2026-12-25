@@ -12,7 +12,8 @@ pub use options::{
     build_prestart_config_options, default_mode_option_for_provider,
     extract_discovered_models_from_config_options, extract_thought_descriptor_from_config_options,
     find_discovered_thought_option, normalize_provider_mode_id, resolve_effective_thought_option,
-    resolve_provider_default_mode, resolve_saved_model_choice,
+    resolve_effective_thought_option_with_policy, resolve_provider_default_mode,
+    resolve_saved_model_choice,
 };
 pub use shell::{
     build_command_preview, build_command_preview_for_platform, build_command_preview_from_parts,

@@ -18,8 +18,8 @@ use tokio::time::timeout;
 
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::agent_client::{
-    AgentClient, BoxFuture, ChatSessionStart, ClientEvent, ProviderTelemetryHandle,
-    SharedAgentClient, sanitize_additional_dirs,
+    AgentClient, BoxFuture, ChatSessionStart, ClientEvent, OpenSessionRequest,
+    ProviderTelemetryHandle, SharedAgentClient, sanitize_additional_dirs,
 };
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
@@ -127,6 +127,31 @@ pub struct ClientSpawnRequest {
 
 /// Factory creating provider-specific `AgentClient` instances. Tests can supply an in-memory
 /// implementation while production uses `DefaultAgentClientFactory`.
+async fn discover_models_via_spawned_client(
+    client: SharedAgentClient,
+    cwd: String,
+) -> Result<Vec<DiscoveredProviderModel>, ChatError> {
+    let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
+        client.initialize().await?;
+        client
+            .open_session(OpenSessionRequest::start(cwd, Vec::new(), Vec::new()))
+            .await
+    })
+    .await;
+
+    let result = match started {
+        Ok(Ok(session_start)) => {
+            Ok(discover_per_model_options_via_client(&client, &session_start).await)
+        }
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
+    };
+
+    client.close().await;
+
+    result
+}
+
 pub trait AgentClientFactory: Send + Sync {
     fn spawn_client(
         &self,
@@ -140,24 +165,7 @@ pub trait AgentClientFactory: Send + Sync {
         Box::pin(async move {
             let cwd = request.cwd.to_string_lossy().into_owned();
             let (client, _events_rx) = self.spawn_client(request).await?;
-
-            let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
-                client.initialize().await?;
-                client.start_chat(cwd, Vec::new(), Vec::new()).await
-            })
-            .await;
-
-            let result = match started {
-                Ok(Ok(session_start)) => {
-                    Ok(discover_per_model_options_via_client(&client, &session_start).await)
-                }
-                Ok(Err(err)) => Err(err),
-                Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
-            };
-
-            client.close().await;
-
-            result
+            discover_models_via_spawned_client(client, cwd).await
         })
     }
 
@@ -429,7 +437,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                         claude_client.initialize().await?;
                         let started = claude_client
-                            .start_chat(cwd, Vec::new(), Vec::new())
+                            .open_session(OpenSessionRequest::start(cwd, Vec::new(), Vec::new()))
                             .await?;
                         let per_model = claude_client.discovered_models();
 
@@ -453,26 +461,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                 ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
                     let cwd = request.cwd.to_string_lossy().into_owned();
                     let (client, _events_rx) = self.spawn_client(request).await?;
-
-                    let started = timeout(MODEL_DISCOVERY_TIMEOUT, async {
-                        client.initialize().await?;
-                        client.start_chat(cwd, Vec::new(), Vec::new()).await
-                    })
-                    .await;
-
-                    let result = match started {
-                        Ok(Ok(session_start)) => Ok(discover_per_model_options_via_client(
-                            &client,
-                            &session_start,
-                        )
-                        .await),
-                        Ok(Err(err)) => Err(err),
-                        Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
-                    };
-
-                    client.close().await;
-
-                    result
+                    discover_models_via_spawned_client(client, cwd).await
                 }
             }
         })

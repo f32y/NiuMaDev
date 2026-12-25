@@ -3,8 +3,8 @@
 pub use nmd_agent_core::drivers::default_builtin_providers;
 
 use std::collections::BTreeMap;
-use std::env;
 use std::sync::Arc;
+use std::{env, slice};
 
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
@@ -51,49 +51,12 @@ impl ChatRuntime {
         &self,
         submitted: &ProviderConfig,
     ) -> Result<(ProviderConfig, bool), ChatError> {
-        let now = now_ms();
-        let submitted_clone = submitted.clone();
-        let cipher = Arc::clone(&self.cipher);
-
-        let (previous, sanitized, redacted, runtime_changed) = self
-            .db
-            .write(move |db| {
-                let previous = db
-                    .read()
-                    .list_providers()?
-                    .into_iter()
-                    .find(|entry| entry.id == submitted_clone.id);
-
-                let saved = db.save_provider_with_secrets(&submitted_clone, &cipher, now)?;
-                let runtime_changed = previous
-                    .as_ref()
-                    .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved.sanitized))
-                    || saved.secrets_changed;
-
-                Ok((previous, saved.sanitized, saved.redacted, runtime_changed))
-            })
+        let mut outcomes = self
+            .save_providers_inner(slice::from_ref(submitted), false)
             .await?;
-
-        self.invalidate_thought_level_memory_on_provider_update(
-            &sanitized.id,
-            previous.as_ref().and_then(|prev| prev.models.as_ref()),
-            sanitized.models.as_ref(),
-        );
-
-        self.sync_provider_mcp_auto_allow(&sanitized);
-
-        if let Ok(all) = self.list_providers().await {
-            self.quota_service.sync_providers(all);
-            if runtime_changed && redacted.enabled && is_subscription_quota_provider(&redacted) {
-                self.quota_service.invalidate_provider(sanitized.id.clone());
-            }
-        } else if runtime_changed {
-            self.quota_service.invalidate_provider(sanitized.id.clone());
-        }
-
-        self.host_events.emit(HostEvent::ProvidersChanged);
-
-        Ok((redacted, runtime_changed))
+        Ok(outcomes
+            .pop()
+            .expect("single provider save returns one outcome"))
     }
 
     pub async fn save_provider(
@@ -113,6 +76,15 @@ impl ChatRuntime {
         &self,
         submitted: &[ProviderConfig],
     ) -> Result<Vec<ProviderConfig>, ChatError> {
+        let outcomes = self.save_providers_inner(submitted, true).await?;
+        Ok(outcomes.into_iter().map(|(redacted, _)| redacted).collect())
+    }
+
+    async fn save_providers_inner(
+        &self,
+        submitted: &[ProviderConfig],
+        invalidate_pools: bool,
+    ) -> Result<Vec<(ProviderConfig, bool)>, ChatError> {
         if submitted.is_empty() {
             return Ok(Vec::new());
         }
@@ -144,10 +116,11 @@ impl ChatRuntime {
                 Ok(results)
             })
             .await?;
-        let mut redacted_all = Vec::with_capacity(outcomes.len());
 
+        let mut redacted_all = Vec::with_capacity(outcomes.len());
         let mut invalidated_pool_ids = Vec::new();
         let mut invalidated_quota_ids = Vec::new();
+        let mut fallback_quota_ids = Vec::new();
 
         for (previous, sanitized, redacted, runtime_changed) in outcomes {
             self.invalidate_thought_level_memory_on_provider_update(
@@ -159,21 +132,29 @@ impl ChatRuntime {
             self.sync_provider_mcp_auto_allow(&sanitized);
 
             if runtime_changed {
-                invalidated_pool_ids.push(sanitized.id.clone());
+                if invalidate_pools {
+                    invalidated_pool_ids.push(sanitized.id.clone());
+                }
+
+                fallback_quota_ids.push(sanitized.id.clone());
+
                 if redacted.enabled && is_subscription_quota_provider(&redacted) {
                     invalidated_quota_ids.push(sanitized.id);
                 }
             }
 
-            redacted_all.push(redacted);
+            redacted_all.push((redacted, runtime_changed));
         }
 
         if let Ok(all) = self.list_providers().await {
             self.quota_service.sync_providers(all);
-        }
-
-        for id in invalidated_quota_ids {
-            self.quota_service.invalidate_provider(id);
+            for id in invalidated_quota_ids {
+                self.quota_service.invalidate_provider(id);
+            }
+        } else {
+            for id in fallback_quota_ids {
+                self.quota_service.invalidate_provider(id);
+            }
         }
 
         for id in invalidated_pool_ids {

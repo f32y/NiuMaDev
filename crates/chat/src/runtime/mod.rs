@@ -47,7 +47,7 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
-use nmd_storage::{Database, DbRead, StorageError};
+use nmd_storage::{Database, DbRead, DbWrite, StorageError};
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{OnceCell, broadcast, watch};
@@ -842,6 +842,20 @@ impl ChatRuntime {
         &self.git_branch
     }
 
+    pub(super) fn write_detached_and_emit<F>(&self, write_op: F, event: HostEvent)
+    where
+        F: FnOnce(&mut DbWrite<'_>) -> Result<bool, StorageError> + Send + 'static,
+    {
+        let host_events = self.host_events.clone();
+
+        self.db.write_detached(move |db| {
+            if write_op(db)? {
+                host_events.emit(event);
+            }
+            Ok(())
+        });
+    }
+
     pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, ChatError> {
         Ok(self.db.read(|db| db.list_workspaces()).await?)
     }
@@ -865,13 +879,14 @@ impl ChatRuntime {
     /// only after SQLite commits.
     pub fn upsert_workspace_detached(&self, workspace: WorkspaceConfig) {
         let workspace_id = workspace.id.clone();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            db.upsert_workspace(&workspace, None)?;
-            host_events.emit(HostEvent::WorkspacesChanged);
-            Ok(())
-        });
+        self.write_detached_and_emit(
+            move |db| {
+                db.upsert_workspace(&workspace, None)?;
+                Ok(true)
+            },
+            HostEvent::WorkspacesChanged,
+        );
 
         self.file_index.invalidate(Some(&workspace_id));
     }
@@ -935,13 +950,14 @@ impl ChatRuntime {
     ) {
         self.file_index.invalidate(Some(workspace_id));
         let ws_id = workspace_id.clone();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            let _ = db.remove_workspace_keep_data(&ws_id, removed_at_ms)?;
-            host_events.emit(HostEvent::WorkspacesChanged);
-            Ok(())
-        });
+        self.write_detached_and_emit(
+            move |db| {
+                let _ = db.remove_workspace_keep_data(&ws_id, removed_at_ms)?;
+                Ok(true)
+            },
+            HostEvent::WorkspacesChanged,
+        );
     }
 
     /// Restores a previously soft-removed workspace and runs a read-only hydration closure on the
@@ -1130,13 +1146,14 @@ impl ChatRuntime {
     /// `HostEvent::ChatSummaryChanged` only after SQLite commits.
     pub fn persist_local_chat_detached(&self, record: ChatRecord) {
         let chat_id = record.chat_id.clone();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            db.upsert_chat(&record)?;
-            host_events.emit(HostEvent::ChatSummaryChanged { chat_id });
-            Ok(())
-        });
+        self.write_detached_and_emit(
+            move |db| {
+                db.upsert_chat(&record)?;
+                Ok(true)
+            },
+            HostEvent::ChatSummaryChanged { chat_id },
+        );
     }
 
     /// Duplicates a persisted chat record and its transcript history up to an optional turn
@@ -1224,8 +1241,10 @@ impl ChatRuntime {
                     LocalForkOptions {
                         title,
                         up_to_turn,
+                        max_seq_inclusive: None,
                         allow_native_fork,
                         target_chat_type: target_chat_kind,
+                        target_provider: None,
                         copy_transcript,
                     },
                 ))

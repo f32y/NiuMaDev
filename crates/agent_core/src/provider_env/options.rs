@@ -238,13 +238,33 @@ pub fn resolve_effective_thought_option(
     provider_settings: Option<&ProviderModelSettings>,
     preferred_value: Option<&str>,
 ) -> Option<ChatConfigOption> {
-    resolve_effective_thought_option_inner(
+    resolve_effective_thought_option_with_policy(
         model_slug,
         native_option,
         discovered_models,
         provider_settings,
         preferred_value,
         false,
+    )
+}
+
+/// Resolves a model's effective thought-level selector, restricting `Inherit` lookups strictly
+/// to discovered catalog choices when `strict_discovered_only` is true (custom endpoints).
+pub fn resolve_effective_thought_option_with_policy(
+    model_slug: &str,
+    native_option: Option<&ChatConfigOption>,
+    discovered_models: &[DiscoveredProviderModel],
+    provider_settings: Option<&ProviderModelSettings>,
+    preferred_value: Option<&str>,
+    strict_discovered_only: bool,
+) -> Option<ChatConfigOption> {
+    resolve_effective_thought_option_inner(
+        model_slug,
+        native_option,
+        discovered_models,
+        provider_settings,
+        preferred_value,
+        strict_discovered_only,
     )
 }
 

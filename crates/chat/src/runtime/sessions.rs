@@ -23,8 +23,9 @@ use uuid::Uuid;
 use super::{ChatRuntime, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest};
 use crate::active_chat::{ActiveChat, ActiveChatInit};
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, InitializeOutcome, ProviderTelemetryHandle, SharedAgentClient,
-    build_workspace_roots, normalize_chat_title, sanitize_additional_dirs,
+    ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, OpenSessionMode,
+    OpenSessionRequest, ProviderTelemetryHandle, SharedAgentClient, build_workspace_roots,
+    normalize_chat_title, sanitize_additional_dirs,
 };
 use crate::client_factory::{
     ClientSpawnRequest, provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
@@ -284,6 +285,109 @@ impl ChatRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn build_active_chat_init(
+        &self,
+        record: ChatRecord,
+        initial_items: Vec<TranscriptItem>,
+        initial_slots: ViewSlots,
+        capabilities: ClientCapabilities,
+        client: Option<SharedAgentClient>,
+        events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
+        auto_allow_mcp_in_auto_mode: bool,
+    ) -> ActiveChatInit {
+        ActiveChatInit {
+            record,
+            initial_items,
+            initial_slots,
+            capabilities,
+            client,
+            events_rx,
+            publisher_config: self.publisher_config(),
+            db: self.db.clone(),
+            blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode,
+            prompt_injector: self.prompt_injector.read().clone(),
+        }
+    }
+
+    fn register_dormant_if_absent(
+        &self,
+        chat_id: &ChatId,
+        dormant: Arc<ActiveChat>,
+        emit_summary_event: bool,
+    ) -> Arc<ActiveChat> {
+        let handle = self.resolve_tokio_handle();
+        dormant.set_tokio_handle(handle.clone());
+        dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
+
+        let (registered, was_inserted) = {
+            let mut chats = self.active_chats.lock();
+
+            if let Some(existing) = chats.get(chat_id) {
+                (Arc::clone(existing), false)
+            } else {
+                chats.insert(chat_id.clone(), Arc::clone(&dormant));
+                (dormant, true)
+            }
+        };
+
+        if was_inserted {
+            self.ensure_chat_event_observer(&registered, handle);
+
+            if emit_summary_event {
+                self.host_events.emit(HostEvent::ChatSummaryChanged {
+                    chat_id: chat_id.clone(),
+                });
+            }
+        }
+
+        registered
+    }
+
+    async fn open_session_with_fallback(
+        &self,
+        client: &SharedAgentClient,
+        chat_id: &ChatId,
+        primary_req: OpenSessionRequest,
+        fallback_cwd: Option<String>,
+        fallback_warning: &str,
+    ) -> Result<(ChatSessionStart, bool), ChatError> {
+        let additional_dirs = primary_req.additional_dirs.clone();
+        let mcp_servers = primary_req.mcp_servers.clone();
+
+        match client.open_session(primary_req).await {
+            Ok(started) => Ok((started, true)),
+            Err(error)
+                if error.code() == DomainErrorCode::AuthRequired || fallback_cwd.is_none() =>
+            {
+                self.abort_client_setup(client, chat_id, Some(&error)).await;
+                Err(error)
+            }
+            Err(error) => {
+                warn!(chat_id = chat_id.as_str(), error = %error, "{fallback_warning}");
+
+                match client
+                    .open_session(OpenSessionRequest::start(
+                        fallback_cwd.unwrap_or_default(),
+                        additional_dirs,
+                        mcp_servers,
+                    ))
+                    .await
+                {
+                    Ok(fallback) => Ok((fallback, false)),
+                    Err(start_error) => {
+                        self.abort_client_setup(client, chat_id, Some(&start_error))
+                            .await;
+                        Err(start_error)
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_and_register_active_chat(
         &self,
         chat_id: ChatId,
@@ -296,24 +400,16 @@ impl ChatRuntime {
         provider: &ProviderConfig,
         monitoring_enabled: bool,
     ) -> Arc<ActiveChat> {
-        let prompt_injector = self.prompt_injector.read().clone();
-
-        let active = ActiveChat::open(ActiveChatInit {
+        let init = self.build_active_chat_init(
             record,
             initial_items,
             initial_slots,
             capabilities,
-            client: Some(client),
-            events_rx: Some(events_rx),
-            publisher_config: self.publisher_config(),
-            db: self.db.clone(),
-            blobs: Arc::clone(&self.blobs),
-            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
-            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
-            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
-            prompt_injector,
-        })
-        .await;
+            Some(client),
+            Some(events_rx),
+            provider_auto_allow_mcp_in_auto_mode(provider),
+        );
+        let active = ActiveChat::open(init).await;
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
 
         self.register_active_chat(chat_id, Arc::clone(&active));
@@ -342,7 +438,11 @@ impl ChatRuntime {
             .await?;
 
         let session_start = match client
-            .start_chat(request.cwd.clone(), additional_dirs, merged_mcp)
+            .open_session(OpenSessionRequest::start(
+                request.cwd.clone(),
+                additional_dirs,
+                merged_mcp,
+            ))
             .await
         {
             Ok(started) => started,
@@ -519,131 +619,79 @@ impl ChatRuntime {
 
         let (session_start, used_native_fork, imported_handoff_fallback) = if is_local_placeholder {
             if let Some(source_external_id) = native_fork_source_id {
-                match client
-                    .fork_chat(
-                        source_external_id,
-                        record.cwd.clone(),
-                        additional_dirs.clone(),
-                        merged_mcp.clone(),
+                let (started, used_primary) = self
+                    .open_session_with_fallback(
+                        &client,
+                        &request.chat_id,
+                        OpenSessionRequest::with_mode(
+                            OpenSessionMode::Fork(source_external_id),
+                            record.cwd.clone(),
+                            additional_dirs,
+                            merged_mcp,
+                        ),
+                        Some(record.cwd.clone()),
+                        "native fork failed during resume; falling back to fresh session with handoff digest",
                     )
-                    .await
-                {
-                    Ok(started) => (started, true, None),
-                    Err(error) if error.code() == DomainErrorCode::AuthRequired => {
-                        self.abort_client_setup(&client, &request.chat_id, Some(&error))
-                            .await;
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        warn!(
-                            chat_id = request.chat_id.as_str(),
-                            error = %error,
-                            "native fork failed during resume; falling back to fresh session with handoff digest"
-                        );
+                    .await?;
 
-                        match client
-                            .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
-                            .await
-                        {
-                            Ok(fallback) => (fallback, false, None),
-                            Err(start_error) => {
-                                self.abort_client_setup(
-                                    &client,
-                                    &request.chat_id,
-                                    Some(&start_error),
-                                )
-                                .await;
-
-                                return Err(start_error);
-                            }
-                        }
-                    }
-                }
+                (started, used_primary, None)
             } else {
-                match client
-                    .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
-                    .await
-                {
-                    Ok(started) => (started, false, None),
-                    Err(error) => {
-                        self.abort_client_setup(&client, &request.chat_id, Some(&error))
-                            .await;
-                        return Err(error);
-                    }
-                }
+                let (started, _) = self
+                    .open_session_with_fallback(
+                        &client,
+                        &request.chat_id,
+                        OpenSessionRequest::start(record.cwd.clone(), additional_dirs, merged_mcp),
+                        None,
+                        "",
+                    )
+                    .await?;
+
+                (started, false, None)
             }
         } else {
             let resume_cwd = resolve_resume_cwd(&record);
 
-            let resume_attempt = if init_outcome.capabilities.supports_resume {
-                client
-                    .resume_chat(
-                        record.external_chat_id.clone(),
-                        resume_cwd,
-                        additional_dirs.clone(),
-                        merged_mcp.clone(),
-                    )
-                    .await
+            let primary_mode = if init_outcome.capabilities.supports_resume {
+                Some(OpenSessionMode::Resume(record.external_chat_id.clone()))
             } else if init_outcome.capabilities.supports_load {
-                client
-                    .load_chat(
-                        record.external_chat_id.clone(),
-                        resume_cwd,
-                        additional_dirs.clone(),
-                        merged_mcp.clone(),
-                    )
-                    .await
+                Some(OpenSessionMode::Load(record.external_chat_id.clone()))
             } else {
-                client
-                    .start_chat(
-                        record.cwd.clone(),
-                        additional_dirs.clone(),
-                        merged_mcp.clone(),
-                    )
-                    .await
+                None
             };
 
-            let (started, fallback_handoff) = match resume_attempt {
-                Ok(started) => (started, None),
-                Err(error) if error.code() == DomainErrorCode::AuthRequired => {
-                    self.abort_client_setup(&client, &request.chat_id, Some(&error))
-                        .await;
-                    return Err(error);
-                }
-                Err(error) => {
-                    warn!(
-                        chat_id = request.chat_id.as_str(),
-                        error = %error,
-                        "native session resume failed; starting fresh session"
-                    );
+            let (primary_req, fallback_cwd) = match primary_mode {
+                Some(mode) => (
+                    OpenSessionRequest::with_mode(mode, resume_cwd, additional_dirs, merged_mcp),
+                    Some(record.cwd.clone()),
+                ),
+                None => (
+                    OpenSessionRequest::start(record.cwd.clone(), additional_dirs, merged_mcp),
+                    None,
+                ),
+            };
 
-                    let fallback = match client
-                        .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
-                        .await
-                    {
-                        Ok(fallback) => fallback,
-                        Err(start_error) => {
-                            self.abort_client_setup(&client, &request.chat_id, Some(&start_error))
-                                .await;
-                            return Err(start_error);
-                        }
-                    };
+            let (started, used_primary) = self
+                .open_session_with_fallback(
+                    &client,
+                    &request.chat_id,
+                    primary_req,
+                    fallback_cwd,
+                    "native session resume failed; starting fresh session",
+                )
+                .await?;
 
-                    let handoff = if record.backend_meta.external_import.is_some()
-                        && !persisted_items.is_empty()
-                    {
-                        build_fork_handoff_digest(
-                            record.effective_title(),
-                            &persisted_items,
-                            record.chat_type,
-                            DEFAULT_HANDOFF_CHAR_BUDGET,
-                        )
-                    } else {
-                        None
-                    };
-
-                    (fallback, handoff)
-                }
+            let fallback_handoff = if !used_primary
+                && record.backend_meta.external_import.is_some()
+                && !persisted_items.is_empty()
+            {
+                build_fork_handoff_digest(
+                    record.effective_title(),
+                    &persisted_items,
+                    record.chat_type,
+                    DEFAULT_HANDOFF_CHAR_BUDGET,
+                )
+            } else {
+                None
             };
 
             (started, false, fallback_handoff)
@@ -791,42 +839,17 @@ impl ChatRuntime {
             ..ViewSlots::default()
         };
 
-        let dormant = ActiveChat::open_empty(ActiveChatInit {
+        let dormant = ActiveChat::open_empty(self.build_active_chat_init(
             record,
-            initial_items: Vec::new(),
+            Vec::new(),
             initial_slots,
-            capabilities: ClientCapabilities::default(),
-            client: None,
-            events_rx: None,
-            publisher_config: self.publisher_config(),
-            db: self.db.clone(),
-            blobs: Arc::clone(&self.blobs),
-            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
-            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
-            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
-            prompt_injector: self.prompt_injector.read().clone(),
-        });
+            ClientCapabilities::default(),
+            None,
+            None,
+            provider_auto_allow_mcp_in_auto_mode(provider),
+        ));
 
-        let handle = self.resolve_tokio_handle();
-        dormant.set_tokio_handle(handle.clone());
-        dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
-
-        let (registered, was_inserted) = {
-            let mut chats = self.active_chats.lock();
-
-            if let Some(existing) = chats.get(&chat_id) {
-                (Arc::clone(existing), false)
-            } else {
-                chats.insert(chat_id.clone(), Arc::clone(&dormant));
-                (dormant, true)
-            }
-        };
-
-        if was_inserted {
-            self.ensure_chat_event_observer(&registered, handle);
-        }
-
-        registered
+        self.register_dormant_if_absent(&chat_id, dormant, false)
     }
 
     pub async fn attach_chat(
@@ -874,45 +897,18 @@ impl ChatRuntime {
             ..ViewSlots::default()
         };
 
-        let prompt_injector = self.prompt_injector.read().clone();
-
-        let dormant = ActiveChat::open(ActiveChatInit {
+        let dormant = ActiveChat::open(self.build_active_chat_init(
             record,
-            initial_items: persisted_items,
+            persisted_items,
             initial_slots,
-            capabilities: ClientCapabilities::default(),
-            client: None,
-            events_rx: None,
-            publisher_config: self.publisher_config(),
-            db: self.db.clone(),
-            blobs: Arc::clone(&self.blobs),
-            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
-            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            ClientCapabilities::default(),
+            None,
+            None,
             auto_allow_mcp_in_auto_mode,
-            prompt_injector,
-        })
+        ))
         .await;
 
-        dormant.set_tokio_handle(self.resolve_tokio_handle());
-        dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
-
-        let (registered, was_inserted) = {
-            let mut chats = self.active_chats.lock();
-
-            if let Some(existing) = chats.get(chat_id) {
-                (Arc::clone(existing), false)
-            } else {
-                chats.insert(chat_id.clone(), Arc::clone(&dormant));
-                (dormant, true)
-            }
-        };
-
-        if was_inserted {
-            self.ensure_chat_event_observer(&registered, None);
-            self.host_events.emit(HostEvent::ChatSummaryChanged {
-                chat_id: chat_id.clone(),
-            });
-        }
+        let registered = self.register_dormant_if_absent(chat_id, dormant, true);
 
         Ok(registered.attach(page_size))
     }
@@ -1198,30 +1194,32 @@ impl ChatRuntime {
     pub fn close_chat_tab_detached(&self, chat_id: &ChatId) {
         let chat_id_write = chat_id.clone();
         let now = now_ms();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            let _ = db.close_chat_tab(&chat_id_write, now)?;
-            host_events.emit(HostEvent::ChatSummaryChanged {
-                chat_id: chat_id_write,
-            });
-            Ok(())
-        });
+        self.write_detached_and_emit(
+            move |db| {
+                let _ = db.close_chat_tab(&chat_id_write, now)?;
+                Ok(true)
+            },
+            HostEvent::ChatSummaryChanged {
+                chat_id: chat_id.clone(),
+            },
+        );
     }
 
     /// Enqueues a chat archive in FIFO DB order and emits `HostEvent::ChatSummaryChanged` after commit.
     pub fn archive_chat_detached(&self, chat_id: &ChatId) {
         let chat_id_write = chat_id.clone();
         let now = now_ms();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            let _ = db.archive_chat(&chat_id_write, now)?;
-            host_events.emit(HostEvent::ChatSummaryChanged {
-                chat_id: chat_id_write,
-            });
-            Ok(())
-        });
+        self.write_detached_and_emit(
+            move |db| {
+                let _ = db.archive_chat(&chat_id_write, now)?;
+                Ok(true)
+            },
+            HostEvent::ChatSummaryChanged {
+                chat_id: chat_id.clone(),
+            },
+        );
     }
 
     /// Closes a chat tab if it has persisted or live items, or deletes it if empty, emitting
@@ -1271,17 +1269,13 @@ impl ChatRuntime {
     /// Enqueues a chat deletion in FIFO DB order and emits `HostEvent::ChatDeleted` after commit.
     pub fn delete_chat_detached(&self, chat_id: &ChatId) {
         let chat_id_write = chat_id.clone();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            if db.delete_chat(&chat_id_write, &ChatDeleteOptions::default())? {
-                host_events.emit(HostEvent::ChatDeleted {
-                    chat_id: chat_id_write,
-                });
-            }
-
-            Ok(())
-        });
+        self.write_detached_and_emit(
+            move |db| db.delete_chat(&chat_id_write, &ChatDeleteOptions::default()),
+            HostEvent::ChatDeleted {
+                chat_id: chat_id.clone(),
+            },
+        );
     }
 
     pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, ChatError> {

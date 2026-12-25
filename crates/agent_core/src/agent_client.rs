@@ -653,6 +653,35 @@ pub struct OpenSessionRequest {
     pub mcp_servers: Vec<McpServerConfig>,
 }
 
+impl OpenSessionRequest {
+    pub fn start(
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Self {
+        Self {
+            mode: OpenSessionMode::Start,
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        }
+    }
+
+    pub fn with_mode(
+        mode: OpenSessionMode,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Self {
+        Self {
+            mode,
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        }
+    }
+}
+
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
     AssistantTextDelta {
@@ -762,65 +791,6 @@ pub trait AgentClient: Send + Sync {
         &self,
         request: OpenSessionRequest,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>>;
-
-    fn start_chat(
-        &self,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.open_session(OpenSessionRequest {
-            mode: OpenSessionMode::Start,
-            cwd,
-            additional_dirs,
-            mcp_servers,
-        })
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.open_session(OpenSessionRequest {
-            mode: OpenSessionMode::Load(external_chat_id),
-            cwd,
-            additional_dirs,
-            mcp_servers,
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.open_session(OpenSessionRequest {
-            mode: OpenSessionMode::Resume(external_chat_id),
-            cwd,
-            additional_dirs,
-            mcp_servers,
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        source_external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.open_session(OpenSessionRequest {
-            mode: OpenSessionMode::Fork(source_external_chat_id),
-            cwd,
-            additional_dirs,
-            mcp_servers,
-        })
-    }
 
     fn list_chats(
         &self,

@@ -2,25 +2,21 @@
 
 use std::sync::Arc;
 
-use nmd_base::FieldPatch;
-use nmd_base::id::{ChatId, ExternalChatId, TranscriptItemId};
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
 use nmd_protocol::bot::BotSessionMeta;
-use nmd_protocol::chat::{
-    ChatBackendMeta, ChatPhase, PendingNativeFork, TranscriptItem, ViewSlots,
-};
+use nmd_protocol::chat::{ChatBackendMeta, PendingNativeFork, TranscriptItem};
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatRecord, ChatRecordPatch, TranscriptSliceFilter};
+use nmd_storage::records::{ChatDeleteOptions, ChatRecord, TranscriptSliceFilter};
 use nmd_storage::{DbWrite, StorageError};
-use tracing::warn;
 use uuid::Uuid;
 
-use super::{ChatRuntime, ForkChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS};
+use super::{ChatRuntime, ForkChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest};
 use crate::active_chat::ActiveChat;
 use crate::agent_client::normalize_chat_title;
 use crate::error::ChatError;
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
-use crate::mcp::BotMcpContext;
 use crate::time::now_ms;
 
 fn forked_bot_session_meta(source: Option<&BotSessionMeta>) -> Option<BotSessionMeta> {
@@ -86,248 +82,59 @@ impl ChatRuntime {
     }
 
     pub async fn fork_chat(&self, request: ForkChatRequest) -> Result<Arc<ActiveChat>, ChatError> {
-        let mut source_working = false;
+        let mut allow_native_fork = true;
 
         if let Some(source_active) = self.get_active_chat(&request.source_chat_id)
             && source_active.is_live()
         {
-            source_working = source_active.phase().is_working();
+            allow_native_fork = !source_active.phase().is_working();
             source_active.checkpoint_to_storage().await;
         }
 
-        let source_id_read = request.source_chat_id.clone();
+        let source_id = request.source_chat_id.clone();
+        let target_provider = (request.provider.id.clone(), request.provider.ty());
+        let max_seq_inclusive = request.max_seq_inclusive;
 
-        let (source_record, source_total) = self
-            .db
-            .read(move |db| {
-                let Some(record) = db.get_chat(&source_id_read)? else {
-                    return Ok(None);
-                };
-                let tail = db.get_transcript_tail(&source_id_read, 1)?;
-                Ok(Some((record, tail.total_items)))
-            })
-            .await?
-            .ok_or_else(|| {
-                ChatError::not_found(format!(
-                    "Source chat {} not found",
-                    request.source_chat_id.as_str()
-                ))
-            })?;
-
-        let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let forked_bot_session =
-            forked_bot_session_meta(source_record.backend_meta.bot_session.as_ref());
-        let bot_context = forked_bot_session.as_ref().map(BotMcpContext::from);
-
-        let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
-            .spawn_and_init_chat_client(
-                &new_chat_id,
-                &source_record.workspace_id,
-                &source_record.cwd,
-                &request.provider,
-                request.allow_html_file_read,
-                bot_context,
-                request.mcp_servers,
-                false,
-            )
-            .await?;
-
-        let max_seq_i64 = match request.max_seq_inclusive {
-            Some(seq) => seq as i64,
-            None if source_total > 0 => (source_total - 1) as i64,
-            None => -1,
-        };
-
-        let is_truncated = request.max_seq_inclusive.is_some()
-            && source_total > 0
-            && (max_seq_i64 < 0 || (max_seq_i64 as usize + 1) < source_total);
-
-        let can_try_native_fork = !is_truncated
-            && !source_working
-            && source_total > 0
-            && !source_record
-                .external_chat_id
-                .as_str()
-                .starts_with("local-")
-            && source_record.provider_id.as_ref() == Some(&request.provider.id)
-            && source_record.provider_type == request.provider.ty()
-            && init_outcome.capabilities.supports_fork;
-
-        let (session_start, used_native_fork) = match if can_try_native_fork {
-            match client
-                .fork_chat(
-                    source_record.external_chat_id.clone(),
-                    source_record.cwd.clone(),
-                    additional_dirs.clone(),
-                    merged_mcp.clone(),
-                )
-                .await
-            {
-                Ok(started) => Ok((started, true)),
-                Err(error) => {
-                    warn!(
-                        source_chat_id = request.source_chat_id.as_str(),
-                        error = %error,
-                        "native fork failed; falling back to fresh session with handoff digest"
-                    );
-
-                    client
-                        .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
-                        .await
-                        .map(|fallback| (fallback, false))
-                }
-            }
-        } else {
-            client
-                .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
-                .await
-                .map(|started| (started, false))
-        } {
-            Ok(pair) => pair,
-            Err(error) => {
-                self.abort_client_setup(&client, &new_chat_id, None).await;
-                return Err(error);
-            }
-        };
-
-        let now = now_ms();
-
-        let source_effective = source_record.effective_title().to_string();
-
-        let fork_base = if source_effective.is_empty() {
-            "New Chat"
-        } else {
-            source_effective.as_str()
-        };
-
-        let mut fork_record = ChatRecord {
-            chat_id: new_chat_id.clone(),
-            workspace_id: source_record.workspace_id,
-            provider_id: Some(request.provider.id.clone()),
-            provider_type: request.provider.ty(),
-            external_chat_id: session_start.external_chat_id,
-            cwd: source_record.cwd,
-            title: format!("{fork_base} (Fork)"),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            pinned: false,
-            chat_type: ChatType::Main,
-            parent_chat_id: Some(request.source_chat_id.clone()),
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: source_record.tab_order,
-            last_mode_id: source_record.last_mode_id,
-            last_model_id: source_record.last_model_id,
-            last_thought_level: source_record.last_thought_level,
-            usage: if used_native_fork {
-                source_record.usage
-            } else {
-                None
-            },
-            plan: if is_truncated {
-                Vec::new()
-            } else {
-                source_record.plan
-            },
-            backend_meta: ChatBackendMeta {
-                bot_session: forked_bot_session,
-                ..ChatBackendMeta::default()
-            },
-            created_at_ms: now,
-            updated_at_ms: now,
-            last_activity_at_ms: (max_seq_i64 >= 0).then_some(now),
-            archived_at_ms: None,
-        };
-
-        let source_id_write = request.source_chat_id.clone();
-        let new_id_write = new_chat_id.clone();
-
-        let fork_result = self
+        let record = self
             .db
             .write(move |db| {
-                if max_seq_i64 >= 0
-                    && let Ok(boundary_page) = db.read().get_transcript_page_before(
-                        &source_id_write,
-                        max_seq_i64.saturating_add(1),
-                        1,
-                    )
-                    && let Some(last_item) = boundary_page.items.last()
-                {
-                    fork_record.forked_from_turn = Some(last_item.turn());
-                    fork_record.forked_from_item_id = Some(last_item.id().clone());
-                }
-
-                db.fork_chat_record(&fork_record, &source_id_write, max_seq_i64)?;
-                let page = db
-                    .read()
-                    .get_transcript_tail(&new_id_write, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
-
-                Ok((fork_record, page.items))
+                Ok(fork_local_chat_in_db_with_options(
+                    db,
+                    &source_id,
+                    LocalForkOptions {
+                        title: None,
+                        up_to_turn: None,
+                        max_seq_inclusive,
+                        allow_native_fork,
+                        target_chat_type: Some(ChatType::Main),
+                        target_provider: Some(target_provider),
+                        copy_transcript: true,
+                    },
+                ))
             })
-            .await;
+            .await??;
 
-        let (mut fork_record, copied_items) = match fork_result {
-            Ok(pair) => pair,
+        let created_id = record.chat_id.clone();
+
+        match self
+            .resume_chat(ResumeChatRequest {
+                chat_id: created_id.clone(),
+                provider: request.provider,
+                mcp_servers: request.mcp_servers,
+                allow_html_file_read: request.allow_html_file_read,
+                bot_context: None,
+            })
+            .await
+        {
+            Ok(active) => Ok(active),
             Err(error) => {
-                self.abort_client_setup(&client, &new_chat_id, None).await;
-                return Err(ChatError::Storage(error));
-            }
-        };
-
-        if !used_native_fork {
-            let handoff = build_fork_handoff_digest(
-                &source_effective,
-                &copied_items,
-                source_record.chat_type,
-                DEFAULT_HANDOFF_CHAR_BUDGET,
-            );
-
-            if handoff.is_some() {
-                fork_record.pending_handoff_text = handoff.clone();
-                let new_id_patch = new_chat_id.clone();
-                let now = now_ms();
-
                 let _ = self
                     .db
-                    .write(move |db| {
-                        let patch = ChatRecordPatch {
-                            pending_handoff_text: FieldPatch::from_option(handoff),
-                            updated_at_ms: Some(now),
-                            ..ChatRecordPatch::default()
-                        };
-                        db.update_chat(&new_id_patch, &patch)
-                    })
+                    .write(move |db| db.delete_chat(&created_id, &ChatDeleteOptions::default()))
                     .await;
+                Err(error)
             }
         }
-
-        let initial_slots = ViewSlots {
-            phase: ChatPhase::Ready,
-            title: fork_record.effective_title().to_string(),
-            config_options: session_start.config_options,
-            commands: session_start.commands,
-            plan: fork_record.plan.clone(),
-            usage: fork_record.usage,
-            supports_images: Some(init_outcome.capabilities.supports_images),
-            steering_mode: init_outcome.capabilities.steering_mode,
-            ..ViewSlots::default()
-        };
-
-        Ok(self
-            .open_and_register_active_chat(
-                new_chat_id,
-                fork_record,
-                copied_items,
-                initial_slots,
-                init_outcome.capabilities,
-                client,
-                events_rx,
-                &request.provider,
-                self.is_external_sync_monitoring_enabled(),
-            )
-            .await)
     }
 }
 
@@ -385,12 +192,14 @@ pub fn rename_chat_in_db(
 pub(super) struct LocalForkOptions {
     pub title: Option<String>,
     pub up_to_turn: Option<u32>,
+    pub max_seq_inclusive: Option<usize>,
     pub allow_native_fork: bool,
     pub target_chat_type: Option<ChatType>,
+    pub target_provider: Option<(ProviderId, ProviderType)>,
     pub copy_transcript: bool,
 }
 
-/// Duplicates a persisted chat record and its transcript prefix up to an optional `up_to_turn`
+/// Duplicates a persisted chat record and its transcript prefix up to an optional turn or sequence
 /// boundary inside SQLite, attaching both native-fork metadata (when non-truncated) and a bounded
 /// context handoff digest fallback for the branched chat.
 pub(super) fn fork_local_chat_in_db_with_options(
@@ -408,34 +217,50 @@ pub(super) fn fork_local_chat_in_db_with_options(
         .get_transcript_tail(source_chat_id, 1)?
         .total_items;
 
-    let slice = db.read().get_transcript_slice(
-        source_chat_id,
-        &TranscriptSliceFilter {
-            max_turn: options.up_to_turn,
-            through_item_id: None,
-        },
-    )?;
-
-    if let Some(turn) = options.up_to_turn
-        && slice.items.is_empty()
-        && total_items > 0
+    let (slice_items, copy_max_seq, is_truncated) = if let Some(max_seq) = options.max_seq_inclusive
     {
-        return Err(ChatError::not_found(format!(
-            "Turn {turn} not found in source chat"
-        )));
-    }
+        let max_seq_i64 = max_seq as i64;
 
-    let is_truncated = options.up_to_turn.is_some() && slice.items.len() < total_items;
+        let page = db.read().get_transcript_page_before(
+            source_chat_id,
+            max_seq_i64.saturating_add(1),
+            MAX_HYDRATED_TRANSCRIPT_ITEMS,
+        )?;
+
+        let truncated = total_items > 0 && max_seq.saturating_add(1) < total_items;
+        (page.items, max_seq_i64, truncated)
+    } else {
+        let slice = db.read().get_transcript_slice(
+            source_chat_id,
+            &TranscriptSliceFilter {
+                max_turn: options.up_to_turn,
+                through_item_id: None,
+            },
+        )?;
+
+        if let Some(turn) = options.up_to_turn
+            && slice.items.is_empty()
+            && total_items > 0
+        {
+            return Err(ChatError::not_found(format!(
+                "Turn {turn} not found in source chat"
+            )));
+        }
+
+        let truncated = options.up_to_turn.is_some() && slice.items.len() < total_items;
+        (slice.items, slice.max_seq, truncated)
+    };
+
     let forked_from_turn = options
         .up_to_turn
-        .or_else(|| slice.items.last().map(TranscriptItem::turn));
-    let forked_from_item_id = slice.items.last().map(|item| item.id().clone());
+        .or_else(|| slice_items.last().map(TranscriptItem::turn));
+    let forked_from_item_id = slice_items.last().map(|item| item.id().clone());
 
     let source_effective = source.effective_title().to_string();
 
     let pending_handoff_text = build_fork_handoff_digest(
         &source_effective,
-        &slice.items,
+        &slice_items,
         target_chat_kind,
         DEFAULT_HANDOFF_CHAR_BUDGET,
     );
@@ -479,11 +304,16 @@ pub(super) fn fork_local_chat_in_db_with_options(
 
     let has_forked_items = forked_from_item_id.is_some();
 
+    let (provider_id, provider_type) = match options.target_provider {
+        Some((pid, ptype)) => (Some(pid), ptype),
+        None => (source.provider_id, source.provider_type),
+    };
+
     let record = ChatRecord {
         chat_id: chat_id.clone(),
         workspace_id: source.workspace_id,
-        provider_id: source.provider_id,
-        provider_type: source.provider_type,
+        provider_id,
+        provider_type,
         external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
         cwd: source.cwd,
         title: resolved_title,
@@ -514,7 +344,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
     };
 
     if options.copy_transcript {
-        db.fork_chat_record(&record, source_chat_id, slice.max_seq)?;
+        db.fork_chat_record(&record, source_chat_id, copy_max_seq)?;
     } else {
         db.upsert_chat(&record)?;
     }

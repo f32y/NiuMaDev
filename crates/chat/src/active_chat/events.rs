@@ -771,7 +771,7 @@ fn apply_interaction_event(
                     prompt.options = inject_client_mcp_permission_options(prompt.options);
                     core.metrics_tracker.pause_generation(now);
 
-                    core.pending_permissions.push(PendingPermission {
+                    core.interactions.permissions.push(PendingPermission {
                         prompt,
                         mcp_native_allow_option_id: Some(native_allow_id),
                         responder,
@@ -784,7 +784,7 @@ fn apply_interaction_event(
             } else {
                 core.metrics_tracker.pause_generation(now);
 
-                core.pending_permissions.push(PendingPermission {
+                core.interactions.permissions.push(PendingPermission {
                     prompt,
                     mcp_native_allow_option_id: None,
                     responder,
@@ -810,7 +810,7 @@ fn apply_interaction_event(
                 effects.reactive_settle_action = ReactiveSettleAction::Cancel;
             }
 
-            core.pending_questions.push(PendingQuestion {
+            core.interactions.questions.push(PendingQuestion {
                 prompt,
                 channel: PendingQuestionChannel::Blocking(responder),
             });
@@ -844,13 +844,15 @@ fn apply_interaction_event(
 
             let already_answered =
                 core.is_async_question_message_answered(&message_id, prompt.questions.len());
+
             let already_pending = core
-                .pending_questions
+                .interactions
+                .questions
                 .iter()
                 .any(|entry| entry.prompt.question_request_id == prompt.question_request_id);
 
             if !already_answered && !already_pending {
-                core.pending_questions.push(PendingQuestion {
+                core.interactions.questions.push(PendingQuestion {
                     prompt,
                     channel: PendingQuestionChannel::Async {
                         source_message_id: message_id,
@@ -881,13 +883,16 @@ fn apply_interaction_event(
             );
             core.metrics_tracker.pause_generation(now);
 
-            core.pending_urls.push(PendingUrl { prompt, responder });
+            core.interactions
+                .urls
+                .push(PendingUrl { prompt, responder });
             core.sync_pending_slots();
             effects.reactive_settle_action = ReactiveSettleAction::Cancel;
             effects.flush_immediately = true;
         }
         ClientEvent::UrlCompleted { elicitation_id } => {
-            core.pending_urls
+            core.interactions
+                .urls
                 .retain(|entry| entry.prompt.elicitation_id != elicitation_id);
             core.sync_metrics_external_wait(now);
             core.sync_pending_slots();

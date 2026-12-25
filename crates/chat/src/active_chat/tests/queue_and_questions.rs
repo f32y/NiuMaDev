@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use nmd_protocol::chat::{QuestionAnswerOutcome, QuestionField};
+use nmd_protocol::chat::{QuestionAnswerOutcome, QuestionField, QuestionPrompt};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};

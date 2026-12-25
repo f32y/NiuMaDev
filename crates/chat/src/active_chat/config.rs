@@ -5,10 +5,12 @@ use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption, ViewSlotPatch};
 use nmd_storage::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;
 
-use super::ActiveChat;
+use super::{ActiveChat, ChatCore};
 use crate::drivers::is_elevated_permission_mode;
 use crate::error::ChatError;
-use crate::provider_ops::{find_discovered_thought_option, provider_has_custom_endpoint};
+use crate::provider_ops::{
+    provider_has_custom_endpoint, resolve_effective_thought_option_with_policy,
+};
 use crate::thought_level_memory::{is_thought_level_option_id, resolve_model_switch_thought_level};
 use crate::time::now_ms;
 
@@ -68,6 +70,51 @@ pub(super) fn apply_client_full_access_overlay(
 
                 opt.current_value = "full-access".to_string();
             }
+        }
+    }
+}
+
+impl ChatCore {
+    fn apply_config_options_update(
+        &mut self,
+        mut updated: Vec<ChatConfigOption>,
+        fallback: (&str, &str),
+    ) -> bool {
+        if !updated.is_empty() {
+            self.driver_has_native_full_access = config_options_have_native_full_access(&updated);
+            apply_client_full_access_overlay(&mut updated, &mut self.full_access_active);
+            self.publisher
+                .replace_slot(ViewSlotPatch::ConfigOptions(updated));
+            return true;
+        }
+
+        let (option_id, option_val) = fallback;
+        let mut local_options = self.publisher.slots().config_options.clone();
+
+        if let Some(opt) = local_options
+            .iter_mut()
+            .find(|opt| opt.id.eq_ignore_ascii_case(option_id))
+            && opt.current_value != option_val
+        {
+            opt.current_value = option_val.to_string();
+            self.publisher
+                .replace_slot(ViewSlotPatch::ConfigOptions(local_options));
+            return true;
+        }
+
+        false
+    }
+
+    fn record_thought_level_selection(&mut self, value: &str, record_manual: bool) {
+        let (active_model, _) =
+            extract_selected_model_and_thought(&self.publisher.slots().config_options);
+
+        if record_manual {
+            self.thought_level_tracker
+                .record_manual_selection(active_model.as_deref(), Some(value));
+        } else {
+            self.thought_level_tracker
+                .seed_if_absent(active_model.as_deref(), Some(value));
         }
     }
 }
@@ -288,7 +335,7 @@ impl ActiveChat {
             )
         };
 
-        let mut updated = client
+        let updated = client
             .set_config_option(external_chat_id.clone(), config_id.clone(), value.clone())
             .await?;
 
@@ -300,42 +347,14 @@ impl ActiveChat {
 
         {
             let mut core = self.lock_core_mut();
-
-            if !updated.is_empty() {
-                core.driver_has_native_full_access =
-                    config_options_have_native_full_access(&updated);
-                apply_client_full_access_overlay(&mut updated, &mut core.full_access_active);
-                core.publisher
-                    .replace_slot(ViewSlotPatch::ConfigOptions(updated.clone()));
+            if core.apply_config_options_update(updated, (&config_id, &value)) {
                 core.publisher.flush();
-            } else {
-                let mut local_options = core.publisher.slots().config_options.clone();
-
-                if let Some(opt) = local_options
-                    .iter_mut()
-                    .find(|opt| opt.id.eq_ignore_ascii_case(&config_id))
-                    && opt.current_value != value
-                {
-                    opt.current_value = value.clone();
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::ConfigOptions(local_options));
-                    core.publisher.flush();
-                }
             }
         }
 
         if is_thought_change {
-            let mut core = self.lock_core_mut();
-            let (active_model, _) =
-                extract_selected_model_and_thought(&core.publisher.slots().config_options);
-
-            if record_manual {
-                core.thought_level_tracker
-                    .record_manual_selection(active_model.as_deref(), Some(&value));
-            } else {
-                core.thought_level_tracker
-                    .seed_if_absent(active_model.as_deref(), Some(&value));
-            }
+            self.lock_core_mut()
+                .record_thought_level_selection(&value, record_manual);
         } else if is_model_change && sync_thought_on_model_switch {
             let provider_id_read = provider_id.clone();
 
@@ -343,9 +362,7 @@ impl ActiveChat {
                 .db
                 .read(move |db| {
                     let provider = db.get_provider(&provider_id_read)?;
-
                     let has_custom = provider.as_ref().is_some_and(provider_has_custom_endpoint);
-
                     let settings = provider.and_then(|p| p.models);
                     let cached = db
                         .get_provider_model_cache(&provider_id_read)?
@@ -362,85 +379,49 @@ impl ActiveChat {
             let is_disabled =
                 spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled);
 
-            let custom_supported: Option<Vec<String>> = match spec.map(|s| &s.supported) {
-                Some(ModelThoughtLevelsPolicy::Custom { levels }) => {
-                    let values: Vec<String> = levels
-                        .iter()
-                        .map(|opt| opt.value.trim().to_string())
-                        .filter(|val| !val.is_empty())
-                        .collect();
-                    (!values.is_empty()).then_some(values)
-                }
-                _ => None,
-            };
+            let has_custom_levels = matches!(
+                spec.map(|s| &s.supported),
+                Some(ModelThoughtLevelsPolicy::Custom { levels })
+                    if levels.iter().any(|opt| !opt.value.trim().is_empty())
+            );
 
             let has_discovered_entry = discovered_models.iter().any(|entry| entry.slug == value);
-
-            let discovered_thought_info: Option<(String, Vec<String>)> =
-                find_discovered_thought_option(&discovered_models, &value).map(
-                    |(id, _, _, choices)| {
-                        let vals: Vec<String> = choices.iter().map(|c| c.value.clone()).collect();
-                        (id.to_string(), vals)
-                    },
-                );
 
             let follow_up_plan = if is_disabled {
                 None
             } else {
                 let mut core = self.lock_core_mut();
 
-                let native_thought = core
+                let native_opt = core
                     .publisher
                     .slots()
                     .config_options
                     .iter()
-                    .find(|opt| opt.is_thought_level())
-                    .map(|thought_opt| {
-                        let native_supported = if thought_opt.options.is_empty() {
-                            None
-                        } else {
-                            Some(
-                                thought_opt
-                                    .options
-                                    .iter()
-                                    .map(|choice| choice.value.clone())
-                                    .collect::<Vec<_>>(),
-                            )
-                        };
+                    .find(|opt| opt.is_thought_level());
 
-                        (
-                            thought_opt.id.clone(),
-                            thought_opt.current_value.clone(),
-                            native_supported,
-                        )
-                    });
-
-                let effective_target = if let Some(custom) = custom_supported {
-                    match native_thought {
-                        Some((thought_id, current_thought, _)) => {
-                            Some((thought_id, current_thought, Some(custom)))
-                        }
-                        None => Some(("thought_level".to_string(), String::new(), Some(custom))),
-                    }
-                } else if has_custom_endpoint && has_discovered_entry {
-                    discovered_thought_info.map(|(disc_id, disc_vals)| {
-                        let (thought_id, current_thought) = match native_thought {
-                            Some((id, current, _)) => (id, current),
-                            None => (disc_id, String::new()),
-                        };
-
-                        (thought_id, current_thought, Some(disc_vals))
-                    })
+                let effective_target = if !has_custom_levels
+                    && !(has_custom_endpoint && has_discovered_entry)
+                    && let Some(native) = native_opt
+                    && native.options.is_empty()
+                {
+                    Some((native.id.clone(), native.current_value.clone(), None))
                 } else {
-                    match (native_thought, discovered_thought_info) {
-                        (Some((thought_id, current_thought, native_supported)), _) => {
-                            Some((thought_id, current_thought, native_supported))
-                        }
-                        (None, Some((disc_id, disc_vals))) => {
-                            Some((disc_id, String::new(), Some(disc_vals)))
-                        }
-                        (None, None) => None,
-                    }
+                    resolve_effective_thought_option_with_policy(
+                        &value,
+                        native_opt,
+                        &discovered_models,
+                        provider_settings.as_ref(),
+                        None,
+                        has_custom_endpoint,
+                    )
+                    .map(|eff| {
+                        let current = native_opt
+                            .map(|opt| opt.current_value.clone())
+                            .unwrap_or_default();
+                        let supported: Vec<String> =
+                            eff.options.into_iter().map(|c| c.value).collect();
+                        (eff.id, current, Some(supported))
+                    })
                 };
 
                 effective_target.map(|(thought_id, current_thought, supported)| {
@@ -465,35 +446,13 @@ impl ActiveChat {
                             .set_config_option(external_chat_id, thought_id.clone(), target.clone())
                             .await
                         {
-                            Ok(mut follow_up_options) => {
+                            Ok(follow_up_options) => {
                                 self.drain_pending_events().await;
                                 let mut core = self.lock_core_mut();
-
-                                if !follow_up_options.is_empty() {
-                                    core.driver_has_native_full_access =
-                                        config_options_have_native_full_access(&follow_up_options);
-                                    apply_client_full_access_overlay(
-                                        &mut follow_up_options,
-                                        &mut core.full_access_active,
-                                    );
-                                    core.publisher.replace_slot(ViewSlotPatch::ConfigOptions(
-                                        follow_up_options,
-                                    ));
-                                } else {
-                                    let mut local_options =
-                                        core.publisher.slots().config_options.clone();
-
-                                    if let Some(opt) = local_options
-                                        .iter_mut()
-                                        .find(|opt| opt.id.eq_ignore_ascii_case(&thought_id))
-                                    {
-                                        opt.current_value = target.clone();
-                                    }
-
-                                    core.publisher
-                                        .replace_slot(ViewSlotPatch::ConfigOptions(local_options));
-                                }
-
+                                core.apply_config_options_update(
+                                    follow_up_options,
+                                    (&thought_id, &target),
+                                );
                                 core.thought_level_tracker
                                     .seed_if_absent(Some(&value), Some(&target));
                                 core.publisher.flush();
@@ -561,18 +520,8 @@ impl ActiveChat {
     /// value, updating sticky tracking and persisted `last_thought_level` without an extra RPC.
     pub async fn record_matched_thought_level(&self, value: String, record_manual: bool) {
         let chat_id = {
-            let mut core = self.lock_core_mut();
-            let (active_model, _) =
-                extract_selected_model_and_thought(&core.publisher.slots().config_options);
-
-            if record_manual {
-                core.thought_level_tracker
-                    .record_manual_selection(active_model.as_deref(), Some(&value));
-            } else {
-                core.thought_level_tracker
-                    .seed_if_absent(active_model.as_deref(), Some(&value));
-            }
-
+            self.lock_core_mut()
+                .record_thought_level_selection(&value, record_manual);
             self.chat_id.clone()
         };
 

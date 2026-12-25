@@ -8,7 +8,7 @@ use std::time::Duration;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::agent_client::{
-    AgentClient, ClientEvent, PermissionDecision, QuestionDecision, UrlDecision,
+    AgentClient, ClientEvent, OpenSessionRequest, PermissionDecision, QuestionDecision, UrlDecision,
 };
 use nmd_chat::claude::{ClaudeClient, ClaudeStreamConnector};
 use nmd_chat::runtime::{
@@ -927,7 +927,11 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
     client.initialize().await.expect("initialize claude");
 
     let started = client
-        .start_chat("/repo".to_string(), Vec::new(), Vec::new())
+        .open_session(OpenSessionRequest::start(
+            "/repo".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ))
         .await
         .expect("start claude chat");
 

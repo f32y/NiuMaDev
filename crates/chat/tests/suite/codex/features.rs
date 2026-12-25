@@ -6,7 +6,9 @@ use std::time::Duration;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{McpServerId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
-use nmd_chat::agent_client::{AgentClient, BoxFuture, PromptStopReason, PromptSubmission};
+use nmd_chat::agent_client::{
+    AgentClient, BoxFuture, OpenSessionRequest, PromptStopReason, PromptSubmission,
+};
 use nmd_chat::codex::{
     CodexClient, CodexPoolKey, CodexProcessPool, CodexServerConfig, CodexServerConnector,
     ConnectedCodexServer,
@@ -359,7 +361,11 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
 
     // 3. A fatal `error` notification without `turn/completed` must settle send_prompt immediately.
     let started = client_2
-        .start_chat("/tmp".to_string(), Vec::new(), Vec::new())
+        .open_session(OpenSessionRequest::start(
+            "/tmp".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ))
         .await
         .expect("start codex thread");
 
@@ -432,9 +438,14 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     client.initialize().await.expect("initialize codex");
 
     let started = client
-        .start_chat("/repo".to_string(), Vec::new(), Vec::new())
+        .open_session(OpenSessionRequest::start(
+            "/repo".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ))
         .await
         .expect("start codex chat");
+
     assert_eq!(started.commands.len(), 1);
     assert_eq!(started.commands[0].name, "review-pr");
     assert_eq!(started.commands[0].description, "Review pull request");
@@ -510,9 +521,14 @@ async fn codex_thread_start_nests_mcp_servers_inside_config() {
     }];
 
     client
-        .start_chat("/repo".to_string(), Vec::new(), mcp_servers)
+        .open_session(OpenSessionRequest::start(
+            "/repo".to_string(),
+            Vec::new(),
+            mcp_servers,
+        ))
         .await
         .expect("start codex chat with MCP");
+
     let recorded = state.thread_start_params.lock().clone();
     assert_eq!(recorded.len(), 1);
     assert!(recorded[0].get("mcpServers").is_none());
