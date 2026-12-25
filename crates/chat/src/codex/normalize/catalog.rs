@@ -1,11 +1,13 @@
 //! Codex mode presets, sandbox policies, model discovery parsing, and config option builders.
 
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
-use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Value, json};
 
 use super::CODEX_FULL_ACCESS_UI_MODE;
-use crate::normalize_common::build_effort_config_option;
+use crate::normalize_common::{
+    NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
+    effort_options_from_levels,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodexModePreset {
@@ -208,6 +210,22 @@ pub fn parse_codex_models(response: &Value) -> Vec<CodexModelDescriptor> {
     models
 }
 
+pub(crate) fn codex_models_to_normalized(
+    models: &[CodexModelDescriptor],
+) -> Vec<NormalizedModelEntry> {
+    models
+        .iter()
+        .map(|model| NormalizedModelEntry {
+            slug: model.slug.clone(),
+            display_name: model.display_name.clone(),
+            description: model.description.clone(),
+            is_default: model.is_default,
+            efforts: effort_options_from_levels(&model.supported_efforts),
+            default_effort: model.default_effort.clone(),
+        })
+        .collect()
+}
+
 pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatConfigOption> {
     let mode_choices: Vec<ConfigSelectOption> = CODEX_MODE_PRESETS
         .iter()
@@ -221,81 +239,14 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
         })
         .collect();
 
-    let mut options = vec![ChatConfigOption::select(
-        "mode",
-        "Mode",
-        snapshot.mode_id.clone(),
+    build_standard_config_options(StandardConfigSpec {
+        current_mode: snapshot.mode_id.clone(),
         mode_choices,
-    )];
-
-    let trimmed_current_model = snapshot
-        .current_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|val| !val.is_empty());
-
-    if !snapshot.models.is_empty() || trimmed_current_model.is_some() {
-        let matched_model =
-            trimmed_current_model.and_then(|slug| snapshot.models.iter().find(|m| m.slug == slug));
-
-        let fallback_model = snapshot
-            .models
-            .iter()
-            .find(|m| m.is_default)
-            .or_else(|| snapshot.models.first());
-
-        let current_model_slug = trimmed_current_model
-            .map(str::to_string)
-            .or_else(|| fallback_model.map(|m| m.slug.clone()))
-            .unwrap_or_default();
-
-        let mut model_choices: Vec<ConfigSelectOption> = snapshot
-            .models
-            .iter()
-            .map(|m| {
-                ConfigSelectOption::new(m.slug.clone(), m.display_name.clone())
-                    .with_optional_description(m.description.clone())
-            })
-            .collect();
-
-        if matched_model.is_none() && !current_model_slug.is_empty() {
-            model_choices.push(ConfigSelectOption {
-                is_custom: Some(true),
-                ..ConfigSelectOption::new(current_model_slug.clone(), current_model_slug.clone())
-            });
-        }
-
-        options.push(ChatConfigOption::select(
-            "model",
-            "Model",
-            current_model_slug,
-            model_choices,
-        ));
-
-        let active_model = matched_model.or(fallback_model);
-        let supported_efforts: &[String] = active_model
-            .map(|m| m.supported_efforts.as_slice())
-            .unwrap_or(&[]);
-
-        let effort_choices: Vec<ConfigSelectOption> = supported_efforts
-            .iter()
-            .map(|effort| {
-                ConfigSelectOption::new(effort.clone(), format_thought_level_label(effort))
-                    .with_optional_description(
-                        thought_level_description(effort).map(str::to_string),
-                    )
-            })
-            .collect();
-
-        if let Some(effort_opt) = build_effort_config_option(
-            "Reasoning",
-            effort_choices,
-            snapshot.current_effort.as_deref(),
-            active_model.and_then(|m| m.default_effort.clone()),
-        ) {
-            options.push(effort_opt);
-        }
-    }
-
-    options
+        models: codex_models_to_normalized(&snapshot.models),
+        current_model: snapshot.current_model.as_deref(),
+        allow_custom_current_model: true,
+        effort_display_name: "Reasoning",
+        current_effort: snapshot.current_effort.as_deref(),
+        fallback_efforts_to_default_model: true,
+    })
 }

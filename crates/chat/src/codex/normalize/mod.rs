@@ -5,6 +5,8 @@ pub use self::interactions::*;
 pub use self::skills::*;
 pub use self::subagent::*;
 
+pub(crate) use self::catalog::codex_models_to_normalized;
+
 mod catalog;
 mod interactions;
 mod skills;

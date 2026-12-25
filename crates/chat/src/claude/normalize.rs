@@ -8,10 +8,8 @@ use nmd_protocol::chat::{
     PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
     SlashCommand, SlashCommandType, TokenUsageBreakdown, ToolCallType, ToolDiff, ToolLocation,
-    UrlPrompt,
 };
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
-use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -24,9 +22,10 @@ use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
 use crate::normalize_common::{
-    ParsedMcpElicitation, build_effort_config_option, classify_common_tool_name,
-    contains_any_ascii_ci, extract_tool_locations_from_object, json_u64, options_from_presets,
-    parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
+    NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
+    classify_common_tool_name, contains_any_ascii_ci, effort_options_from_levels,
+    extract_tool_locations_from_object, json_u64, options_from_presets, truncate_chars,
+    truncate_single_line,
 };
 use crate::provider_ops::{apply_env_overrides_and_unsets, set_env_key};
 
@@ -96,12 +95,6 @@ pub struct AskQuestionSpec {
     pub question_text: String,
     pub multi_select: bool,
     pub options: Vec<(String, String)>,
-}
-
-pub enum ClaudeElicitation {
-    Form(QuestionPrompt),
-    Url(UrlPrompt),
-    Unsupported,
 }
 
 pub struct ExtractedClaudeToolOutput {
@@ -224,18 +217,37 @@ pub fn parse_discovered_models(raw: Option<&Value>) -> Vec<ClaudeModelDescriptor
     models
 }
 
+pub(crate) fn claude_models_to_normalized(
+    models: &[ClaudeModelDescriptor],
+    active_slug: Option<&str>,
+) -> Vec<NormalizedModelEntry> {
+    models
+        .iter()
+        .map(|model| {
+            let default_effort = model
+                .supported_efforts
+                .iter()
+                .find(|lvl| lvl.as_str() == "high")
+                .or_else(|| model.supported_efforts.first())
+                .cloned();
+
+            NormalizedModelEntry {
+                slug: model.value.clone(),
+                display_name: model.display_name.clone(),
+                description: model.description.clone(),
+                is_default: active_slug == Some(model.value.as_str()),
+                efforts: effort_options_from_levels(&model.supported_efforts),
+                default_effort,
+            }
+        })
+        .collect()
+}
+
 pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatConfigOption> {
     let mode_choices: Vec<ConfigSelectOption> = options_from_presets(CLAUDE_MODE_PRESETS)
         .into_iter()
         .filter(|opt| snapshot.allow_bypass_permissions || opt.value != CLAUDE_FULL_ACCESS_UI_MODE)
         .collect();
-
-    let mut options = vec![ChatConfigOption::select(
-        "mode",
-        "Mode",
-        map_claude_mode_to_ui(&snapshot.permission_mode),
-        mode_choices,
-    )];
 
     let trimmed_current_model = snapshot
         .current_model
@@ -243,64 +255,21 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
         .map(str::trim)
         .filter(|val| !val.is_empty());
 
+    let matched_model = trimmed_current_model
+        .and_then(|slug| snapshot.models.iter().find(|model| model.value == slug));
+
+    let mut options = build_standard_config_options(StandardConfigSpec {
+        current_mode: map_claude_mode_to_ui(&snapshot.permission_mode),
+        mode_choices,
+        models: claude_models_to_normalized(&snapshot.models, None),
+        current_model: trimmed_current_model,
+        allow_custom_current_model: true,
+        effort_display_name: "Effort",
+        current_effort: snapshot.current_effort.as_deref(),
+        fallback_efforts_to_default_model: false,
+    });
+
     if !snapshot.models.is_empty() || trimmed_current_model.is_some() {
-        let matched_model = trimmed_current_model
-            .and_then(|slug| snapshot.models.iter().find(|model| model.value == slug));
-        let current_model_slug = trimmed_current_model
-            .map(str::to_string)
-            .or_else(|| snapshot.models.first().map(|model| model.value.clone()))
-            .unwrap_or_default();
-
-        let mut model_choices: Vec<ConfigSelectOption> = snapshot
-            .models
-            .iter()
-            .map(|model| {
-                ConfigSelectOption::new(model.value.clone(), model.display_name.clone())
-                    .with_optional_description(model.description.clone())
-            })
-            .collect();
-
-        if matched_model.is_none() && !current_model_slug.is_empty() {
-            model_choices.push(ConfigSelectOption {
-                is_custom: Some(true),
-                ..ConfigSelectOption::new(current_model_slug.clone(), current_model_slug.clone())
-            });
-        }
-
-        options.push(ChatConfigOption::select(
-            "model",
-            "Model",
-            current_model_slug,
-            model_choices,
-        ));
-
-        let active_efforts: &[String] = matched_model
-            .map(|model| model.supported_efforts.as_slice())
-            .unwrap_or(&[]);
-
-        let effort_choices: Vec<ConfigSelectOption> = active_efforts
-            .iter()
-            .map(|lvl| {
-                ConfigSelectOption::new(lvl.clone(), format_thought_level_label(lvl))
-                    .with_optional_description(thought_level_description(lvl).map(str::to_string))
-            })
-            .collect();
-
-        let fallback_effort = active_efforts
-            .iter()
-            .find(|lvl| lvl.as_str() == "high")
-            .or_else(|| active_efforts.first())
-            .cloned();
-
-        if let Some(effort_opt) = build_effort_config_option(
-            "Effort",
-            effort_choices,
-            snapshot.current_effort.as_deref(),
-            fallback_effort,
-        ) {
-            options.push(effort_opt);
-        }
-
         options.push(ChatConfigOption {
             id: "fast_mode".to_string(),
             name: "Fast Mode".to_string(),
@@ -1125,14 +1094,6 @@ pub fn build_ask_user_question_response_payload(
             "message": "Question was cancelled.",
             "toolUseID": tool_use_id,
         }),
-    }
-}
-
-pub fn parse_claude_elicitation_request(request_obj: &Map<String, Value>) -> ClaudeElicitation {
-    match parse_mcp_elicitation_request(request_obj) {
-        ParsedMcpElicitation::Form(prompt) => ClaudeElicitation::Form(prompt),
-        ParsedMcpElicitation::Url(prompt) => ClaudeElicitation::Url(prompt),
-        ParsedMcpElicitation::Unsupported => ClaudeElicitation::Unsupported,
     }
 }
 

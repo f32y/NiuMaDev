@@ -7,6 +7,7 @@ use nmd_protocol::chat::{
     ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldType, QuestionOption,
     QuestionPrompt, QuestionPromptSource, ToolCallType, ToolLocation, UrlPrompt,
 };
+use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor};
 use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -124,6 +125,184 @@ pub(crate) fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<Config
             ConfigSelectOption::new(*value, *name)
                 .with_description(*desc)
                 .with_elevated_permission(is_elevated_permission_mode(value, Some(name)))
+        })
+        .collect()
+}
+
+/// Provider-agnostic model entry used to derive both live `ChatConfigOption` slots and
+/// settings `DiscoveredProviderModel` catalogs without duplicating mode/model/effort assembly.
+pub(crate) struct NormalizedModelEntry {
+    pub slug: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub is_default: bool,
+    pub efforts: Vec<ConfigSelectOption>,
+    pub default_effort: Option<String>,
+}
+
+/// Inputs for building the standard `mode` + `model` + `thought_level` chat config options.
+pub(crate) struct StandardConfigSpec<'a> {
+    pub current_mode: String,
+    pub mode_choices: Vec<ConfigSelectOption>,
+    pub models: Vec<NormalizedModelEntry>,
+    pub current_model: Option<&'a str>,
+    pub allow_custom_current_model: bool,
+    pub effort_display_name: &'a str,
+    pub current_effort: Option<&'a str>,
+    pub fallback_efforts_to_default_model: bool,
+}
+
+/// Converts raw thought/reasoning effort identifiers into labeled `ConfigSelectOption`s.
+pub(crate) fn effort_options_from_levels(levels: &[String]) -> Vec<ConfigSelectOption> {
+    levels
+        .iter()
+        .map(|lvl| {
+            ConfigSelectOption::new(lvl.clone(), format_thought_level_label(lvl))
+                .with_optional_description(thought_level_description(lvl).map(str::to_string))
+        })
+        .collect()
+}
+
+/// Builds the standard `mode`, `model`, and `thought_level` chat config options shared across
+/// Claude, Codex, and DSH providers.
+pub(crate) fn build_standard_config_options(spec: StandardConfigSpec<'_>) -> Vec<ChatConfigOption> {
+    let mut options = vec![ChatConfigOption::select(
+        "mode",
+        "Mode",
+        spec.current_mode,
+        spec.mode_choices,
+    )];
+
+    let trimmed_current_model = spec
+        .current_model
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    if spec.models.is_empty()
+        && !(spec.allow_custom_current_model && trimmed_current_model.is_some())
+    {
+        return options;
+    }
+
+    let matched_idx =
+        trimmed_current_model.and_then(|slug| spec.models.iter().position(|m| m.slug == slug));
+
+    let fallback_idx = spec
+        .models
+        .iter()
+        .position(|m| m.is_default)
+        .or_else(|| (!spec.models.is_empty()).then_some(0));
+
+    let current_model_slug = if spec.allow_custom_current_model {
+        trimmed_current_model
+            .map(str::to_string)
+            .or_else(|| fallback_idx.map(|idx| spec.models[idx].slug.clone()))
+            .unwrap_or_default()
+    } else {
+        matched_idx
+            .or(fallback_idx)
+            .map(|idx| spec.models[idx].slug.clone())
+            .unwrap_or_default()
+    };
+
+    let mut model_choices: Vec<ConfigSelectOption> = spec
+        .models
+        .iter()
+        .map(|model| {
+            ConfigSelectOption::new(model.slug.clone(), model.display_name.clone())
+                .with_optional_description(model.description.clone())
+        })
+        .collect();
+
+    if spec.allow_custom_current_model && matched_idx.is_none() && !current_model_slug.is_empty() {
+        model_choices.push(ConfigSelectOption {
+            is_custom: Some(true),
+            ..ConfigSelectOption::new(current_model_slug.clone(), current_model_slug.clone())
+        });
+    }
+
+    options.push(ChatConfigOption::select(
+        "model",
+        "Model",
+        current_model_slug,
+        model_choices,
+    ));
+
+    let active_model_idx = if spec.fallback_efforts_to_default_model {
+        matched_idx.or(fallback_idx)
+    } else {
+        matched_idx
+    };
+
+    let effort_opt = if let Some(idx) = active_model_idx {
+        let model = &spec.models[idx];
+
+        build_effort_config_option(
+            spec.effort_display_name,
+            model.efforts.clone(),
+            spec.current_effort,
+            model.default_effort.clone(),
+        )
+    } else if spec.allow_custom_current_model {
+        build_effort_config_option(
+            spec.effort_display_name,
+            Vec::new(),
+            spec.current_effort,
+            None,
+        )
+    } else {
+        None
+    };
+
+    if let Some(opt) = effort_opt {
+        options.push(opt);
+    }
+
+    options
+}
+
+/// Converts normalized model catalog entries into settings `DiscoveredProviderModel` items.
+pub(crate) fn discovered_models_from_normalized(
+    models: &[NormalizedModelEntry],
+    effort_label: &str,
+    include_effort_descriptions: bool,
+) -> Vec<DiscoveredProviderModel> {
+    models
+        .iter()
+        .map(|entry| {
+            let options = if entry.efforts.is_empty() {
+                None
+            } else {
+                let choices = entry
+                    .efforts
+                    .iter()
+                    .map(|effort| ModelOptionChoice {
+                        value: effort.value.clone(),
+                        label: effort.name.clone(),
+                        description: include_effort_descriptions
+                            .then(|| effort.description.clone())
+                            .flatten(),
+                        is_default: Some(
+                            entry.default_effort.as_deref() == Some(effort.value.as_str()),
+                        ),
+                    })
+                    .collect();
+
+                Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: effort_label.to_string(),
+                    description: None,
+                    choices,
+                }])
+            };
+
+            DiscoveredProviderModel {
+                slug: entry.slug.clone(),
+                name: entry.display_name.clone(),
+                description: entry.description.clone(),
+                is_default: entry.is_default.then_some(true),
+                options,
+            }
         })
         .collect()
 }
@@ -510,5 +689,65 @@ mod tests {
         assert_eq!(tags.min_items, Some(1));
         assert_eq!(tags.max_items, Some(2));
         assert_eq!(tags.options[0].label, "Fast Track");
+    }
+
+    #[test]
+    fn standard_config_options_and_discovery_handle_defaults_custom_models_and_efforts() {
+        let models = vec![
+            NormalizedModelEntry {
+                slug: "alpha".to_string(),
+                display_name: "Alpha".to_string(),
+                description: Some("First model".to_string()),
+                is_default: false,
+                efforts: effort_options_from_levels(&["low".to_string(), "high".to_string()]),
+                default_effort: Some("high".to_string()),
+            },
+            NormalizedModelEntry {
+                slug: "beta".to_string(),
+                display_name: "Beta".to_string(),
+                description: None,
+                is_default: true,
+                efforts: effort_options_from_levels(&["medium".to_string()]),
+                default_effort: Some("medium".to_string()),
+            },
+        ];
+
+        let discovered = discovered_models_from_normalized(&models, "Effort", false);
+        assert_eq!(discovered.len(), 2);
+        assert_eq!(discovered[0].is_default, None);
+        assert_eq!(discovered[1].is_default, Some(true));
+        let first_opts = discovered[0].options.as_ref().expect("alpha efforts");
+        assert_eq!(first_opts.len(), 1);
+
+        let opts = build_standard_config_options(StandardConfigSpec {
+            current_mode: "auto".to_string(),
+            mode_choices: vec![ConfigSelectOption::new("auto", "Auto")],
+            models,
+            current_model: Some("custom-model"),
+            allow_custom_current_model: true,
+            effort_display_name: "Reasoning",
+            current_effort: Some("max"),
+            fallback_efforts_to_default_model: true,
+        });
+
+        let model_opt = opts
+            .iter()
+            .find(|opt| opt.id == "model")
+            .expect("model opt");
+        assert_eq!(model_opt.current_value, "custom-model");
+        assert!(
+            model_opt
+                .options
+                .iter()
+                .any(|c| c.value == "custom-model" && c.is_custom == Some(true))
+        );
+
+        let effort_opt = opts
+            .iter()
+            .find(|opt| opt.id == "thought_level")
+            .expect("effort opt");
+        assert_eq!(effort_opt.current_value, "max");
+        assert!(effort_opt.options.iter().any(|c| c.value == "medium"));
+        assert!(effort_opt.options.iter().any(|c| c.value == "max"));
     }
 }

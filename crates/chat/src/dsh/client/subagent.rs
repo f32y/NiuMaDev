@@ -40,20 +40,6 @@ pub(super) fn is_dsh_subagent_tool_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn map_dsh_session_status(raw: &str) -> Option<SubagentStatus> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "running" | "active" | "in_progress" | "streaming" => Some(SubagentStatus::Running),
-        "pending" | "queued" => Some(SubagentStatus::Pending),
-        "idle" | "waiting" | "paused" => Some(SubagentStatus::Idle),
-        "completed" | "done" | "finished" => Some(SubagentStatus::Completed),
-        "failed" | "error" => Some(SubagentStatus::Failed),
-        "stopped" | "cancelled" | "canceled" | "aborted" | "interrupted" => {
-            Some(SubagentStatus::Stopped)
-        }
-        _ => None,
-    }
-}
-
 pub(super) fn resolve_dsh_parent_subagent(
     guard: &DshClientState,
     child_sid: &str,
@@ -245,7 +231,7 @@ pub(super) fn discover_dsh_subagent_tree(
             let status = obj
                 .get("status")
                 .and_then(Value::as_str)
-                .and_then(map_dsh_session_status)
+                .and_then(SubagentStatus::parse_known)
                 .or(Some(SubagentStatus::Completed));
             let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
             let started_at_ms = obj.get("createdAt").and_then(Value::as_u64);

@@ -13,14 +13,15 @@ use uuid::Uuid;
 use super::{CONTROL_REQUEST_TIMEOUT, ClaudeClientCore};
 use crate::agent_client::{ClientEvent, PermissionDecision, QuestionDecision, UrlDecision};
 use crate::claude::normalize::{
-    ClaudeElicitation, build_ask_user_question_response_payload, build_claude_permission_prompt,
+    build_ask_user_question_response_payload, build_claude_permission_prompt,
     build_claude_permission_response_payload, build_claude_question_elicitation_response,
     build_claude_url_elicitation_response, build_control_response_error,
     build_control_response_success, merge_claude_commands, parse_ask_user_question_prompt,
-    parse_claude_elicitation_request, parse_commands_list, parse_commands_list_with_kind,
+    parse_commands_list, parse_commands_list_with_kind,
 };
 use crate::error::ChatError;
 use crate::interaction_bridge::bridge_cancellable_interaction;
+use crate::normalize_common::{ParsedMcpElicitation, parse_mcp_elicitation_request};
 
 pub(super) async fn send_claude_control_request(
     core: &Arc<Mutex<ClaudeClientCore>>,
@@ -280,8 +281,8 @@ pub(super) fn handle_elicitation_control_request(
         .subagents
         .resolve_control_request_subagent(request_obj, "");
 
-    match parse_claude_elicitation_request(request_obj) {
-        ClaudeElicitation::Form(mut prompt) => {
+    match parse_mcp_elicitation_request(request_obj) {
+        ParsedMcpElicitation::Form(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
             let core_ref = Arc::clone(core);
             let reply_id = request_id.clone();
@@ -302,7 +303,7 @@ pub(super) fn handle_elicitation_control_request(
                 },
             );
         }
-        ClaudeElicitation::Url(mut prompt) => {
+        ParsedMcpElicitation::Url(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
             let core_ref = Arc::clone(core);
             let reply_id = request_id.clone();
@@ -323,7 +324,7 @@ pub(super) fn handle_elicitation_control_request(
                 },
             );
         }
-        ClaudeElicitation::Unsupported => {
+        ParsedMcpElicitation::Unsupported => {
             send_control_reply_async(
                 core,
                 build_control_response_success(&request_id, json!({ "action": "decline" })),

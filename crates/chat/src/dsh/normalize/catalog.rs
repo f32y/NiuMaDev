@@ -10,7 +10,9 @@ use super::{
     DSH_PLAN_MODE_ID,
 };
 use crate::drivers::is_elevated_permission_mode;
-use crate::normalize_common::build_effort_config_option;
+use crate::normalize_common::{
+    NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DshReasoningEffort {
@@ -366,6 +368,60 @@ pub fn resolve_effective_dsh_mode_id(snapshot: &DshConfigSnapshot) -> String {
     candidate.to_string()
 }
 
+pub(crate) fn dsh_catalog_to_normalized(
+    catalog: &DshModelCatalog,
+    for_discovery: bool,
+) -> Vec<NormalizedModelEntry> {
+    let mut models = Vec::new();
+    let multi_group = catalog.groups.len() > 1;
+
+    for group in &catalog.groups {
+        for model in &group.models {
+            let (slug, display_name, is_default) = if for_discovery {
+                let slug = if multi_group && !group.id.is_empty() {
+                    format!("{}/{}", group.id, model.id)
+                } else {
+                    model.id.clone()
+                };
+
+                let is_default =
+                    catalog.default.provider == group.id && catalog.default.model == model.id;
+                (slug, model.name.clone(), is_default)
+            } else {
+                let slug = encode_dsh_model_slug(&group.id, &model.id);
+
+                let display_name = if multi_group {
+                    format!("{} / {}", group.name, model.name)
+                } else {
+                    model.name.clone()
+                };
+
+                (slug, display_name, false)
+            };
+
+            let efforts = model
+                .efforts
+                .iter()
+                .map(|effort| {
+                    ConfigSelectOption::new(effort.id.clone(), effort.name.clone())
+                        .with_optional_description(effort.description.clone())
+                })
+                .collect();
+
+            models.push(NormalizedModelEntry {
+                slug,
+                display_name,
+                description: model.description.clone(),
+                is_default,
+                efforts,
+                default_effort: model.default_effort.clone(),
+            });
+        }
+    }
+
+    models
+}
+
 pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigOption> {
     let fallback_presets = default_permission_presets();
 
@@ -428,84 +484,34 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         );
     }
 
-    let mut options = vec![ChatConfigOption::select(
-        "mode",
-        "Mode",
-        current_mode,
-        mode_choices,
-    )];
+    let default_slug = snapshot
+        .catalog
+        .as_ref()
+        .map(|cat| encode_dsh_model_slug(&cat.default.provider, &cat.default.model));
 
-    if let Some(ref catalog) = snapshot.catalog {
-        let multi_group = catalog.groups.len() > 1;
-        let mut model_choices = Vec::new();
-        let mut matched_entry: Option<&DshModelEntry> = None;
-        let default_slug = encode_dsh_model_slug(&catalog.default.provider, &catalog.default.model);
-        let active_slug = snapshot
+    let current_model = snapshot.catalog.as_ref().and_then(|_| {
+        snapshot
             .current_model_slug
             .as_deref()
-            .unwrap_or(&default_slug);
+            .or(default_slug.as_deref())
+    });
 
-        for group in &catalog.groups {
-            for model in &group.models {
-                let slug = encode_dsh_model_slug(&group.id, &model.id);
+    let models = snapshot
+        .catalog
+        .as_ref()
+        .map(|cat| dsh_catalog_to_normalized(cat, false))
+        .unwrap_or_default();
 
-                let display_name = if multi_group {
-                    format!("{} / {}", group.name, model.name)
-                } else {
-                    model.name.clone()
-                };
-
-                if slug == active_slug {
-                    matched_entry = Some(model);
-                }
-
-                model_choices.push(
-                    ConfigSelectOption::new(slug, display_name)
-                        .with_optional_description(model.description.clone()),
-                );
-            }
-        }
-
-        if !model_choices.is_empty() {
-            let current_model = if model_choices
-                .iter()
-                .any(|choice| choice.value == active_slug)
-            {
-                active_slug.to_string()
-            } else {
-                model_choices[0].value.clone()
-            };
-
-            options.push(ChatConfigOption::select(
-                "model",
-                "Model",
-                current_model,
-                model_choices,
-            ));
-
-            if let Some(model) = matched_entry {
-                let effort_choices: Vec<ConfigSelectOption> = model
-                    .efforts
-                    .iter()
-                    .map(|effort| {
-                        ConfigSelectOption::new(effort.id.clone(), effort.name.clone())
-                            .with_optional_description(effort.description.clone())
-                    })
-                    .collect();
-
-                if let Some(effort_opt) = build_effort_config_option(
-                    "Reasoning",
-                    effort_choices,
-                    snapshot.current_effort.as_deref(),
-                    model.default_effort.clone(),
-                ) {
-                    options.push(effort_opt);
-                }
-            }
-        }
-    }
-
-    options
+    build_standard_config_options(StandardConfigSpec {
+        current_mode,
+        mode_choices,
+        models,
+        current_model,
+        allow_custom_current_model: false,
+        effort_display_name: "Reasoning",
+        current_effort: snapshot.current_effort.as_deref(),
+        fallback_efforts_to_default_model: false,
+    })
 }
 
 fn known_dsh_permission_preset(value: &str) -> Option<(&'static str, &'static str)> {

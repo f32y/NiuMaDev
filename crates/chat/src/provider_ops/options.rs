@@ -6,14 +6,13 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
-use nmd_storage::provider::{
-    ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings, format_thought_level_label,
-};
+use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings};
 
-use crate::claude::normalize::ClaudeModelDescriptor;
-use crate::codex::normalize::CodexModelDescriptor;
+use crate::claude::normalize::{ClaudeModelDescriptor, claude_models_to_normalized};
+use crate::codex::normalize::{CodexModelDescriptor, codex_models_to_normalized};
 use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
-use crate::dsh::normalize::{DSH_CUSTOM_PROVIDER_ID, DshModelCatalog};
+use crate::dsh::normalize::{DSH_CUSTOM_PROVIDER_ID, DshModelCatalog, dsh_catalog_to_normalized};
+use crate::normalize_common::discovered_models_from_normalized;
 use crate::provider_ops::provider_has_custom_endpoint;
 use crate::thought_level_memory::is_thought_level_option_id;
 
@@ -24,139 +23,20 @@ pub fn claude_models_to_discovered(
     current_model: Option<&str>,
 ) -> Vec<DiscoveredProviderModel> {
     let active_slug = current_model.map(str::trim).filter(|val| !val.is_empty());
-
-    models
-        .iter()
-        .map(|entry| {
-            let options = if entry.supported_efforts.is_empty() {
-                None
-            } else {
-                let default_effort = entry
-                    .supported_efforts
-                    .iter()
-                    .find(|lvl| lvl.as_str() == "high")
-                    .or_else(|| entry.supported_efforts.first())
-                    .map(String::as_str);
-
-                let choices = entry
-                    .supported_efforts
-                    .iter()
-                    .map(|effort| ModelOptionChoice {
-                        value: effort.clone(),
-                        label: format_thought_level_label(effort),
-                        description: None,
-                        is_default: Some(default_effort == Some(effort.as_str())),
-                    })
-                    .collect();
-
-                Some(vec![ModelOptionDescriptor::Select {
-                    id: "thought_level".to_string(),
-                    label: "Effort".to_string(),
-                    description: None,
-                    choices,
-                }])
-            };
-
-            DiscoveredProviderModel {
-                slug: entry.value.clone(),
-                name: entry.display_name.clone(),
-                description: entry.description.clone(),
-                is_default: (active_slug == Some(entry.value.as_str())).then_some(true),
-                options,
-            }
-        })
-        .collect()
+    let normalized = claude_models_to_normalized(models, active_slug);
+    discovered_models_from_normalized(&normalized, "Effort", false)
 }
 
 /// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
 pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<DiscoveredProviderModel> {
-    models
-        .iter()
-        .map(|entry| {
-            let options = if entry.supported_efforts.is_empty() {
-                None
-            } else {
-                let choices = entry
-                    .supported_efforts
-                    .iter()
-                    .map(|effort| ModelOptionChoice {
-                        value: effort.clone(),
-                        label: format_thought_level_label(effort),
-                        description: None,
-                        is_default: Some(entry.default_effort.as_deref() == Some(effort.as_str())),
-                    })
-                    .collect();
-
-                Some(vec![ModelOptionDescriptor::Select {
-                    id: "thought_level".to_string(),
-                    label: "Reasoning effort".to_string(),
-                    description: None,
-                    choices,
-                }])
-            };
-
-            DiscoveredProviderModel {
-                slug: entry.slug.clone(),
-                name: entry.display_name.clone(),
-                description: entry.description.clone(),
-                is_default: entry.is_default.then_some(true),
-                options,
-            }
-        })
-        .collect()
+    let normalized = codex_models_to_normalized(models);
+    discovered_models_from_normalized(&normalized, "Reasoning effort", false)
 }
 
 /// Converts a DeepSeek Harness model catalog into normalized `DiscoveredProviderModel` entries.
 pub fn dsh_catalog_to_discovered(catalog: &DshModelCatalog) -> Vec<DiscoveredProviderModel> {
-    let mut models = Vec::new();
-    let multi_group = catalog.groups.len() > 1;
-
-    for group in &catalog.groups {
-        for entry in &group.models {
-            let slug = if multi_group && !group.id.is_empty() {
-                format!("{}/{}", group.id, entry.id)
-            } else {
-                entry.id.clone()
-            };
-
-            let is_default =
-                catalog.default.provider == group.id && catalog.default.model == entry.id;
-
-            let options = if entry.efforts.is_empty() {
-                None
-            } else {
-                let choices = entry
-                    .efforts
-                    .iter()
-                    .map(|effort| ModelOptionChoice {
-                        value: effort.id.clone(),
-                        label: effort.name.clone(),
-                        description: effort.description.clone(),
-                        is_default: Some(
-                            entry.default_effort.as_deref() == Some(effort.id.as_str()),
-                        ),
-                    })
-                    .collect();
-
-                Some(vec![ModelOptionDescriptor::Select {
-                    id: "thought_level".to_string(),
-                    label: "Reasoning effort".to_string(),
-                    description: None,
-                    choices,
-                }])
-            };
-
-            models.push(DiscoveredProviderModel {
-                slug,
-                name: entry.name.clone(),
-                description: entry.description.clone(),
-                is_default: is_default.then_some(true),
-                options,
-            });
-        }
-    }
-
-    models
+    let normalized = dsh_catalog_to_normalized(catalog, true);
+    discovered_models_from_normalized(&normalized, "Reasoning effort", true)
 }
 
 /// Extracts a single `thought_level` `ModelOptionDescriptor` from live `ChatConfigOption` slots.

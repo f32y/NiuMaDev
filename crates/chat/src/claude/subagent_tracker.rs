@@ -1260,22 +1260,15 @@ fn is_non_subagent_task_type(task_type: &str) -> bool {
 }
 
 fn map_claude_task_status(raw_status: &str, subtype: &str) -> Option<SubagentStatus> {
-    match raw_status {
-        "completed" | "done" | "succeeded" => Some(SubagentStatus::Completed),
-        "failed" | "error" => Some(SubagentStatus::Failed),
-        "stopped" | "killed" | "cancelled" | "canceled" | "aborted" => {
-            Some(SubagentStatus::Stopped)
-        }
-        "paused" | "idle" => Some(SubagentStatus::Idle),
-        "pending" => Some(SubagentStatus::Pending),
-        "running" | "in_progress" => Some(SubagentStatus::Running),
-        "" => match subtype {
+    if raw_status.trim().is_empty() {
+        return match subtype {
             "task_started" | "task_progress" => Some(SubagentStatus::Running),
             "task_notification" => Some(SubagentStatus::Completed),
             _ => None,
-        },
-        _ => None,
+        };
     }
+
+    SubagentStatus::parse_known(raw_status)
 }
 
 fn normalize_claude_model_name(raw: &str) -> Option<String> {

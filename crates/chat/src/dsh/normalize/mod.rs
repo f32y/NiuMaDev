@@ -6,6 +6,8 @@ pub use self::tools::*;
 pub use self::waterfall::*;
 pub use crate::drivers::DSH_DEFAULT_COMMAND;
 
+pub(crate) use self::catalog::dsh_catalog_to_normalized;
+
 mod catalog;
 mod launch;
 mod tools;

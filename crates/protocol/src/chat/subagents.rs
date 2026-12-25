@@ -39,12 +39,14 @@ impl SubagentStatus {
             "pending" | "starting" | "queued" | "pendinginit" | "pending_init" => {
                 Some(Self::Pending)
             }
-            "running" | "active" | "in_progress" | "inprogress" | "working" => Some(Self::Running),
+            "running" | "active" | "in_progress" | "inprogress" | "working" | "streaming" => {
+                Some(Self::Running)
+            }
             "idle" | "alive" | "waiting" | "paused" => Some(Self::Idle),
             "completed" | "done" | "succeeded" | "finished" => Some(Self::Completed),
             "failed" | "error" | "errored" => Some(Self::Failed),
-            "stopped" | "killed" | "cancelled" | "canceled" | "terminated" | "shutdown"
-            | "interrupted" | "declined" | "closed" => Some(Self::Stopped),
+            "stopped" | "killed" | "cancelled" | "canceled" | "aborted" | "terminated"
+            | "shutdown" | "interrupted" | "declined" | "closed" => Some(Self::Stopped),
             _ => None,
         }
     }

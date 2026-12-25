@@ -15,8 +15,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::subagent::{
-    handle_child_projection_update, is_dsh_subagent_tool_name, map_dsh_session_status,
-    resolve_dsh_parent_subagent, schedule_subagent_discovery,
+    handle_child_projection_update, is_dsh_subagent_tool_name, resolve_dsh_parent_subagent,
+    schedule_subagent_discovery,
 };
 use super::{DshClientState, MAX_STREAMED_MESSAGE_SEQS};
 use crate::agent_client::{
@@ -199,7 +199,7 @@ pub(super) fn spawn_server_message_pump(
                     }
 
                     if is_known_child {
-                        if let Some(mapped) = map_dsh_session_status(&status) {
+                        if let Some(mapped) = SubagentStatus::parse_known(&status) {
                             let is_terminal = mapped.is_terminal();
 
                             let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
