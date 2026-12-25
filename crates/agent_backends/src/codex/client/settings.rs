@@ -12,6 +12,60 @@ use crate::codex::normalize::{
 };
 
 impl CodexClient {
+    fn build_collaboration_mode(mode_id: &str, model: &str, effort: Option<&str>) -> Value {
+        let preset = get_codex_mode_preset(mode_id)
+            .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
+            .expect("default Codex mode preset exists");
+
+        json!({
+            "mode": preset.collaboration_mode,
+            "settings": {
+                "model": model,
+                "reasoning_effort": effort,
+                "developer_instructions": Value::Null,
+            }
+        })
+    }
+
+    async fn send_thread_settings_update(
+        &self,
+        params: Map<String, Value>,
+    ) -> Result<(), ChatError> {
+        match self
+            .server
+            .request("thread/settings/update", Value::Object(params))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if is_codex_method_unavailable(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn send_turn_settings_update(
+        &self,
+        thread_id: &str,
+        turn_id: String,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) {
+        let mut params = Map::new();
+        params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
+        params.insert("turnId".to_string(), Value::String(turn_id));
+
+        if let Some(model) = model {
+            params.insert("model".to_string(), Value::String(model.to_string()));
+        }
+        if let Some(effort) = effort {
+            params.insert("effort".to_string(), Value::String(effort.to_string()));
+        }
+
+        let _ = self
+            .server
+            .request("turn/settings/update", Value::Object(params))
+            .await;
+    }
+
     pub(super) async fn sync_mode_to_thread(
         &self,
         thread_id: &str,
@@ -58,26 +112,11 @@ impl CodexClient {
         if let Some(model) = current_model {
             params.insert(
                 "collaborationMode".to_string(),
-                json!({
-                    "mode": preset.collaboration_mode,
-                    "settings": {
-                        "model": model,
-                        "reasoning_effort": current_effort,
-                        "developer_instructions": Value::Null,
-                    }
-                }),
+                Self::build_collaboration_mode(preset.id, &model, current_effort.as_deref()),
             );
         }
 
-        match self
-            .server
-            .request("thread/settings/update", Value::Object(params))
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if is_codex_method_unavailable(&error) => Ok(()),
-            Err(error) => Err(error),
-        }
+        self.send_thread_settings_update(params).await
     }
 
     pub(super) async fn apply_mode_change(
@@ -117,29 +156,27 @@ impl CodexClient {
         let (next_effort, mode_id, active_turn_id) = {
             let guard = self.state.lock();
 
-            let model_info = guard
+            let effort = match guard
                 .config
                 .models
                 .iter()
-                .find(|entry| entry.slug == next_model);
-
-            let effort = if let Some(info) = model_info {
-                if info.supported_efforts.is_empty() {
-                    None
-                } else if guard
-                    .config
-                    .current_effort
-                    .as_ref()
-                    .is_some_and(|cur| info.supported_efforts.contains(cur))
+                .find(|entry| entry.slug == next_model)
+            {
+                Some(info) if info.supported_efforts.is_empty() => None,
+                Some(info)
+                    if guard
+                        .config
+                        .current_effort
+                        .as_ref()
+                        .is_some_and(|cur| info.supported_efforts.contains(cur)) =>
                 {
                     guard.config.current_effort.clone()
-                } else {
-                    info.default_effort
-                        .clone()
-                        .or_else(|| info.supported_efforts.first().cloned())
                 }
-            } else {
-                guard.config.current_effort.clone()
+                Some(info) => info
+                    .default_effort
+                    .clone()
+                    .or_else(|| info.supported_efforts.first().cloned()),
+                None => guard.config.current_effort.clone(),
             };
 
             let turn_id = guard
@@ -150,9 +187,6 @@ impl CodexClient {
             (effort, guard.config.mode_id.clone(), turn_id)
         };
 
-        let preset = get_codex_mode_preset(&mode_id)
-            .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
-            .expect("default Codex mode preset exists");
         let mut params = Map::new();
         params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
         params.insert("model".to_string(), Value::String(next_model.to_string()));
@@ -163,40 +197,19 @@ impl CodexClient {
 
         params.insert(
             "collaborationMode".to_string(),
-            json!({
-                "mode": preset.collaboration_mode,
-                "settings": {
-                    "model": next_model,
-                    "reasoning_effort": next_effort,
-                    "developer_instructions": Value::Null,
-                }
-            }),
+            Self::build_collaboration_mode(&mode_id, next_model, next_effort.as_deref()),
         );
 
-        match self
-            .server
-            .request("thread/settings/update", Value::Object(params))
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if is_codex_method_unavailable(&error) => {}
-            Err(error) => return Err(error),
-        }
+        self.send_thread_settings_update(params).await?;
 
         if let Some(turn_id) = active_turn_id {
-            let mut turn_params = Map::new();
-            turn_params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
-            turn_params.insert("turnId".to_string(), Value::String(turn_id));
-            turn_params.insert("model".to_string(), Value::String(next_model.to_string()));
-
-            if let Some(ref effort) = next_effort {
-                turn_params.insert("effort".to_string(), Value::String(effort.clone()));
-            }
-
-            let _ = self
-                .server
-                .request("turn/settings/update", Value::Object(turn_params))
-                .await;
+            self.send_turn_settings_update(
+                thread_id,
+                turn_id,
+                Some(next_model),
+                next_effort.as_deref(),
+            )
+            .await;
         }
 
         let mut guard = self.state.lock();
@@ -237,44 +250,16 @@ impl CodexClient {
         params.insert("effort".to_string(), Value::String(next_effort.to_string()));
 
         if let Some(model) = current_model {
-            let preset = get_codex_mode_preset(&mode_id)
-                .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
-                .expect("default Codex mode preset exists");
-
             params.insert(
                 "collaborationMode".to_string(),
-                json!({
-                    "mode": preset.collaboration_mode,
-                    "settings": {
-                        "model": model,
-                        "reasoning_effort": next_effort,
-                        "developer_instructions": Value::Null,
-                    }
-                }),
+                Self::build_collaboration_mode(&mode_id, &model, Some(next_effort)),
             );
         }
 
-        match self
-            .server
-            .request("thread/settings/update", Value::Object(params))
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if is_codex_method_unavailable(&error) => {}
-            Err(error) => return Err(error),
-        }
+        self.send_thread_settings_update(params).await?;
 
         if let Some(turn_id) = active_turn_id {
-            let _ = self
-                .server
-                .request(
-                    "turn/settings/update",
-                    json!({
-                        "threadId": thread_id,
-                        "turnId": turn_id,
-                        "effort": next_effort,
-                    }),
-                )
+            self.send_turn_settings_update(thread_id, turn_id, None, Some(next_effort))
                 .await;
         }
 

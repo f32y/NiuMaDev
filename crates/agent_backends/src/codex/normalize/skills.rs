@@ -3,9 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use nmd_agent_core::agent_client::PromptSubmission;
+use nmd_agent_core::normalize_common::{iter_enabled_mcp_servers, mcp_transport_to_json_object};
 use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_protocol::chat::SlashCommand;
-use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::mcp::McpServerConfig;
 use serde_json::{Map, Value, json};
 
 pub fn normalize_codex_skills(response: &Value) -> Vec<SlashCommand> {
@@ -252,59 +253,12 @@ pub fn map_prompt_to_codex_inputs(
 pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Value> {
     let mut map = Map::new();
 
-    for server in servers {
-        if !server.enabled {
-            continue;
+    for (name, server) in iter_enabled_mcp_servers(servers) {
+        if let Some(entry) =
+            mcp_transport_to_json_object(&server.transport, false, "http_headers", false)
+        {
+            map.insert(name.to_string(), entry);
         }
-
-        let name = server.name.trim();
-
-        if name.is_empty() {
-            continue;
-        }
-
-        let entry = match &server.transport {
-            McpTransportConfig::Http { url, headers, .. } => {
-                let mut obj = Map::new();
-                obj.insert("url".to_string(), Value::String(url.clone()));
-
-                if !headers.is_empty() {
-                    let mut hdrs = Map::new();
-                    for item in headers {
-                        hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
-                    }
-                    obj.insert("http_headers".to_string(), Value::Object(hdrs));
-                }
-
-                Value::Object(obj)
-            }
-            McpTransportConfig::Stdio {
-                command, args, env, ..
-            } => {
-                let mut obj = Map::new();
-                obj.insert("command".to_string(), Value::String(command.clone()));
-
-                if !args.is_empty() {
-                    obj.insert(
-                        "args".to_string(),
-                        Value::Array(args.iter().cloned().map(Value::String).collect()),
-                    );
-                }
-
-                if !env.is_empty() {
-                    let mut env_obj = Map::new();
-                    for item in env {
-                        env_obj.insert(item.name.clone(), Value::String(item.value.clone()));
-                    }
-                    obj.insert("env".to_string(), Value::Object(env_obj));
-                }
-
-                Value::Object(obj)
-            }
-            McpTransportConfig::Sse { .. } => continue,
-        };
-
-        map.insert(name.to_string(), entry);
     }
 
     if map.is_empty() {

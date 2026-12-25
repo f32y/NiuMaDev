@@ -20,11 +20,11 @@ use nmd_agent_core::agent_client::{
     normalize_chat_title,
 };
 use nmd_agent_core::drivers::is_elevated_permission_mode;
-use nmd_agent_core::normalize_common::json_u64;
+use nmd_agent_core::normalize_common::{json_u64, normalize_plan_steps};
 use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
-    ContextUsage, PlanStep, PlanStepPriority, PlanStepStatus, SlashCommand,
+    ContextUsage, PlanStep, PlanStepStatus, SlashCommand,
 };
 use serde_json::{Map, Value};
 
@@ -294,75 +294,20 @@ fn parse_markdown_plan_steps(markdown: &str) -> Vec<PlanStep> {
 }
 
 fn extract_update_steps_input(raw_input: Option<&Value>) -> Option<Vec<PlanStep>> {
-    let entries = raw_input?.as_object()?.get("steps")?.as_array()?;
+    let entries = raw_input?
+        .as_object()?
+        .get("steps")
+        .filter(|val| val.is_array())?;
 
-    let steps: Vec<PlanStep> = entries
-        .iter()
-        .filter_map(|entry| {
-            let obj = entry.as_object()?;
-
-            let content = obj
-                .get("title")
-                .or_else(|| obj.get("content"))
-                .and_then(Value::as_str)?
-                .trim();
-
-            if content.is_empty() {
-                return None;
-            }
-
-            let status = match obj.get("status").and_then(Value::as_str) {
-                Some("in_progress") => PlanStepStatus::InProgress,
-                Some("done" | "completed") => PlanStepStatus::Completed,
-                _ => PlanStepStatus::Pending,
-            };
-
-            Some(PlanStep {
-                content: content.to_string(),
-                status,
-                priority: None,
-            })
-        })
-        .collect();
-
-    Some(steps)
+    Some(normalize_plan_steps(
+        Some(entries),
+        &["title", "content"],
+        false,
+    ))
 }
 
 fn normalize_plan_entries(raw: Option<&Value>) -> Vec<PlanStep> {
-    let Some(entries) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let obj = entry.as_object()?;
-            let content = obj.get("content")?.as_str()?.trim();
-
-            if content.is_empty() {
-                return None;
-            }
-
-            let status = match obj.get("status").and_then(Value::as_str) {
-                Some("in_progress") => PlanStepStatus::InProgress,
-                Some("completed") => PlanStepStatus::Completed,
-                _ => PlanStepStatus::Pending,
-            };
-
-            let priority = match obj.get("priority").and_then(Value::as_str) {
-                Some("low") => Some(PlanStepPriority::Low),
-                Some("medium") => Some(PlanStepPriority::Medium),
-                Some("high") => Some(PlanStepPriority::High),
-                _ => None,
-            };
-
-            Some(PlanStep {
-                content: content.to_string(),
-                status,
-                priority,
-            })
-        })
-        .collect()
+    normalize_plan_steps(raw, &["content"], true)
 }
 
 fn normalize_commands(raw: Option<&Value>) -> Vec<SlashCommand> {

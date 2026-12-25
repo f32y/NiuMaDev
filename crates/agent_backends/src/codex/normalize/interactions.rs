@@ -8,15 +8,17 @@ use std::collections::BTreeMap;
 
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmd_agent_core::normalize_common::{
-    ParsedMcpElicitation, parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
+    ParsedMcpElicitation, build_question_field, encode_mcp_elicitation_question_response,
+    encode_mcp_elicitation_url_response, parse_labeled_question_options,
+    parse_mcp_elicitation_request, standard_permission_options, truncate_chars,
+    truncate_single_line,
 };
 use nmd_agent_core::utils::extract_str_any;
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{build_async_question_prompt, parse_async_question_reply_message};
 use nmd_protocol::chat::{
-    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
-    QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType,
-    UrlPrompt,
+    PermissionPrompt, QuestionField, QuestionPrompt, QuestionPromptDeliveryMode,
+    QuestionPromptSource, ToolCallType, UrlPrompt,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -53,114 +55,67 @@ pub fn normalize_codex_server_request(
     };
 
     match method {
-        "item/commandExecution/requestApproval" => {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            let is_cmd = method == "item/commandExecution/requestApproval";
+
             let item_id = obj
                 .get("itemId")
                 .or_else(|| obj.get("callId"))
                 .and_then(Value::as_str)
-                .unwrap_or("cmd-approval");
+                .unwrap_or(if is_cmd {
+                    "cmd-approval"
+                } else {
+                    "file-approval"
+                });
 
-            let command = obj
-                .get("command")
-                .and_then(Value::as_str)
-                .or_else(|| obj.get("reason").and_then(Value::as_str))
-                .unwrap_or("Execute shell command");
+            let (title, tool_type, raw_input_preview) = if is_cmd {
+                let command = obj
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .or_else(|| obj.get("reason").and_then(Value::as_str))
+                    .unwrap_or("Execute shell command");
 
-            let mut decision_map = BTreeMap::new();
-            decision_map.insert("accept".to_string(), Value::String("accept".to_string()));
-            decision_map.insert(
-                "accept_session".to_string(),
-                Value::String("acceptForSession".to_string()),
-            );
-            decision_map.insert("decline".to_string(), Value::String("decline".to_string()));
+                (
+                    format!("Run {}", truncate_single_line(command, 80)),
+                    ToolCallType::Execute,
+                    Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
+                )
+            } else {
+                let reason = obj
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Apply file edits");
 
-            let prompt = PermissionPrompt {
-                permission_request_id: Uuid::new_v4().to_string(),
-                tool_call_id: ToolCallId::from(item_id),
-                title: format!("Run {}", truncate_single_line(command, 80)),
-                tool_type: ToolCallType::Execute,
-                is_question: false,
-                raw_input_preview: Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
-                options: vec![
-                    PermissionOption {
-                        option_id: "accept".to_string(),
-                        name: "Allow once".to_string(),
-                        option_type: PermissionOptionType::AllowOnce,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "accept_session".to_string(),
-                        name: "Allow for session".to_string(),
-                        option_type: PermissionOptionType::AllowAlways,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "decline".to_string(),
-                        name: "Deny".to_string(),
-                        option_type: PermissionOptionType::RejectOnce,
-                        warning: None,
-                    },
-                ],
-                subagent_id: None,
-                subagent_label: None,
-                mcp_target: None,
+                (
+                    truncate_chars(reason, 80),
+                    ToolCallType::Edit,
+                    obj.get("grantRoot")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                )
             };
 
-            CodexNormalizedServerRequest::Permission {
-                prompt,
-                decision_map,
-                ty: CodexApprovalType::CommandOrFile,
-            }
-        }
-        "item/fileChange/requestApproval" => {
-            let item_id = obj
-                .get("itemId")
-                .or_else(|| obj.get("callId"))
-                .and_then(Value::as_str)
-                .unwrap_or("file-approval");
-
-            let reason = obj
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("Apply file edits");
-            let mut decision_map = BTreeMap::new();
-            decision_map.insert("accept".to_string(), Value::String("accept".to_string()));
-            decision_map.insert(
-                "accept_session".to_string(),
-                Value::String("acceptForSession".to_string()),
-            );
-            decision_map.insert("decline".to_string(), Value::String("decline".to_string()));
+            let decision_map = BTreeMap::from([
+                ("accept".to_string(), Value::String("accept".to_string())),
+                (
+                    "accept_session".to_string(),
+                    Value::String("acceptForSession".to_string()),
+                ),
+                ("decline".to_string(), Value::String("decline".to_string())),
+            ]);
 
             let prompt = PermissionPrompt {
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(item_id),
-                title: truncate_chars(reason, 80),
-                tool_type: ToolCallType::Edit,
+                title,
+                tool_type,
                 is_question: false,
-                raw_input_preview: obj
-                    .get("grantRoot")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                options: vec![
-                    PermissionOption {
-                        option_id: "accept".to_string(),
-                        name: "Allow once".to_string(),
-                        option_type: PermissionOptionType::AllowOnce,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "accept_session".to_string(),
-                        name: "Allow for session".to_string(),
-                        option_type: PermissionOptionType::AllowAlways,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "decline".to_string(),
-                        name: "Deny".to_string(),
-                        option_type: PermissionOptionType::RejectOnce,
-                        warning: None,
-                    },
-                ],
+                raw_input_preview,
+                options: standard_permission_options(
+                    ("accept", "Allow once"),
+                    Some(("accept_session", "Allow for session")),
+                    ("decline", "Deny"),
+                ),
                 subagent_id: None,
                 subagent_label: None,
                 mcp_target: None,
@@ -195,26 +150,11 @@ pub fn normalize_codex_server_request(
                 raw_input_preview: serde_json::to_string_pretty(&requested_permissions)
                     .ok()
                     .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS)),
-                options: vec![
-                    PermissionOption {
-                        option_id: "allow_turn".to_string(),
-                        name: "Allow for turn".to_string(),
-                        option_type: PermissionOptionType::AllowOnce,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "allow_session".to_string(),
-                        name: "Allow for session".to_string(),
-                        option_type: PermissionOptionType::AllowAlways,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "decline".to_string(),
-                        name: "Deny".to_string(),
-                        option_type: PermissionOptionType::RejectOnce,
-                        warning: None,
-                    },
-                ],
+                options: standard_permission_options(
+                    ("allow_turn", "Allow for turn"),
+                    Some(("allow_session", "Allow for session")),
+                    ("decline", "Deny"),
+                ),
                 subagent_id: None,
                 subagent_label: None,
                 mcp_target: None,
@@ -298,40 +238,11 @@ pub fn build_codex_user_input_response(
 }
 
 pub fn build_codex_mcp_question_response(decision: QuestionDecision) -> Value {
-    match decision {
-        QuestionDecision::Accepted { answers } => {
-            let content: Map<String, Value> = answers.into_iter().collect();
-            json!({
-                "action": "accept",
-                "content": Value::Object(content),
-                "_meta": Value::Null,
-            })
-        }
-        QuestionDecision::Declined => json!({
-            "action": "decline",
-            "content": Value::Null,
-            "_meta": Value::Null,
-        }),
-        QuestionDecision::Cancelled => json!({
-            "action": "cancel",
-            "content": Value::Null,
-            "_meta": Value::Null,
-        }),
-    }
+    encode_mcp_elicitation_question_response(decision, true)
 }
 
 pub fn build_codex_mcp_url_response(decision: UrlDecision) -> Value {
-    let action = match decision {
-        UrlDecision::Accepted => "accept",
-        UrlDecision::Declined => "decline",
-        UrlDecision::Cancelled => "cancel",
-    };
-
-    json!({
-        "action": action,
-        "content": Value::Null,
-        "_meta": Value::Null,
-    })
+    encode_mcp_elicitation_url_response(decision, true)
 }
 
 fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedServerRequest {
@@ -361,57 +272,18 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
             .to_string();
 
         let header = q.get("header").and_then(Value::as_str).map(str::to_string);
-
-        let options: Vec<QuestionOption> = q
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|opts| {
-                opts.iter()
-                    .filter_map(|opt| {
-                        let opt_obj = opt.as_object()?;
-                        let label = opt_obj.get("label")?.as_str()?.trim();
-
-                        if label.is_empty() {
-                            return None;
-                        }
-
-                        Some(QuestionOption {
-                            id: label.to_string(),
-                            label: label.to_string(),
-                            description: opt_obj
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                            recommended: None,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let input_kind = if options.is_empty() {
-            QuestionFieldType::Text
-        } else {
-            QuestionFieldType::SingleSelect
-        };
+        let (options, _) = parse_labeled_question_options(q.get("options"), true, false);
 
         question_ids.push(id.clone());
 
-        fields.push(QuestionField {
+        fields.push(build_question_field(
             id,
             header,
             prompt,
-            input_type: input_kind,
             options,
-            required: true,
-            allow_other: q.get("isOther").and_then(Value::as_bool).unwrap_or(true),
-            other_field_id: None,
-            other_placeholder: None,
-            default_value: None,
-            min_length: None,
-            min_items: None,
-            max_items: None,
-        });
+            false,
+            q.get("isOther").and_then(Value::as_bool).unwrap_or(true),
+        ));
     }
 
     if fields.is_empty() {

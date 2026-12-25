@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
+use nmd_agent_core::normalize_common::iter_enabled_mcp_servers;
 use nmd_agent_core::provider_env::{
     get_env_value, provider_custom_api_env_names, provider_has_custom_endpoint,
     resolve_custom_endpoint_base_url, resolve_effective_thought_option,
@@ -19,7 +20,7 @@ use nmd_agent_core::provider_env::{
 };
 use nmd_base::format::sanitize_ascii_ident;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
-use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -67,9 +68,8 @@ pub fn parse_dsh_launch_url_line(line: &str) -> Option<String> {
 
 /// Computes a deterministic SHA-256 fingerprint for enabled DSH MCP servers.
 pub fn compute_dsh_mcp_fingerprint(servers: &[McpServerConfig]) -> String {
-    let enabled: Vec<&McpServerConfig> = servers
-        .iter()
-        .filter(|srv| srv.enabled && !srv.name.trim().is_empty())
+    let enabled: Vec<&McpServerConfig> = iter_enabled_mcp_servers(servers)
+        .map(|(_, srv)| srv)
         .collect();
 
     if enabled.is_empty() {
@@ -393,70 +393,50 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
                 command, args, env, ..
             } => {
                 let server_name = normalize_dsh_server_name(&server.name, &mut used_names, idx);
-                insert_lines.push(format!(
-                    "    - id: {}",
-                    yaml_quote(&format!("niumadev-mcp-{idx}"))
-                ));
-                insert_lines.push("      name: '@deepseek-ai/dsh-mcp-client'".to_string());
-                insert_lines.push("      config:".to_string());
-                insert_lines.push(format!("        serverName: {}", yaml_quote(&server_name)));
-                insert_lines.push("        transport: stdio".to_string());
-                insert_lines.push(format!("        command: {}", yaml_quote(command)));
-                insert_lines.push("        failOnStartupError: false".to_string());
+
+                push_dsh_mcp_yaml_header(
+                    &mut insert_lines,
+                    idx,
+                    &server_name,
+                    "stdio",
+                    "command",
+                    command,
+                );
 
                 if !args.is_empty() {
                     let quoted: Vec<String> = args.iter().map(|arg| yaml_quote(arg)).collect();
                     insert_lines.push(format!("        args: [{}]", quoted.join(", ")));
                 }
 
-                let valid_env: Vec<_> = env
-                    .iter()
-                    .filter(|entry| !entry.name.trim().is_empty())
-                    .collect();
-
-                if !valid_env.is_empty() {
-                    insert_lines.push("        env:".to_string());
-
-                    for (env_idx, entry) in valid_env.iter().enumerate() {
-                        let secret_var = format!("NIUMADEV_DSH_MCP_{idx}_ENV_{env_idx}");
-                        extra_env.insert(secret_var.clone(), entry.value.clone());
-                        insert_lines.push(format!(
-                            "          {}: !!js process.env.{secret_var}",
-                            yaml_quote(&entry.name)
-                        ));
-                    }
-                }
+                push_dsh_mcp_secret_entries(
+                    &mut insert_lines,
+                    &mut extra_env,
+                    idx,
+                    "env",
+                    "ENV",
+                    env,
+                );
             }
             McpTransportConfig::Http { url, headers, .. } => {
                 let server_name = normalize_dsh_server_name(&server.name, &mut used_names, idx);
-                insert_lines.push(format!(
-                    "    - id: {}",
-                    yaml_quote(&format!("niumadev-mcp-{idx}"))
-                ));
-                insert_lines.push("      name: '@deepseek-ai/dsh-mcp-client'".to_string());
-                insert_lines.push("      config:".to_string());
-                insert_lines.push(format!("        serverName: {}", yaml_quote(&server_name)));
-                insert_lines.push("        transport: streamable-http".to_string());
-                insert_lines.push(format!("        url: {}", yaml_quote(url)));
-                insert_lines.push("        failOnStartupError: false".to_string());
 
-                let valid_headers: Vec<_> = headers
-                    .iter()
-                    .filter(|hdr| !hdr.name.trim().is_empty())
-                    .collect();
+                push_dsh_mcp_yaml_header(
+                    &mut insert_lines,
+                    idx,
+                    &server_name,
+                    "streamable-http",
+                    "url",
+                    url,
+                );
 
-                if !valid_headers.is_empty() {
-                    insert_lines.push("        headers:".to_string());
-
-                    for (hdr_idx, hdr) in valid_headers.iter().enumerate() {
-                        let secret_var = format!("NIUMADEV_DSH_MCP_{idx}_HDR_{hdr_idx}");
-                        extra_env.insert(secret_var.clone(), hdr.value.clone());
-                        insert_lines.push(format!(
-                            "          {}: !!js process.env.{secret_var}",
-                            yaml_quote(&hdr.name)
-                        ));
-                    }
-                }
+                push_dsh_mcp_secret_entries(
+                    &mut insert_lines,
+                    &mut extra_env,
+                    idx,
+                    "headers",
+                    "HDR",
+                    headers,
+                );
             }
             McpTransportConfig::Sse { .. } => {}
         }
@@ -602,6 +582,55 @@ fn normalize_dsh_server_name(raw: &str, used: &mut HashSet<String>, index: usize
     used.insert(fallback.clone());
 
     fallback
+}
+
+fn push_dsh_mcp_yaml_header(
+    insert_lines: &mut Vec<String>,
+    idx: usize,
+    server_name: &str,
+    transport: &str,
+    target_key: &str,
+    target_val: &str,
+) {
+    insert_lines.push(format!(
+        "    - id: {}",
+        yaml_quote(&format!("niumadev-mcp-{idx}"))
+    ));
+    insert_lines.push("      name: '@deepseek-ai/dsh-mcp-client'".to_string());
+    insert_lines.push("      config:".to_string());
+    insert_lines.push(format!("        serverName: {}", yaml_quote(server_name)));
+    insert_lines.push(format!("        transport: {transport}"));
+    insert_lines.push(format!("        {target_key}: {}", yaml_quote(target_val)));
+    insert_lines.push("        failOnStartupError: false".to_string());
+}
+
+fn push_dsh_mcp_secret_entries(
+    insert_lines: &mut Vec<String>,
+    extra_env: &mut BTreeMap<String, String>,
+    idx: usize,
+    yaml_key: &str,
+    env_tag: &str,
+    entries: &[McpKeyValueEntry],
+) {
+    let valid: Vec<_> = entries
+        .iter()
+        .filter(|entry| !entry.name.trim().is_empty())
+        .collect();
+
+    if valid.is_empty() {
+        return;
+    }
+
+    insert_lines.push(format!("        {yaml_key}:"));
+
+    for (entry_idx, entry) in valid.iter().enumerate() {
+        let secret_var = format!("NIUMADEV_DSH_MCP_{idx}_{env_tag}_{entry_idx}");
+        extra_env.insert(secret_var.clone(), entry.value.clone());
+        insert_lines.push(format!(
+            "          {}: !!js process.env.{secret_var}",
+            yaml_quote(&entry.name)
+        ));
+    }
 }
 
 fn yaml_quote(value: &str) -> String {

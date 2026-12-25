@@ -21,12 +21,12 @@ use nmd_agent_core::agent_client::{
 use nmd_agent_core::diff_builder::build_precomputed_unified_diff;
 use nmd_agent_core::mcp_approvals::format_mcp_tool_display;
 use nmd_agent_core::normalize_common::{
-    contains_any_ascii_ci, json_u64, truncate_chars, truncate_single_line,
+    contains_any_ascii_ci, json_u64, normalize_plan_steps, truncate_chars, truncate_single_line,
 };
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    ContextUsage, ContextUsageScope, PlanStep, PlanStepStatus, ScopedTokenUsage,
-    TokenUsageBreakdown, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
+    ContextUsage, ContextUsageScope, PlanStep, ScopedTokenUsage, TokenUsageBreakdown,
+    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
 };
 use serde_json::{Map, Value};
 
@@ -70,38 +70,7 @@ pub fn is_codex_auth_error(message: &str) -> bool {
 }
 
 pub fn normalize_codex_plan_steps(raw: Option<&Value>) -> Vec<PlanStep> {
-    let Some(entries) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let obj = entry.as_object()?;
-
-            let content = obj
-                .get("step")
-                .or_else(|| obj.get("content"))
-                .and_then(Value::as_str)?
-                .trim();
-
-            if content.is_empty() {
-                return None;
-            }
-
-            let status = match obj.get("status").and_then(Value::as_str) {
-                Some("inProgress" | "in_progress") => PlanStepStatus::InProgress,
-                Some("completed") => PlanStepStatus::Completed,
-                _ => PlanStepStatus::Pending,
-            };
-
-            Some(PlanStep {
-                content: content.to_string(),
-                status,
-                priority: None,
-            })
-        })
-        .collect()
+    normalize_plan_steps(raw, &["step", "content"], false)
 }
 
 fn parse_codex_token_usage_breakdown(entry: &Value) -> Option<TokenUsageBreakdown> {

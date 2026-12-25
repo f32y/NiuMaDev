@@ -8,14 +8,18 @@ use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{
-    ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldType, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, ToolCallType, ToolLocation, UrlPrompt,
+    ChatConfigOption, ConfigSelectOption, PermissionOption, PermissionOptionType, PlanStep,
+    PlanStepPriority, PlanStepStatus, QuestionField, QuestionFieldType, QuestionOption,
+    QuestionPrompt, QuestionPromptSource, ToolCallType, ToolDiff, ToolLocation, UrlPrompt,
 };
 use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor};
+use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{format_thought_level_label, thought_level_description};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::agent_client::{QuestionDecision, UrlDecision};
+use crate::diff_builder::build_precomputed_tool_diff;
 use crate::drivers::is_elevated_permission_mode;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
@@ -722,6 +726,373 @@ pub fn extract_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
         &["line", "StartLine"],
         true,
     )
+}
+
+/// Encodes an MCP form elicitation response payload, optionally attaching `_meta: null` for
+/// Codex app-server compatibility.
+pub fn encode_mcp_elicitation_question_response(
+    decision: QuestionDecision,
+    include_meta: bool,
+) -> Value {
+    match decision {
+        QuestionDecision::Accepted { answers } => {
+            let content: Map<String, Value> = answers.into_iter().collect();
+
+            if include_meta {
+                json!({
+                    "action": "accept",
+                    "content": Value::Object(content),
+                    "_meta": Value::Null,
+                })
+            } else {
+                json!({
+                    "action": "accept",
+                    "content": Value::Object(content),
+                })
+            }
+        }
+        QuestionDecision::Declined | QuestionDecision::Cancelled => {
+            let action = if matches!(decision, QuestionDecision::Declined) {
+                "decline"
+            } else {
+                "cancel"
+            };
+
+            if include_meta {
+                json!({
+                    "action": action,
+                    "content": Value::Null,
+                    "_meta": Value::Null,
+                })
+            } else {
+                json!({ "action": action })
+            }
+        }
+    }
+}
+
+/// Encodes an MCP URL elicitation response payload, optionally attaching `content`/`_meta` nulls
+/// for Codex app-server compatibility.
+pub fn encode_mcp_elicitation_url_response(decision: UrlDecision, include_meta: bool) -> Value {
+    let action = match decision {
+        UrlDecision::Accepted => "accept",
+        UrlDecision::Declined => "decline",
+        UrlDecision::Cancelled => "cancel",
+    };
+
+    if include_meta {
+        json!({
+            "action": action,
+            "content": Value::Null,
+            "_meta": Value::Null,
+        })
+    } else {
+        json!({ "action": action })
+    }
+}
+
+/// Builds the standard allow-once / optional allow-always / reject permission option list.
+pub fn standard_permission_options(
+    allow_once: (&str, &str),
+    allow_always: Option<(&str, &str)>,
+    reject: (&str, &str),
+) -> Vec<PermissionOption> {
+    let mut options = Vec::with_capacity(if allow_always.is_some() { 3 } else { 2 });
+
+    options.push(PermissionOption {
+        option_id: allow_once.0.to_string(),
+        name: allow_once.1.to_string(),
+        option_type: PermissionOptionType::AllowOnce,
+        warning: None,
+    });
+
+    if let Some((id, name)) = allow_always {
+        options.push(PermissionOption {
+            option_id: id.to_string(),
+            name: name.to_string(),
+            option_type: PermissionOptionType::AllowAlways,
+            warning: None,
+        });
+    }
+
+    options.push(PermissionOption {
+        option_id: reject.0.to_string(),
+        name: reject.1.to_string(),
+        option_type: PermissionOptionType::RejectOnce,
+        warning: None,
+    });
+
+    options
+}
+
+/// Parses labeled option arrays (`[{ "label", "description" }]`) into `QuestionOption`s and
+/// `(id, label)` lookup pairs shared by Claude, Codex, and DSH question prompts.
+pub fn parse_labeled_question_options(
+    raw: Option<&Value>,
+    id_from_label: bool,
+    trim_description: bool,
+) -> (Vec<QuestionOption>, Vec<(String, String)>) {
+    let mut options = Vec::new();
+    let mut pairs = Vec::new();
+
+    let Some(raw_opts) = raw.and_then(Value::as_array) else {
+        return (options, pairs);
+    };
+
+    for (idx, raw_opt) in raw_opts.iter().enumerate() {
+        let Some(opt_obj) = raw_opt.as_object() else {
+            continue;
+        };
+        let Some(label) = opt_obj
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            continue;
+        };
+
+        let opt_id = if id_from_label {
+            label.to_string()
+        } else {
+            format!("opt_{idx}")
+        };
+
+        let description = opt_obj
+            .get("description")
+            .and_then(Value::as_str)
+            .and_then(|val| {
+                if trim_description {
+                    let trimmed = val.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                } else {
+                    Some(val.to_string())
+                }
+            });
+
+        pairs.push((opt_id.clone(), label.to_string()));
+
+        options.push(QuestionOption {
+            id: opt_id,
+            label: label.to_string(),
+            description,
+            recommended: None,
+        });
+    }
+
+    (options, pairs)
+}
+
+/// Constructs a required `QuestionField`, selecting `Text`, `SingleSelect`, or `MultiSelect`
+/// from `options` and `multi_select`.
+pub fn build_question_field(
+    id: String,
+    header: Option<String>,
+    prompt: String,
+    options: Vec<QuestionOption>,
+    multi_select: bool,
+    allow_other: bool,
+) -> QuestionField {
+    let input_type = if options.is_empty() {
+        QuestionFieldType::Text
+    } else if multi_select {
+        QuestionFieldType::MultiSelect
+    } else {
+        QuestionFieldType::SingleSelect
+    };
+
+    QuestionField {
+        id,
+        header,
+        prompt,
+        input_type,
+        options,
+        required: true,
+        allow_other,
+        other_field_id: None,
+        other_placeholder: None,
+        default_value: None,
+        min_length: None,
+        min_items: None,
+        max_items: None,
+    }
+}
+
+/// Normalizes a JSON array of plan/todo entries across ACP, Codex, and DSH formats.
+pub fn normalize_plan_steps(
+    raw: Option<&Value>,
+    content_keys: &[&str],
+    parse_priority: bool,
+) -> Vec<PlanStep> {
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let obj = entry.as_object()?;
+
+            let content = content_keys
+                .iter()
+                .find_map(|key| obj.get(*key).and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|val| !val.is_empty())?;
+
+            let status = match obj.get("status").and_then(Value::as_str) {
+                Some("in_progress" | "inProgress") => PlanStepStatus::InProgress,
+                Some("completed" | "done") => PlanStepStatus::Completed,
+                _ => PlanStepStatus::Pending,
+            };
+
+            let priority = if parse_priority {
+                match obj.get("priority").and_then(Value::as_str) {
+                    Some("low") => Some(PlanStepPriority::Low),
+                    Some("medium") => Some(PlanStepPriority::Medium),
+                    Some("high") => Some(PlanStepPriority::High),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            Some(PlanStep {
+                content: content.to_string(),
+                status,
+                priority,
+            })
+        })
+        .collect()
+}
+
+/// Iterates enabled MCP server configs that have a non-empty trimmed name.
+pub fn iter_enabled_mcp_servers(
+    servers: &[McpServerConfig],
+) -> impl Iterator<Item = (&str, &McpServerConfig)> {
+    servers.iter().filter_map(|server| {
+        if !server.enabled {
+            return None;
+        }
+        let name = server.name.trim();
+        (!name.is_empty()).then_some((name, server))
+    })
+}
+
+/// Converts MCP key/value entries (headers or env vars) into a JSON object map.
+pub fn mcp_kv_to_json_map(entries: &[McpKeyValueEntry]) -> Map<String, Value> {
+    entries
+        .iter()
+        .map(|item| (item.name.clone(), Value::String(item.value.clone())))
+        .collect()
+}
+
+/// Serializes an MCP transport config into the JSON object shape expected by Claude (`include_type =
+/// true`, `header_key = "headers"`, `allow_sse = true`) or Codex (`include_type = false`,
+/// `header_key = "http_headers"`, `allow_sse = false`).
+pub fn mcp_transport_to_json_object(
+    transport: &McpTransportConfig,
+    include_type: bool,
+    header_key: &str,
+    allow_sse: bool,
+) -> Option<Value> {
+    let mut obj = Map::new();
+
+    match transport {
+        McpTransportConfig::Http { url, headers, .. } => {
+            if include_type {
+                obj.insert("type".to_string(), Value::String("http".to_string()));
+            }
+
+            obj.insert("url".to_string(), Value::String(url.clone()));
+
+            if !headers.is_empty() {
+                obj.insert(
+                    header_key.to_string(),
+                    Value::Object(mcp_kv_to_json_map(headers)),
+                );
+            }
+        }
+        McpTransportConfig::Sse { url, headers, .. } => {
+            if !allow_sse {
+                return None;
+            }
+            if include_type {
+                obj.insert("type".to_string(), Value::String("sse".to_string()));
+            }
+
+            obj.insert("url".to_string(), Value::String(url.clone()));
+
+            if !headers.is_empty() {
+                obj.insert(
+                    header_key.to_string(),
+                    Value::Object(mcp_kv_to_json_map(headers)),
+                );
+            }
+        }
+        McpTransportConfig::Stdio {
+            command, args, env, ..
+        } => {
+            if include_type {
+                obj.insert("type".to_string(), Value::String("stdio".to_string()));
+            }
+
+            obj.insert("command".to_string(), Value::String(command.clone()));
+
+            if !args.is_empty() {
+                obj.insert(
+                    "args".to_string(),
+                    Value::Array(args.iter().cloned().map(Value::String).collect()),
+                );
+            }
+
+            if !env.is_empty() {
+                obj.insert("env".to_string(), Value::Object(mcp_kv_to_json_map(env)));
+            }
+        }
+    }
+
+    Some(Value::Object(obj))
+}
+
+/// Normalizes a structured JSON diff entry (`{ path, oldText?, newText? }`) into a precomputed
+/// `ToolDiff`.
+pub fn normalize_text_diff_entry(
+    obj: &Map<String, Value>,
+    normalize_path: bool,
+    require_new_text: bool,
+    truncated_prefix: Option<&str>,
+) -> Option<ToolDiff> {
+    let raw_path = obj
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+
+    let path = if normalize_path {
+        normalize_local_path(raw_path)
+    } else {
+        raw_path.to_string()
+    };
+
+    let raw_old = obj.get("oldText").and_then(Value::as_str);
+
+    let raw_new = match obj.get("newText").and_then(Value::as_str) {
+        Some(text) => text,
+        None if require_new_text => return None,
+        None => "",
+    };
+
+    let upstream_truncated = truncated_prefix.is_some_and(|prefix| {
+        raw_old.is_some_and(|val| val.starts_with(prefix)) || raw_new.starts_with(prefix)
+    });
+
+    Some(build_precomputed_tool_diff(
+        path,
+        raw_old,
+        raw_new,
+        None,
+        upstream_truncated,
+    ))
 }
 
 #[cfg(test)]

@@ -555,21 +555,12 @@ pub(super) fn apply_follow_snapshot(
         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
     }
 
-    if let Some(active_attempt) = snapshot
-        .get("assistantStream")
-        .and_then(|s| s.get("activeAttempt"))
-        .and_then(Value::as_object)
-        && let Some(active_stream) = active_attempt.get("stream").and_then(Value::as_array)
-    {
-        let updates = extract_assistant_stream_record_updates(active_stream);
+    if let Some((active_attempt, updates)) = extract_snapshot_active_attempt(snapshot) {
         state
             .lock()
             .stream_tracker
             .adopt_snapshot_attempt(active_attempt, &updates);
-
-        for update in updates {
-            let _ = events_tx.send(update);
-        }
+        emit_dsh_stream_updates(events_tx, TranscriptTarget::Main, updates);
     }
 
     for job in server.get_session_jobs(session_id) {
@@ -841,6 +832,56 @@ impl DshAssistantStreamTracker {
     }
 }
 
+pub(super) fn extract_snapshot_active_attempt(
+    snapshot: &Value,
+) -> Option<(&Map<String, Value>, Vec<ClientEvent>)> {
+    let active_attempt = snapshot
+        .get("assistantStream")
+        .and_then(|s| s.get("activeAttempt"))
+        .and_then(Value::as_object)?;
+    let active_stream = active_attempt.get("stream").and_then(Value::as_array)?;
+    Some((
+        active_attempt,
+        extract_assistant_stream_record_updates(active_stream),
+    ))
+}
+
+pub(super) fn emit_dsh_stream_updates(
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    target: TranscriptTarget<'_>,
+    updates: Vec<ClientEvent>,
+) {
+    for update in updates {
+        let transcript = match update {
+            ClientEvent::AssistantTextDelta { delta } => {
+                Some(TranscriptEvent::AssistantTextDelta(delta))
+            }
+            ClientEvent::ThoughtTextDelta { delta } => {
+                Some(TranscriptEvent::ThoughtTextDelta(delta))
+            }
+            ClientEvent::AssistantImage(image) => Some(TranscriptEvent::AssistantImage(image)),
+            other => {
+                if matches!(target, TranscriptTarget::Main) {
+                    let _ = events_tx.send(other);
+                }
+                None
+            }
+        };
+
+        if let Some(ev) = transcript {
+            emit_transcript_event(events_tx, target, ev);
+        }
+    }
+}
+
+pub(super) fn is_replace_surface_op(event: &Map<String, Value>) -> bool {
+    event
+        .get("surfaceOp")
+        .and_then(|op| op.get("op"))
+        .and_then(Value::as_str)
+        == Some("replace")
+}
+
 pub(super) fn dsh_assistant_message_events(
     data: Option<&Value>,
     already_streamed: StreamedMessageCoverage,
@@ -1039,13 +1080,7 @@ pub(super) fn handle_session_event(
             }
         }
         "tool/result" => {
-            let is_replace = event
-                .get("surfaceOp")
-                .and_then(|op| op.get("op"))
-                .and_then(Value::as_str)
-                == Some("replace");
-
-            if is_replace {
+            if is_replace_surface_op(event) {
                 return false;
             }
 

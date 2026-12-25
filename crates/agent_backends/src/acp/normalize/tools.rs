@@ -4,12 +4,11 @@ use nmd_agent_core::agent_client::{
     ClientEvent, InlineImageSource, ToolCallUpdateData, TranscriptEvent,
     extract_inline_image_from_block, extract_inline_images_from_value,
 };
-use nmd_agent_core::diff_builder::build_precomputed_tool_diff;
 use nmd_agent_core::mcp_approvals::{
     extract_mcp_input_summary_and_text, extract_mcp_target_from_acp_fields,
     extract_shell_command_input, format_mcp_tool_display,
 };
-use nmd_agent_core::normalize_common::truncate_chars;
+use nmd_agent_core::normalize_common::{normalize_text_diff_entry, truncate_chars};
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
@@ -469,24 +468,5 @@ pub(super) fn extract_tool_output(
 }
 
 pub(super) fn normalize_diff_entry(obj: &Map<String, Value>) -> Option<ToolDiff> {
-    let raw_path = obj
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())?;
-    let path = normalize_local_path(raw_path);
-    let raw_old = obj.get("oldText").and_then(Value::as_str);
-    let raw_new = obj.get("newText").and_then(Value::as_str).unwrap_or("");
-
-    let old_has_marker = raw_old.is_some_and(|val| val.starts_with(TRUNCATED_OUTPUT_PREFIX));
-    let new_has_marker = raw_new.starts_with(TRUNCATED_OUTPUT_PREFIX);
-    let upstream_truncated = old_has_marker || new_has_marker;
-
-    Some(build_precomputed_tool_diff(
-        path,
-        raw_old,
-        raw_new,
-        None,
-        upstream_truncated,
-    ))
+    normalize_text_diff_entry(obj, true, false, Some(TRUNCATED_OUTPUT_PREFIX))
 }

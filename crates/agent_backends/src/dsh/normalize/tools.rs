@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use nmd_agent_core::agent_client::{InlineImageSource, extract_inline_image_from_block};
-use nmd_agent_core::diff_builder::build_precomputed_tool_diff;
 use nmd_agent_core::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use nmd_agent_core::normalize_common::{classify_common_tool_name, truncate_single_line};
+use nmd_agent_core::normalize_common::{
+    classify_common_tool_name, normalize_text_diff_entry, truncate_single_line,
+};
 use nmd_base::format::collapse_whitespace;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde_json::{Map, Value};
@@ -217,30 +218,11 @@ pub fn extract_dsh_tool_result_patch(
         .and_then(Value::as_array)
     {
         for entry in raw_diffs {
-            let Some(diff_obj) = entry.as_object() else {
-                continue;
-            };
-            let Some(path) = diff_obj
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-            else {
-                continue;
-            };
-            let Some(new_text) = diff_obj.get("newText").and_then(Value::as_str) else {
-                continue;
-            };
-
-            let old_text = diff_obj.get("oldText").and_then(Value::as_str);
-
-            diffs.push(build_precomputed_tool_diff(
-                path.to_string(),
-                old_text,
-                new_text,
-                None,
-                false,
-            ));
+            if let Some(diff_obj) = entry.as_object()
+                && let Some(diff) = normalize_text_diff_entry(diff_obj, false, true, None)
+            {
+                diffs.push(diff);
+            }
         }
     }
 

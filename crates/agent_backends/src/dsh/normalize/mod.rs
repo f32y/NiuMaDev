@@ -24,13 +24,13 @@ use nmd_agent_core::agent_client::{
     ClientEvent, PromptSubmission, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block,
 };
-use nmd_agent_core::normalize_common::{contains_any_ascii_ci, json_u64};
+use nmd_agent_core::normalize_common::{contains_any_ascii_ci, json_u64, normalize_plan_steps};
 use nmd_base::id::BackgroundTaskId;
 use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ChatSessionStats, ContextComposition,
-    ContextSegment, ContextUsage, ContextUsageScope, PlanStep, PlanStepStatus, ScopedTokenUsage,
-    SlashCommand, SlashCommandType, TokenUsageBreakdown,
+    ContextSegment, ContextUsage, ContextUsageScope, PlanStep, ScopedTokenUsage, SlashCommand,
+    SlashCommandType, TokenUsageBreakdown,
 };
 use serde_json::{Value, json};
 
@@ -428,33 +428,7 @@ pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {
 }
 
 pub fn normalize_dsh_todos_to_plan(raw: &Value) -> Vec<PlanStep> {
-    let Some(items) = raw.as_array() else {
-        return Vec::new();
-    };
-
-    items
-        .iter()
-        .filter_map(|entry| {
-            let obj = entry.as_object()?;
-            let content = obj.get("content")?.as_str()?.trim();
-
-            if content.is_empty() {
-                return None;
-            }
-
-            let status = match obj.get("status").and_then(Value::as_str) {
-                Some("in_progress") => PlanStepStatus::InProgress,
-                Some("completed") => PlanStepStatus::Completed,
-                _ => PlanStepStatus::Pending,
-            };
-
-            Some(PlanStep {
-                content: content.to_string(),
-                status,
-                priority: None,
-            })
-        })
-        .collect()
+    normalize_plan_steps(Some(raw), &["content"], false)
 }
 
 pub fn normalize_dsh_commands_and_skills(

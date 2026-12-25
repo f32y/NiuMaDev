@@ -18,16 +18,17 @@ use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 use super::events::{
-    DshAssistantStreamTracker, StreamedMessageCoverage, dsh_assistant_message_events,
-    dsh_tool_call_started_event, dsh_tool_result_event, parse_dsh_tool_call_data,
+    DshAssistantStreamTracker, dsh_assistant_message_events, dsh_tool_call_started_event,
+    dsh_tool_result_event, emit_dsh_stream_updates, extract_snapshot_active_attempt,
+    is_replace_surface_op, parse_dsh_tool_call_data,
 };
 use super::{
     ChildFollowEntry, DSH_SUBAGENT_DISCOVERY_DEBOUNCE, DshClientState,
     MAX_CONCURRENT_CHILD_FOLLOWS, MAX_DSH_SUBAGENT_DEPTH, MAX_DSH_SUBAGENTS, MAX_DSH_SUMMARY_CHARS,
 };
 use crate::dsh::normalize::{
-    extract_assistant_stream_record_updates, extract_dsh_assistant_usage_metrics,
-    extract_dsh_session_title, parse_dsh_model_selection,
+    ParsedDshToolCall, extract_dsh_assistant_usage_metrics, extract_dsh_session_title,
+    parse_dsh_model_selection,
 };
 use crate::dsh::pool::DshSharedServer;
 use crate::dsh::transport::DshStreamEvent;
@@ -407,46 +408,15 @@ pub(super) fn spawn_child_follow_stream(
                             }
                         }
 
-                        if let Some(active_attempt) = frame
-                            .get("assistantStream")
-                            .and_then(|s| s.get("activeAttempt"))
-                            .and_then(Value::as_object)
-                            && let Some(active_stream) =
-                                active_attempt.get("stream").and_then(Value::as_array)
+                        if let Some((active_attempt, updates)) =
+                            extract_snapshot_active_attempt(&frame)
                         {
-                            let updates = extract_assistant_stream_record_updates(active_stream);
                             stream_tracker.adopt_snapshot_attempt(active_attempt, &updates);
                             let target = TranscriptTarget::Subagent {
                                 subagent_id: &subagent_id,
                                 parent_subagent_id: parent_subagent_id.as_ref(),
                             };
-
-                            for update in updates {
-                                match update {
-                                    ClientEvent::AssistantTextDelta { delta } => {
-                                        emit_transcript_event(
-                                            &events_tx,
-                                            target,
-                                            TranscriptEvent::AssistantTextDelta(delta),
-                                        );
-                                    }
-                                    ClientEvent::ThoughtTextDelta { delta } => {
-                                        emit_transcript_event(
-                                            &events_tx,
-                                            target,
-                                            TranscriptEvent::ThoughtTextDelta(delta),
-                                        );
-                                    }
-                                    ClientEvent::AssistantImage(image) => {
-                                        emit_transcript_event(
-                                            &events_tx,
-                                            target,
-                                            TranscriptEvent::AssistantImage(image),
-                                        );
-                                    }
-                                    _ => {}
-                                }
-                            }
+                            emit_dsh_stream_updates(&events_tx, target, updates);
                         }
                     }
                     Some("assistant-stream") => {
@@ -573,97 +543,54 @@ pub(super) fn handle_child_session_event(
                 ..SubagentDelta::default()
             }));
         }
-        "user/message" => {
-            if let Some((text, images)) = extract_dsh_user_message(data) {
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id: subagent_id.clone(),
-                    parent_subagent_id,
-                    event: TranscriptEvent::UserMessage {
-                        text,
-                        images,
-                        created_at_ms: event.get("ts").and_then(Value::as_u64),
-                    },
-                });
-            }
-        }
-        "assistant/message" => {
-            let already_streamed = stream_tracker.take_streamed_coverage_for_message(event);
-            let mut text_parts = Vec::new();
+        "user/message" | "assistant/message" | "tool/call" | "tool/result" => {
             let target = TranscriptTarget::Subagent {
                 subagent_id,
                 parent_subagent_id: parent_subagent_id.as_ref(),
             };
+            let mut text_parts = Vec::new();
+            let mut trigger_discovery = false;
 
-            dsh_assistant_message_events(
-                data,
-                already_streamed,
+            process_dsh_child_transcript_event(
+                event,
+                Some(stream_tracker),
+                tool_names,
+                true,
                 |ev| emit_transcript_event(events_tx, target, ev),
                 |text| text_parts.push(text.to_string()),
+                |parsed| {
+                    trigger_discovery |= is_dsh_subagent_tool_name(&parsed.name);
+                    state.lock().cache_tool_call(parsed.clone());
+                },
             );
 
-            let tokens = data
-                .and_then(extract_dsh_assistant_usage_metrics)
-                .and_then(|sample| {
-                    let total = sample
-                        .total_input_tokens
-                        .unwrap_or(0)
-                        .saturating_add(sample.output_tokens.unwrap_or(0));
-                    (total > 0).then_some(total)
-                });
+            if event_type == "assistant/message" {
+                let tokens =
+                    data.and_then(extract_dsh_assistant_usage_metrics)
+                        .and_then(|sample| {
+                            let total = sample
+                                .total_input_tokens
+                                .unwrap_or(0)
+                                .saturating_add(sample.output_tokens.unwrap_or(0));
+                            (total > 0).then_some(total)
+                        });
 
-            let last_message = (!text_parts.is_empty())
-                .then(|| truncate_chars(&text_parts.join("\n"), MAX_DSH_SUMMARY_CHARS));
+                let last_message = (!text_parts.is_empty())
+                    .then(|| truncate_chars(&text_parts.join("\n"), MAX_DSH_SUMMARY_CHARS));
 
-            if tokens.is_some() || last_message.is_some() {
-                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id: subagent_id.clone(),
-                    parent_subagent_id,
-                    tokens,
-                    last_message,
-                    ..SubagentDelta::default()
-                }));
-            }
-        }
-        "tool/call" => {
-            if let Some(parsed) = parse_dsh_tool_call_data(data) {
-                let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
-                tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
-                state.lock().cache_tool_call(parsed.clone());
-
-                emit_transcript_event(
-                    events_tx,
-                    TranscriptTarget::Subagent {
-                        subagent_id,
-                        parent_subagent_id: parent_subagent_id.as_ref(),
-                    },
-                    dsh_tool_call_started_event(parsed),
-                );
-
-                if is_subagent_tool {
-                    schedule_subagent_discovery(server, subscriber_id, state, events_tx);
+                if tokens.is_some() || last_message.is_some() {
+                    let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                        subagent_id: subagent_id.clone(),
+                        parent_subagent_id,
+                        tokens,
+                        last_message,
+                        ..SubagentDelta::default()
+                    }));
                 }
             }
-        }
-        "tool/result" => {
-            let is_replace = event
-                .get("surfaceOp")
-                .and_then(|op| op.get("op"))
-                .and_then(Value::as_str)
-                == Some("replace");
 
-            if is_replace {
-                return;
-            }
-
-            if let Some(ev) = dsh_tool_result_event(data, |cid| tool_names.get(cid).cloned()) {
-                emit_transcript_event(
-                    events_tx,
-                    TranscriptTarget::Subagent {
-                        subagent_id,
-                        parent_subagent_id: parent_subagent_id.as_ref(),
-                    },
-                    ev,
-                );
+            if trigger_discovery {
+                schedule_subagent_discovery(server, subscriber_id, state, events_tx);
             }
         }
         _ => {}
@@ -709,6 +636,54 @@ pub(super) fn handle_child_projection_update(
     }
 }
 
+fn process_dsh_child_transcript_event(
+    event: &Map<String, Value>,
+    stream_tracker: Option<&mut DshAssistantStreamTracker>,
+    tool_names: &mut HashMap<String, String>,
+    skip_replace_results: bool,
+    mut on_event: impl FnMut(TranscriptEvent),
+    on_assistant_text: impl FnMut(&str),
+    mut on_tool_call: impl FnMut(&ParsedDshToolCall),
+) {
+    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let data = event.get("data");
+
+    match event_type {
+        "user/message" => {
+            if let Some((text, images)) = extract_dsh_user_message(data) {
+                on_event(TranscriptEvent::UserMessage {
+                    text,
+                    images,
+                    created_at_ms: event.get("ts").and_then(Value::as_u64),
+                });
+            }
+        }
+        "assistant/message" => {
+            let already_streamed = stream_tracker
+                .map(|tracker| tracker.take_streamed_coverage_for_message(event))
+                .unwrap_or_default();
+            dsh_assistant_message_events(data, already_streamed, on_event, on_assistant_text);
+        }
+        "tool/call" => {
+            if let Some(parsed) = parse_dsh_tool_call_data(data) {
+                tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
+                on_tool_call(&parsed);
+                on_event(dsh_tool_call_started_event(parsed));
+            }
+        }
+        "tool/result" => {
+            if skip_replace_results && is_replace_surface_op(event) {
+                return;
+            }
+
+            if let Some(ev) = dsh_tool_result_event(data, |cid| tool_names.get(cid).cloned()) {
+                on_event(ev);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn normalize_dsh_subagent_history(
     subagent_id: &SubagentId,
     records: &[Value],
@@ -719,49 +694,23 @@ pub(super) fn normalize_dsh_subagent_history(
     let mut last_assistant_text: Option<String> = None;
 
     for record in records {
-        let event = record
+        let Some(event) = record
             .get("event")
             .and_then(Value::as_object)
-            .or_else(|| record.as_object());
-
-        let Some(event) = event else {
+            .or_else(|| record.as_object())
+        else {
             continue;
         };
 
-        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-        let data = event.get("data");
-
-        match event_type {
-            "user/message" => {
-                if let Some((text, images)) = extract_dsh_user_message(data) {
-                    events.push(TranscriptEvent::UserMessage {
-                        text,
-                        images,
-                        created_at_ms: event.get("ts").and_then(Value::as_u64),
-                    });
-                }
-            }
-            "assistant/message" => {
-                dsh_assistant_message_events(
-                    data,
-                    StreamedMessageCoverage::default(),
-                    |ev| events.push(ev),
-                    |text| last_assistant_text = Some(text.to_string()),
-                );
-            }
-            "tool/call" => {
-                if let Some(parsed) = parse_dsh_tool_call_data(data) {
-                    tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
-                    events.push(dsh_tool_call_started_event(parsed));
-                }
-            }
-            "tool/result" => {
-                if let Some(ev) = dsh_tool_result_event(data, |cid| tool_names.get(cid).cloned()) {
-                    events.push(ev);
-                }
-            }
-            _ => {}
-        }
+        process_dsh_child_transcript_event(
+            event,
+            None,
+            &mut tool_names,
+            false,
+            |ev| events.push(ev),
+            |text| last_assistant_text = Some(text.to_string()),
+            |_| {},
+        );
     }
 
     let label =
@@ -832,7 +781,7 @@ pub(super) fn extract_dsh_user_message(
 mod subagent_tests {
     use serde_json::json;
 
-    use super::super::events::handle_session_event;
+    use super::super::events::{StreamedMessageCoverage, handle_session_event};
     use super::super::*;
     use super::*;
 

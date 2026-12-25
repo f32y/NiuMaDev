@@ -13,22 +13,23 @@ use nmd_agent_core::agent_client::{
 use nmd_agent_core::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
 use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_agent_core::normalize_common::{
-    NormalizedModelEntry, StandardConfigSpec, build_standard_config_options, contains_any_ascii_ci,
-    discovered_models_from_normalized, effort_options_from_levels, json_u64, options_from_presets,
-    truncate_chars,
+    NormalizedModelEntry, StandardConfigSpec, build_question_field, build_standard_config_options,
+    contains_any_ascii_ci, discovered_models_from_normalized, effort_options_from_levels,
+    encode_mcp_elicitation_question_response, encode_mcp_elicitation_url_response,
+    iter_enabled_mcp_servers, json_u64, mcp_transport_to_json_object, options_from_presets,
+    parse_labeled_question_options, standard_permission_options, truncate_chars,
 };
 use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
 use nmd_base::id::ToolCallId;
 use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
-    ContextComposition, ContextSegment, ContextUsage, ContextUsageScope, PermissionOption,
-    PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
-    SlashCommand, SlashCommandType, TokenUsageBreakdown, ToolDiff,
+    ContextComposition, ContextSegment, ContextUsage, ContextUsageScope, PermissionPrompt,
+    PlanStep, PlanStepStatus, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage, SlashCommand,
+    SlashCommandType, TokenUsageBreakdown, ToolDiff,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
-use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::mcp::McpServerConfig;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -280,75 +281,11 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
 pub fn build_claude_mcp_config_json(servers: &[McpServerConfig]) -> Option<String> {
     let mut map = Map::new();
 
-    for server in servers {
-        if !server.enabled {
-            continue;
+    for (name, server) in iter_enabled_mcp_servers(servers) {
+        if let Some(entry) = mcp_transport_to_json_object(&server.transport, true, "headers", true)
+        {
+            map.insert(name.to_string(), entry);
         }
-
-        let name = server.name.trim();
-
-        if name.is_empty() {
-            continue;
-        }
-
-        let entry = match &server.transport {
-            McpTransportConfig::Http { url, headers, .. } => {
-                let mut obj = Map::new();
-                obj.insert("type".to_string(), Value::String("http".to_string()));
-                obj.insert("url".to_string(), Value::String(url.clone()));
-
-                if !headers.is_empty() {
-                    let mut hdrs = Map::new();
-                    for item in headers {
-                        hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
-                    }
-                    obj.insert("headers".to_string(), Value::Object(hdrs));
-                }
-
-                Value::Object(obj)
-            }
-            McpTransportConfig::Sse { url, headers, .. } => {
-                let mut obj = Map::new();
-                obj.insert("type".to_string(), Value::String("sse".to_string()));
-                obj.insert("url".to_string(), Value::String(url.clone()));
-
-                if !headers.is_empty() {
-                    let mut hdrs = Map::new();
-                    for item in headers {
-                        hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
-                    }
-                    obj.insert("headers".to_string(), Value::Object(hdrs));
-                }
-
-                Value::Object(obj)
-            }
-            McpTransportConfig::Stdio {
-                command, args, env, ..
-            } => {
-                let mut obj = Map::new();
-                obj.insert("type".to_string(), Value::String("stdio".to_string()));
-                obj.insert("command".to_string(), Value::String(command.clone()));
-
-                if !args.is_empty() {
-                    obj.insert(
-                        "args".to_string(),
-                        Value::Array(args.iter().cloned().map(Value::String).collect()),
-                    );
-                }
-
-                if !env.is_empty() {
-                    let mut env_obj = Map::new();
-                    for item in env {
-                        env_obj.insert(item.name.clone(), Value::String(item.value.clone()));
-                    }
-                    obj.insert("env".to_string(), Value::Object(env_obj));
-                }
-
-                Value::Object(obj)
-            }
-        };
-
-        map.insert(name.to_string(), entry);
     }
 
     if map.is_empty() {
@@ -740,28 +677,11 @@ pub fn build_claude_permission_prompt(
         .and_then(Value::as_array)
         .is_some_and(|arr| !arr.is_empty());
 
-    let mut options = vec![PermissionOption {
-        option_id: "allow_once".to_string(),
-        name: "Allow once".to_string(),
-        option_type: PermissionOptionType::AllowOnce,
-        warning: None,
-    }];
-
-    if has_suggestions {
-        options.push(PermissionOption {
-            option_id: "allow_always".to_string(),
-            name: "Always allow".to_string(),
-            option_type: PermissionOptionType::AllowAlways,
-            warning: None,
-        });
-    }
-
-    options.push(PermissionOption {
-        option_id: "reject_once".to_string(),
-        name: "Deny".to_string(),
-        option_type: PermissionOptionType::RejectOnce,
-        warning: None,
-    });
+    let options = standard_permission_options(
+        ("allow_once", "Allow once"),
+        has_suggestions.then_some(("allow_always", "Always allow")),
+        ("reject_once", "Deny"),
+    );
 
     let raw_input_preview = if input.is_null() {
         None
@@ -876,47 +796,10 @@ pub fn parse_ask_user_question_prompt(
             .get("multiSelect")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let mut parsed_opts = Vec::new();
-        let mut question_opts = Vec::new();
-
-        if let Some(raw_opts) = entry.get("options").and_then(Value::as_array) {
-            for (opt_idx, raw_opt) in raw_opts.iter().enumerate() {
-                let Some(opt_obj) = raw_opt.as_object() else {
-                    continue;
-                };
-                let Some(label) = opt_obj
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                else {
-                    continue;
-                };
-
-                let opt_id = format!("opt_{opt_idx}");
-                parsed_opts.push((opt_id.clone(), label.to_string()));
-
-                question_opts.push(QuestionOption {
-                    id: opt_id,
-                    label: label.to_string(),
-                    description: opt_obj
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    recommended: None,
-                });
-            }
-        }
+        let (question_opts, parsed_opts) =
+            parse_labeled_question_options(entry.get("options"), false, false);
 
         let field_id = format!("q_{index}");
-
-        let input_kind = if question_opts.is_empty() {
-            QuestionFieldType::Text
-        } else if multi_select {
-            QuestionFieldType::MultiSelect
-        } else {
-            QuestionFieldType::SingleSelect
-        };
 
         specs.push(AskQuestionSpec {
             id: field_id.clone(),
@@ -925,21 +808,14 @@ pub fn parse_ask_user_question_prompt(
             options: parsed_opts,
         });
 
-        fields.push(QuestionField {
-            id: field_id,
+        fields.push(build_question_field(
+            field_id,
             header,
-            prompt: question_text.to_string(),
-            input_type: input_kind,
-            options: question_opts,
-            required: true,
-            allow_other: true,
-            other_field_id: None,
-            other_placeholder: None,
-            default_value: None,
-            min_length: None,
-            min_items: None,
-            max_items: None,
-        });
+            question_text.to_string(),
+            question_opts,
+            multi_select,
+            true,
+        ));
     }
 
     if specs.is_empty() {
@@ -1003,25 +879,11 @@ pub fn build_ask_user_question_response_payload(
 }
 
 pub fn build_claude_question_elicitation_response(decision: QuestionDecision) -> Value {
-    match decision {
-        QuestionDecision::Accepted { answers } => {
-            let content: Map<String, Value> = answers.into_iter().collect();
-            json!({
-                "action": "accept",
-                "content": Value::Object(content),
-            })
-        }
-        QuestionDecision::Declined => json!({ "action": "decline" }),
-        QuestionDecision::Cancelled => json!({ "action": "cancel" }),
-    }
+    encode_mcp_elicitation_question_response(decision, false)
 }
 
 pub fn build_claude_url_elicitation_response(decision: UrlDecision) -> Value {
-    match decision {
-        UrlDecision::Accepted => json!({ "action": "accept" }),
-        UrlDecision::Declined => json!({ "action": "decline" }),
-        UrlDecision::Cancelled => json!({ "action": "cancel" }),
-    }
+    encode_mcp_elicitation_url_response(decision, false)
 }
 
 pub fn build_control_response_success(request_id: &str, response: Value) -> Value {

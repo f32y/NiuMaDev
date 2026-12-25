@@ -2,11 +2,11 @@
 
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision};
 use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
-use nmd_base::id::ToolCallId;
-use nmd_protocol::chat::{
-    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
-    QuestionOption, QuestionPrompt, QuestionPromptSource,
+use nmd_agent_core::normalize_common::{
+    build_question_field, parse_labeled_question_options, standard_permission_options,
 };
+use nmd_base::id::ToolCallId;
+use nmd_protocol::chat::{PermissionPrompt, QuestionPrompt, QuestionPromptSource};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -87,20 +87,11 @@ pub fn normalize_dsh_waterfall_request(
                 tool_type: tool_kind,
                 is_question: false,
                 raw_input_preview: None,
-                options: vec![
-                    PermissionOption {
-                        option_id: "allow-once".to_string(),
-                        name: "Allow once".to_string(),
-                        option_type: PermissionOptionType::AllowOnce,
-                        warning: None,
-                    },
-                    PermissionOption {
-                        option_id: "reject-once".to_string(),
-                        name: "Reject".to_string(),
-                        option_type: PermissionOptionType::RejectOnce,
-                        warning: None,
-                    },
-                ],
+                options: standard_permission_options(
+                    ("allow-once", "Allow once"),
+                    None,
+                    ("reject-once", "Reject"),
+                ),
                 subagent_id: None,
                 subagent_label: None,
                 mcp_target,
@@ -285,55 +276,13 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
                 _ => None,
             });
 
-        let mut question_options = Vec::new();
-        let mut spec_options = Vec::new();
-
-        if let Some(opts) = item.get("options").and_then(Value::as_array) {
-            for (idx, opt) in opts.iter().enumerate() {
-                let Some(opt_obj) = opt.as_object() else {
-                    continue;
-                };
-                let Some(label) = opt_obj
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                else {
-                    continue;
-                };
-
-                let opt_id = format!("opt_{idx}");
-
-                let description = opt_obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_string);
-
-                spec_options.push((opt_id.clone(), label.to_string()));
-
-                question_options.push(QuestionOption {
-                    id: opt_id,
-                    label: label.to_string(),
-                    description,
-                    recommended: None,
-                });
-            }
-        }
+        let (question_options, spec_options) =
+            parse_labeled_question_options(item.get("options"), false, true);
 
         let multi_select = !is_approval
             && item.get("multiSelect").and_then(Value::as_bool) == Some(true)
             && !question_options.is_empty();
         let allow_other = !is_approval || question_options.is_empty();
-
-        let input_kind = if question_options.is_empty() {
-            QuestionFieldType::Text
-        } else if multi_select {
-            QuestionFieldType::MultiSelect
-        } else {
-            QuestionFieldType::SingleSelect
-        };
 
         specs.push(DshQuestionSpec {
             id: id.to_string(),
@@ -341,21 +290,14 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
             multi_select,
         });
 
-        fields.push(QuestionField {
-            id: id.to_string(),
+        fields.push(build_question_field(
+            id.to_string(),
             header,
-            prompt: base_prompt,
-            input_type: input_kind,
-            options: question_options,
-            required: true,
+            base_prompt,
+            question_options,
+            multi_select,
             allow_other,
-            other_field_id: None,
-            other_placeholder: None,
-            default_value: None,
-            min_length: None,
-            min_items: None,
-            max_items: None,
-        });
+        ));
     }
 
     if fields.is_empty() {
