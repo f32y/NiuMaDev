@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::{McpServerId, WorkspaceId};
-use rusqlite::params;
+use rusqlite::{Result as SqliteResult, Row, params};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use super::query_helpers::{RowCursor, exec_cached, query_all};
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::mcp::{
@@ -85,6 +86,43 @@ fn split_launch_for_storage<'a>(
     })
 }
 
+fn map_raw_mcp_row(row: &Row<'_>) -> SqliteResult<RawMcpServerRow> {
+    let mut c = RowCursor::new(row);
+
+    Ok(RawMcpServerRow {
+        id: c.text()?,
+        name: c.text()?,
+        scope: c.text()?,
+        workspace_id: c.opt_text()?,
+        config_json: c.text()?,
+        enabled: c.next()?,
+        updated_at_ms: c.next()?,
+    })
+}
+
+type SecretEntry<'a> = (&'static str, &'a str, &'a str);
+
+fn split_remote_transport_parts<'a>(
+    headers: &'a [McpKeyValueEntry],
+    launch: &'a Option<McpManagedLaunch>,
+) -> (
+    Vec<String>,
+    Option<StoredMcpManagedLaunch>,
+    Vec<SecretEntry<'a>>,
+) {
+    let mut keys = Vec::with_capacity(headers.len());
+    let mut secrets =
+        Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
+
+    for entry in headers {
+        keys.push(entry.name.clone());
+        secrets.push((ENTRY_KIND_HEADER, entry.name.as_str(), entry.value.as_str()));
+    }
+
+    let stored_launch = split_launch_for_storage(launch, &mut secrets);
+    (keys, stored_launch, secrets)
+}
+
 fn split_transport_for_storage(
     transport: &McpTransportConfig,
 ) -> (StoredMcpSkeleton, Vec<(&'static str, &str, &str)>) {
@@ -117,51 +155,30 @@ fn split_transport_for_storage(
             url,
             headers,
             launch,
-        } => {
-            let mut keys = Vec::with_capacity(headers.len());
-            let mut secrets =
-                Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
-
-            for entry in headers {
-                keys.push(entry.name.clone());
-                secrets.push((ENTRY_KIND_HEADER, entry.name.as_str(), entry.value.as_str()));
-            }
-
-            let stored_launch = split_launch_for_storage(launch, &mut secrets);
-
-            (
-                StoredMcpSkeleton::Http {
-                    url: url.clone(),
-                    header_keys: keys,
-                    launch: stored_launch,
-                },
-                secrets,
-            )
         }
-        McpTransportConfig::Sse {
+        | McpTransportConfig::Sse {
             url,
             headers,
             launch,
         } => {
-            let mut keys = Vec::with_capacity(headers.len());
-            let mut secrets =
-                Vec::with_capacity(headers.len() + launch.as_ref().map_or(0, |l| l.env.len()));
+            let (header_keys, stored_launch, secrets) =
+                split_remote_transport_parts(headers, launch);
 
-            for entry in headers {
-                keys.push(entry.name.clone());
-                secrets.push((ENTRY_KIND_HEADER, entry.name.as_str(), entry.value.as_str()));
-            }
-
-            let stored_launch = split_launch_for_storage(launch, &mut secrets);
-
-            (
+            let skeleton = if matches!(transport, McpTransportConfig::Http { .. }) {
+                StoredMcpSkeleton::Http {
+                    url: url.clone(),
+                    header_keys,
+                    launch: stored_launch,
+                }
+            } else {
                 StoredMcpSkeleton::Sse {
                     url: url.clone(),
-                    header_keys: keys,
+                    header_keys,
                     launch: stored_launch,
-                },
-                secrets,
-            )
+                }
+            };
+
+            (skeleton, secrets)
         }
     }
 }
@@ -225,6 +242,8 @@ fn assemble_mcp_server(
         }
     };
 
+    let is_http = matches!(skeleton, StoredMcpSkeleton::Http { .. });
+
     let transport = match skeleton {
         StoredMcpSkeleton::Stdio {
             command,
@@ -241,40 +260,40 @@ fn assemble_mcp_server(
             url,
             header_keys,
             launch,
-        } => McpTransportConfig::Http {
-            url,
-            headers: decrypt_entries(
-                &raw.id,
-                ENTRY_KIND_HEADER,
-                header_keys,
-                encrypted_map,
-                cipher,
-            ),
-            launch: launch.map(|l| McpManagedLaunch {
-                command: l.command,
-                args: l.args,
-                env: decrypt_entries(&raw.id, ENTRY_KIND_ENV, l.env_keys, encrypted_map, cipher),
-            }),
-        },
-        StoredMcpSkeleton::Sse {
+        }
+        | StoredMcpSkeleton::Sse {
             url,
             header_keys,
             launch,
-        } => McpTransportConfig::Sse {
-            url,
-            headers: decrypt_entries(
+        } => {
+            let headers = decrypt_entries(
                 &raw.id,
                 ENTRY_KIND_HEADER,
                 header_keys,
                 encrypted_map,
                 cipher,
-            ),
-            launch: launch.map(|l| McpManagedLaunch {
+            );
+
+            let launch = launch.map(|l| McpManagedLaunch {
                 command: l.command,
                 args: l.args,
                 env: decrypt_entries(&raw.id, ENTRY_KIND_ENV, l.env_keys, encrypted_map, cipher),
-            }),
-        },
+            });
+
+            if is_http {
+                McpTransportConfig::Http {
+                    url,
+                    headers,
+                    launch,
+                }
+            } else {
+                McpTransportConfig::Sse {
+                    url,
+                    headers,
+                    launch,
+                }
+            }
+        }
     };
 
     Some(McpServerConfig {
@@ -336,29 +355,16 @@ impl DbRead<'_> {
         &self,
         cipher: &SecretCipher,
     ) -> Result<Vec<McpServerConfig>, StorageError> {
-        let raw_rows: Vec<RawMcpServerRow> = {
-            let mut statement = self.raw().prepare_cached(
-                "SELECT m.id, m.name, m.scope, m.workspace_id, m.config_json, m.enabled, m.updated_at_ms
-                 FROM mcp_servers m
-                 LEFT JOIN workspaces w ON w.id = m.workspace_id
-                 WHERE m.scope = 'global' OR w.removed_at_ms IS NULL
-                 ORDER BY m.updated_at_ms DESC, m.id ASC",
-            )?;
-
-            let mapped = statement.query_map([], |row| {
-                Ok(RawMcpServerRow {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    scope: row.get(2)?,
-                    workspace_id: row.get(3)?,
-                    config_json: row.get(4)?,
-                    enabled: row.get(5)?,
-                    updated_at_ms: row.get(6)?,
-                })
-            })?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+        let raw_rows = query_all(
+            self.raw(),
+            "SELECT m.id, m.name, m.scope, m.workspace_id, m.config_json, m.enabled, m.updated_at_ms
+             FROM mcp_servers m
+             LEFT JOIN workspaces w ON w.id = m.workspace_id
+             WHERE m.scope = 'global' OR w.removed_at_ms IS NULL
+             ORDER BY m.updated_at_ms DESC, m.id ASC",
+            [],
+            map_raw_mcp_row,
+        )?;
 
         self.hydrate_mcp_servers(raw_rows, cipher)
     }
@@ -368,28 +374,15 @@ impl DbRead<'_> {
         workspace_id: &WorkspaceId,
         cipher: &SecretCipher,
     ) -> Result<Vec<McpServerConfig>, StorageError> {
-        let raw_rows: Vec<RawMcpServerRow> = {
-            let mut statement = self.raw().prepare_cached(
-                "SELECT id, name, scope, workspace_id, config_json, enabled, updated_at_ms
-                 FROM mcp_servers
-                 WHERE scope = 'workspace' AND workspace_id = ?1
-                 ORDER BY updated_at_ms DESC, id ASC",
-            )?;
-
-            let mapped = statement.query_map([workspace_id.as_str()], |row| {
-                Ok(RawMcpServerRow {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    scope: row.get(2)?,
-                    workspace_id: row.get(3)?,
-                    config_json: row.get(4)?,
-                    enabled: row.get(5)?,
-                    updated_at_ms: row.get(6)?,
-                })
-            })?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+        let raw_rows = query_all(
+            self.raw(),
+            "SELECT id, name, scope, workspace_id, config_json, enabled, updated_at_ms
+             FROM mcp_servers
+             WHERE scope = 'workspace' AND workspace_id = ?1
+             ORDER BY updated_at_ms DESC, id ASC",
+            [workspace_id.as_str()],
+            map_raw_mcp_row,
+        )?;
 
         self.hydrate_mcp_servers(raw_rows, cipher)
     }
@@ -468,10 +461,11 @@ impl DbWrite<'_> {
     }
 
     pub fn delete_mcp_server(&mut self, server_id: &McpServerId) -> Result<bool, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("DELETE FROM mcp_servers WHERE id = ?1")?;
-        let changes = statement.execute([server_id.as_str()])?;
+        let changes = exec_cached(
+            self.raw(),
+            "DELETE FROM mcp_servers WHERE id = ?1",
+            [server_id.as_str()],
+        )?;
         Ok(changes > 0)
     }
 }

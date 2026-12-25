@@ -7,7 +7,7 @@ use nmd_protocol::workspace::ChatLifecycle;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
-use super::query_helpers::{BackfillCursor, RowCursor};
+use super::query_helpers::{BackfillCursor, RowCursor, run_transcript_rowid_backfill};
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::SEARCH_INDEX_BACKFILL_STATE_KEY;
@@ -702,73 +702,57 @@ pub fn execute_earlier_chat_find(
     let mut match_count = 0usize;
     let mut latest_matching_seq: Option<i64> = None;
 
-    if case_sensitive {
-        let mut stmt = conn.prepare_cached(
+    let (sql, sql_filter): (&str, Option<&str>) = if case_sensitive {
+        (
             "SELECT seq, search_text
              FROM transcript_search_docs
              WHERE chat_id = ?1 AND tier = 0 AND seq < ?2 AND instr(search_text, ?3) > 0
              ORDER BY seq DESC",
-        )?;
-        let mut rows = stmt.query(params![chat_id.as_str(), before_seq, query])?;
-
-        while let Some(row) = rows.next()? {
-            let seq: i64 = row.get(0)?;
-            let text: String = row.get(1)?;
-            let hits = count_exact_occurrences(&text, query);
-
-            if hits > 0 {
-                match_count += hits;
-                if latest_matching_seq.is_none() {
-                    latest_matching_seq = Some(seq);
-                }
-            }
-        }
+            Some(query),
+        )
     } else if can_sql_lower_prefilter {
-        let lower_query = needle_lower.as_deref().unwrap_or("");
-
-        let mut stmt = conn.prepare_cached(
+        (
             "SELECT seq, search_text
              FROM transcript_search_docs
              WHERE chat_id = ?1 AND tier = 0 AND seq < ?2 AND instr(lower(search_text), ?3) > 0
              ORDER BY seq DESC",
-        )?;
-        let mut rows = stmt.query(params![chat_id.as_str(), before_seq, lower_query])?;
-
-        while let Some(row) = rows.next()? {
-            let seq: i64 = row.get(0)?;
-            let text: String = row.get(1)?;
-            let lowered = text.to_lowercase();
-            let hits = count_exact_occurrences(&lowered, lower_query);
-
-            if hits > 0 {
-                match_count += hits;
-                if latest_matching_seq.is_none() {
-                    latest_matching_seq = Some(seq);
-                }
-            }
-        }
+            Some(needle_lower.as_deref().unwrap_or("")),
+        )
     } else {
-        let lower_query = needle_lower.as_deref().unwrap_or("");
-
-        let mut stmt = conn.prepare_cached(
+        (
             "SELECT seq, search_text
              FROM transcript_search_docs
              WHERE chat_id = ?1 AND tier = 0 AND seq < ?2
              ORDER BY seq DESC",
-        )?;
-        let mut rows = stmt.query(params![chat_id.as_str(), before_seq])?;
+            None,
+        )
+    };
 
-        while let Some(row) = rows.next()? {
-            let seq: i64 = row.get(0)?;
-            let text: String = row.get(1)?;
+    let mut stmt = conn.prepare_cached(sql)?;
+
+    let mut rows = if let Some(filter) = sql_filter {
+        stmt.query(params![chat_id.as_str(), before_seq, filter])?
+    } else {
+        stmt.query(params![chat_id.as_str(), before_seq])?
+    };
+
+    let lower_query = needle_lower.as_deref().unwrap_or("");
+
+    while let Some(row) = rows.next()? {
+        let seq: i64 = row.get(0)?;
+        let text: String = row.get(1)?;
+
+        let hits = if case_sensitive {
+            count_exact_occurrences(&text, query)
+        } else {
             let lowered = text.to_lowercase();
-            let hits = count_exact_occurrences(&lowered, lower_query);
+            count_exact_occurrences(&lowered, lower_query)
+        };
 
-            if hits > 0 {
-                match_count += hits;
-                if latest_matching_seq.is_none() {
-                    latest_matching_seq = Some(seq);
-                }
+        if hits > 0 {
+            match_count += hits;
+            if latest_matching_seq.is_none() {
+                latest_matching_seq = Some(seq);
             }
         }
     }
@@ -831,121 +815,74 @@ impl DbWrite<'_> {
         &mut self,
         batch_size: usize,
     ) -> Result<SearchBackfillProgress, StorageError> {
-        let state = BackfillCursor::read(self.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?;
+        let outcome = run_transcript_rowid_backfill(
+            self,
+            SEARCH_INDEX_BACKFILL_STATE_KEY,
+            "SELECT rowid, chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+             FROM transcript_items
+             WHERE (?1 IS NULL OR rowid < ?1)
+             ORDER BY rowid DESC
+             LIMIT ?2",
+            batch_size,
+            |row| {
+                let mut c = RowCursor::new(row);
 
-        if state.done {
-            return Ok(SearchBackfillProgress {
-                indexed_docs: 0,
-                remaining_items: 0,
-                done: true,
-            });
-        }
-
-        let safe_batch = batch_size.max(1) as i64;
-
-        self.transaction(|tx| {
-            let rows: Vec<BackfillItemRow> = {
-                let mut stmt = tx.raw().prepare_cached(
-                    "SELECT rowid, chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                     FROM transcript_items
-                     WHERE (?1 IS NULL OR rowid < ?1)
-                     ORDER BY rowid DESC
-                     LIMIT ?2",
+                Ok(BackfillItemRow {
+                    rowid: c.next()?,
+                    chat_id: c.text()?,
+                    seq: c.next()?,
+                    item_id: c.text()?,
+                    turn: c.next()?,
+                    kind: c.text()?,
+                    payload_json: c.text()?,
+                    created_at_ms: c.next()?,
+                })
+            },
+            |conn, rows| {
+                let mut insert_stmt = conn.prepare_cached(
+                    "INSERT OR IGNORE INTO transcript_search_docs (
+                       chat_id, seq, item_id, turn, kind, tier, search_text, created_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )?;
 
-                let mapped = stmt.query_map(params![state.before_rowid, safe_batch], |row| {
-                    let mut c = RowCursor::new(row);
+                let mut indexed_docs = 0usize;
+                let mut indexed_bytes = 0usize;
+                let mut processed_rows = 0usize;
+                let mut min_rowid = i64::MAX;
 
-                    Ok(BackfillItemRow {
-                        rowid: c.next()?,
-                        chat_id: c.text()?,
-                        seq: c.next()?,
-                        item_id: c.text()?,
-                        turn: c.next()?,
-                        kind: c.text()?,
-                        payload_json: c.text()?,
-                        created_at_ms: c.next()?,
-                    })
-                })?;
+                for item in rows {
+                    min_rowid = min_rowid.min(item.rowid);
+                    processed_rows += 1;
 
-                mapped.collect::<Result<Vec<_>, _>>()?
-            };
+                    if let Some(doc) = extract_searchable_doc_from_json(&item.payload_json) {
+                        indexed_bytes += doc.text.len();
 
-            if rows.is_empty() {
-                BackfillCursor {
-                    done: true,
-                    before_rowid: None,
-                }
-                .write(tx.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?;
+                        let changes = insert_stmt.execute(params![
+                            item.chat_id,
+                            item.seq,
+                            item.item_id,
+                            item.turn,
+                            item.kind,
+                            i64::from(doc.tier),
+                            doc.text,
+                            item.created_at_ms,
+                        ])?;
+                        indexed_docs += changes;
+                    }
 
-                return Ok(SearchBackfillProgress {
-                    indexed_docs: 0,
-                    remaining_items: 0,
-                    done: true,
-                });
-            }
-
-            let mut insert_stmt = tx.raw().prepare_cached(
-                "INSERT OR IGNORE INTO transcript_search_docs (
-                   chat_id, seq, item_id, turn, kind, tier, search_text, created_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
-
-            let mut indexed_docs = 0usize;
-            let mut indexed_bytes = 0usize;
-            let mut processed_rows = 0usize;
-            let mut min_rowid = i64::MAX;
-
-            for item in &rows {
-                min_rowid = min_rowid.min(item.rowid);
-                processed_rows += 1;
-
-                if let Some(doc) = extract_searchable_doc_from_json(&item.payload_json) {
-                    indexed_bytes += doc.text.len();
-
-                    let changes = insert_stmt.execute(params![
-                        item.chat_id,
-                        item.seq,
-                        item.item_id,
-                        item.turn,
-                        item.kind,
-                        i64::from(doc.tier),
-                        doc.text,
-                        item.created_at_ms,
-                    ])?;
-                    indexed_docs += changes;
+                    if indexed_bytes >= BACKFILL_BATCH_MAX_TEXT_BYTES {
+                        break;
+                    }
                 }
 
-                if indexed_bytes >= BACKFILL_BATCH_MAX_TEXT_BYTES {
-                    break;
-                }
-            }
+                Ok((indexed_docs, processed_rows, min_rowid))
+            },
+        )?;
 
-            let reached_end = processed_rows == rows.len() && (rows.len() as i64) < safe_batch;
-
-            let remaining_items = if reached_end {
-                0
-            } else {
-                let count: i64 = tx
-                    .raw()
-                    .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
-                    .query_row([min_rowid], |row| row.get(0))?;
-                count.max(0) as usize
-            };
-
-            let done = reached_end || remaining_items == 0;
-
-            BackfillCursor {
-                done,
-                before_rowid: (!done).then_some(min_rowid),
-            }
-            .write(tx.raw(), SEARCH_INDEX_BACKFILL_STATE_KEY)?;
-
-            Ok(SearchBackfillProgress {
-                indexed_docs,
-                remaining_items,
-                done,
-            })
+        Ok(SearchBackfillProgress {
+            indexed_docs: outcome.indexed_count,
+            remaining_items: outcome.remaining_items,
+            done: outcome.done,
         })
     }
 

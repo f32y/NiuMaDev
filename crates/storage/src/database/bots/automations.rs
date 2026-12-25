@@ -6,10 +6,12 @@ use nmd_protocol::bot::{
     BotAutomationRunPatch, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
     BotAutomationTargetMode, BotAutomationTriggerType,
 };
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 
 use super::clamp_usize_limit;
-use crate::database::query_helpers::{RowCursor, parse_json_logged};
+use crate::database::query_helpers::{
+    RowCursor, UpdateBuilder, exec_cached, parse_json_logged, query_all, query_opt,
+};
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 
@@ -110,29 +112,19 @@ impl DbRead<'_> {
         &self,
         bot_id: Option<&BotId>,
     ) -> Result<Vec<BotAutomationRecord>, StorageError> {
-        if let Some(bot_id) = bot_id {
-            let sql = format!(
-                "SELECT {BOT_AUTOMATION_SELECT_COLUMNS}
-                 FROM bot_automations
-                 WHERE bot_id = ?1
-                 ORDER BY created_at_ms DESC"
-            );
-            let mut statement = self.raw().prepare_cached(&sql)?;
-            let rows = statement.query_map([bot_id.as_str()], map_bot_automation_row)?;
-            return rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
-        }
-
         let sql = format!(
             "SELECT {BOT_AUTOMATION_SELECT_COLUMNS}
              FROM bot_automations
+             WHERE (?1 IS NULL OR bot_id = ?1)
              ORDER BY created_at_ms DESC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_bot_automation_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(
+            self.raw(),
+            &sql,
+            [bot_id.map(BotId::as_str)],
+            map_bot_automation_row,
+        )
     }
 
     pub fn list_due_bot_automations(
@@ -145,26 +137,28 @@ impl DbRead<'_> {
              WHERE enabled = 1 AND next_run_at_ms IS NOT NULL AND next_run_at_ms <= ?1
              ORDER BY next_run_at_ms ASC, created_at_ms ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([u64_to_i64(now_ms)], map_bot_automation_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(
+            self.raw(),
+            &sql,
+            [u64_to_i64(now_ms)],
+            map_bot_automation_row,
+        )
     }
 
     pub fn get_bot_automation(
         &self,
         automation_id: &BotAutomationId,
     ) -> Result<Option<BotAutomationRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {BOT_AUTOMATION_SELECT_COLUMNS}
-             FROM bot_automations
-             WHERE id = ?1"
-        );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([automation_id.as_str()], map_bot_automation_row)
-            .optional()
-            .map_err(StorageError::from)
+        let sql =
+            format!("SELECT {BOT_AUTOMATION_SELECT_COLUMNS} FROM bot_automations WHERE id = ?1");
+
+        query_opt(
+            self.raw(),
+            &sql,
+            [automation_id.as_str()],
+            map_bot_automation_row,
+        )
     }
 
     pub fn list_bot_automation_runs(
@@ -179,14 +173,13 @@ impl DbRead<'_> {
              ORDER BY created_at_ms DESC
              LIMIT ?2"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map(
+
+        query_all(
+            self.raw(),
+            &sql,
             params![automation_id.as_str(), clamp_usize_limit(limit)],
             map_bot_automation_run_row,
-        )?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        )
     }
 
     pub fn list_recent_bot_automation_runs(
@@ -194,37 +187,20 @@ impl DbRead<'_> {
         bot_id: Option<&BotId>,
         limit: usize,
     ) -> Result<Vec<BotAutomationRunRecord>, StorageError> {
-        let limit_i64 = clamp_usize_limit(limit);
-
-        if let Some(bot_id) = bot_id {
-            let sql = format!(
-                "SELECT {BOT_AUTOMATION_RUN_SELECT_COLUMNS}
-                 FROM bot_automation_runs
-                 WHERE bot_id = ?1
-                 ORDER BY created_at_ms DESC
-                 LIMIT ?2"
-            );
-            let mut statement = self.raw().prepare_cached(&sql)?;
-            let rows = statement.query_map(
-                params![bot_id.as_str(), limit_i64],
-                map_bot_automation_run_row,
-            )?;
-
-            return rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
-        }
-
         let sql = format!(
             "SELECT {BOT_AUTOMATION_RUN_SELECT_COLUMNS}
              FROM bot_automation_runs
+             WHERE (?1 IS NULL OR bot_id = ?1)
              ORDER BY created_at_ms DESC
-             LIMIT ?1"
+             LIMIT ?2"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([limit_i64], map_bot_automation_run_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(
+            self.raw(),
+            &sql,
+            params![bot_id.map(BotId::as_str), clamp_usize_limit(limit)],
+            map_bot_automation_run_row,
+        )
     }
 
     pub fn list_non_terminal_bot_automation_runs(
@@ -236,10 +212,8 @@ impl DbRead<'_> {
              WHERE status IN ('pending', 'prechecking', 'running')
              ORDER BY created_at_ms ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_bot_automation_run_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(self.raw(), &sql, [], map_bot_automation_run_row)
     }
 
     pub fn get_bot_automation_run(
@@ -247,15 +221,15 @@ impl DbRead<'_> {
         run_id: &BotAutomationRunId,
     ) -> Result<Option<BotAutomationRunRecord>, StorageError> {
         let sql = format!(
-            "SELECT {BOT_AUTOMATION_RUN_SELECT_COLUMNS}
-             FROM bot_automation_runs
-             WHERE id = ?1"
+            "SELECT {BOT_AUTOMATION_RUN_SELECT_COLUMNS} FROM bot_automation_runs WHERE id = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([run_id.as_str()], map_bot_automation_run_row)
-            .optional()
-            .map_err(StorageError::from)
+
+        query_opt(
+            self.raw(),
+            &sql,
+            [run_id.as_str()],
+            map_bot_automation_run_row,
+        )
     }
 }
 
@@ -321,60 +295,45 @@ impl DbWrite<'_> {
         patch: BotAutomationPatch,
         updated_at_ms: u64,
     ) -> Result<BotAutomationRecord, StorageError> {
-        self.transaction(|tx| {
-            let mut record = tx
-                .read()
-                .get_bot_automation(automation_id)?
-                .ok_or_else(|| {
-                    StorageError::NotFound(format!("bot automation `{automation_id}` not found"))
-                })?;
+        let mut builder = UpdateBuilder::new();
 
-            if let Some(name) = patch.name {
-                record.name = name;
-            }
-            if let Some(prompt) = patch.prompt {
-                record.prompt = prompt;
-            }
-            if let Some(schedule) = patch.schedule {
-                record.schedule = schedule;
-            }
+        builder
+            .set_opt_text("name", patch.name.as_deref())
+            .set_opt_text("prompt", patch.prompt.as_deref())
+            .set_opt_json("schedule_json", patch.schedule.as_ref())?
+            .patch_text("timezone", &patch.timezone)
+            .set_opt_json("target_mode_json", patch.target_mode.as_ref())?
+            .patch_json("precheck_json", &patch.precheck)?
+            .set_opt_bool("enabled", patch.enabled)
+            .set_opt_bool("once", patch.once)
+            .set_opt_u64("missed_run_grace_ms", patch.missed_run_grace_ms)
+            .patch_u64("next_run_at_ms", patch.next_run_at_ms)
+            .patch_u64("last_run_at_ms", patch.last_run_at_ms)
+            .set_opt_u64("updated_at_ms", Some(updated_at_ms));
 
-            patch.timezone.apply_to(&mut record.timezone);
-
-            if let Some(target_mode) = patch.target_mode {
-                record.target_mode = target_mode;
-            }
-
-            patch.precheck.apply_to(&mut record.precheck);
-
-            if let Some(enabled) = patch.enabled {
-                record.enabled = enabled;
-            }
-            if let Some(once) = patch.once {
-                record.once = once;
-            }
-            if let Some(missed_run_grace_ms) = patch.missed_run_grace_ms {
-                record.missed_run_grace_ms = missed_run_grace_ms;
-            }
-
-            patch.next_run_at_ms.apply_to(&mut record.next_run_at_ms);
-            patch.last_run_at_ms.apply_to(&mut record.last_run_at_ms);
-            record.updated_at_ms = updated_at_ms;
-            tx.upsert_bot_automation(&record)?;
-
-            Ok(record)
-        })
+        builder
+            .execute_returning(
+                self.raw(),
+                "bot_automations",
+                "id",
+                automation_id.as_str(),
+                BOT_AUTOMATION_SELECT_COLUMNS,
+                map_bot_automation_row,
+            )?
+            .ok_or_else(|| {
+                StorageError::NotFound(format!("bot automation `{automation_id}` not found"))
+            })
     }
 
     pub fn delete_bot_automation(
         &mut self,
         automation_id: &BotAutomationId,
     ) -> Result<bool, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("DELETE FROM bot_automations WHERE id = ?1")?;
-        let deleted = statement.execute([automation_id.as_str()])?;
-        Ok(deleted > 0)
+        Ok(exec_cached(
+            self.raw(),
+            "DELETE FROM bot_automations WHERE id = ?1",
+            [automation_id.as_str()],
+        )? > 0)
     }
 
     pub fn create_bot_automation_run(
@@ -428,52 +387,32 @@ impl DbWrite<'_> {
         run_id: &BotAutomationRunId,
         patch: BotAutomationRunPatch,
     ) -> Result<BotAutomationRunRecord, StorageError> {
-        self.transaction(|tx| {
-            let mut run = tx.read().get_bot_automation_run(run_id)?.ok_or_else(|| {
-                StorageError::NotFound(format!("bot automation run `{run_id}` not found"))
-            })?;
+        let mut builder = UpdateBuilder::new();
 
-            if let Some(status) = patch.status {
-                run.status = status;
-            }
+        builder
+            .set_opt_mapped_text("status", patch.status, BotAutomationRunStatus::as_str)
+            .patch_u64("started_at_ms", patch.started_at_ms)
+            .patch_u64("finished_at_ms", patch.finished_at_ms)
+            .patch_text("chat_id", &patch.chat_id)
+            .patch_json("precheck_json", &patch.precheck)?
+            .patch_text("summary_text", &patch.summary_text)
+            .patch_text("error_text", &patch.error_text);
 
-            patch.started_at_ms.apply_to(&mut run.started_at_ms);
-            patch.finished_at_ms.apply_to(&mut run.finished_at_ms);
-            patch.chat_id.apply_to(&mut run.chat_id);
-            patch.precheck.apply_to(&mut run.precheck);
-            patch.summary_text.apply_to(&mut run.summary_text);
-            patch.error_text.apply_to(&mut run.error_text);
+        let updated = if builder.is_empty() {
+            self.read().get_bot_automation_run(run_id)?
+        } else {
+            builder.execute_returning(
+                self.raw(),
+                "bot_automation_runs",
+                "id",
+                run_id.as_str(),
+                BOT_AUTOMATION_RUN_SELECT_COLUMNS,
+                map_bot_automation_run_row,
+            )?
+        };
 
-            let precheck_json = run
-                .precheck
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-
-            let mut statement = tx.raw().prepare_cached(
-                "UPDATE bot_automation_runs
-                 SET status = ?1,
-                     started_at_ms = ?2,
-                     finished_at_ms = ?3,
-                     chat_id = ?4,
-                     precheck_json = ?5,
-                     summary_text = ?6,
-                     error_text = ?7
-                 WHERE id = ?8",
-            )?;
-
-            statement.execute(params![
-                run.status.as_str(),
-                run.started_at_ms.map(u64_to_i64),
-                run.finished_at_ms.map(u64_to_i64),
-                run.chat_id.as_deref(),
-                precheck_json.as_deref(),
-                run.summary_text.as_deref(),
-                run.error_text.as_deref(),
-                run.id.as_str(),
-            ])?;
-
-            Ok(run)
+        updated.ok_or_else(|| {
+            StorageError::NotFound(format!("bot automation run `{run_id}` not found"))
         })
     }
 
@@ -482,7 +421,8 @@ impl DbWrite<'_> {
         automation_id: &BotAutomationId,
         keep_limit: usize,
     ) -> Result<usize, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "DELETE FROM bot_automation_runs
              WHERE automation_id = ?1
                AND id NOT IN (
@@ -491,13 +431,7 @@ impl DbWrite<'_> {
                  ORDER BY created_at_ms DESC, rowid DESC
                  LIMIT ?2
                )",
-        )?;
-
-        let deleted = statement.execute(params![
-            automation_id.as_str(),
-            clamp_usize_limit(keep_limit),
-        ])?;
-
-        Ok(deleted)
+            params![automation_id.as_str(), clamp_usize_limit(keep_limit)],
+        )
     }
 }

@@ -15,7 +15,7 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::query_helpers::{BackfillCursor, RowCursor};
+use super::query_helpers::{BackfillCursor, RowCursor, run_transcript_rowid_backfill};
 use super::{Database, DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::RECAP_STATS_BACKFILL_STATE_KEY;
@@ -1456,124 +1456,77 @@ impl DbWrite<'_> {
         &mut self,
         batch_size: usize,
     ) -> Result<RecapBackfillProgress, StorageError> {
-        let state = BackfillCursor::read(self.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
+        let outcome = run_transcript_rowid_backfill(
+            self,
+            RECAP_STATS_BACKFILL_STATE_KEY,
+            "SELECT rowid, chat_id, seq, payload_json, created_at_ms
+             FROM transcript_items
+             WHERE (?1 IS NULL OR rowid < ?1)
+             ORDER BY rowid DESC
+             LIMIT ?2",
+            batch_size,
+            |row| {
+                let mut c = RowCursor::new(row);
 
-        if state.done {
-            return Ok(RecapBackfillProgress {
-                indexed_items: 0,
-                remaining_items: 0,
-                done: true,
-            });
-        }
+                Ok(BackfillRawRow {
+                    rowid: c.next()?,
+                    chat_id: c.text()?,
+                    seq: c.next()?,
+                    payload_json: c.text()?,
+                    created_at_ms: c.next()?,
+                })
+            },
+            |conn, rows| {
+                let mut chat_meta_cache: HashMap<String, (u64, Option<i64>)> = HashMap::new();
+                let mut indexed_items = 0usize;
+                let mut min_rowid = i64::MAX;
 
-        let safe_batch = batch_size.max(1) as i64;
+                for item in rows {
+                    min_rowid = min_rowid.min(item.rowid);
 
-        self.transaction(|tx| {
-            let rows: Vec<BackfillRawRow> = {
-                let mut stmt = tx.raw().prepare_cached(
-                    "SELECT rowid, chat_id, seq, payload_json, created_at_ms
-                     FROM transcript_items
-                     WHERE (?1 IS NULL OR rowid < ?1)
-                     ORDER BY rowid DESC
-                     LIMIT ?2",
-                )?;
+                    let Some(stats) = extract_recap_item_stats_from_json(&item.payload_json) else {
+                        continue;
+                    };
 
-                let mapped = stmt.query_map(params![state.before_rowid, safe_batch], |row| {
-                    let mut c = RowCursor::new(row);
+                    let (chat_created_ms, fork_cutoff) = match chat_meta_cache.get(&item.chat_id) {
+                        Some(&cached) => cached,
+                        None => {
+                            let resolved = resolve_chat_fork_cutoff_seq(conn, &item.chat_id)?;
+                            chat_meta_cache.insert(item.chat_id.clone(), resolved);
+                            resolved
+                        }
+                    };
 
-                    Ok(BackfillRawRow {
-                        rowid: c.next()?,
-                        chat_id: c.text()?,
-                        seq: c.next()?,
-                        payload_json: c.text()?,
-                        created_at_ms: c.next()?,
-                    })
-                })?;
+                    let effective_ts = if stats.created_at_ms > 0 {
+                        stats.created_at_ms
+                    } else if item.created_at_ms > 0 {
+                        i64_to_u64(item.created_at_ms)
+                    } else {
+                        chat_created_ms
+                    };
 
-                mapped.collect::<Result<Vec<_>, _>>()?
-            };
+                    let is_fork_inherited = fork_cutoff.is_some_and(|cutoff| item.seq <= cutoff);
 
-            if rows.is_empty() {
-                BackfillCursor {
-                    done: true,
-                    before_rowid: None,
+                    execute_upsert_stats(
+                        conn,
+                        &item.chat_id,
+                        item.seq,
+                        &stats,
+                        effective_ts,
+                        is_fork_inherited,
+                    )?;
+
+                    indexed_items += 1;
                 }
-                .write(tx.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
 
-                return Ok(RecapBackfillProgress {
-                    indexed_items: 0,
-                    remaining_items: 0,
-                    done: true,
-                });
-            }
+                Ok((indexed_items, rows.len(), min_rowid))
+            },
+        )?;
 
-            let mut chat_meta_cache: HashMap<String, (u64, Option<i64>)> = HashMap::new();
-            let mut indexed_items = 0usize;
-            let mut min_rowid = i64::MAX;
-
-            for item in &rows {
-                min_rowid = min_rowid.min(item.rowid);
-
-                let Some(stats) = extract_recap_item_stats_from_json(&item.payload_json) else {
-                    continue;
-                };
-
-                let (chat_created_ms, fork_cutoff) = match chat_meta_cache.get(&item.chat_id) {
-                    Some(&cached) => cached,
-                    None => {
-                        let resolved = resolve_chat_fork_cutoff_seq(tx.raw(), &item.chat_id)?;
-                        chat_meta_cache.insert(item.chat_id.clone(), resolved);
-                        resolved
-                    }
-                };
-
-                let effective_ts = if stats.created_at_ms > 0 {
-                    stats.created_at_ms
-                } else if item.created_at_ms > 0 {
-                    i64_to_u64(item.created_at_ms)
-                } else {
-                    chat_created_ms
-                };
-
-                let is_fork_inherited = fork_cutoff.is_some_and(|cutoff| item.seq <= cutoff);
-
-                execute_upsert_stats(
-                    tx.raw(),
-                    &item.chat_id,
-                    item.seq,
-                    &stats,
-                    effective_ts,
-                    is_fork_inherited,
-                )?;
-
-                indexed_items += 1;
-            }
-
-            let reached_end = (rows.len() as i64) < safe_batch;
-
-            let remaining_items = if reached_end {
-                0
-            } else {
-                let count: i64 = tx
-                    .raw()
-                    .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
-                    .query_row([min_rowid], |row| row.get(0))?;
-                count.max(0) as usize
-            };
-
-            let done = reached_end || remaining_items == 0;
-
-            BackfillCursor {
-                done,
-                before_rowid: (!done).then_some(min_rowid),
-            }
-            .write(tx.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?;
-
-            Ok(RecapBackfillProgress {
-                indexed_items,
-                remaining_items,
-                done,
-            })
+        Ok(RecapBackfillProgress {
+            indexed_items: outcome.indexed_count,
+            remaining_items: outcome.remaining_items,
+            done: outcome.done,
         })
     }
 }

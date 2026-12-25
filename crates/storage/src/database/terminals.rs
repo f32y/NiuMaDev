@@ -1,8 +1,8 @@
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::normalize_terminal_custom_title;
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::RowCursor;
+use super::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
 use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TerminalPlacement, TerminalRecord};
@@ -61,10 +61,8 @@ impl DbRead<'_> {
              WHERE w.removed_at_ms IS NULL
              ORDER BY t.created_at_ms ASC, t.id ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_terminal_row)?;
-        rows.collect::<SqliteResult<Vec<_>>>()
-            .map_err(StorageError::from)
+
+        query_all(self.raw(), &sql, [], map_terminal_row)
     }
 
     pub fn list_workspace_terminals(
@@ -76,19 +74,12 @@ impl DbRead<'_> {
              WHERE workspace_id = ?1
              ORDER BY created_at_ms ASC, id ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([workspace_id.as_str()], map_terminal_row)?;
-        rows.collect::<SqliteResult<Vec<_>>>()
-            .map_err(StorageError::from)
+        query_all(self.raw(), &sql, [workspace_id.as_str()], map_terminal_row)
     }
 
     pub fn get_terminal(&self, id: &TerminalId) -> Result<Option<TerminalRecord>, StorageError> {
         let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE id = ?1");
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([id.as_str()], map_terminal_row)
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(self.raw(), &sql, [id.as_str()], map_terminal_row)
     }
 
     pub fn get_chat_drawer(
@@ -96,11 +87,7 @@ impl DbRead<'_> {
         chat_id: &ChatId,
     ) -> Result<Option<TerminalRecord>, StorageError> {
         let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE chat_id = ?1");
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([chat_id.as_str()], map_terminal_row)
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(self.raw(), &sql, [chat_id.as_str()], map_terminal_row)
     }
 }
 
@@ -160,19 +147,13 @@ impl DbWrite<'_> {
         shell: &str,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let changed = exec_cached(
+            self.raw(),
             "UPDATE terminals
              SET title = ?2, cwd = ?3, shell = ?4, updated_at_ms = ?5
              WHERE id = ?1",
+            params![id.as_str(), title, cwd, shell, u64_to_i64(updated_at_ms)],
         )?;
-
-        let changed = statement.execute(params![
-            id.as_str(),
-            title,
-            cwd,
-            shell,
-            u64_to_i64(updated_at_ms),
-        ])?;
 
         Ok(changed > 0)
     }
@@ -185,17 +166,17 @@ impl DbWrite<'_> {
     ) -> Result<bool, StorageError> {
         let normalized = normalize_terminal_custom_title(custom_title);
 
-        let mut statement = self.raw().prepare_cached(
+        let changed = exec_cached(
+            self.raw(),
             "UPDATE terminals
              SET custom_title = ?2, updated_at_ms = ?3
              WHERE id = ?1",
+            params![
+                id.as_str(),
+                normalized.as_deref(),
+                u64_to_i64(updated_at_ms)
+            ],
         )?;
-
-        let changed = statement.execute(params![
-            id.as_str(),
-            normalized.as_deref(),
-            u64_to_i64(updated_at_ms),
-        ])?;
 
         Ok(changed > 0)
     }
@@ -206,17 +187,17 @@ impl DbWrite<'_> {
         hibernated: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let changed = exec_cached(
+            self.raw(),
             "UPDATE terminals
              SET hibernated = ?2, updated_at_ms = ?3
              WHERE id = ?1",
+            params![
+                id.as_str(),
+                i64::from(hibernated),
+                u64_to_i64(updated_at_ms)
+            ],
         )?;
-
-        let changed = statement.execute(params![
-            id.as_str(),
-            i64::from(hibernated),
-            u64_to_i64(updated_at_ms),
-        ])?;
 
         Ok(changed > 0)
     }
@@ -227,17 +208,13 @@ impl DbWrite<'_> {
         open: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let changed = exec_cached(
+            self.raw(),
             "UPDATE terminals
              SET drawer_open = ?2, updated_at_ms = ?3
              WHERE id = ?1 AND chat_id IS NOT NULL",
+            params![id.as_str(), i64::from(open), u64_to_i64(updated_at_ms)],
         )?;
-
-        let changed = statement.execute(params![
-            id.as_str(),
-            i64::from(open),
-            u64_to_i64(updated_at_ms),
-        ])?;
 
         Ok(changed > 0)
     }
@@ -247,12 +224,14 @@ impl DbWrite<'_> {
         id: &TerminalId,
         promoted_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let changed = exec_cached(
+            self.raw(),
             "UPDATE terminals
              SET chat_id = NULL, drawer_open = 0, created_at_ms = ?2, updated_at_ms = ?2
              WHERE id = ?1 AND chat_id IS NOT NULL",
+            params![id.as_str(), u64_to_i64(promoted_at_ms)],
         )?;
-        let changed = statement.execute(params![id.as_str(), u64_to_i64(promoted_at_ms)])?;
+
         Ok(changed > 0)
     }
 
@@ -262,26 +241,27 @@ impl DbWrite<'_> {
         to_chat_id: &ChatId,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let changed = exec_cached(
+            self.raw(),
             "UPDATE terminals
              SET chat_id = ?2, updated_at_ms = ?3
              WHERE chat_id = ?1",
+            params![
+                from_chat_id.as_str(),
+                to_chat_id.as_str(),
+                u64_to_i64(updated_at_ms),
+            ],
         )?;
-
-        let changed = statement.execute(params![
-            from_chat_id.as_str(),
-            to_chat_id.as_str(),
-            u64_to_i64(updated_at_ms),
-        ])?;
 
         Ok(changed > 0)
     }
 
     pub fn delete_terminal(&mut self, id: &TerminalId) -> Result<bool, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("DELETE FROM terminals WHERE id = ?1")?;
-        let changed = statement.execute([id.as_str()])?;
+        let changed = exec_cached(
+            self.raw(),
+            "DELETE FROM terminals WHERE id = ?1",
+            [id.as_str()],
+        )?;
         Ok(changed > 0)
     }
 }

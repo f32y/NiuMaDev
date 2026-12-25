@@ -2,10 +2,12 @@
 
 use nmd_base::id::{BotId, ChatId, ProviderId, WorkspaceId};
 use nmd_protocol::bot::{BotRecord, BotRecordPatch};
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 
-use crate::database::query_helpers::{RowCursor, parse_json_logged};
+use crate::database::query_helpers::{
+    RowCursor, exec_cached, parse_json_logged, query_all, query_opt,
+};
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::WorkspaceConfig;
@@ -65,52 +67,25 @@ impl DbRead<'_> {
              FROM bots
              ORDER BY sort_order ASC, created_at_ms ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_bot_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        query_all(self.raw(), &sql, [], map_bot_row)
     }
 
     pub fn get_bot(&self, bot_id: &BotId) -> Result<Option<BotRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {BOT_SELECT_COLUMNS}
-             FROM bots
-             WHERE id = ?1"
-        );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([bot_id.as_str()], map_bot_row)
-            .optional()
-            .map_err(StorageError::from)
+        let sql = format!("SELECT {BOT_SELECT_COLUMNS} FROM bots WHERE id = ?1");
+        query_opt(self.raw(), &sql, [bot_id.as_str()], map_bot_row)
     }
 
     pub fn get_bot_by_slug(&self, slug: &str) -> Result<Option<BotRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {BOT_SELECT_COLUMNS}
-             FROM bots
-             WHERE slug = ?1"
-        );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([slug], map_bot_row)
-            .optional()
-            .map_err(StorageError::from)
+        let sql = format!("SELECT {BOT_SELECT_COLUMNS} FROM bots WHERE slug = ?1");
+        query_opt(self.raw(), &sql, [slug], map_bot_row)
     }
 
     pub fn get_bot_by_workspace_id(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Option<BotRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {BOT_SELECT_COLUMNS}
-             FROM bots
-             WHERE workspace_id = ?1"
-        );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([workspace_id.as_str()], map_bot_row)
-            .optional()
-            .map_err(StorageError::from)
+        let sql = format!("SELECT {BOT_SELECT_COLUMNS} FROM bots WHERE workspace_id = ?1");
+        query_opt(self.raw(), &sql, [workspace_id.as_str()], map_bot_row)
     }
 }
 
@@ -257,15 +232,15 @@ impl DbWrite<'_> {
             ])?;
 
             if name_changed {
-                let mut ws_stmt = tx.raw().prepare_cached(
+                exec_cached(
+                    tx.raw(),
                     "UPDATE workspaces SET name = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                    params![
+                        bot.name,
+                        u64_to_i64(updated_at_ms),
+                        bot.workspace_id.as_str(),
+                    ],
                 )?;
-
-                ws_stmt.execute(params![
-                    bot.name,
-                    u64_to_i64(updated_at_ms),
-                    bot.workspace_id.as_str(),
-                ])?;
             }
 
             Ok(bot)

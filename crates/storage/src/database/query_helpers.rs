@@ -4,14 +4,52 @@
 use nmd_base::FieldPatch;
 use rusqlite::types::{FromSql, Value as SqlValue};
 use rusqlite::{
-    Connection, OptionalExtension, Result as SqliteResult, Row, params, params_from_iter,
+    Connection, OptionalExtension, Params, Result as SqliteResult, Row, params, params_from_iter,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use super::{i64_to_u64, now_ms, parse_string_array_json, parse_validated_array_json, u64_to_i64};
+use super::{
+    DbWrite, i64_to_u64, now_ms, parse_string_array_json, parse_validated_array_json, u64_to_i64,
+};
 use crate::error::StorageError;
+
+/// Prepares and caches `sql`, maps every returned row, and collects them into a `Vec`.
+pub(super) fn query_all<T, P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    mapper: impl FnMut(&Row<'_>) -> SqliteResult<T>,
+) -> Result<Vec<T>, StorageError> {
+    let mut statement = conn.prepare_cached(sql)?;
+    let rows = statement.query_map(params, mapper)?;
+    rows.collect::<SqliteResult<Vec<_>>>()
+        .map_err(StorageError::from)
+}
+
+/// Prepares and caches `sql`, returning `Ok(None)` when no row matches.
+pub(super) fn query_opt<T, P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    mapper: impl FnMut(&Row<'_>) -> SqliteResult<T>,
+) -> Result<Option<T>, StorageError> {
+    let mut statement = conn.prepare_cached(sql)?;
+    statement
+        .query_row(params, mapper)
+        .optional()
+        .map_err(StorageError::from)
+}
+
+/// Prepares and caches `sql` and executes it, returning the number of affected rows.
+pub(super) fn exec_cached<P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<usize, StorageError> {
+    Ok(conn.prepare_cached(sql)?.execute(params)?)
+}
 
 /// Tolerantly decodes a JSON column value, logging a structured warning and returning `None` on
 /// corruption so one malformed field never breaks reading the rest of the table.
@@ -213,6 +251,29 @@ impl UpdateBuilder {
         }
     }
 
+    pub(super) fn set_opt_json<T: Serialize>(
+        &mut self,
+        column: &'static str,
+        value: Option<&T>,
+    ) -> Result<&mut Self, StorageError> {
+        if let Some(value) = value {
+            self.set_text(column, serde_json::to_string(value)?);
+        }
+        Ok(self)
+    }
+
+    pub(super) fn patch_json<T: Serialize>(
+        &mut self,
+        column: &'static str,
+        patch: &FieldPatch<T>,
+    ) -> Result<&mut Self, StorageError> {
+        match patch {
+            FieldPatch::Unchanged => Ok(self),
+            FieldPatch::Clear => Ok(self.set(column, SqlValue::Null)),
+            FieldPatch::Set(value) => Ok(self.set_text(column, serde_json::to_string(value)?)),
+        }
+    }
+
     pub(super) fn execute_returning<T>(
         mut self,
         conn: &Connection,
@@ -299,6 +360,89 @@ impl BackfillCursor {
 
         Ok(())
     }
+}
+
+/// Outcome returned by one incremental reverse-rowid backfill step over `transcript_items`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BackfillBatchOutcome {
+    pub(super) indexed_count: usize,
+    pub(super) remaining_items: usize,
+    pub(super) done: bool,
+}
+
+/// Executes one incremental reverse-rowid backfill batch over `transcript_items` inside a
+/// transaction, persisting the updated [`BackfillCursor`] under `state_key`.
+///
+/// `process_batch` receives `(conn, rows)` and returns `(indexed_count, processed_rows, min_rowid)`.
+pub(super) fn run_transcript_rowid_backfill<R>(
+    writer: &mut DbWrite<'_>,
+    state_key: &str,
+    select_sql: &str,
+    batch_size: usize,
+    map_row: impl FnMut(&Row<'_>) -> SqliteResult<R>,
+    process_batch: impl FnOnce(&Connection, &[R]) -> Result<(usize, usize, i64), StorageError>,
+) -> Result<BackfillBatchOutcome, StorageError> {
+    let state = BackfillCursor::read(writer.raw(), state_key)?;
+
+    if state.done {
+        return Ok(BackfillBatchOutcome {
+            indexed_count: 0,
+            remaining_items: 0,
+            done: true,
+        });
+    }
+
+    let safe_batch = batch_size.max(1) as i64;
+
+    writer.transaction(|tx| {
+        let rows = query_all(
+            tx.raw(),
+            select_sql,
+            params![state.before_rowid, safe_batch],
+            map_row,
+        )?;
+
+        if rows.is_empty() {
+            BackfillCursor {
+                done: true,
+                before_rowid: None,
+            }
+            .write(tx.raw(), state_key)?;
+
+            return Ok(BackfillBatchOutcome {
+                indexed_count: 0,
+                remaining_items: 0,
+                done: true,
+            });
+        }
+
+        let (indexed_count, processed_rows, min_rowid) = process_batch(tx.raw(), &rows)?;
+        let reached_end = processed_rows == rows.len() && (rows.len() as i64) < safe_batch;
+
+        let remaining_items = if reached_end {
+            0
+        } else {
+            let count: i64 = tx
+                .raw()
+                .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
+                .query_row([min_rowid], |row| row.get(0))?;
+            count.max(0) as usize
+        };
+
+        let done = reached_end || remaining_items == 0;
+
+        BackfillCursor {
+            done,
+            before_rowid: (!done).then_some(min_rowid),
+        }
+        .write(tx.raw(), state_key)?;
+
+        Ok(BackfillBatchOutcome {
+            indexed_count,
+            remaining_items,
+            done,
+        })
+    })
 }
 
 #[cfg(test)]

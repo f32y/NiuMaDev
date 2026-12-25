@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::query_helpers::RowCursor;
+use super::query_helpers::{RowCursor, exec_cached, query_opt};
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::provider::{
@@ -99,12 +99,14 @@ impl DbRead<'_> {
              FROM providers
              WHERE id = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let row = statement
-            .query_row([provider_id.as_str()], decode_provider_row)
-            .optional()?;
 
-        Ok(row.flatten())
+        Ok(query_opt(
+            self.raw(),
+            &sql,
+            [provider_id.as_str()],
+            decode_provider_row,
+        )?
+        .flatten())
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, StorageError> {
@@ -131,12 +133,12 @@ impl DbRead<'_> {
         &self,
         provider_id: &ProviderId,
     ) -> Result<Option<Vec<DiscoveredProviderModel>>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let raw: Option<String> = query_opt(
+            self.raw(),
             "SELECT models_json FROM provider_model_cache WHERE provider_id = ?1",
+            [provider_id.as_str()],
+            |row| row.get(0),
         )?;
-        let raw: Option<String> = statement
-            .query_row([provider_id.as_str()], |row| row.get(0))
-            .optional()?;
 
         Ok(raw.map(|models_json| {
             parse_validated_array_json::<DiscoveredProviderModel>(
@@ -172,12 +174,12 @@ impl DbRead<'_> {
     }
 
     pub fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?;
-        let raw: Option<String> = statement
-            .query_row([GLOBAL_ENV_STATE_KEY], |row| row.get(0))
-            .optional()?;
+        let raw: Option<String> = query_opt(
+            self.raw(),
+            "SELECT value_json FROM app_state WHERE key = ?1",
+            [GLOBAL_ENV_STATE_KEY],
+            |row| row.get(0),
+        )?;
 
         Ok(parse_validated_array_json::<ProviderEnvVar>(
             raw.as_deref(),
@@ -380,11 +382,11 @@ impl DbWrite<'_> {
     }
 
     pub fn delete_provider(&mut self, provider_id: &ProviderId) -> Result<bool, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("DELETE FROM providers WHERE id = ?1")?;
-        let changes = statement.execute([provider_id.as_str()])?;
-        Ok(changes > 0)
+        Ok(exec_cached(
+            self.raw(),
+            "DELETE FROM providers WHERE id = ?1",
+            [provider_id.as_str()],
+        )? > 0)
     }
 
     pub fn set_provider_model_cache(
@@ -574,10 +576,11 @@ impl DbWrite<'_> {
         &mut self,
         provider_id: &ProviderId,
     ) -> Result<(), StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("DELETE FROM provider_secrets WHERE provider_id = ?1")?;
-        statement.execute([provider_id.as_str()])?;
+        exec_cached(
+            self.raw(),
+            "DELETE FROM provider_secrets WHERE provider_id = ?1",
+            [provider_id.as_str()],
+        )?;
         Ok(())
     }
 }

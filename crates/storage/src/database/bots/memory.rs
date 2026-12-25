@@ -2,10 +2,10 @@
 
 use nmd_base::id::{BotId, ChatId};
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 
 use super::clamp_usize_limit;
-use crate::database::query_helpers::RowCursor;
+use crate::database::query_helpers::{RowCursor, query_all, query_opt};
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 
@@ -48,14 +48,13 @@ impl DbRead<'_> {
              ORDER BY id DESC
              LIMIT ?2"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map(
+
+        query_all(
+            self.raw(),
+            &sql,
             params![bot_id.as_str(), clamp_usize_limit(limit)],
             map_bot_memory_history_row,
-        )?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        )
     }
 
     pub fn get_bot_memory_history_entry(
@@ -67,11 +66,7 @@ impl DbRead<'_> {
              FROM bot_memory_history
              WHERE id = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([entry_id], map_bot_memory_history_row)
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(self.raw(), &sql, [entry_id], map_bot_memory_history_row)
     }
 }
 

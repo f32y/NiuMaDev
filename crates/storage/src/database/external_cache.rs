@@ -1,9 +1,9 @@
 use nmd_base::id::ExternalChatId;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::RowCursor;
+use super::query_helpers::{RowCursor, query_all, query_opt};
 use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::ExternalChatCacheRecord;
@@ -52,29 +52,19 @@ impl DbRead<'_> {
         &self,
         source: Option<ExternalChatSource>,
     ) -> Result<Vec<ExternalChatCacheRecord>, StorageError> {
-        if let Some(source) = source {
-            let sql = format!(
-                "SELECT {EXTERNAL_CACHE_SELECT_COLUMNS}
-                 FROM external_chat_cache
-                 WHERE source = ?1
-                 ORDER BY updated_at_ms DESC"
-            );
-            let mut statement = self.raw().prepare_cached(&sql)?;
-            let rows = statement.query_map([source.as_str()], map_external_cache_row)?;
-            return rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
-        }
-
         let sql = format!(
             "SELECT {EXTERNAL_CACHE_SELECT_COLUMNS}
              FROM external_chat_cache
+             WHERE (?1 IS NULL OR source = ?1)
              ORDER BY updated_at_ms DESC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_external_cache_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(
+            self.raw(),
+            &sql,
+            [source.map(ExternalChatSource::as_str)],
+            map_external_cache_row,
+        )
     }
 
     pub fn find_external_chat_cache_by_external_id(
@@ -89,15 +79,13 @@ impl DbRead<'_> {
              ORDER BY updated_at_ms DESC
              LIMIT 1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        statement
-            .query_row(
-                params![provider_kind.as_str(), external_chat_id.as_str()],
-                map_external_cache_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(
+            self.raw(),
+            &sql,
+            params![provider_kind.as_str(), external_chat_id.as_str()],
+            map_external_cache_row,
+        )
     }
 }
 

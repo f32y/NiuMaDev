@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use nmd_base::id::{HtmlRenderId, is_valid_sha256_hex};
-use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
+use nmd_base::id::HtmlRenderId;
 
+use crate::cas::ContentAddressedDir;
 use crate::error::StorageError;
-use crate::utils::{file_mtime_ms, sha256_hex};
+use crate::utils::file_mtime_ms;
 
 pub const HTML_RENDER_MAX_ASSEMBLED_BYTES: usize = 16 * 1024 * 1024;
 
@@ -50,55 +50,32 @@ fn validate_html_bytes(html: &str) -> Result<&[u8], StorageError> {
 
 /// Content-addressed HTML document store rooted in `<dataDir>/html-renders/`.
 pub struct HtmlRenderStore {
-    renders_dir: PathBuf,
+    store: ContentAddressedDir,
 }
 
 impl HtmlRenderStore {
     pub fn open(renders_dir: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let renders_dir = renders_dir.as_ref().to_path_buf();
-        fs::create_dir_all(&renders_dir)?;
-        Ok(Self { renders_dir })
+        Ok(Self {
+            store: ContentAddressedDir::open(renders_dir, ".html")?,
+        })
     }
 
     pub fn put(&self, html: &str) -> Result<HtmlRenderPutResult, StorageError> {
         let bytes = validate_html_bytes(html)?;
-        let render_id = sha256_hex(bytes);
-        let file_path = self.renders_dir.join(format!("{render_id}.html"));
-
-        if let Ok(meta) = fs::metadata(&file_path)
-            && meta.is_file()
-        {
-            return Ok(HtmlRenderPutResult {
-                render_id: HtmlRenderId::from(render_id),
-                byte_length: meta.len(),
-            });
-        }
-
-        write_file_atomically(&file_path, bytes, AtomicWriteOptions::default())?;
+        let (render_id, byte_length, _) = self.store.put_bytes(bytes)?;
 
         Ok(HtmlRenderPutResult {
             render_id: HtmlRenderId::from(render_id),
-            byte_length: bytes.len() as u64,
+            byte_length,
         })
     }
 
     pub fn has(&self, render_id: &HtmlRenderId) -> bool {
-        is_valid_sha256_hex(render_id.as_str())
-            && fs::metadata(
-                self.renders_dir
-                    .join(format!("{}.html", render_id.as_str())),
-            )
-            .is_ok_and(|meta| meta.is_file())
+        self.store.has(render_id.as_str())
     }
 
     pub fn get(&self, render_id: &HtmlRenderId) -> Option<StoredHtmlRender> {
-        if !is_valid_sha256_hex(render_id.as_str()) {
-            return None;
-        }
-
-        let file_path = self
-            .renders_dir
-            .join(format!("{}.html", render_id.as_str()));
+        let file_path = self.store.file_path_if_valid(render_id.as_str())?;
         let meta = fs::metadata(&file_path).ok()?;
 
         if !meta.is_file() || meta.len() > HTML_RENDER_MAX_ASSEMBLED_BYTES as u64 {
@@ -116,15 +93,7 @@ impl HtmlRenderStore {
     }
 
     pub fn delete(&self, render_id: &HtmlRenderId) -> bool {
-        if !is_valid_sha256_hex(render_id.as_str()) {
-            return false;
-        }
-
-        let file_path = self
-            .renders_dir
-            .join(format!("{}.html", render_id.as_str()));
-
-        fs::remove_file(file_path).is_ok()
+        self.store.delete(render_id.as_str())
     }
 
     pub fn prune_unreferenced_at(
@@ -133,46 +102,13 @@ impl HtmlRenderStore {
         min_age_ms: u64,
         current_ms: u64,
     ) -> HtmlRenderPruneResult {
-        let Ok(entries) = fs::read_dir(&self.renders_dir) else {
-            return HtmlRenderPruneResult {
-                pruned_count: 0,
-                freed_bytes: 0,
-            };
-        };
-
-        let cutoff = current_ms.saturating_sub(min_age_ms);
-        let mut pruned_count = 0usize;
-        let mut freed_bytes = 0u64;
-
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            let Some(render_id) = name.strip_suffix(".html") else {
-                continue;
-            };
-            if !is_valid_sha256_hex(render_id) || referenced_ids.contains(render_id) {
-                continue;
-            }
-
-            let file_path = entry.path();
-
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            if min_age_ms > 0 && file_mtime_ms(&file_path).unwrap_or(0) > cutoff {
-                continue;
-            }
-            if fs::remove_file(&file_path).is_ok() {
-                pruned_count += 1;
-                freed_bytes = freed_bytes.saturating_add(meta.len());
-            }
-        }
+        let (pruned_count, freed_bytes) = self.store.prune_unreferenced_at(
+            |id| referenced_ids.contains(id),
+            min_age_ms,
+            current_ms,
+            |_, file_path| file_mtime_ms(file_path).unwrap_or(0),
+            |_| {},
+        );
 
         HtmlRenderPruneResult {
             pruned_count,

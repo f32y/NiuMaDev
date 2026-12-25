@@ -4,9 +4,9 @@ use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::WorkspaceType;
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::RowCursor;
+use super::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
 use super::search::{
     delete_search_docs_for_temporary_workspaces, delete_search_docs_for_workspace,
 };
@@ -94,10 +94,8 @@ impl DbRead<'_> {
              WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
              ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_workspace_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(self.raw(), &sql, [], map_workspace_row)
     }
 
     pub fn list_bot_home_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
@@ -107,10 +105,8 @@ impl DbRead<'_> {
              WHERE removed_at_ms IS NULL AND workspace_type = 'bot_home'
              ORDER BY sort_order ASC, created_at_ms ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_workspace_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(self.raw(), &sql, [], map_workspace_row)
     }
 
     pub fn list_removed_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
@@ -120,10 +116,8 @@ impl DbRead<'_> {
              WHERE removed_at_ms IS NOT NULL AND workspace_type = 'standard'
              ORDER BY removed_at_ms DESC, updated_at_ms DESC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_workspace_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(self.raw(), &sql, [], map_workspace_row)
     }
 
     pub fn get_workspace(
@@ -135,11 +129,7 @@ impl DbRead<'_> {
              FROM workspaces
              WHERE id = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([workspace_id.as_str()], map_workspace_row)
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(self.raw(), &sql, [workspace_id.as_str()], map_workspace_row)
     }
 
     pub fn get_repo_script_trust(
@@ -152,47 +142,28 @@ impl DbRead<'_> {
              FROM repo_script_trust
              WHERE workspace_id = ?1 AND target_key = ?2"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        statement
-            .query_row(
-                params![workspace_id.as_str(), target_key],
-                map_repo_script_trust_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(
+            self.raw(),
+            &sql,
+            params![workspace_id.as_str(), target_key],
+            map_repo_script_trust_row,
+        )
     }
 
     pub fn list_repo_script_trusts(
         &self,
         target_key: Option<&str>,
     ) -> Result<Vec<RepoScriptTrustRecord>, StorageError> {
-        if let Some(target_key) = target_key {
-            let sql = format!(
-                "SELECT {REPO_SCRIPT_TRUST_COLUMNS_ALIASED}
-                 FROM repo_script_trust t
-                 JOIN workspaces w ON w.id = t.workspace_id
-                 WHERE w.removed_at_ms IS NULL AND t.target_key = ?1
-                 ORDER BY t.updated_at_ms DESC, t.workspace_id ASC, t.target_key ASC"
-            );
-            let mut statement = self.raw().prepare_cached(&sql)?;
-            let rows = statement.query_map([target_key], map_repo_script_trust_row)?;
-            return rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
-        }
-
         let sql = format!(
             "SELECT {REPO_SCRIPT_TRUST_COLUMNS_ALIASED}
              FROM repo_script_trust t
              JOIN workspaces w ON w.id = t.workspace_id
-             WHERE w.removed_at_ms IS NULL
+             WHERE w.removed_at_ms IS NULL AND (?1 IS NULL OR t.target_key = ?1)
              ORDER BY t.updated_at_ms DESC, t.workspace_id ASC, t.target_key ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_repo_script_trust_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(self.raw(), &sql, [target_key], map_repo_script_trust_row)
     }
 
     pub fn list_workspace_repo_script_trusts(
@@ -200,34 +171,19 @@ impl DbRead<'_> {
         workspace_id: &WorkspaceId,
         target_key: Option<&str>,
     ) -> Result<Vec<RepoScriptTrustRecord>, StorageError> {
-        if let Some(target_key) = target_key {
-            let sql = format!(
-                "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
-                 FROM repo_script_trust
-                 WHERE workspace_id = ?1 AND target_key = ?2
-                 ORDER BY updated_at_ms DESC, target_key ASC"
-            );
-            let mut statement = self.raw().prepare_cached(&sql)?;
-            let rows = statement.query_map(
-                params![workspace_id.as_str(), target_key],
-                map_repo_script_trust_row,
-            )?;
-
-            return rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
-        }
-
         let sql = format!(
             "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
              FROM repo_script_trust
-             WHERE workspace_id = ?1
+             WHERE workspace_id = ?1 AND (?2 IS NULL OR target_key = ?2)
              ORDER BY updated_at_ms DESC, target_key ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([workspace_id.as_str()], map_repo_script_trust_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(
+            self.raw(),
+            &sql,
+            params![workspace_id.as_str(), target_key],
+            map_repo_script_trust_row,
+        )
     }
 }
 
@@ -239,28 +195,22 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         let resolved_sort_order = match sort_order {
             Some(explicit) => explicit,
-            None => {
-                let existing_sort_order: Option<i64> = {
-                    let mut statement = self
-                        .raw()
-                        .prepare_cached("SELECT sort_order FROM workspaces WHERE id = ?1")?;
-                    statement
-                        .query_row([workspace.id.as_str()], |row| row.get(0))
-                        .optional()?
-                };
-
-                match existing_sort_order {
-                    Some(order) => order,
-                    None => {
-                        let mut statement = self.raw().prepare_cached(
-                            "SELECT COALESCE(MAX(sort_order), -1) + 1
-                             FROM workspaces
-                             WHERE removed_at_ms IS NULL",
-                        )?;
-                        statement.query_row([], |row| row.get(0))?
-                    }
-                }
-            }
+            None => match query_opt(
+                self.raw(),
+                "SELECT sort_order FROM workspaces WHERE id = ?1",
+                [workspace.id.as_str()],
+                |row| row.get(0),
+            )? {
+                Some(order) => order,
+                None => self
+                    .raw()
+                    .prepare_cached(
+                        "SELECT COALESCE(MAX(sort_order), -1) + 1
+                     FROM workspaces
+                     WHERE removed_at_ms IS NULL",
+                    )?
+                    .query_row([], |row| row.get(0))?,
+            },
         };
 
         let root_path_key = normalize_workspace_path_key(&workspace.root_path);
@@ -313,31 +263,28 @@ impl DbWrite<'_> {
         pinned: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
-            "UPDATE workspaces
-             SET pinned = ?1, updated_at_ms = ?2
-             WHERE id = ?3",
+        let updated = exec_cached(
+            self.raw(),
+            "UPDATE workspaces SET pinned = ?1, updated_at_ms = ?2 WHERE id = ?3",
+            params![
+                i64::from(pinned),
+                u64_to_i64(updated_at_ms),
+                workspace_id.as_str(),
+            ],
         )?;
-
-        let updated = statement.execute(params![
-            i64::from(pinned),
-            u64_to_i64(updated_at_ms),
-            workspace_id.as_str(),
-        ])?;
 
         Ok(updated > 0)
     }
 
     pub fn reorder_workspaces(&mut self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
-        let existing_ids: Vec<String> = {
-            let mut statement = self.raw().prepare_cached(
-                "SELECT id FROM workspaces
-                 WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
-                 ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
-            )?;
-            let rows = statement.query_map([], |row| row.get(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        let existing_ids: Vec<String> = query_all(
+            self.raw(),
+            "SELECT id FROM workspaces
+             WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
+             ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
+            [],
+            |row| row.get(0),
+        )?;
 
         let existing_set: HashSet<&str> = existing_ids.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
@@ -470,55 +417,38 @@ impl DbWrite<'_> {
 
     pub fn delete_temporary_workspaces(&mut self) -> Result<TemporaryWorkspacePurge, StorageError> {
         let purge = self.transaction(|tx| {
-            let workspace_ids: Vec<WorkspaceId> = {
-                let mut statement = tx.raw().prepare_cached(
-                    "SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'",
-                )?;
-                let rows = statement.query_map([], |row| {
-                    let raw: String = row.get(0)?;
-                    Ok(WorkspaceId::from(raw))
-                })?;
-
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
+            let workspace_ids: Vec<WorkspaceId> = query_all(
+                tx.raw(),
+                "SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'",
+                [],
+                |row| Ok(WorkspaceId::from(row.get::<_, String>(0)?)),
+            )?;
 
             if workspace_ids.is_empty() {
                 return Ok(TemporaryWorkspacePurge::default());
             }
 
-            let chat_ids: Vec<ChatId> = {
-                let mut statement = tx.raw().prepare_cached(
-                    "SELECT chat_id
-                     FROM chats
-                     WHERE workspace_id IN (
-                       SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
-                     )",
-                )?;
+            let chat_ids: Vec<ChatId> = query_all(
+                tx.raw(),
+                "SELECT chat_id
+                 FROM chats
+                 WHERE workspace_id IN (
+                   SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
+                 )",
+                [],
+                |row| Ok(ChatId::from(row.get::<_, String>(0)?)),
+            )?;
 
-                let rows = statement.query_map([], |row| {
-                    let raw: String = row.get(0)?;
-                    Ok(ChatId::from(raw))
-                })?;
-
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-
-            let terminal_ids: Vec<TerminalId> = {
-                let mut statement = tx.raw().prepare_cached(
-                    "SELECT id
-                     FROM terminals
-                     WHERE workspace_id IN (
-                       SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
-                     )",
-                )?;
-
-                let rows = statement.query_map([], |row| {
-                    let raw: String = row.get(0)?;
-                    Ok(TerminalId::from(raw))
-                })?;
-
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
+            let terminal_ids: Vec<TerminalId> = query_all(
+                tx.raw(),
+                "SELECT id
+                 FROM terminals
+                 WHERE workspace_id IN (
+                   SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
+                 )",
+                [],
+                |row| Ok(TerminalId::from(row.get::<_, String>(0)?)),
+            )?;
 
             delete_search_docs_for_temporary_workspaces(tx.raw())?;
             tx.raw().execute(
@@ -580,17 +510,12 @@ impl DbWrite<'_> {
         workspace_id: &WorkspaceId,
         target_key: Option<&str>,
     ) -> Result<bool, StorageError> {
-        let changes = if let Some(target_key) = target_key {
-            let mut statement = self.raw().prepare_cached(
-                "DELETE FROM repo_script_trust WHERE workspace_id = ?1 AND target_key = ?2",
-            )?;
-            statement.execute(params![workspace_id.as_str(), target_key])?
-        } else {
-            let mut statement = self
-                .raw()
-                .prepare_cached("DELETE FROM repo_script_trust WHERE workspace_id = ?1")?;
-            statement.execute([workspace_id.as_str()])?
-        };
+        let changes = exec_cached(
+            self.raw(),
+            "DELETE FROM repo_script_trust
+             WHERE workspace_id = ?1 AND (?2 IS NULL OR target_key = ?2)",
+            params![workspace_id.as_str(), target_key],
+        )?;
 
         Ok(changes > 0)
     }

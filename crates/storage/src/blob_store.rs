@@ -1,16 +1,17 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use nmd_base::id::{BlobId, is_valid_sha256_hex};
+use nmd_base::id::BlobId;
+use nmd_base::now_ms;
 use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::chat::BlobRef;
 use serde::{Deserialize, Serialize};
 
+use crate::cas::ContentAddressedDir;
 use crate::error::StorageError;
-use crate::utils::{file_mtime_ms, sha256_hex};
+use crate::utils::file_mtime_ms;
 
 pub const MAX_IMAGE_BLOB_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 5;
@@ -97,24 +98,20 @@ pub fn validate_blob_payload(bytes: &[u8], media_type: &str) -> Result<String, S
     Ok(normalized)
 }
 
-fn now_ms() -> u64 {
-    nmd_base::now_ms()
-}
-
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     write_file_atomically(path, bytes, AtomicWriteOptions::default()).map_err(StorageError::Io)
 }
 
 /// Content-addressed blob repository rooted in `<dataDir>/blobs/`.
 pub struct BlobStore {
-    blobs_dir: PathBuf,
+    store: ContentAddressedDir,
 }
 
 impl BlobStore {
     pub fn open(blobs_dir: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let blobs_dir = blobs_dir.as_ref().to_path_buf();
-        fs::create_dir_all(&blobs_dir)?;
-        Ok(Self { blobs_dir })
+        Ok(Self {
+            store: ContentAddressedDir::open(blobs_dir, "")?,
+        })
     }
 
     pub fn put(&self, bytes: &[u8], media_type: &str) -> Result<BlobRef, StorageError> {
@@ -128,24 +125,15 @@ impl BlobStore {
         created_at_ms: u64,
     ) -> Result<BlobRef, StorageError> {
         let normalized = validate_blob_payload(bytes, media_type)?;
-        let blob_id = sha256_hex(bytes);
-        let data_path = self.blobs_dir.join(&blob_id);
-        let meta_path = self.blobs_dir.join(format!("{blob_id}.meta.json"));
+        let (blob_id, _, already_existed) = self.store.put_bytes(bytes)?;
+        let meta_path = self.meta_path(&blob_id);
 
-        if let Some(existing_meta) = read_meta(&meta_path)
-            && fs::metadata(&data_path).is_ok_and(|meta| meta.is_file())
-        {
+        if already_existed && let Some(existing_meta) = read_meta(&meta_path) {
             return Ok(BlobRef {
                 blob_id: BlobId::from(blob_id),
                 media_type: existing_meta.media_type,
                 byte_length: existing_meta.byte_length,
             });
-        }
-
-        fs::create_dir_all(&self.blobs_dir)?;
-
-        if !fs::metadata(&data_path).is_ok_and(|meta| meta.is_file()) {
-            write_atomic(&data_path, bytes)?;
         }
 
         let meta = BlobMetaFile {
@@ -163,34 +151,17 @@ impl BlobStore {
     }
 
     pub fn has(&self, blob_id: &BlobId) -> bool {
-        is_valid_sha256_hex(blob_id.as_str())
-            && fs::metadata(self.blobs_dir.join(blob_id.as_str())).is_ok_and(|meta| meta.is_file())
+        self.store.has(blob_id.as_str())
     }
 
     pub fn blob_path(&self, blob_id: &BlobId) -> Option<PathBuf> {
-        if !is_valid_sha256_hex(blob_id.as_str()) {
-            return None;
-        }
-
-        let data_path = self.blobs_dir.join(blob_id.as_str());
-        fs::metadata(&data_path)
-            .is_ok_and(|meta| meta.is_file())
-            .then_some(data_path)
+        self.store.existing_file_path(blob_id.as_str())
     }
 
     pub fn get(&self, blob_id: &BlobId) -> Option<StoredBlob> {
-        if !is_valid_sha256_hex(blob_id.as_str()) {
-            return None;
-        }
-
-        let data_path = self.blobs_dir.join(blob_id.as_str());
+        let data_path = self.store.file_path_if_valid(blob_id.as_str())?;
         let bytes = fs::read(&data_path).ok()?;
-
-        let meta = read_meta(
-            &self
-                .blobs_dir
-                .join(format!("{}.meta.json", blob_id.as_str())),
-        );
+        let meta = read_meta(&self.meta_path(blob_id.as_str()));
 
         let media_type = meta
             .as_ref()
@@ -216,55 +187,15 @@ impl BlobStore {
     }
 
     pub fn delete(&self, blob_id: &BlobId) -> bool {
-        if !is_valid_sha256_hex(blob_id.as_str()) {
-            return false;
+        let existed = self.store.delete(blob_id.as_str());
+        if self.store.file_path_if_valid(blob_id.as_str()).is_some() {
+            let _ = fs::remove_file(self.meta_path(blob_id.as_str()));
         }
-
-        let data_path = self.blobs_dir.join(blob_id.as_str());
-        let meta_path = self
-            .blobs_dir
-            .join(format!("{}.meta.json", blob_id.as_str()));
-
-        let existed = match fs::remove_file(&data_path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            Err(_) => false,
-        };
-
-        let _ = fs::remove_file(&meta_path);
-
         existed
     }
 
     pub fn get_stats(&self) -> BlobStoreStats {
-        let Ok(entries) = fs::read_dir(&self.blobs_dir) else {
-            return BlobStoreStats {
-                count: 0,
-                total_bytes: 0,
-            };
-        };
-
-        let mut count = 0usize;
-        let mut total_bytes = 0u64;
-
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if !is_valid_sha256_hex(name) {
-                continue;
-            }
-
-            if let Ok(meta) = entry.metadata()
-                && meta.is_file()
-            {
-                total_bytes = total_bytes.saturating_add(meta.len());
-                count += 1;
-            }
-        }
-
+        let (count, total_bytes) = self.store.stats();
         BlobStoreStats { count, total_bytes }
     }
 
@@ -282,57 +213,29 @@ impl BlobStore {
         min_age_ms: u64,
         current_ms: u64,
     ) -> BlobPruneResult {
-        let Ok(entries) = fs::read_dir(&self.blobs_dir) else {
-            return BlobPruneResult {
-                pruned_count: 0,
-                freed_bytes: 0,
-            };
-        };
-
-        let cutoff = current_ms.saturating_sub(min_age_ms);
-        let mut pruned_count = 0usize;
-        let mut freed_bytes = 0u64;
-
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if !is_valid_sha256_hex(name) || referenced_ids.contains(name) {
-                continue;
-            }
-
-            let data_path = entry.path();
-
-            let Ok(file_meta) = entry.metadata() else {
-                continue;
-            };
-            if !file_meta.is_file() {
-                continue;
-            }
-
-            let meta_path = self.blobs_dir.join(format!("{name}.meta.json"));
-            let created_at_ms = read_meta(&meta_path)
-                .map(|meta| meta.created_at_ms)
-                .or_else(|| file_mtime_ms(&data_path))
-                .unwrap_or(0);
-
-            if min_age_ms > 0 && created_at_ms > cutoff {
-                continue;
-            }
-
-            if fs::remove_file(&data_path).is_ok() {
-                let _ = fs::remove_file(&meta_path);
-                pruned_count += 1;
-                freed_bytes = freed_bytes.saturating_add(file_meta.len());
-            }
-        }
+        let (pruned_count, freed_bytes) = self.store.prune_unreferenced_at(
+            |id| referenced_ids.contains(id),
+            min_age_ms,
+            current_ms,
+            |id, data_path| {
+                read_meta(&self.meta_path(id))
+                    .map(|meta| meta.created_at_ms)
+                    .or_else(|| file_mtime_ms(data_path))
+                    .unwrap_or(0)
+            },
+            |id| {
+                let _ = fs::remove_file(self.meta_path(id));
+            },
+        );
 
         BlobPruneResult {
             pruned_count,
             freed_bytes,
         }
+    }
+
+    fn meta_path(&self, id: &str) -> PathBuf {
+        self.store.root().join(format!("{id}.meta.json"))
     }
 }
 

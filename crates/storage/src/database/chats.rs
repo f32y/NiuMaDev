@@ -6,9 +6,9 @@ use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
+use rusqlite::{Result as SqliteResult, Row, params, params_from_iter};
 
-use super::query_helpers::{RowCursor, UpdateBuilder};
+use super::query_helpers::{RowCursor, UpdateBuilder, exec_cached, query_all, query_opt};
 use super::search::delete_search_docs_for_chat;
 use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
@@ -160,15 +160,12 @@ impl DbRead<'_> {
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT chat_id FROM chats WHERE workspace_id = ?1")?;
-        let rows = statement.query_map([workspace_id.as_str()], |row| {
-            Ok(ChatId::from(row.get::<_, String>(0)?))
-        })?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        query_all(
+            self.raw(),
+            "SELECT chat_id FROM chats WHERE workspace_id = ?1",
+            [workspace_id.as_str()],
+            |row| Ok(ChatId::from(row.get::<_, String>(0)?)),
+        )
     }
 
     pub fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, StorageError> {
@@ -177,11 +174,7 @@ impl DbRead<'_> {
              FROM chats
              WHERE chat_id = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([chat_id.as_str()], map_chat_row)
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(self.raw(), &sql, [chat_id.as_str()], map_chat_row)
     }
 
     pub fn find_chat_by_external_id(
@@ -203,15 +196,13 @@ impl DbRead<'_> {
                updated_at_ms DESC
              LIMIT 1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        statement
-            .query_row(
-                params![provider_kind.as_str(), external_chat_id.as_str()],
-                map_chat_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(
+            self.raw(),
+            &sql,
+            params![provider_kind.as_str(), external_chat_id.as_str()],
+            map_chat_row,
+        )
     }
 
     pub fn list_deleted_tombstones(
@@ -239,18 +230,14 @@ impl DbRead<'_> {
         provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let found: Option<i64> = query_opt(
+            self.raw(),
             "SELECT 1 FROM deleted_chats
              WHERE provider_kind = ?1 AND external_chat_id = ?2
              LIMIT 1",
+            params![provider_kind.as_str(), external_chat_id.as_str()],
+            |row| row.get(0),
         )?;
-
-        let found: Option<i64> = statement
-            .query_row(
-                params![provider_kind.as_str(), external_chat_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
 
         Ok(found == Some(1))
     }
@@ -446,15 +433,13 @@ impl DbWrite<'_> {
              WHERE chat_id = ?1
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        statement
-            .query_row(
-                params![chat_id.as_str(), title, u64_to_i64(updated_at_ms)],
-                map_chat_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(
+            self.raw(),
+            &sql,
+            params![chat_id.as_str(), title, u64_to_i64(updated_at_ms)],
+            map_chat_row,
+        )
     }
 
     pub fn rename_chat(
@@ -469,15 +454,13 @@ impl DbWrite<'_> {
              WHERE chat_id = ?1
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        statement
-            .query_row(
-                params![chat_id.as_str(), custom_title, u64_to_i64(updated_at_ms)],
-                map_chat_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(
+            self.raw(),
+            &sql,
+            params![chat_id.as_str(), custom_title, u64_to_i64(updated_at_ms)],
+            map_chat_row,
+        )
     }
 
     pub fn close_chat_tab(
@@ -599,16 +582,15 @@ impl DbWrite<'_> {
         provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<(), StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "DELETE FROM deleted_chats WHERE provider_kind = ?1 AND external_chat_id = ?2",
+            params![provider_kind.as_str(), external_chat_id.as_str()],
         )?;
-        statement.execute(params![provider_kind.as_str(), external_chat_id.as_str()])?;
         Ok(())
     }
 
     pub fn clear_deleted_tombstones(&mut self) -> Result<usize, StorageError> {
-        let mut statement = self.raw().prepare_cached("DELETE FROM deleted_chats")?;
-        let changes = statement.execute([])?;
-        Ok(changes)
+        exec_cached(self.raw(), "DELETE FROM deleted_chats", [])
     }
 }

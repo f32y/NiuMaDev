@@ -8,12 +8,11 @@ use nmd_protocol::bot::{
     BotActorType, BotItemCreateInput, BotItemEventRecord, BotItemEventType, BotItemLink,
     BotItemQuestion, BotItemRecord, BotItemStatus, BotItemUpdateInput,
 };
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
+use rusqlite::{Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 
 use super::clamp_opt_limit;
-use crate::database::query_helpers::{RowCursor, parse_json_logged};
+use crate::database::query_helpers::{RowCursor, parse_json_logged, query_all, query_opt};
 use crate::database::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 
@@ -238,50 +237,30 @@ impl DbRead<'_> {
         status: Option<BotItemStatus>,
         limit: Option<usize>,
     ) -> Result<Vec<BotItemRecord>, StorageError> {
-        let mut clauses: Vec<&'static str> = Vec::new();
-        let mut values: Vec<SqlValue> = Vec::new();
-
-        if let Some(bot_id) = bot_id {
-            clauses.push("bot_id = ?");
-            values.push(SqlValue::Text(bot_id.as_str().to_string()));
-        }
-        if let Some(status) = status {
-            clauses.push("status = ?");
-            values.push(SqlValue::Text(status.as_str().to_string()));
-        }
-
-        values.push(SqlValue::Integer(clamp_opt_limit(limit)));
-
-        let where_clause = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", clauses.join(" AND "))
-        };
-
         let sql = format!(
             "SELECT {BOT_ITEM_SELECT_COLUMNS}
              FROM bot_items
-             {where_clause}
+             WHERE (?1 IS NULL OR bot_id = ?1)
+               AND (?2 IS NULL OR status = ?2)
              ORDER BY updated_at_ms DESC, number DESC
-             LIMIT ?"
+             LIMIT ?3"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), map_bot_item_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+
+        query_all(
+            self.raw(),
+            &sql,
+            params![
+                bot_id.map(BotId::as_str),
+                status.map(BotItemStatus::as_str),
+                clamp_opt_limit(limit),
+            ],
+            map_bot_item_row,
+        )
     }
 
     pub fn get_bot_item(&self, item_id: &BotItemId) -> Result<Option<BotItemRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {BOT_ITEM_SELECT_COLUMNS}
-             FROM bot_items
-             WHERE id = ?1"
-        );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([item_id.as_str()], map_bot_item_row)
-            .optional()
-            .map_err(StorageError::from)
+        let sql = format!("SELECT {BOT_ITEM_SELECT_COLUMNS} FROM bot_items WHERE id = ?1");
+        query_opt(self.raw(), &sql, [item_id.as_str()], map_bot_item_row)
     }
 
     pub fn get_bot_item_by_number(
@@ -294,15 +273,13 @@ impl DbRead<'_> {
              FROM bot_items
              WHERE bot_id = ?1 AND number = ?2"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        statement
-            .query_row(
-                params![bot_id.as_str(), u64_to_i64(number)],
-                map_bot_item_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
+        query_opt(
+            self.raw(),
+            &sql,
+            params![bot_id.as_str(), u64_to_i64(number)],
+            map_bot_item_row,
+        )
     }
 
     pub fn list_bot_item_events(
@@ -317,14 +294,13 @@ impl DbRead<'_> {
              ORDER BY id ASC
              LIMIT ?2"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map(
+
+        query_all(
+            self.raw(),
+            &sql,
             params![item_id.as_str(), clamp_opt_limit(limit)],
             map_bot_item_event_row,
-        )?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        )
     }
 
     /// Returns the count of `needs_you` items grouped by `BotId`.

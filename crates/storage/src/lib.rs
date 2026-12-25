@@ -19,6 +19,7 @@ pub mod theme;
 pub mod theme_store;
 pub mod utils;
 
+mod cas;
 mod database;
 mod migrations;
 mod recap_extract;

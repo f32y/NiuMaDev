@@ -1,8 +1,8 @@
 use nmd_base::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::RowCursor;
+use super::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{
@@ -105,7 +105,8 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
 
 impl DbRead<'_> {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        query_opt(
+            self.raw(),
             "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
                     lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
                     relay_access_key_enc, relay_host_token_enc,
@@ -115,12 +116,9 @@ impl DbRead<'_> {
                     updated_at_ms
              FROM remote_host_config
              WHERE id = 1",
-        )?;
-
-        statement
-            .query_row([], map_remote_host_config_row)
-            .optional()
-            .map_err(StorageError::from)
+            [],
+            map_remote_host_config_row,
+        )
     }
 
     pub fn list_remote_paired_devices(
@@ -131,10 +129,7 @@ impl DbRead<'_> {
              FROM remote_paired_devices
              ORDER BY last_seen_at_ms DESC, paired_at_ms DESC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        let rows = statement.query_map([], map_remote_paired_device_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        query_all(self.raw(), &sql, [], map_remote_paired_device_row)
     }
 
     pub fn get_remote_paired_device(
@@ -146,11 +141,13 @@ impl DbRead<'_> {
              FROM remote_paired_devices
              WHERE device_id = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([device_id.as_str()], map_remote_paired_device_row)
-            .optional()
-            .map_err(StorageError::from)
+
+        query_opt(
+            self.raw(),
+            &sql,
+            [device_id.as_str()],
+            map_remote_paired_device_row,
+        )
     }
 
     pub fn find_remote_paired_device_by_public_key(
@@ -162,11 +159,13 @@ impl DbRead<'_> {
              FROM remote_paired_devices
              WHERE public_key_b64 = ?1"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
-        statement
-            .query_row([public_key_b64], map_remote_paired_device_row)
-            .optional()
-            .map_err(StorageError::from)
+
+        query_opt(
+            self.raw(),
+            &sql,
+            [public_key_b64],
+            map_remote_paired_device_row,
+        )
     }
 }
 
@@ -352,10 +351,11 @@ impl DbWrite<'_> {
         &mut self,
         device_id: &DeviceId,
     ) -> Result<bool, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("DELETE FROM remote_paired_devices WHERE device_id = ?1")?;
-        let changes = statement.execute([device_id.as_str()])?;
+        let changes = exec_cached(
+            self.raw(),
+            "DELETE FROM remote_paired_devices WHERE device_id = ?1",
+            [device_id.as_str()],
+        )?;
         Ok(changes > 0)
     }
 }
