@@ -1,24 +1,20 @@
 //! Embedded `vscode-icons` file & folder icon resolver and verbatim compressed SVG store.
 //!
-//! Upstream SVGs from `vscode-icons/vscode-icons` are stored byte-for-byte unmodified inside
-//! block-deflated chunks (`data/vscode-icons.pack`) and resolved via sorted static lookup tables
-//! with zero heap allocations on common paths and zero locks.
+//! Upstream SVGs from `vscode-icons/vscode-icons` and their sorted binary lookup tables are stored
+//! in a single self-contained archive (`data/vscode-icons.pack`) with zero heap allocations on
+//! common lookup paths, zero `unsafe`, and zero locks.
 
-pub use crate::generated::{UPSTREAM_COMMIT, UPSTREAM_VERSION};
-
-#[allow(dead_code)]
-mod generated;
+mod pack;
 
 use std::io::Read;
 use std::str;
 
 use flate2::read::DeflateDecoder;
 
-use crate::generated::{
-    BLOCKS, DEFAULT_FILE_ICON, DEFAULT_FOLDER_CLOSED_ICON, DEFAULT_FOLDER_OPENED_ICON,
-    EXACT_FILE_EXTENSIONS, EXACT_FILE_NAMES, EXACT_FOLDER_NAMES, FILE_EXTENSIONS, FILE_NAMES,
-    FOLDER_NAMES, FOLDERS, ICONS, PACK_BYTES, SVG_BLOBS,
-};
+use crate::pack::{IconEntry, PACK, StrTable};
+
+pub const UPSTREAM_VERSION: &str = PACK.upstream_version;
+pub const UPSTREAM_COMMIT: &str = PACK.upstream_commit;
 
 /// Stack buffer size for zero-allocation ASCII lowercase folding during path lookup.
 const STACK_LOWER_CAP: usize = 128;
@@ -35,11 +31,11 @@ pub struct FileIconId(u16);
 pub struct SvgIconId(u16);
 
 impl FileIconId {
-    pub const DEFAULT_FILE: Self = Self(DEFAULT_FILE_ICON);
+    pub const DEFAULT_FILE: Self = Self(PACK.default_file_icon);
 
-    pub const DEFAULT_FOLDER: Self = Self(DEFAULT_FOLDER_CLOSED_ICON);
+    pub const DEFAULT_FOLDER: Self = Self(PACK.default_folder_closed_icon);
 
-    pub const DEFAULT_FOLDER_OPENED: Self = Self(DEFAULT_FOLDER_OPENED_ICON);
+    pub const DEFAULT_FOLDER_OPENED: Self = Self(PACK.default_folder_opened_icon);
 
     /// Resolves a file path into its [`FileIconId`] using `vscode-icons` precedence:
     /// exact filename -> compound extensions (longest first) -> single extension -> default file.
@@ -47,10 +43,10 @@ impl FileIconId {
         let Some(name) = extract_basename(path) else {
             return Self::DEFAULT_FILE;
         };
-        if let Some(id) = lookup_exact(EXACT_FILE_NAMES, name) {
+        if let Some(id) = lookup_exact(PACK.exact_file_names, name) {
             return Self(id);
         }
-        if let Some(id) = lookup_lower(FILE_NAMES, name) {
+        if let Some(id) = lookup_lower(PACK.file_names, name) {
             return Self(id);
         }
 
@@ -64,10 +60,10 @@ impl FileIconId {
             if ext_start < name.len() {
                 let ext = &name[ext_start..];
 
-                if let Some(id) = lookup_exact(EXACT_FILE_EXTENSIONS, ext) {
+                if let Some(id) = lookup_exact(PACK.exact_file_exts, ext) {
                     return Self(id);
                 }
-                if let Some(id) = lookup_lower(FILE_EXTENSIONS, ext) {
+                if let Some(id) = lookup_lower(PACK.file_exts, ext) {
                     return Self(id);
                 }
             }
@@ -88,11 +84,11 @@ impl FileIconId {
             };
         };
 
-        let folder_idx =
-            lookup_exact(EXACT_FOLDER_NAMES, name).or_else(|| lookup_lower(FOLDER_NAMES, name));
+        let folder_idx = lookup_exact(PACK.exact_folder_names, name)
+            .or_else(|| lookup_lower(PACK.folder_names, name));
 
         if let Some(idx) = folder_idx
-            && let Some(folder) = FOLDERS.get(idx as usize)
+            && let Some(folder) = PACK.folder(idx as usize)
         {
             return Self(if is_open {
                 folder.opened_icon
@@ -125,10 +121,13 @@ impl FileIconId {
 
     /// Resolves this icon into its concrete deduplicated [`SvgIconId`] for the given theme mode.
     pub fn svg_id(self, is_light: bool) -> SvgIconId {
-        let entry = ICONS
-            .get(self.0 as usize)
-            .copied()
-            .unwrap_or(ICONS[DEFAULT_FILE_ICON as usize]);
+        let entry = PACK
+            .icon(self.0 as usize)
+            .or_else(|| PACK.icon(PACK.default_file_icon as usize))
+            .unwrap_or(IconEntry {
+                dark_svg: 0,
+                light_svg: 0,
+            });
 
         SvgIconId(if is_light {
             entry.light_svg
@@ -146,35 +145,34 @@ impl FileIconId {
 impl SvgIconId {
     /// Returns the upstream SVG filename (e.g. `"file_type_rust.svg"`).
     pub fn name(self) -> &'static str {
-        SVG_BLOBS
-            .get(self.0 as usize)
+        PACK.svg_blob(self.0 as usize)
             .map_or("default_file.svg", |blob| blob.name)
     }
 
     /// Returns the total number of deduplicated SVG assets embedded in the pack.
     pub fn total_count() -> usize {
-        SVG_BLOBS.len()
+        PACK.svg_count()
     }
 
     /// Iterates over every embedded [`SvgIconId`] in deterministic order.
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..SVG_BLOBS.len()).map(|idx| Self(idx as u16))
+        (0..PACK.svg_count()).map(|idx| Self(idx as u16))
     }
 
     /// Decompresses the single ~64 KiB deflate block containing this SVG and returns
     /// its verbatim upstream bytes.
     pub fn load_svg_bytes(self) -> Vec<u8> {
-        let Some(blob) = SVG_BLOBS.get(self.0 as usize) else {
+        let Some(blob) = PACK.svg_blob(self.0 as usize) else {
             return Vec::new();
         };
-        let Some(block) = BLOCKS.get(blob.block_idx as usize) else {
+        let Some(block) = PACK.block(blob.block_idx as usize) else {
             return Vec::new();
         };
 
         let comp_start = block.comp_offset as usize;
         let comp_end = comp_start.saturating_add(block.comp_len as usize);
 
-        let Some(compressed) = PACK_BYTES.get(comp_start..comp_end) else {
+        let Some(compressed) = PACK.payload.get(comp_start..comp_end) else {
             return Vec::new();
         };
 
@@ -228,22 +226,11 @@ fn extract_basename(raw: &str) -> Option<&str> {
     Some(segment)
 }
 
-fn lookup_exact(table: &[(&str, u16)], key: &str) -> Option<u16> {
-    if table.is_empty() {
-        return None;
-    }
-
-    table
-        .binary_search_by_key(&key, |&(entry_key, _)| entry_key)
-        .ok()
-        .map(|idx| table[idx].1)
+fn lookup_exact(table: StrTable, key: &str) -> Option<u16> {
+    table.lookup(PACK.strings, key)
 }
 
-fn lookup_lower(table: &[(&str, u16)], key: &str) -> Option<u16> {
-    if table.is_empty() {
-        return None;
-    }
-
+fn lookup_lower(table: StrTable, key: &str) -> Option<u16> {
     let bytes = key.as_bytes();
 
     if !bytes.iter().any(u8::is_ascii_uppercase) {
@@ -256,7 +243,7 @@ fn lookup_lower(table: &[(&str, u16)], key: &str) -> Option<u16> {
             *dst = src.to_ascii_lowercase();
         }
 
-        // SAFETY: `to_ascii_lowercase` only transforms ASCII bytes (`0x41..=0x5A` -> `0x61..=0x7A`),
+        // `to_ascii_lowercase` only transforms ASCII bytes (`0x41..=0x5A` -> `0x61..=0x7A`),
         // preserving valid UTF-8 sequences verbatim.
         let lowered = str::from_utf8(&buf[..bytes.len()]).ok()?;
         return lookup_exact(table, lowered);
@@ -406,6 +393,67 @@ mod tests {
         assert!(
             non_square.is_empty(),
             "unexpected extreme non-square icon aspect ratios: {non_square:?}"
+        );
+    }
+
+    #[test]
+    fn binary_pack_tables_are_sorted_valid_utf8_and_in_bounds() {
+        assert_eq!(UPSTREAM_VERSION, "13.0.0");
+        assert_eq!(UPSTREAM_COMMIT.len(), 40);
+        assert!(str::from_utf8(PACK.strings).is_ok());
+
+        let file_tables = [
+            ("exact_file_names", PACK.exact_file_names),
+            ("file_names", PACK.file_names),
+            ("exact_file_exts", PACK.exact_file_exts),
+            ("file_exts", PACK.file_exts),
+        ];
+
+        for (label, table) in file_tables {
+            let mut prev: Option<&[u8]> = None;
+
+            for idx in 0..table.len() {
+                let (key, val) = table.entry(PACK.strings, idx);
+                assert!(str::from_utf8(key).is_ok(), "{label}[{idx}] invalid UTF-8");
+                assert!(
+                    (val as usize) < PACK.icons_count(),
+                    "{label}[{idx}] icon {val} out of bounds"
+                );
+
+                if let Some(prev_key) = prev {
+                    assert!(prev_key < key, "{label}[{idx}] not strictly sorted");
+                }
+
+                prev = Some(key);
+            }
+        }
+
+        for (label, table) in [
+            ("exact_folder_names", PACK.exact_folder_names),
+            ("folder_names", PACK.folder_names),
+        ] {
+            let mut prev: Option<&[u8]> = None;
+
+            for idx in 0..table.len() {
+                let (key, val) = table.entry(PACK.strings, idx);
+                assert!(str::from_utf8(key).is_ok(), "{label}[{idx}] invalid UTF-8");
+                assert!(
+                    (val as usize) < PACK.folders_count(),
+                    "{label}[{idx}] folder {val} out of bounds"
+                );
+
+                if let Some(prev_key) = prev {
+                    assert!(prev_key < key, "{label}[{idx}] not strictly sorted");
+                }
+
+                prev = Some(key);
+            }
+        }
+
+        // Exact-case override still distinguishes `Pipfile` from `pipfile`.
+        assert_ne!(
+            FileIconId::from_file_path("Pipfile"),
+            FileIconId::from_file_path("pipfile")
         );
     }
 }

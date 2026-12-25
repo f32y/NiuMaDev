@@ -3,8 +3,7 @@
 
 Reads `src/iconsManifest/{languages,supportedExtensions,supportedFolders}.ts`
 and verbatim unmodified SVGs from `icons/`, then generates:
-  - `crates/file_icons/data/vscode-icons.pack` (block-deflated verbatim SVG archive)
-  - `crates/file_icons/src/generated.rs` (sorted static lookup tables)
+  - `crates/file_icons/data/vscode-icons.pack` (binary index header + block-deflated verbatim SVG archive)
 
 No upstream SVG bytes are altered at any point.
 """
@@ -13,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +23,8 @@ from typing import Any
 
 REPO_URL = "https://github.com/vscode-icons/vscode-icons.git"
 TARGET_BLOCK_RAW_BYTES = 64 * 1024
+PACK_MAGIC = b"NMDFIPK1"
+HEADER_SIZE = 128
 
 # Common VS Code built-in grammar extensions not enumerated in `languages.ts`'s
 # `knownExtensions` list. Applied at lowest precedence (only when upstream
@@ -222,10 +224,6 @@ class SvgRecord:
     offset: int = 0
 
 
-def rust_str(s: str) -> str:
-    return json.dumps(s, ensure_ascii=False)
-
-
 def build_case_tables(
     mapping: dict[str, int],
 ) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
@@ -256,9 +254,146 @@ def build_case_tables(
             )
             lower.append((low_key, fallback_icon))
 
-    exact.sort(key=lambda item: item[0])
-    lower.sort(key=lambda item: item[0])
+    exact.sort(key=lambda item: item[0].encode("utf-8"))
+    lower.sort(key=lambda item: item[0].encode("utf-8"))
     return exact, lower
+
+
+def encode_binary_pack(
+    *,
+    version: str,
+    commit: str,
+    default_file_icon: int,
+    default_folder_closed_icon: int,
+    default_folder_opened_icon: int,
+    blocks_meta: list[tuple[int, int, int]],
+    svg_blobs: list[tuple[str, int, int, int]],  # (name, block_idx, offset, len)
+    icons: list[tuple[int, int]],  # (dark_svg, light_svg)
+    folders: list[tuple[int, int]],  # (closed_icon, opened_icon)
+    exact_file_names: list[tuple[str, int]],
+    lower_file_names: list[tuple[str, int]],
+    exact_file_exts: list[tuple[str, int]],
+    lower_file_exts: list[tuple[str, int]],
+    exact_folder_names: list[tuple[str, int]],
+    lower_folder_names: list[tuple[str, int]],
+    payload_bytes: bytes,
+) -> bytes:
+    """Serialize all lookup tables, string pool, and deflated blocks into a single binary pack."""
+    string_pool = bytearray()
+    interned: dict[str, tuple[int, int]] = {}
+
+    def intern(value: str) -> tuple[int, int]:
+        cached = interned.get(value)
+        if cached is not None:
+            return cached
+        raw = value.encode("utf-8")
+        if len(raw) > 0xFFFF:
+            raise ValueError(f"string exceeds u16 length: {value!r}")
+        off = len(string_pool)
+        string_pool.extend(raw)
+        pair = (off, len(raw))
+        interned[value] = pair
+        return pair
+
+    version_off, version_len = intern(version)
+    commit_off, commit_len = intern(commit)
+
+    blocks_buf = bytearray()
+    for comp_offset, comp_len, raw_len in blocks_meta:
+        blocks_buf.extend(struct.pack("<III", comp_offset, comp_len, raw_len))
+
+    svg_blobs_buf = bytearray()
+    for name, block_idx, offset, blob_len in svg_blobs:
+        name_off, name_len = intern(name)
+        svg_blobs_buf.extend(
+            struct.pack("<IHHII", name_off, name_len, block_idx, offset, blob_len)
+        )
+
+    icons_buf = bytearray()
+    for dark_svg, light_svg in icons:
+        icons_buf.extend(struct.pack("<HH", dark_svg, light_svg))
+
+    folders_buf = bytearray()
+    for closed_icon, opened_icon in folders:
+        folders_buf.extend(struct.pack("<HH", closed_icon, opened_icon))
+
+    def pack_lookup_table(items: list[tuple[str, int]]) -> bytes:
+        sorted_items = sorted(items, key=lambda item: item[0].encode("utf-8"))
+        buf = bytearray()
+        for key, val in sorted_items:
+            key_off, key_len = intern(key)
+            buf.extend(struct.pack("<IHH", key_off, key_len, val))
+        return bytes(buf)
+
+    t_exact_file_names = pack_lookup_table(exact_file_names)
+    t_file_names = pack_lookup_table(lower_file_names)
+    t_exact_file_exts = pack_lookup_table(exact_file_exts)
+    t_file_exts = pack_lookup_table(lower_file_exts)
+    t_exact_folder_names = pack_lookup_table(exact_folder_names)
+    t_folder_names = pack_lookup_table(lower_folder_names)
+
+    body = bytearray()
+
+    def append_section(data: bytes | bytearray) -> int:
+        # 4-byte align each section for clean inspection and deterministic layout.
+        pad = (-len(body)) & 3
+        if pad:
+            body.extend(b"\x00" * pad)
+        off = HEADER_SIZE + len(body)
+        body.extend(data)
+        return off
+
+    strings_off = append_section(string_pool)
+    blocks_off = append_section(blocks_buf)
+    svg_blobs_off = append_section(svg_blobs_buf)
+    icons_off = append_section(icons_buf)
+    folders_off = append_section(folders_buf)
+    exact_file_names_off = append_section(t_exact_file_names)
+    file_names_off = append_section(t_file_names)
+    exact_file_exts_off = append_section(t_exact_file_exts)
+    file_exts_off = append_section(t_file_exts)
+    exact_folder_names_off = append_section(t_exact_folder_names)
+    folder_names_off = append_section(t_folder_names)
+    payload_off = append_section(payload_bytes)
+
+    header = struct.pack(
+        "<8sHHHH28I",
+        PACK_MAGIC,
+        default_file_icon,
+        default_folder_closed_icon,
+        default_folder_opened_icon,
+        0,
+        strings_off,
+        len(string_pool),
+        version_off,
+        version_len,
+        commit_off,
+        commit_len,
+        blocks_off,
+        len(blocks_meta),
+        svg_blobs_off,
+        len(svg_blobs),
+        icons_off,
+        len(icons),
+        folders_off,
+        len(folders),
+        exact_file_names_off,
+        len(exact_file_names),
+        file_names_off,
+        len(lower_file_names),
+        exact_file_exts_off,
+        len(exact_file_exts),
+        file_exts_off,
+        len(lower_file_exts),
+        exact_folder_names_off,
+        len(exact_folder_names),
+        folder_names_off,
+        len(lower_folder_names),
+        payload_off,
+        len(payload_bytes),
+    )
+    assert len(header) == HEADER_SIZE, f"unexpected header size: {len(header)}"
+    return header + bytes(body)
 
 
 def resolve_upstream_metadata(src_dir: Path) -> tuple[str, str]:
@@ -473,104 +608,37 @@ def sync(src_dir: Path, repo_root: Path) -> None:
 
     out_crate = repo_root / "crates" / "file_icons"
     data_dir = out_crate / "data"
-    src_out_dir = out_crate / "src"
     data_dir.mkdir(parents=True, exist_ok=True)
-    src_out_dir.mkdir(parents=True, exist_ok=True)
+
+    svg_blobs_spec = [
+        (rec.filename, rec.block_idx, rec.offset, len(rec.raw_bytes))
+        for rec in sorted_svgs
+    ]
+    icons_spec = [
+        (svg_name_to_id[dark_svg], svg_name_to_id[light_svg])
+        for dark_svg, light_svg in icon_entries
+    ]
+    full_pack = encode_binary_pack(
+        version=version,
+        commit=commit,
+        default_file_icon=default_file_icon,
+        default_folder_closed_icon=default_folder_closed_icon,
+        default_folder_opened_icon=default_folder_opened_icon,
+        blocks_meta=blocks_meta,
+        svg_blobs=svg_blobs_spec,
+        icons=icons_spec,
+        folders=folder_entries,
+        exact_file_names=exact_file_names,
+        lower_file_names=lower_file_names,
+        exact_file_exts=exact_file_exts,
+        lower_file_exts=lower_file_exts,
+        exact_folder_names=exact_folder_names,
+        lower_folder_names=lower_folder_names,
+        payload_bytes=pack_bytes,
+    )
 
     pack_path = data_dir / "vscode-icons.pack"
-    pack_path.write_bytes(pack_bytes)
-
-    lines: list[str] = [
-        "// @generated by `scripts/sync-vscode-icons.py`. Do not edit manually.",
-        f"// Upstream: vscode-icons v{version} ({commit})",
-        "",
-        f"pub const UPSTREAM_VERSION: &str = {rust_str(version)};",
-        f"pub const UPSTREAM_COMMIT: &str = {rust_str(commit)};",
-        "",
-        f"pub(crate) const DEFAULT_FILE_ICON: u16 = {default_file_icon};",
-        f"pub(crate) const DEFAULT_FOLDER_CLOSED_ICON: u16 = {default_folder_closed_icon};",
-        f"pub(crate) const DEFAULT_FOLDER_OPENED_ICON: u16 = {default_folder_opened_icon};",
-        "",
-        'pub(crate) static PACK_BYTES: &[u8] = include_bytes!("../data/vscode-icons.pack");',
-        "",
-        "#[derive(Clone, Copy)]",
-        "pub(crate) struct BlockDesc {",
-        "    pub comp_offset: u32,",
-        "    pub comp_len: u32,",
-        "    pub raw_len: u32,",
-        "}",
-        "",
-        "#[derive(Clone, Copy)]",
-        "pub(crate) struct SvgBlob {",
-        "    pub name: &'static str,",
-        "    pub block_idx: u16,",
-        "    pub offset: u32,",
-        "    pub len: u32,",
-        "}",
-        "",
-        "#[derive(Clone, Copy)]",
-        "pub(crate) struct IconEntry {",
-        "    pub dark_svg: u16,",
-        "    pub light_svg: u16,",
-        "}",
-        "",
-        "#[derive(Clone, Copy)]",
-        "pub(crate) struct FolderEntry {",
-        "    pub closed_icon: u16,",
-        "    pub opened_icon: u16,",
-        "}",
-        "",
-        "pub(crate) static BLOCKS: &[BlockDesc] = &[",
-    ]
-
-    for comp_offset, comp_len, raw_len in blocks_meta:
-        lines.append(
-            f"    BlockDesc {{ comp_offset: {comp_offset}, comp_len: {comp_len}, raw_len: {raw_len} }},"
-        )
-    lines.append("];")
-    lines.append("")
-    lines.append("pub(crate) static SVG_BLOBS: &[SvgBlob] = &[")
-    for rec in sorted_svgs:
-        lines.append(
-            f"    SvgBlob {{ name: {rust_str(rec.filename)}, block_idx: {rec.block_idx}, offset: {rec.offset}, len: {len(rec.raw_bytes)} }},"
-        )
-    lines.append("];")
-    lines.append("")
-    lines.append("pub(crate) static ICONS: &[IconEntry] = &[")
-    for dark_svg, light_svg in icon_entries:
-        lines.append(
-            f"    IconEntry {{ dark_svg: {svg_name_to_id[dark_svg]}, light_svg: {svg_name_to_id[light_svg]} }},"
-        )
-    lines.append("];")
-    lines.append("")
-    lines.append("pub(crate) static FOLDERS: &[FolderEntry] = &[")
-    for closed_idx, opened_idx in folder_entries:
-        lines.append(
-            f"    FolderEntry {{ closed_icon: {closed_idx}, opened_icon: {opened_idx} }},"
-        )
-    lines.append("];")
-    lines.append("")
-
-    def emit_table(name: str, items: list[tuple[str, int]]) -> None:
-        if not items:
-            lines.append(f"pub(crate) static {name}: &[(&str, u16)] = &[];")
-            lines.append("")
-            return
-        lines.append(f"pub(crate) static {name}: &[(&str, u16)] = &[")
-        for key, val in items:
-            lines.append(f"    ({rust_str(key)}, {val}),")
-        lines.append("];")
-        lines.append("")
-
-    emit_table("EXACT_FILE_NAMES", exact_file_names)
-    emit_table("FILE_NAMES", lower_file_names)
-    emit_table("EXACT_FILE_EXTENSIONS", exact_file_exts)
-    emit_table("FILE_EXTENSIONS", lower_file_exts)
-    emit_table("EXACT_FOLDER_NAMES", exact_folder_names)
-    emit_table("FOLDER_NAMES", lower_folder_names)
-
-    generated_path = src_out_dir / "generated.rs"
-    generated_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    pack_path.write_bytes(full_pack)
 
     total_raw = sum(len(r.raw_bytes) for r in sorted_svgs)
     print(f"Synced vscode-icons v{version} ({commit[:10]})")
@@ -587,7 +655,7 @@ def sync(src_dir: Path, repo_root: Path) -> None:
         f"  Folder names:           {len(lower_folder_names)} (+ {len(exact_folder_names)} exact-case overrides)"
     )
     print(
-        f"  Archive size:           {len(pack_bytes):,} bytes ({len(blocks_meta)} blocks, from {total_raw:,} raw bytes, {len(pack_bytes) * 100.0 / total_raw:.1f}%)"
+        f"  Archive size:           {len(full_pack):,} bytes total ({len(pack_bytes):,} payload across {len(blocks_meta)} blocks, from {total_raw:,} raw bytes, {len(pack_bytes) * 100.0 / total_raw:.1f}%)"
     )
 
 
