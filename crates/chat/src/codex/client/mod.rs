@@ -108,6 +108,7 @@ pub struct CodexClient {
 }
 
 impl CodexClient {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         server: Arc<CodexSharedServer>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
