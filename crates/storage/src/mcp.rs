@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use nmd_base::id::{McpServerId, WorkspaceId};
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 /// Idle delay before NiuMaDev stops a shared/managed MCP server after all sessions using it close.
@@ -39,14 +40,10 @@ pub enum McpServerScope {
     Workspace,
 }
 
-impl McpServerScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Global => "global",
-            Self::Workspace => "workspace",
-        }
-    }
-}
+impl_str_enum!(McpServerScope {
+    Global => "global",
+    Workspace => "workspace",
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,15 +53,11 @@ pub enum McpServerTransport {
     Sse,
 }
 
-impl McpServerTransport {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stdio => "stdio",
-            Self::Http => "http",
-            Self::Sse => "sse",
-        }
-    }
-}
+impl_str_enum!(McpServerTransport {
+    Stdio => "stdio",
+    Http => "http",
+    Sse => "sse",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

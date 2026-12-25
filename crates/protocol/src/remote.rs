@@ -1,6 +1,7 @@
 //! Minimal remote device and push-notification classification enums shared across storage,
 //! chat runtime events, and the v3 remote control protocol.
 
+use nmd_base::{define_patch, impl_str_enum};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -16,31 +17,15 @@ pub enum RemoteDevicePlatform {
     Other,
 }
 
-impl RemoteDevicePlatform {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ios => "ios",
-            Self::Ipados => "ipados",
-            Self::Macos => "macos",
-            Self::Windows => "windows",
-            Self::Linux => "linux",
-            Self::Web => "web",
-            Self::Other => "other",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "ios" => Self::Ios,
-            "ipados" => Self::Ipados,
-            "macos" => Self::Macos,
-            "windows" => Self::Windows,
-            "linux" => Self::Linux,
-            "web" => Self::Web,
-            _ => Self::Other,
-        }
-    }
-}
+impl_str_enum!(RemoteDevicePlatform, parse => Other {
+    Ios => "ios",
+    Ipados => "ipados",
+    Macos => "macos",
+    Windows => "windows",
+    Linux => "linux",
+    Web => "web",
+    Other => "other",
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,22 +54,10 @@ pub enum RemotePushEnvironment {
     Production,
 }
 
-impl RemotePushEnvironment {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sandbox => "sandbox",
-            Self::Production => "production",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "sandbox" => Some(Self::Sandbox),
-            "production" => Some(Self::Production),
-            _ => None,
-        }
-    }
-}
+impl_str_enum!(RemotePushEnvironment, parse => Option {
+    Sandbox => "sandbox",
+    Production => "production",
+});
 
 pub const MINUTES_PER_DAY: u16 = 24 * 60;
 pub const DEFAULT_QUIET_HOURS_START_MINUTE: u16 = 23 * 60;
@@ -262,36 +235,20 @@ impl MobilePushQuietHours {
             false
         }
     }
-
-    pub fn apply_patch(&mut self, patch: MobilePushQuietHoursPatch) {
-        if let Some(enabled) = patch.enabled {
-            self.enabled = enabled;
-        }
-        if let Some(start_minute) = patch.start_minute {
-            self.start_minute = clamp_minute_of_day(start_minute);
-        }
-        if let Some(end_minute) = patch.end_minute {
-            self.end_minute = clamp_minute_of_day(end_minute);
-        }
-        if let Some(weekdays) = patch.weekdays {
-            self.weekdays = normalize_weekday_mask(weekdays);
-        }
-
-        *self = self.normalized();
-    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MobilePushQuietHoursPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_minute: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_minute: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weekdays: Option<u8>,
+define_patch! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct MobilePushQuietHoursPatch for MobilePushQuietHours
+    => |this| {
+        *this = this.normalized();
+    } {
+        pub enabled: opt bool,
+        pub start_minute: opt u16 => clamp_minute_of_day,
+        pub end_minute: opt u16 => clamp_minute_of_day,
+        pub weekdays: opt u8 => normalize_weekday_mask,
+    }
 }
 
 #[cfg(test)]

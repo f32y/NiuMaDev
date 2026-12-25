@@ -5,14 +5,13 @@ use std::collections::HashMap;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
-    ArtifactStatus, ChatFeedBucket, ChatPhase, ChatSnapshot, PlanStepStatus, TranscriptItem,
-    ViewCursor, ViewSlots, classify_chat_feed_bucket, derive_view_slots_activity,
-    question_prompt_title,
+    ArtifactStatus, ChatPhase, ChatSnapshot, PlanStepStatus, TranscriptItem, ViewCursor, ViewSlots,
+    classify_chat_feed_bucket, derive_view_slots_activity, question_prompt_title,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker,
-    RemoteFeedBucket, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
+    RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
     RemoteWorkspaceSummary,
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
@@ -257,7 +256,7 @@ impl RemoteHostService {
                 || chat.has_pending_question
                 || chat.has_pending_url_elicitation;
 
-            let bucket = match classify_chat_feed_bucket(
+            let bucket = classify_chat_feed_bucket(
                 chat.phase,
                 chat.is_hibernated,
                 has_explicit_blocker,
@@ -266,12 +265,7 @@ impl RemoteHostService {
                 chat.has_artifact_review
                     || matches!(blocker, Some(RemoteFeedBlocker::ArtifactReview { .. })),
                 chat.has_unread,
-            ) {
-                ChatFeedBucket::NeedsYou => RemoteFeedBucket::NeedsYou,
-                ChatFeedBucket::Working => RemoteFeedBucket::Working,
-                ChatFeedBucket::Unread => RemoteFeedBucket::Unread,
-                ChatFeedBucket::Earlier => RemoteFeedBucket::Earlier,
-            };
+            );
 
             let workspace_name = workspaces
                 .get(&chat.workspace_id)
@@ -292,15 +286,9 @@ impl RemoteHostService {
         }
 
         entries.sort_by(|a, b| {
-            let rank = |bucket: RemoteFeedBucket| match bucket {
-                RemoteFeedBucket::NeedsYou => 0,
-                RemoteFeedBucket::Working => 1,
-                RemoteFeedBucket::Unread => 2,
-                RemoteFeedBucket::Earlier => 3,
-            };
-
-            rank(a.bucket)
-                .cmp(&rank(b.bucket))
+            a.bucket
+                .sort_rank()
+                .cmp(&b.bucket.sort_rank())
                 .then_with(|| b.chat.updated_at_ms.cmp(&a.chat.updated_at_ms))
         });
 

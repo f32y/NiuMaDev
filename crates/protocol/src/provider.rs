@@ -1,6 +1,7 @@
 //! Shared provider kind, discovered model metadata, and status snapshot protocol types.
 
 use nmd_base::id::ProviderId;
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -13,28 +14,13 @@ pub enum ProviderType {
     Acp,
 }
 
-impl ProviderType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity",
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Dsh => "dsh",
-            Self::Acp => "acp",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "antigravity" => Some(Self::Antigravity),
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            "dsh" => Some(Self::Dsh),
-            "acp" => Some(Self::Acp),
-            _ => None,
-        }
-    }
-}
+impl_str_enum!(ProviderType, parse => Option {
+    Antigravity => "antigravity",
+    Claude => "claude",
+    Codex => "codex",
+    Dsh => "dsh",
+    Acp => "acp",
+});
 
 /// HTTP API dialect used when querying a provider's custom endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,18 +35,16 @@ pub enum ProviderApiProtocol {
     CloudCode,
 }
 
+impl_str_enum!(ProviderApiProtocol, parse_ascii_ci => Option {
+    OpenAi => "openai" | "open_ai",
+    Anthropic => "anthropic",
+    Gemini => "gemini",
+    CloudCode => "cloud_code" | "cloudcode",
+});
+
 impl ProviderApiProtocol {
     pub const ALL: &'static [Self] =
         &[Self::OpenAi, Self::Anthropic, Self::Gemini, Self::CloudCode];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenAi => "openai",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
-            Self::CloudCode => "cloud_code",
-        }
-    }
 
     pub fn display_name(self) -> &'static str {
         match self {
@@ -68,16 +52,6 @@ impl ProviderApiProtocol {
             Self::Anthropic => "Anthropic",
             Self::Gemini => "Gemini",
             Self::CloudCode => "Cloud Code",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "openai" | "open_ai" => Some(Self::OpenAi),
-            "anthropic" => Some(Self::Anthropic),
-            "gemini" => Some(Self::Gemini),
-            "cloud_code" | "cloudcode" => Some(Self::CloudCode),
-            _ => None,
         }
     }
 }

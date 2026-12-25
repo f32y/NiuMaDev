@@ -84,6 +84,15 @@ impl<T> FieldPatch<T> {
             Self::Set(value) => *target = Some(value),
         }
     }
+
+    /// Applies this patch in place to an `Option<T>` target, normalizing `Set(value)` via `f`.
+    pub fn apply_map(self, target: &mut Option<T>, f: impl FnOnce(T) -> Option<T>) {
+        match self {
+            Self::Unchanged => {}
+            Self::Clear => *target = None,
+            Self::Set(value) => *target = f(value),
+        }
+    }
 }
 
 impl<T: Serialize> Serialize for FieldPatch<T> {

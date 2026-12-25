@@ -1,5 +1,6 @@
 //! v3 remote control protocol messages shared between desktop host, mobile, and web clients.
 
+pub use nmd_protocol::chat::ChatFeedBucket as RemoteFeedBucket;
 pub use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 
 use std::collections::BTreeMap;
@@ -311,15 +312,6 @@ impl RemoteChatSummary {
             || self.active_subagent_count > 0
             || self.active_bg_task_count > 0
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RemoteFeedBucket {
-    NeedsYou,
-    Working,
-    Unread,
-    Earlier,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

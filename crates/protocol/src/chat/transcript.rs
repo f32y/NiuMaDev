@@ -6,6 +6,7 @@ use nmd_base::id::{
     BackgroundTaskId, BlobId, HtmlRenderId, SubagentId, ToolCallId, TranscriptItemId,
     is_valid_sha256_hex,
 };
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::{
@@ -61,28 +62,13 @@ pub enum ToolCallStatus {
     Cancelled,
 }
 
-impl ToolCallStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::InProgress => "in_progress",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "pending" => Self::Pending,
-            "in_progress" => Self::InProgress,
-            "completed" => Self::Completed,
-            "failed" => Self::Failed,
-            "cancelled" => Self::Cancelled,
-            _ => Self::Pending,
-        }
-    }
-}
+impl_str_enum!(ToolCallStatus, parse => Pending {
+    Pending => "pending",
+    InProgress => "in_progress",
+    Completed => "completed",
+    Failed => "failed",
+    Cancelled => "cancelled",
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,37 +85,18 @@ pub enum ToolCallType {
     Other,
 }
 
-impl ToolCallType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Edit => "edit",
-            Self::Delete => "delete",
-            Self::Move => "move",
-            Self::Search => "search",
-            Self::Execute => "execute",
-            Self::Think => "think",
-            Self::Fetch => "fetch",
-            Self::SwitchMode => "switch_mode",
-            Self::Other => "other",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "read" => Self::Read,
-            "edit" => Self::Edit,
-            "delete" => Self::Delete,
-            "move" => Self::Move,
-            "search" => Self::Search,
-            "execute" => Self::Execute,
-            "think" => Self::Think,
-            "fetch" => Self::Fetch,
-            "switch_mode" => Self::SwitchMode,
-            _ => Self::Other,
-        }
-    }
-}
+impl_str_enum!(ToolCallType, parse => Other {
+    Read => "read",
+    Edit => "edit",
+    Delete => "delete",
+    Move => "move",
+    Search => "search",
+    Execute => "execute",
+    Think => "think",
+    Fetch => "fetch",
+    SwitchMode => "switch_mode",
+    Other => "other",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,24 +198,11 @@ pub enum TurnOutcome {
     Error,
 }
 
-impl TurnOutcome {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Cancelled => "cancelled",
-            Self::Error => "error",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "completed" => Some(Self::Completed),
-            "cancelled" => Some(Self::Cancelled),
-            "error" => Some(Self::Error),
-            _ => None,
-        }
-    }
-}
+impl_str_enum!(TurnOutcome, parse => Option {
+    Completed => "completed",
+    Cancelled => "cancelled",
+    Error => "error",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

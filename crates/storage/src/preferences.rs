@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use nmd_base::FieldPatch;
 use nmd_base::id::{ProviderId, ThemeId};
+use nmd_base::{FieldPatch, define_patch};
 use nmd_protocol::quota::QuotaDisplayMode;
 use nmd_protocol::remote::{MobilePushQuietHours, MobilePushQuietHoursPatch};
 use nmd_protocol::state::{
@@ -262,224 +262,59 @@ fn default_transcript_font_size() -> f32 {
     TRANSCRIPT_FONT_SIZE_DEFAULT
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppPreferencesPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locale: Option<LocalePreference>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme: Option<ThemePreference>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme_contrast: Option<ThemeContrastPreference>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light_theme_id: Option<ThemeId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dark_theme_id: Option<ThemeId>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub accent_color: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_theme: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff_palette: Option<DiffPalettePreference>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_provider_id: Option<ProviderId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub send_shortcut: Option<SendShortcut>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub busy_submit_behavior: Option<BusySubmitBehavior>,
-    #[serde(
-        default,
-        alias = "codexMergeSkillsInSlash",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub merge_provider_skills_in_slash: Option<bool>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub ui_font_family: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub mono_font_family: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_antialiasing: Option<FontAntialiasing>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub chat_font_family: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript_font_size: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_width: Option<ChatWidthPreference>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status_bar_items: Option<Vec<StatusBarItemConfig>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reduce_motion: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_rate_limit: Option<FrameRateLimit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirm_before_close_tab: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirm_before_close_window: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_pre_trust_workspaces: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monitor_external_session_changes: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_load_external_images: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify_on_approval: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify_on_turn_complete: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify_show_output_preview: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify_mobile_push: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify_mobile_push_quiet_hours: Option<MobilePushQuietHoursPatch>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_check_updates: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_channel: Option<UpdateChannel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keybindings: Option<BTreeMap<String, Option<String>>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quota_display_mode: Option<QuotaDisplayMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_shared_idle_shutdown: Option<McpSharedIdleShutdown>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal: Option<TerminalPreferencesPatch>,
-}
-
-impl AppPreferences {
-    pub fn apply_patch(&mut self, patch: AppPreferencesPatch) {
-        if let Some(locale) = patch.locale {
-            self.locale = locale;
-        }
-        if let Some(theme) = patch.theme {
-            self.theme = theme;
-        }
-        if let Some(theme_contrast) = patch.theme_contrast {
-            self.theme_contrast = theme_contrast;
-        }
-        if let Some(light_theme_id) = patch.light_theme_id {
-            self.light_theme_id = light_theme_id;
-        }
-        if let Some(dark_theme_id) = patch.dark_theme_id {
-            self.dark_theme_id = dark_theme_id;
-        }
-
-        patch.accent_color.apply_to(&mut self.accent_color);
-
-        if let Some(code_theme) = patch.code_theme {
-            self.code_theme = code_theme;
-        }
-        if let Some(diff_palette) = patch.diff_palette {
-            self.diff_palette = diff_palette;
-        }
-        if let Some(default_provider_id) = patch.default_provider_id {
-            self.default_provider_id = default_provider_id;
-        }
-        if let Some(send_shortcut) = patch.send_shortcut {
-            self.send_shortcut = send_shortcut;
-        }
-        if let Some(busy_submit_behavior) = patch.busy_submit_behavior {
-            self.busy_submit_behavior = busy_submit_behavior;
-        }
-        if let Some(merge_provider_skills_in_slash) = patch.merge_provider_skills_in_slash {
-            self.merge_provider_skills_in_slash = merge_provider_skills_in_slash;
-        }
-
-        match patch.ui_font_family {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => self.ui_font_family = None,
-            FieldPatch::Set(value) => {
-                self.ui_font_family = normalize_font_family_preference(Some(value.as_str()));
-            }
-        }
-
-        match patch.mono_font_family {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => self.mono_font_family = None,
-            FieldPatch::Set(value) => {
-                self.mono_font_family = normalize_font_family_preference(Some(value.as_str()));
-            }
-        }
-
-        if let Some(font_antialiasing) = patch.font_antialiasing {
-            self.font_antialiasing = font_antialiasing;
-        }
-
-        match patch.chat_font_family {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => self.chat_font_family = None,
-            FieldPatch::Set(value) => {
-                self.chat_font_family = normalize_font_family_preference(Some(value.as_str()));
-            }
-        }
-
-        if let Some(font_size) = patch.font_size {
-            self.font_size = clamp_chat_font_size(f64::from(font_size));
-        }
-        if let Some(transcript_font_size) = patch.transcript_font_size {
-            self.transcript_font_size = clamp_transcript_font_size(f64::from(transcript_font_size));
-        }
-        if let Some(chat_width) = patch.chat_width {
-            self.chat_width = chat_width;
-        }
-        if let Some(status_bar_items) = patch.status_bar_items {
-            self.status_bar_items = normalize_status_bar_items(&status_bar_items);
-        }
-        if let Some(reduce_motion) = patch.reduce_motion {
-            self.reduce_motion = reduce_motion;
-        }
-        if let Some(frame_rate_limit) = patch.frame_rate_limit {
-            self.frame_rate_limit = frame_rate_limit;
-        }
-        if let Some(confirm_before_close_tab) = patch.confirm_before_close_tab {
-            self.confirm_before_close_tab = confirm_before_close_tab;
-        }
-        if let Some(confirm_before_close_window) = patch.confirm_before_close_window {
-            self.confirm_before_close_window = confirm_before_close_window;
-        }
-        if let Some(auto_pre_trust_workspaces) = patch.auto_pre_trust_workspaces {
-            self.auto_pre_trust_workspaces = auto_pre_trust_workspaces;
-        }
-        if let Some(monitor_external_session_changes) = patch.monitor_external_session_changes {
-            self.monitor_external_session_changes = monitor_external_session_changes;
-        }
-        if let Some(auto_load_external_images) = patch.auto_load_external_images {
-            self.auto_load_external_images = auto_load_external_images;
-        }
-        if let Some(notify_on_approval) = patch.notify_on_approval {
-            self.notify_on_approval = notify_on_approval;
-        }
-        if let Some(notify_on_turn_complete) = patch.notify_on_turn_complete {
-            self.notify_on_turn_complete = notify_on_turn_complete;
-        }
-        if let Some(notify_show_output_preview) = patch.notify_show_output_preview {
-            self.notify_show_output_preview = notify_show_output_preview;
-        }
-        if let Some(notify_mobile_push) = patch.notify_mobile_push {
-            self.notify_mobile_push = notify_mobile_push;
-        }
-        if let Some(quiet_hours) = patch.notify_mobile_push_quiet_hours {
-            self.notify_mobile_push_quiet_hours.apply_patch(quiet_hours);
-        }
-        if let Some(auto_check_updates) = patch.auto_check_updates {
-            self.auto_check_updates = auto_check_updates;
-        }
-        if let Some(update_channel) = patch.update_channel {
-            self.update_channel = update_channel;
-        }
-        if let Some(keybindings) = patch.keybindings {
-            self.keybindings = keybindings;
-        }
-        if let Some(quota_display_mode) = patch.quota_display_mode {
-            self.quota_display_mode = quota_display_mode;
-        }
-        if let Some(mcp_shared_idle_shutdown) = patch.mcp_shared_idle_shutdown {
-            self.mcp_shared_idle_shutdown = mcp_shared_idle_shutdown;
-        }
-        if let Some(terminal) = patch.terminal {
-            self.terminal.apply_patch(terminal);
-        }
+define_patch! {
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AppPreferencesPatch for AppPreferences {
+        pub locale: opt LocalePreference,
+        pub theme: opt ThemePreference,
+        pub theme_contrast: opt ThemeContrastPreference,
+        pub light_theme_id: opt ThemeId,
+        pub dark_theme_id: opt ThemeId,
+        pub accent_color: field String,
+        pub code_theme: opt String,
+        pub diff_palette: opt DiffPalettePreference,
+        pub default_provider_id: opt ProviderId,
+        pub send_shortcut: opt SendShortcut,
+        pub busy_submit_behavior: opt BusySubmitBehavior,
+        #[serde(alias = "codexMergeSkillsInSlash")]
+        pub merge_provider_skills_in_slash: opt bool,
+        pub ui_font_family: field String => |value: String| {
+            normalize_font_family_preference(Some(value.as_str()))
+        },
+        pub mono_font_family: field String => |value: String| {
+            normalize_font_family_preference(Some(value.as_str()))
+        },
+        pub font_antialiasing: opt FontAntialiasing,
+        pub chat_font_family: field String => |value: String| {
+            normalize_font_family_preference(Some(value.as_str()))
+        },
+        pub font_size: opt f32 => |value: f32| clamp_chat_font_size(f64::from(value)),
+        pub transcript_font_size: opt f32 => |value: f32| {
+            clamp_transcript_font_size(f64::from(value))
+        },
+        pub chat_width: opt ChatWidthPreference,
+        pub status_bar_items: opt Vec<StatusBarItemConfig> => |items: Vec<StatusBarItemConfig>| {
+            normalize_status_bar_items(&items)
+        },
+        pub reduce_motion: opt bool,
+        pub frame_rate_limit: opt FrameRateLimit,
+        pub confirm_before_close_tab: opt bool,
+        pub confirm_before_close_window: opt bool,
+        pub auto_pre_trust_workspaces: opt bool,
+        pub monitor_external_session_changes: opt bool,
+        pub auto_load_external_images: opt bool,
+        pub notify_on_approval: opt bool,
+        pub notify_on_turn_complete: opt bool,
+        pub notify_show_output_preview: opt bool,
+        pub notify_mobile_push: opt bool,
+        pub notify_mobile_push_quiet_hours: nested MobilePushQuietHoursPatch,
+        pub auto_check_updates: opt bool,
+        pub update_channel: opt UpdateChannel,
+        pub keybindings: opt BTreeMap<String, Option<String>>,
+        pub quota_display_mode: opt QuotaDisplayMode,
+        pub mcp_shared_idle_shutdown: opt McpSharedIdleShutdown,
+        pub terminal: nested TerminalPreferencesPatch,
     }
 }
 

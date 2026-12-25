@@ -1,10 +1,10 @@
 //! Shared protocol types for persistent Bots, Bot Items, Automations, and Memory audit history.
 
-use nmd_base::FieldPatch;
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
 };
 use nmd_base::utils::is_false;
+use nmd_base::{FieldPatch, impl_str_enum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -24,23 +24,13 @@ pub enum BotSessionMode {
     ReplyOnly,
 }
 
+impl_str_enum!(BotSessionMode, parse_opt => Normal {
+    Normal => "normal",
+    ReadOnly => "read_only",
+    ReplyOnly => "reply_only",
+});
+
 impl BotSessionMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Normal => "normal",
-            Self::ReadOnly => "read_only",
-            Self::ReplyOnly => "reply_only",
-        }
-    }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("read_only") => Self::ReadOnly,
-            Some("reply_only") => Self::ReplyOnly,
-            _ => Self::Normal,
-        }
-    }
-
     pub const fn allows_writes(self) -> bool {
         matches!(self, Self::Normal)
     }
@@ -74,23 +64,11 @@ pub enum BotActorType {
     System,
 }
 
-impl BotActorType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Bot => "bot",
-            Self::System => "system",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "owner" => Self::Owner,
-            "bot" => Self::Bot,
-            _ => Self::System,
-        }
-    }
-}
+impl_str_enum!(BotActorType, parse => System {
+    Owner => "owner",
+    Bot => "bot",
+    System => "system",
+});
 
 fn default_bot_config() -> Value {
     json!({})
@@ -172,30 +150,16 @@ pub enum BotItemStatus {
     Canceled,
 }
 
+impl_str_enum!(BotItemStatus, parse => Option {
+    Planned => "planned",
+    Working => "working",
+    Waiting => "waiting",
+    NeedsYou => "needs_you",
+    Done => "done",
+    Canceled => "canceled",
+});
+
 impl BotItemStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Planned => "planned",
-            Self::Working => "working",
-            Self::Waiting => "waiting",
-            Self::NeedsYou => "needs_you",
-            Self::Done => "done",
-            Self::Canceled => "canceled",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "planned" => Some(Self::Planned),
-            "working" => Some(Self::Working),
-            "waiting" => Some(Self::Waiting),
-            "needs_you" => Some(Self::NeedsYou),
-            "done" => Some(Self::Done),
-            "canceled" => Some(Self::Canceled),
-            _ => None,
-        }
-    }
-
     pub const fn is_open(self) -> bool {
         matches!(
             self,
@@ -216,30 +180,14 @@ pub enum BotItemLinkType {
     Automation,
 }
 
-impl BotItemLinkType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Chat => "chat",
-            Self::Worktree => "worktree",
-            Self::Pr => "pr",
-            Self::Url => "url",
-            Self::File => "file",
-            Self::Automation => "automation",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "chat" => Some(Self::Chat),
-            "worktree" => Some(Self::Worktree),
-            "pr" => Some(Self::Pr),
-            "url" => Some(Self::Url),
-            "file" => Some(Self::File),
-            "automation" => Some(Self::Automation),
-            _ => None,
-        }
-    }
-}
+impl_str_enum!(BotItemLinkType, parse => Option {
+    Chat => "chat",
+    Worktree => "worktree",
+    Pr => "pr",
+    Url => "url",
+    File => "file",
+    Automation => "automation",
+});
 
 /// Reference linked to a Bot work item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,31 +225,15 @@ pub enum BotItemEventType {
     Updated,
 }
 
-impl BotItemEventType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::StatusChanged => "status_changed",
-            Self::Comment => "comment",
-            Self::Asked => "asked",
-            Self::Answered => "answered",
-            Self::Linked => "linked",
-            Self::Updated => "updated",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "created" => Self::Created,
-            "status_changed" => Self::StatusChanged,
-            "comment" => Self::Comment,
-            "asked" => Self::Asked,
-            "answered" => Self::Answered,
-            "linked" => Self::Linked,
-            _ => Self::Updated,
-        }
-    }
-}
+impl_str_enum!(BotItemEventType, parse => Updated {
+    Created => "created",
+    StatusChanged => "status_changed",
+    Comment => "comment",
+    Asked => "asked",
+    Answered => "answered",
+    Linked => "linked",
+    Updated => "updated",
+});
 
 /// Persisted timeline event belonging to a Bot work item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,23 +397,11 @@ pub enum BotAutomationTriggerType {
     CatchUp,
 }
 
-impl BotAutomationTriggerType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Scheduled => "scheduled",
-            Self::Manual => "manual",
-            Self::CatchUp => "catch_up",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "manual" => Self::Manual,
-            "catch_up" => Self::CatchUp,
-            _ => Self::Scheduled,
-        }
-    }
-}
+impl_str_enum!(BotAutomationTriggerType, parse => Scheduled {
+    Scheduled => "scheduled",
+    Manual => "manual",
+    CatchUp => "catch_up",
+});
 
 /// Lifecycle state of one automation execution record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -498,33 +418,18 @@ pub enum BotAutomationRunStatus {
     SkippedUnavailable,
 }
 
+impl_str_enum!(BotAutomationRunStatus, parse => Pending {
+    Pending => "pending",
+    Prechecking => "prechecking",
+    SkippedPrecheck => "skipped_precheck",
+    Running => "running",
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Cancelled => "cancelled",
+    SkippedUnavailable => "skipped_unavailable",
+});
+
 impl BotAutomationRunStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Prechecking => "prechecking",
-            Self::SkippedPrecheck => "skipped_precheck",
-            Self::Running => "running",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::SkippedUnavailable => "skipped_unavailable",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "prechecking" => Self::Prechecking,
-            "skipped_precheck" => Self::SkippedPrecheck,
-            "running" => Self::Running,
-            "succeeded" => Self::Succeeded,
-            "failed" => Self::Failed,
-            "cancelled" => Self::Cancelled,
-            "skipped_unavailable" => Self::SkippedUnavailable,
-            _ => Self::Pending,
-        }
-    }
-
     pub const fn is_terminal(self) -> bool {
         matches!(
             self,

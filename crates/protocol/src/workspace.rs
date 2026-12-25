@@ -1,4 +1,5 @@
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::provider::ProviderType;
@@ -12,25 +13,12 @@ pub enum ExternalChatSource {
     Acp,
 }
 
-impl ExternalChatSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity",
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Acp => "acp",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "antigravity" => Self::Antigravity,
-            "claude" => Self::Claude,
-            "codex" => Self::Codex,
-            _ => Self::Acp,
-        }
-    }
-}
+impl_str_enum!(ExternalChatSource, parse => Acp {
+    Antigravity => "antigravity",
+    Claude => "claude",
+    Codex => "codex",
+    Acp => "acp",
+});
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,23 +29,11 @@ pub enum ChatLifecycle {
     Archived,
 }
 
-impl ChatLifecycle {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Closed => "closed",
-            Self::Archived => "archived",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "closed" => Self::Closed,
-            "archived" => Self::Archived,
-            _ => Self::Open,
-        }
-    }
-}
+impl_str_enum!(ChatLifecycle, parse => Open {
+    Open => "open",
+    Closed => "closed",
+    Archived => "archived",
+});
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,21 +43,12 @@ pub enum WorkspaceType {
     BotHome,
 }
 
+impl_str_enum!(WorkspaceType, parse_opt => Standard {
+    Standard => "standard",
+    BotHome => "bot_home",
+});
+
 impl WorkspaceType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::BotHome => "bot_home",
-        }
-    }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("bot_home") => Self::BotHome,
-            _ => Self::Standard,
-        }
-    }
-
     pub const fn is_bot_home(self) -> bool {
         matches!(self, Self::BotHome)
     }
@@ -95,21 +62,10 @@ pub enum ChatType {
     Side,
 }
 
-impl ChatType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Main => "main",
-            Self::Side => "side",
-        }
-    }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("side") => Self::Side,
-            _ => Self::Main,
-        }
-    }
-}
+impl_str_enum!(ChatType, parse_opt => Main {
+    Main => "main",
+    Side => "side",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

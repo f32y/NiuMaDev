@@ -1,4 +1,5 @@
 use nmd_base::id::WorkspaceId;
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -10,21 +11,10 @@ pub enum WorkspaceTrustPolicy {
     AgentAsks,
 }
 
-impl WorkspaceTrustPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PreTrust => "pre-trust",
-            Self::AgentAsks => "agent-asks",
-        }
-    }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("agent-asks") => Self::AgentAsks,
-            _ => Self::PreTrust,
-        }
-    }
-}
+impl_str_enum!(WorkspaceTrustPolicy, parse_opt => PreTrust {
+    PreTrust => "pre-trust",
+    AgentAsks => "agent-asks",
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

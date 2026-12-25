@@ -7,9 +7,8 @@ use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
 use nmd_remote_core::format_grouped_device_id;
 use nmd_remote_core::protocol::{
     ArtifactReviewAction, PromptSubmitIntent, RemoteChatSummary, RemoteConnectionPath,
-    RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteProviderSummary,
-    RemotePushEnvironment, RemotePushRegistration, RemotePushType, RemoteWorkspaceSummary,
-    UrlElicitationAction,
+    RemoteFeedBlocker, RemoteFeedEntry, RemoteProviderSummary, RemotePushEnvironment,
+    RemotePushRegistration, RemotePushType, RemoteWorkspaceSummary, UrlElicitationAction,
 };
 
 macro_rules! mirror_uniffi_enum {
@@ -384,12 +383,7 @@ pub struct FeedEntryRecord {
 
 impl FeedEntryRecord {
     pub fn from_entry(host_id: &str, host_name: &str, entry: &RemoteFeedEntry) -> Self {
-        let bucket = match entry.bucket {
-            RemoteFeedBucket::NeedsYou => "needs_you",
-            RemoteFeedBucket::Working => "working",
-            RemoteFeedBucket::Unread => "unread",
-            RemoteFeedBucket::Earlier => "earlier",
-        };
+        let bucket = entry.bucket.as_str();
 
         let blocker = match &entry.blocker {
             None => FeedBlocker::None,

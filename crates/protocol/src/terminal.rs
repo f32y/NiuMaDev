@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use nmd_base::FieldPatch;
 use nmd_base::id::TerminalProfileId;
+use nmd_base::{FieldPatch, define_patch};
 use serde::{Deserialize, Serialize};
 
 use crate::state::normalize_font_family_preference;
@@ -267,80 +267,30 @@ impl Default for TerminalPreferences {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalPreferencesPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profiles: Option<Vec<TerminalProfile>>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub default_profile_id: FieldPatch<TerminalProfileId>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub font_family: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line_height: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_position: Option<TerminalPromptPosition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_blocks: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shell_integration: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub option_as_meta: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color_schemes: Option<Vec<TerminalColorScheme>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light_scheme_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dark_scheme_id: Option<String>,
-}
-
-impl TerminalPreferences {
-    pub fn apply_patch(&mut self, patch: TerminalPreferencesPatch) {
-        if let Some(profiles) = patch.profiles {
-            self.profiles = profiles;
-        }
-
-        patch
-            .default_profile_id
-            .apply_to(&mut self.default_profile_id);
-
-        match patch.font_family {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => self.font_family = None,
-            FieldPatch::Set(value) => {
-                self.font_family = normalize_font_family_preference(Some(value.as_str()));
-            }
-        }
-
-        if let Some(font_size) = patch.font_size {
-            self.font_size = font_size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
-        }
-        if let Some(line_height) = patch.line_height {
-            self.line_height = clamp_terminal_line_height(line_height);
-        }
-        if let Some(prompt_position) = patch.prompt_position {
-            self.prompt_position = prompt_position;
-        }
-        if let Some(command_blocks) = patch.command_blocks {
-            self.command_blocks = command_blocks;
-        }
-        if let Some(shell_integration) = patch.shell_integration {
-            self.shell_integration = shell_integration;
-        }
-        if let Some(option_as_meta) = patch.option_as_meta {
-            self.option_as_meta = option_as_meta;
-        }
-        if let Some(color_schemes) = patch.color_schemes {
-            self.color_schemes = color_schemes;
-        }
-        if let Some(light_scheme_id) = patch.light_scheme_id {
-            self.light_scheme_id = normalize_scheme_id_preference(&light_scheme_id);
-        }
-        if let Some(dark_scheme_id) = patch.dark_scheme_id {
-            self.dark_scheme_id = normalize_scheme_id_preference(&dark_scheme_id);
-        }
+define_patch! {
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TerminalPreferencesPatch for TerminalPreferences {
+        pub profiles: opt Vec<TerminalProfile>,
+        pub default_profile_id: field TerminalProfileId,
+        pub font_family: field String => |value: String| {
+            normalize_font_family_preference(Some(value.as_str()))
+        },
+        pub font_size: opt u8 => |value: u8| {
+            value.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX)
+        },
+        pub line_height: opt f32 => clamp_terminal_line_height,
+        pub prompt_position: opt TerminalPromptPosition,
+        pub command_blocks: opt bool,
+        pub shell_integration: opt bool,
+        pub option_as_meta: opt bool,
+        pub color_schemes: opt Vec<TerminalColorScheme>,
+        pub light_scheme_id: opt String => |value: String| {
+            normalize_scheme_id_preference(&value)
+        },
+        pub dark_scheme_id: opt String => |value: String| {
+            normalize_scheme_id_preference(&value)
+        },
     }
 }
 

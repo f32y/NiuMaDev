@@ -1,6 +1,7 @@
 //! Background task metadata, resource links, and output streaming protocol types.
 
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -13,25 +14,12 @@ pub enum BackgroundTaskType {
     Unknown,
 }
 
-impl BackgroundTaskType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Command => "command",
-            Self::Workflow => "workflow",
-            Self::Monitor => "monitor",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "command" => Self::Command,
-            "workflow" => Self::Workflow,
-            "monitor" => Self::Monitor,
-            _ => Self::Unknown,
-        }
-    }
-}
+impl_str_enum!(BackgroundTaskType, parse => Unknown {
+    Command => "command",
+    Workflow => "workflow",
+    Monitor => "monitor",
+    Unknown => "unknown",
+});
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,33 +34,19 @@ pub enum BackgroundTaskStatus {
     Unknown,
 }
 
+impl_str_enum!(BackgroundTaskStatus, parse => Unknown {
+    Pending => "pending",
+    Running => "running",
+    Stopping => "stopping",
+    Completed => "completed",
+    Failed => "failed",
+    Stopped => "stopped",
+    Unknown => "unknown",
+});
+
 impl BackgroundTaskStatus {
     pub const fn is_active(self) -> bool {
         matches!(self, Self::Pending | Self::Running | Self::Stopping)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Stopping => "stopping",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Stopped => "stopped",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "pending" => Self::Pending,
-            "running" => Self::Running,
-            "stopping" => Self::Stopping,
-            "completed" => Self::Completed,
-            "failed" => Self::Failed,
-            "stopped" => Self::Stopped,
-            _ => Self::Unknown,
-        }
     }
 }
 

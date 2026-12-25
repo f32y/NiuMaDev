@@ -1,6 +1,7 @@
 //! Live chat view projection slots, snapshots, and incremental patch payloads.
 
 use nmd_base::id::{ChatId, TranscriptItemId};
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::BackgroundTask;
@@ -252,12 +253,31 @@ pub fn question_prompt_title(question: &QuestionPrompt) -> String {
 }
 
 /// Unified feed bucket classification shared by desktop FeedView and remote host snapshots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatFeedBucket {
     NeedsYou,
     Working,
     Unread,
     Earlier,
+}
+
+impl_str_enum!(ChatFeedBucket {
+    NeedsYou => "needs_you",
+    Working => "working",
+    Unread => "unread",
+    Earlier => "earlier",
+});
+
+impl ChatFeedBucket {
+    pub const fn sort_rank(self) -> u8 {
+        match self {
+            Self::NeedsYou => 0,
+            Self::Working => 1,
+            Self::Unread => 2,
+            Self::Earlier => 3,
+        }
+    }
 }
 
 /// Classifies a chat into its canonical feed bucket with consistent precedence across desktop and remote:

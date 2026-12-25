@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use nmd_base::id::ProviderId;
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::provider::ProviderType;
@@ -24,6 +25,13 @@ pub enum QuotaWindowType {
     Other,
 }
 
+impl_str_enum!(QuotaWindowType {
+    Session => "session",
+    Weekly => "weekly",
+    Monthly => "monthly",
+    Other => "other",
+});
+
 impl QuotaWindowType {
     const fn sort_rank(self) -> u8 {
         match self {
@@ -31,15 +39,6 @@ impl QuotaWindowType {
             Self::Weekly => 1,
             Self::Monthly => 2,
             Self::Other => 3,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Weekly => "weekly",
-            Self::Monthly => "monthly",
-            Self::Other => "other",
         }
     }
 }
@@ -106,17 +105,13 @@ pub enum ProviderQuotaStatus {
     Error,
 }
 
-impl ProviderQuotaStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Fetching => "fetching",
-            Self::Ok => "ok",
-            Self::Unavailable => "unavailable",
-            Self::Error => "error",
-        }
-    }
-}
+impl_str_enum!(ProviderQuotaStatus {
+    Idle => "idle",
+    Fetching => "fetching",
+    Ok => "ok",
+    Unavailable => "unavailable",
+    Error => "error",
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,18 +124,14 @@ pub enum ProviderQuotaUnavailableReason {
     ProbeFailed,
 }
 
-impl ProviderQuotaUnavailableReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unsupported => "unsupported",
-            Self::NotSignedIn => "not_signed_in",
-            Self::ApiKey => "api_key",
-            Self::NotInstalled => "not_installed",
-            Self::Disabled => "disabled",
-            Self::ProbeFailed => "probe_failed",
-        }
-    }
-}
+impl_str_enum!(ProviderQuotaUnavailableReason {
+    Unsupported => "unsupported",
+    NotSignedIn => "not_signed_in",
+    ApiKey => "api_key",
+    NotInstalled => "not_installed",
+    Disabled => "disabled",
+    ProbeFailed => "probe_failed",
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,16 +142,12 @@ pub enum ProviderQuotaSource {
     Live,
 }
 
-impl ProviderQuotaSource {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sdk => "sdk",
-            Self::Rpc => "rpc",
-            Self::Cli => "cli",
-            Self::Live => "live",
-        }
-    }
-}
+impl_str_enum!(ProviderQuotaSource {
+    Sdk => "sdk",
+    Rpc => "rpc",
+    Cli => "cli",
+    Live => "live",
+});
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

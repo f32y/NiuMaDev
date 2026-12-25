@@ -1,6 +1,7 @@
 //! Subagent status, summary, and live stream protocol types.
 
 use nmd_base::id::SubagentId;
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 use super::view::{ChatPatch, ChatSnapshot};
@@ -18,19 +19,17 @@ pub enum SubagentStatus {
     Unknown,
 }
 
-impl SubagentStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Idle => "idle",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Stopped => "stopped",
-            Self::Unknown => "unknown",
-        }
-    }
+impl_str_enum!(SubagentStatus {
+    Pending => "pending",
+    Running => "running",
+    Idle => "idle",
+    Completed => "completed",
+    Failed => "failed",
+    Stopped => "stopped",
+    Unknown => "unknown",
+});
 
+impl SubagentStatus {
     pub fn parse_known(raw: &str) -> Option<Self> {
         let lower = raw.trim().to_ascii_lowercase();
         let normalized = lower.strip_prefix("subagent_state_").unwrap_or(&lower);
