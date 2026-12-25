@@ -11,6 +11,7 @@ use nmd_storage::provider::{
 use nmd_storage::records::ChatRecordPatch;
 use tempfile::TempDir;
 
+use super::media_loader::*;
 use super::session_startup::*;
 use super::*;
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::result;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use gpui::{App, AppContext, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::error::DomainErrorCode;
@@ -35,8 +35,8 @@ use super::session_startup::{
     start_or_reconnect_chat, store_provider_option_template,
 };
 use super::{
-    AppRuntime, AttachedChat, OpenedSubagent, PromptActionError, RecoveredChatStream, now_ms,
-    spawn_tokio_opt, spawn_tokio_result,
+    AppRuntime, AttachedChat, OpenedSubagent, PromptActionError, RecoveredChatStream, call_tokio,
+    now_ms, spawn_tokio_opt, spawn_tokio_result,
 };
 
 impl AppRuntime {
@@ -134,14 +134,12 @@ impl AppRuntime {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let source_chat_id = source_chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "fork local chat task failed", async move {
             let _ = db.flush().await;
             Ok(runtime
                 .fork_local_chat(&source_chat_id, title, up_to_turn)
                 .await?)
-        });
-
-        async move { task.await.context("fork local chat task failed")? }
+        })
     }
 
     pub fn create_side_chat(
@@ -153,12 +151,11 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let parent_chat_id = parent_chat_id.clone();
-        let task = Tokio::spawn(cx, async move {
+
+        call_tokio(cx, "create side chat task failed", async move {
             let _ = db.flush().await;
             Ok(runtime.create_side_chat(&parent_chat_id, title).await?)
-        });
-
-        async move { task.await.context("create side chat task failed")? }
+        })
     }
 
     pub async fn list_side_chats_for_parent(
@@ -192,12 +189,11 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let side_chat_id = side_chat_id.clone();
-        let task = Tokio::spawn(cx, async move {
+
+        call_tokio(cx, "promote side chat task failed", async move {
             let _ = db.flush().await;
             Ok(runtime.promote_side_chat(&side_chat_id).await?)
-        });
-
-        async move { task.await.context("promote side chat task failed")? }
+        })
     }
 
     pub fn rename_chat(
@@ -738,7 +734,7 @@ impl AppRuntime {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "attach chat task failed", async move {
             if let Some(active) = runtime.get_active_chat(&chat_id) {
                 let (snapshot, patches_rx) = active.attach(Some(page_size));
                 let prepared_snapshot = PreparsedChatSnapshot::new(snapshot);
@@ -756,9 +752,7 @@ impl AppRuntime {
                 prepared_snapshot,
                 patches_rx,
             })
-        });
-
-        async move { task.await.context("attach chat task failed")? }
+        })
     }
 
     /// Recovers a lagged or gapped chat stream off the UI thread, preferring incremental patches
@@ -774,7 +768,7 @@ impl AppRuntime {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "recover chat stream task failed", async move {
             if let Some(missed) = runtime.chat_patches_since(&chat_id, from_revision)
                 && !missed.is_empty()
             {
@@ -804,9 +798,7 @@ impl AppRuntime {
                     patches_rx,
                 },
             )))
-        });
-
-        async move { task.await.context("recover chat stream task failed")? }
+        })
     }
 
     pub fn is_chat_live(&self, chat_id: &ChatId) -> bool {

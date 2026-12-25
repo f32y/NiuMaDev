@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::Result;
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{McpServerId, ProviderId};
@@ -34,8 +34,8 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use super::{
-    AppRuntime, McpVerifyOutcome, now_ms, spawn_bg, spawn_tokio_opt, spawn_tokio_or_else,
-    spawn_tokio_result,
+    AppRuntime, McpVerifyOutcome, call_tokio, call_tokio_unit, now_ms, spawn_bg, spawn_tokio_opt,
+    spawn_tokio_or_else, spawn_tokio_result,
 };
 
 impl AppRuntime {
@@ -72,10 +72,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "start shared MCP task failed", async move {
             Ok(runtime.start_shared_mcp_server(server, cwd).await?)
-        });
-        async move { task.await.context("start shared MCP task failed")? }
+        })
     }
 
     pub fn stop_shared_mcp_server(
@@ -84,13 +83,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = ()> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move {
+        call_tokio_unit(cx, async move {
             runtime.stop_shared_mcp_server(&server_id).await;
-        });
-
-        async move {
-            let _ = task.await;
-        }
+        })
     }
 
     pub fn restart_shared_mcp_server(
@@ -100,10 +95,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "restart shared MCP task failed", async move {
             Ok(runtime.restart_shared_mcp_server(server, cwd).await?)
-        });
-        async move { task.await.context("restart shared MCP task failed")? }
+        })
     }
 
     /// Lock-free snapshot of currently always-allowed MCP servers.
@@ -123,10 +117,9 @@ impl AppRuntime {
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let server_name = server_name.to_string();
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "revoke MCP approval task failed", async move {
             Ok(runtime.revoke_mcp_server_approval(&server_name).await?)
-        });
-        async move { task.await.context("revoke MCP approval task failed")? }
+        })
     }
 
     pub fn clear_all_mcp_server_approvals(
@@ -134,10 +127,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "clear MCP approvals task failed", async move {
             Ok(runtime.clear_all_mcp_server_approvals().await?)
-        });
-        async move { task.await.context("clear MCP approvals task failed")? }
+        })
     }
 
     pub fn discover_external_mcp(
@@ -214,14 +206,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<ProviderConfig>> + 'static {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move { runtime.save_provider(&submitted).await });
-
-        async move {
-            let saved = task
-                .await
-                .map_err(|err| anyhow!("Save provider task failed: {err}"))??;
-            Ok(saved)
-        }
+        call_tokio(cx, "Save provider task failed", async move {
+            Ok(runtime.save_provider(&submitted).await?)
+        })
     }
 
     pub fn save_providers_batch(
@@ -230,17 +217,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ProviderConfig>>> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(
-            cx,
-            async move { runtime.save_providers_batch(&submitted).await },
-        );
-
-        async move {
-            let saved = task
-                .await
-                .map_err(|err| anyhow!("Batch save providers task failed: {err}"))??;
-            Ok(saved)
-        }
+        call_tokio(cx, "Batch save providers task failed", async move {
+            Ok(runtime.save_providers_batch(&submitted).await?)
+        })
     }
 
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
@@ -270,14 +249,9 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ProviderEnvVar>>> + 'static {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move { runtime.set_global_env(&submitted).await });
-
-        async move {
-            let saved = task
-                .await
-                .map_err(|err| anyhow!("Save global env task failed: {err}"))??;
-            Ok(saved)
-        }
+        call_tokio(cx, "Save global env task failed", async move {
+            Ok(runtime.set_global_env(&submitted).await?)
+        })
     }
 
     /// Verifies a saved or unsaved provider draft CLI on Tokio and relays the status snapshot.
@@ -342,33 +316,32 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let cipher = Arc::clone(&self.inner.cipher);
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let (providers, secrets_by_provider, global_env) = db
-                .read(move |db| {
-                    let providers = db.list_providers().unwrap_or_default();
-                    let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
-                    let mut secrets_by_provider = BTreeMap::new();
+        spawn_tokio_or_else(
+            cx,
+            async move {
+                let (providers, secrets_by_provider, global_env) = db
+                    .read(move |db| {
+                        let providers = db.list_providers().unwrap_or_default();
+                        let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
+                        let mut secrets_by_provider = BTreeMap::new();
 
-                    for provider in &providers {
-                        let secrets = db
-                            .resolve_provider_secrets(provider, &cipher)
-                            .unwrap_or_default();
-                        secrets_by_provider.insert(provider.id.clone(), secrets);
-                    }
+                        for provider in &providers {
+                            let secrets = db
+                                .resolve_provider_secrets(provider, &cipher)
+                                .unwrap_or_default();
+                            secrets_by_provider.insert(provider.id.clone(), secrets);
+                        }
 
-                    Ok((providers, secrets_by_provider, global_env))
-                })
-                .await
-                .unwrap_or_default();
+                        Ok((providers, secrets_by_provider, global_env))
+                    })
+                    .await
+                    .unwrap_or_default();
 
-            run_detect_onboarding_harnesses(providers, secrets_by_provider, global_env).await
-        });
-
-        cx.spawn(async move |cx| {
-            let candidates = tokio_task.await.unwrap_or_default();
-            on_result(candidates, cx);
-        })
-        .detach();
+                run_detect_onboarding_harnesses(providers, secrets_by_provider, global_env).await
+            },
+            Vec::new,
+            on_result,
+        );
     }
 
     /// Probes all configured providers concurrently on Tokio for CLI availability and version.

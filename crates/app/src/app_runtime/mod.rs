@@ -4,6 +4,7 @@
 mod bots;
 mod chat_ops;
 mod external_sessions;
+mod media_loader;
 mod providers_mcp;
 mod session_startup;
 mod workspace_trust;
@@ -46,17 +47,11 @@ use nmd_chat::workspace::{
     sort_mcp_servers,
 };
 use nmd_chat::{DEFAULT_COALESCE_MS, SubagentStreamHandle, ensure_items_diffs_precomputed};
-use nmd_chat_ui::{
-    HtmlDocumentLoader, ImageByteLoader, ImageSourceRef, LoadedImageBytes,
-    MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, PreparsedChatSnapshot,
-    PreparsedHistoryItems, detect_media_type_from_bytes_and_path,
-    is_blocked_network_or_device_path, local_file_stamp_from_metadata,
-};
+use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
-use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPatch, ConversationOutline, FileReference, StoredComposerDraft,
+    ChatConfigOption, ChatPatch, ConversationOutline, FileReference, StoredComposerDraft,
     SubagentSummary, TranscriptItem,
 };
 use nmd_protocol::chat_recap::{ChatRecapQuery, ChatRecapSnapshot};
@@ -83,11 +78,8 @@ use nmd_storage::{
 };
 use nmd_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use reqwest::redirect::Policy as RedirectPolicy;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
-use tokio::task::block_in_place;
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -240,6 +232,41 @@ struct AppRuntimeInner {
     external_scan_roots_override: Mutex<Option<ExternalScanRootsOverride>>,
     #[cfg(test)]
     onboarding_candidates_override: Mutex<Option<Vec<OnboardingHarnessCandidate>>>,
+}
+
+pub(super) fn call_tokio<T, F>(
+    cx: &App,
+    join_err_label: &'static str,
+    fut: F,
+) -> impl Future<Output = Result<T>> + 'static + use<T, F>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
+    let task = Tokio::spawn(cx, fut);
+    async move { task.await.context(join_err_label)? }
+}
+
+pub(super) fn call_tokio_unit<F>(cx: &App, fut: F) -> impl Future<Output = ()> + 'static + use<F>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let task = Tokio::spawn(cx, fut);
+    async move {
+        let _ = task.await;
+    }
+}
+
+pub(super) fn call_tokio_string<T, F>(
+    cx: &App,
+    fut: F,
+) -> impl Future<Output = result::Result<T, String>> + 'static + use<T, F>
+where
+    T: Send + 'static,
+    F: Future<Output = result::Result<T, String>> + Send + 'static,
+{
+    let task = Tokio::spawn(cx, fut);
+    async move { task.await.map_err(|err| err.to_string())? }
 }
 
 fn spawn_tokio_result<T: Send + 'static>(
@@ -794,25 +821,20 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<RemoteActivePairing, String>> + 'static {
         let host = self.remote_host();
-        let task = Tokio::spawn(cx, async move {
+        call_tokio_string(cx, async move {
             let host = host.ok_or_else(|| "Remote host is still starting".to_string())?;
             host.start_pairing().await.map_err(|err| err.to_string())
-        });
-        async move { task.await.map_err(|err| err.to_string())? }
+        })
     }
 
     pub fn cancel_remote_pairing(&self, cx: &App) -> impl Future<Output = ()> + 'static + use<> {
         let host = self.remote_host();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio_unit(cx, async move {
             if let Some(host) = host {
                 host.cancel_pairing();
             }
-        });
-
-        async move {
-            let _ = task.await;
-        }
+        })
     }
 
     pub fn revoke_remote_device(
@@ -823,14 +845,12 @@ impl AppRuntime {
         let host = self.remote_host();
         let device_id = device_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio_string(cx, async move {
             let host = host.ok_or_else(|| "Remote host is still starting".to_string())?;
             host.revoke_device(&device_id)
                 .await
                 .map_err(|err| err.to_string())
-        });
-
-        async move { task.await.map_err(|err| err.to_string())? }
+        })
     }
 
     #[cfg(test)]
@@ -845,58 +865,6 @@ impl AppRuntime {
 
     pub fn blob_store(&self) -> &Arc<BlobStore> {
         &self.inner.blobs
-    }
-
-    pub fn image_byte_loader(&self, cx: &App) -> ImageByteLoader {
-        let inner = Arc::clone(&self.inner);
-        let handle = Tokio::handle(cx);
-
-        Arc::new(move |source| match source {
-            ImageSourceRef::Blob { blob_id, .. } => {
-                let stored = inner
-                    .blobs
-                    .get(blob_id)
-                    .ok_or_else(|| format!("Image blob {} not found", blob_id.as_str()))?;
-
-                Ok(LoadedImageBytes {
-                    bytes: stored.bytes,
-                    media_type: Some(stored.reference.media_type),
-                    reveal_path: inner.blobs.blob_path(blob_id),
-                    file_stamp: None,
-                })
-            }
-            ImageSourceRef::LocalFile { path } => {
-                if is_blocked_network_or_device_path(path.as_ref()) {
-                    return Err("Network or device image paths are not allowed".to_string());
-                }
-                let expanded = expand_leading_tilde(path.as_ref());
-                read_local_image_file(&expanded)
-            }
-            ImageSourceRef::RemoteUrl { url } => {
-                let client = inner
-                    .remote_image_client
-                    .get_or_init(build_remote_image_http_client);
-                fetch_remote_image_bytes(url.as_ref(), client, &handle)
-            }
-            ImageSourceRef::DataUri { .. } => {
-                Err("Data URIs are decoded directly by the image cache".to_string())
-            }
-        })
-    }
-
-    pub fn html_document_loader(&self) -> HtmlDocumentLoader {
-        let html_renders = Arc::clone(self.inner.chat_runtime.html_renders());
-
-        Arc::new(move |render_id| {
-            html_renders
-                .get(render_id)
-                .map(|stored| stored.html)
-                .ok_or_else(|| format!("HTML render {} not found", render_id.as_str()))
-        })
-    }
-
-    pub fn store_image_blob(&self, bytes: &[u8], media_type: &str) -> Result<BlobRef> {
-        Ok(self.inner.blobs.put(bytes, media_type)?)
     }
 
     /// Searches indexed workspace files asynchronously via Tokio and relays results back to GPUI.
@@ -991,13 +959,18 @@ impl AppRuntime {
         Ok(self.inner.db.query_chat_recap(query).await?)
     }
 
-    /// Starts the one-time background incremental Chat Recap stats backfill for pre-v14 databases.
-    pub fn start_recap_stats_backfill(&self, cx: &App) {
-        if self
-            .inner
-            .recap_backfill_started
-            .swap(true, Ordering::AcqRel)
-        {
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_db_backfill_loop(
+        &self,
+        started_flag: &AtomicBool,
+        cx: &App,
+        batch_size: usize,
+        pause: Duration,
+        label: &'static str,
+        is_pending: fn(DbRead<'_>) -> result::Result<bool, StorageError>,
+        run_batch: fn(&mut DbWrite<'_>, usize) -> result::Result<bool, StorageError>,
+    ) {
+        if started_flag.swap(true, Ordering::AcqRel) {
             return;
         }
 
@@ -1006,13 +979,11 @@ impl AppRuntime {
         let timer_bg = bg.clone();
 
         bg.spawn(async move {
-            const BACKFILL_BATCH_SIZE: usize = 120;
-
             loop {
-                let pending = match db.read(|db| db.is_recap_stats_backfill_pending()).await {
+                let pending = match db.read(is_pending).await {
                     Ok(pending) => pending,
                     Err(error) => {
-                        warn!(%error, "background chat recap backfill check failed");
+                        warn!(%error, backfill = label, "background backfill check failed");
                         break;
                     }
                 };
@@ -1021,16 +992,13 @@ impl AppRuntime {
                     break;
                 }
 
-                match db
-                    .write(|db| db.backfill_recap_stats_batch(BACKFILL_BATCH_SIZE))
-                    .await
-                {
-                    Ok(progress) if progress.done => break,
-                    Ok(_) => {
-                        timer_bg.timer(Duration::from_millis(25)).await;
+                match db.write(move |db| run_batch(db, batch_size)).await {
+                    Ok(true) => break,
+                    Ok(false) => {
+                        timer_bg.timer(pause).await;
                     }
                     Err(error) => {
-                        warn!(%error, "background chat recap backfill failed");
+                        warn!(%error, backfill = label, "background backfill batch failed");
                         break;
                     }
                 }
@@ -1039,52 +1007,30 @@ impl AppRuntime {
         .detach();
     }
 
+    /// Starts the one-time background incremental Chat Recap stats backfill for pre-v14 databases.
+    pub fn start_recap_stats_backfill(&self, cx: &App) {
+        self.spawn_db_backfill_loop(
+            &self.inner.recap_backfill_started,
+            cx,
+            120,
+            Duration::from_millis(25),
+            "chat_recap",
+            |db| db.is_recap_stats_backfill_pending(),
+            |db, batch_size| Ok(db.backfill_recap_stats_batch(batch_size)?.done),
+        );
+    }
+
     /// Starts the one-time background incremental search-index backfill for pre-v8 databases.
     pub fn start_search_index_backfill(&self, cx: &App) {
-        if self
-            .inner
-            .search_backfill_started
-            .swap(true, Ordering::AcqRel)
-        {
-            return;
-        }
-
-        let db = self.inner.db.clone();
-        let bg = cx.background_executor().clone();
-        let timer_bg = bg.clone();
-
-        bg.spawn(async move {
-            const BACKFILL_BATCH_SIZE: usize = 40;
-
-            loop {
-                let pending = match db.read(|db| db.is_search_index_backfill_pending()).await {
-                    Ok(pending) => pending,
-                    Err(error) => {
-                        warn!(%error, "background search index backfill check failed");
-                        break;
-                    }
-                };
-
-                if !pending {
-                    break;
-                }
-
-                match db
-                    .write(|db| db.backfill_search_index_batch(BACKFILL_BATCH_SIZE))
-                    .await
-                {
-                    Ok(progress) if progress.done => break,
-                    Ok(_) => {
-                        timer_bg.timer(Duration::from_millis(35)).await;
-                    }
-                    Err(error) => {
-                        warn!(%error, "background search index backfill failed");
-                        break;
-                    }
-                }
-            }
-        })
-        .detach();
+        self.spawn_db_backfill_loop(
+            &self.inner.search_backfill_started,
+            cx,
+            40,
+            Duration::from_millis(35),
+            "search_index",
+            |db| db.is_search_index_backfill_pending(),
+            |db, batch_size| Ok(db.backfill_search_index_batch(batch_size)?.done),
+        );
     }
 
     /// Starts async background services (`BuiltinMcpServer`, `RemoteHostService`) on Tokio
@@ -1699,7 +1645,7 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "load full transcript task failed", async move {
             if let Some(snapshot) = runtime.chat_snapshot(&chat_id, None) {
                 return Ok(snapshot.items);
             }
@@ -1713,9 +1659,7 @@ impl AppRuntime {
                 .await?;
 
             Ok(slice.items)
-        });
-
-        async move { task.await.context("load full transcript task failed")? }
+        })
     }
 
     pub fn load_history_page(
@@ -1728,7 +1672,7 @@ impl AppRuntime {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "load history page task failed", async move {
             let page = runtime
                 .load_history_page_before(&chat_id, before_seq as i64, page_size)
                 .await?;
@@ -1741,9 +1685,7 @@ impl AppRuntime {
                 total_items,
                 prepared_items,
             })
-        });
-
-        async move { task.await.context("load history page task failed")? }
+        })
     }
 
     pub fn outline(
@@ -1754,8 +1696,9 @@ impl AppRuntime {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move { Ok(runtime.outline(&chat_id).await?) });
-        async move { task.await.context("outline task failed")? }
+        call_tokio(cx, "outline task failed", async move {
+            Ok(runtime.outline(&chat_id).await?)
+        })
     }
 
     pub fn load_recent_user_prompts(
@@ -1768,16 +1711,14 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "load recent user prompts task failed", async move {
             if let Some(prompts) = runtime.recent_user_prompts_if_active(&chat_id, limit) {
                 return Ok(prompts);
             }
             Ok(db
                 .read(move |db| db.get_recent_user_prompts(&chat_id, limit))
                 .await?)
-        });
-
-        async move { task.await.context("load recent user prompts task failed")? }
+        })
     }
 
     /// Loads all history pages from `before_seq` back through `target_seq` in one batched result,
@@ -1792,7 +1733,7 @@ impl AppRuntime {
         let db = self.inner.db.clone();
         let chat_id = chat_id.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "load history through seq task failed", async move {
             let page = db
                 .read(move |db| {
                     let mut pages: Vec<TranscriptPage> = Vec::new();
@@ -1862,175 +1803,8 @@ impl AppRuntime {
                 total_items,
                 prepared_items,
             })
-        });
-
-        async move { task.await.context("load history through seq task failed")? }
-    }
-}
-
-const REMOTE_IMAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const REMOTE_IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const REMOTE_IMAGE_MAX_REDIRECTS: usize = 5;
-
-fn build_remote_image_http_client() -> reqwest::Client {
-    let redirect_policy = RedirectPolicy::custom(|attempt| {
-        if attempt.previous().len() >= REMOTE_IMAGE_MAX_REDIRECTS {
-            return attempt.error("too many redirects");
-        }
-
-        let scheme = attempt.url().scheme();
-
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            attempt.follow()
-        } else {
-            attempt.error("unsupported redirect scheme")
-        }
-    });
-
-    reqwest::Client::builder()
-        .user_agent(format!("{APP_NAME}/{APP_VERSION}"))
-        .connect_timeout(REMOTE_IMAGE_CONNECT_TIMEOUT)
-        .timeout(REMOTE_IMAGE_REQUEST_TIMEOUT)
-        .redirect(redirect_policy)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
-fn fetch_remote_image_bytes(
-    raw_url: &str,
-    client: &reqwest::Client,
-    handle: &TokioHandle,
-) -> result::Result<LoadedImageBytes, String> {
-    let trimmed = raw_url.trim();
-    let lower = trimmed.to_ascii_lowercase();
-
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err("Only http:// and https:// image URLs are supported".to_string());
-    }
-
-    let client = client.clone();
-    let url = trimmed.to_string();
-
-    let fut = async move {
-        let mut response = client
-            .get(&url)
-            .header(
-                ACCEPT,
-                "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8",
-            )
-            .send()
-            .await
-            .map_err(|err| format!("Failed to fetch image: {err}"))?;
-        let status = response.status();
-
-        if !status.is_success() {
-            return Err(format!("Image server returned HTTP {}", status.as_u16()));
-        }
-        if let Some(declared_len) = response.content_length()
-            && declared_len > MAX_REMOTE_IMAGE_FILE_BYTES
-        {
-            return Err(format!(
-                "Remote image exceeds {} MiB size limit",
-                MAX_REMOTE_IMAGE_FILE_BYTES / (1024 * 1024)
-            ));
-        }
-
-        let header_content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|val| val.to_str().ok())
-            .map(|val| val.split(';').next().unwrap_or(val).trim().to_string())
-            .filter(|val| !val.is_empty());
-
-        let mut bytes = Vec::new();
-
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|err| format!("Failed to read image response: {err}"))?
-        {
-            if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_REMOTE_IMAGE_FILE_BYTES
-            {
-                return Err(format!(
-                    "Remote image exceeds {} MiB size limit",
-                    MAX_REMOTE_IMAGE_FILE_BYTES / (1024 * 1024)
-                ));
-            }
-
-            bytes.extend_from_slice(&chunk);
-        }
-
-        if bytes.is_empty() {
-            return Err("Remote image response was empty".to_string());
-        }
-
-        let detected = detect_media_type_from_bytes_and_path(&bytes, None);
-        let header_is_image = header_content_type
-            .as_deref()
-            .is_some_and(|mime| mime.to_ascii_lowercase().starts_with("image/"));
-
-        let media_type = match (detected, header_is_image) {
-            (Some(mime), _) => Some(mime),
-            (None, true) => header_content_type,
-            (None, false) => {
-                return Err("Remote URL did not return a supported image".to_string());
-            }
-        };
-
-        Ok(LoadedImageBytes {
-            bytes,
-            media_type,
-            reveal_path: None,
-            file_stamp: None,
         })
-    };
-
-    if TokioHandle::try_current().is_ok() {
-        block_in_place(|| handle.block_on(fut))
-    } else {
-        handle.block_on(fut)
     }
-}
-
-/// Reads a bounded local image file off the UI thread for `nmd_chat_ui::ImageByteLoader`.
-fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBytes, String> {
-    if let Some(raw) = path.to_str()
-        && is_blocked_network_or_device_path(raw)
-    {
-        return Err("Network or device image paths are not allowed".to_string());
-    }
-
-    let link_meta =
-        fs::symlink_metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
-
-    if !link_meta.file_type().is_file() && !link_meta.file_type().is_symlink() {
-        return Err("Target path is not a regular file".to_string());
-    }
-
-    let meta = fs::metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
-
-    if !meta.is_file() {
-        return Err("Target path is not a regular file".to_string());
-    }
-    if meta.len() > MAX_LOCAL_IMAGE_FILE_BYTES {
-        return Err(format!(
-            "Image exceeds {} MiB size limit",
-            MAX_LOCAL_IMAGE_FILE_BYTES / (1024 * 1024)
-        ));
-    }
-
-    let file_stamp = local_file_stamp_from_metadata(&meta);
-
-    let bytes = fs::read(path).map_err(|err| format!("Could not read image: {err}"))?;
-
-    let media_type = detect_media_type_from_bytes_and_path(&bytes, Some(path));
-
-    Ok(LoadedImageBytes {
-        bytes,
-        media_type,
-        reveal_path: Some(path.to_path_buf()),
-        file_stamp,
-    })
 }
 
 /// Resolves the platform user-data directory, respecting `NMD_DATA_DIR` for isolated profiles.

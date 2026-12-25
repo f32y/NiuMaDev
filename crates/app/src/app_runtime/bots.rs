@@ -3,11 +3,11 @@
 use std::cmp::Reverse;
 use std::future::Future;
 use std::path::PathBuf;
+use std::result;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use gpui::App;
-use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BotAutomationId, BotId, ChatId};
 use nmd_bot::{
@@ -27,8 +27,8 @@ use nmd_storage::records::{ChatListFilter, ChatRecord, WorkspaceConfig};
 use tokio::sync::watch;
 use tracing::warn;
 
-use super::AppRuntime;
 use super::session_startup::start_or_reconnect_chat;
+use super::{AppRuntime, call_tokio};
 
 impl AppRuntime {
     /// Computes the Bot Home directory path purely in memory without touching the filesystem.
@@ -78,16 +78,35 @@ impl AppRuntime {
             .map(|service| service.subscribe_automations())
     }
 
+    fn call_bot_service<T, E, F, Fut>(
+        &self,
+        cx: &App,
+        join_err_label: &'static str,
+        op: F,
+    ) -> impl Future<Output = Result<T>> + 'static + use<T, E, F, Fut>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error> + 'static,
+        F: FnOnce(BotRuntimeService) -> Fut + Send + 'static,
+        Fut: Future<Output = result::Result<T, E>> + Send + 'static,
+    {
+        let service = self.bot_service();
+
+        call_tokio(cx, join_err_label, async move {
+            let service = service.context("Bot runtime is still starting")?;
+            op(service).await.map_err(Into::into)
+        })
+    }
+
     pub fn list_bot_home_workspaces(
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<WorkspaceConfig>>> + 'static + use<> {
         let db = self.inner.db.clone();
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "list bot home workspaces task failed", async move {
             let _ = db.flush().await;
-            Ok::<_, anyhow::Error>(db.read(|db| db.list_bot_home_workspaces()).await?)
-        });
-        async move { task.await.context("list bot home workspaces task failed")? }
+            Ok(db.read(|db| db.list_bot_home_workspaces()).await?)
+        })
     }
 
     pub fn list_bot_chats(
@@ -96,7 +115,7 @@ impl AppRuntime {
     ) -> impl Future<Output = Result<Vec<ChatRecord>>> + 'static + use<> {
         let db = self.inner.db.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "list bot chats task failed", async move {
             let _ = db.flush().await;
 
             let bot_workspaces = db.read(|db| db.list_bot_home_workspaces()).await?;
@@ -121,10 +140,8 @@ impl AppRuntime {
 
             chats.sort_by_key(|chat| Reverse(chat.updated_at_ms));
 
-            Ok::<_, anyhow::Error>(chats)
-        });
-
-        async move { task.await.context("list bot chats task failed")? }
+            Ok(chats)
+        })
     }
 
     pub fn create_bot(
@@ -132,11 +149,9 @@ impl AppRuntime {
         input: CreateBotInput,
         cx: &App,
     ) -> impl Future<Output = Result<(BotSummary, WorkspaceConfig)>> + 'static + use<> {
-        let service = self.bot_service();
         let db = self.inner.db.clone();
 
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
+        self.call_bot_service(cx, "create bot task failed", move |service| async move {
             let summary = service.create_bot(input).await?;
             let ws_id = summary.bot.workspace_id.clone();
             let workspace = db
@@ -145,9 +160,7 @@ impl AppRuntime {
                 .context("Bot home workspace missing after creation")?;
 
             Ok::<_, anyhow::Error>((summary, workspace))
-        });
-
-        async move { task.await.context("create bot task failed")? }
+        })
     }
 
     pub fn update_bot(
@@ -156,12 +169,9 @@ impl AppRuntime {
         patch: BotRecordPatch,
         cx: &App,
     ) -> impl Future<Output = Result<BotSummary>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.update_bot(bot_id, patch).await?)
-        });
-        async move { task.await.context("update bot task failed")? }
+        self.call_bot_service(cx, "update bot task failed", move |service| async move {
+            service.update_bot(bot_id, patch).await
+        })
     }
 
     pub fn delete_bot(
@@ -170,12 +180,9 @@ impl AppRuntime {
         remove_home_dir: bool,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ChatId>>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.delete_bot(bot_id, remove_home_dir).await?)
-        });
-        async move { task.await.context("delete bot task failed")? }
+        self.call_bot_service(cx, "delete bot task failed", move |service| async move {
+            service.delete_bot(bot_id, remove_home_dir).await
+        })
     }
 
     /// Creates and persists a new main conversation inside a Bot's Home workspace, updating
@@ -192,7 +199,7 @@ impl AppRuntime {
         let chat_runtime = Arc::clone(&self.inner.chat_runtime);
         let bots_root = self.inner.bots_root.clone();
 
-        let task = Tokio::spawn(cx, async move {
+        call_tokio(cx, "create bot chat task failed", async move {
             let home_dir = resolve_bot_home_dir(&bots_root, &bot.slug)?;
             let cwd = home_dir.to_string_lossy().into_owned();
             let mut record =
@@ -224,10 +231,8 @@ impl AppRuntime {
                     .await;
             }
 
-            Ok::<_, anyhow::Error>(record)
-        });
-
-        async move { task.await.context("create bot chat task failed")? }
+            Ok(record)
+        })
     }
 
     pub fn read_bot_home_files(
@@ -235,12 +240,11 @@ impl AppRuntime {
         bot_id: BotId,
         cx: &App,
     ) -> impl Future<Output = Result<BotHomeFiles>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.read_home_files(bot_id).await?)
-        });
-        async move { task.await.context("read bot home files task failed")? }
+        self.call_bot_service(
+            cx,
+            "read bot home files task failed",
+            move |service| async move { service.read_home_files(bot_id).await },
+        )
     }
 
     pub fn save_bot_soul(
@@ -249,15 +253,9 @@ impl AppRuntime {
         content: String,
         cx: &App,
     ) -> impl Future<Output = Result<()>> + 'static + use<> {
-        let service = self.bot_service();
-
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            service.save_soul(bot_id, content).await?;
-            Ok::<_, anyhow::Error>(())
-        });
-
-        async move { task.await.context("save bot soul task failed")? }
+        self.call_bot_service(cx, "save bot soul task failed", move |service| async move {
+            service.save_soul(bot_id, content).await
+        })
     }
 
     pub fn save_bot_owner_memory(
@@ -266,12 +264,11 @@ impl AppRuntime {
         content: String,
         cx: &App,
     ) -> impl Future<Output = Result<Option<BotMemoryHistoryEntry>>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.save_owner_memory(bot_id, content).await?)
-        });
-        async move { task.await.context("save bot memory task failed")? }
+        self.call_bot_service(
+            cx,
+            "save bot memory task failed",
+            move |service| async move { service.save_owner_memory(bot_id, content).await },
+        )
     }
 
     pub fn undo_bot_memory_history(
@@ -280,12 +277,11 @@ impl AppRuntime {
         history_id: i64,
         cx: &App,
     ) -> impl Future<Output = Result<BotMemoryHistoryEntry>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.undo_memory_history(bot_id, history_id).await?)
-        });
-        async move { task.await.context("undo bot memory task failed")? }
+        self.call_bot_service(
+            cx,
+            "undo bot memory task failed",
+            move |service| async move { service.undo_memory_history(bot_id, history_id).await },
+        )
     }
 
     pub fn list_bot_memory_history(
@@ -294,12 +290,11 @@ impl AppRuntime {
         limit: usize,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<BotMemoryHistoryEntry>>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.list_memory_history(bot_id, limit).await?)
-        });
-        async move { task.await.context("list bot memory history task failed")? }
+        self.call_bot_service(
+            cx,
+            "list bot memory history task failed",
+            move |service| async move { service.list_memory_history(bot_id, limit).await },
+        )
     }
 
     pub fn create_bot_item(
@@ -307,12 +302,11 @@ impl AppRuntime {
         request: CreateBotItemRequest,
         cx: &App,
     ) -> impl Future<Output = Result<BotItemRecord>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.create_item(request).await?)
-        });
-        async move { task.await.context("create bot item task failed")? }
+        self.call_bot_service(
+            cx,
+            "create bot item task failed",
+            move |service| async move { service.create_item(request).await },
+        )
     }
 
     pub fn update_bot_item(
@@ -320,12 +314,11 @@ impl AppRuntime {
         request: UpdateBotItemRequest,
         cx: &App,
     ) -> impl Future<Output = Result<BotItemRecord>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.update_item(request).await?)
-        });
-        async move { task.await.context("update bot item task failed")? }
+        self.call_bot_service(
+            cx,
+            "update bot item task failed",
+            move |service| async move { service.update_item(request).await },
+        )
     }
 
     pub fn get_bot_item_detail(
@@ -333,12 +326,11 @@ impl AppRuntime {
         item_ref: BotItemRef,
         cx: &App,
     ) -> impl Future<Output = Result<BotItemDetail>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.get_item_detail(item_ref).await?)
-        });
-        async move { task.await.context("get bot item detail task failed")? }
+        self.call_bot_service(
+            cx,
+            "get bot item detail task failed",
+            move |service| async move { service.get_item_detail(item_ref).await },
+        )
     }
 
     /// Submits an owner answer to a `NeedsYou` Bot work item. If the origin chat is dormant,
@@ -350,95 +342,95 @@ impl AppRuntime {
         expected_version: Option<u64>,
         cx: &App,
     ) -> impl Future<Output = Result<AnswerBotItemResult>> + 'static + use<> {
-        let service = self.bot_service();
         let bridge = self.clone();
         let inner = Arc::clone(&self.inner);
 
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            let mut outcome = service
-                .answer_item(item_ref, answer_text, expected_version)
-                .await?;
+        self.call_bot_service(
+            cx,
+            "answer bot item task failed",
+            move |service| async move {
+                let mut outcome = service
+                    .answer_item(item_ref, answer_text, expected_version)
+                    .await?;
 
-            if !outcome.woke_live_chat
-                && let Some(wake_chat_id) = outcome.wake_chat_id.clone()
-                && !outcome.wake_prompt.trim().is_empty()
-            {
-                let wake_prompt = outcome.wake_prompt.clone();
-                let chat_lookup = wake_chat_id.clone();
+                if !outcome.woke_live_chat
+                    && let Some(wake_chat_id) = outcome.wake_chat_id.clone()
+                    && !outcome.wake_prompt.trim().is_empty()
+                {
+                    let wake_prompt = outcome.wake_prompt.clone();
+                    let chat_lookup = wake_chat_id.clone();
 
-                let chat_opt = inner
-                    .db
-                    .read(move |db| db.get_chat(&chat_lookup))
-                    .await
-                    .ok()
-                    .flatten();
-
-                if let Some(chat) = chat_opt {
-                    let provider_id = chat
-                        .provider_id
-                        .clone()
-                        .unwrap_or_else(|| chat.provider_type.as_str().into());
-
-                    let provider_opt = inner
+                    let chat_opt = inner
                         .db
-                        .read(move |db| db.get_provider(&provider_id))
+                        .read(move |db| db.get_chat(&chat_lookup))
                         .await
                         .ok()
                         .flatten();
 
-                    if let Some(provider) = provider_opt {
-                        let start_lock = bridge.chat_start_lock(&chat.chat_id);
-                        let _start_guard = start_lock.lock().await;
+                    if let Some(chat) = chat_opt {
+                        let provider_id = chat
+                            .provider_id
+                            .clone()
+                            .unwrap_or_else(|| chat.provider_type.as_str().into());
 
-                        let active_result = if let Some(active) =
-                            inner.chat_runtime.get_active_chat(&chat.chat_id)
-                        {
-                            Ok(active)
-                        } else {
-                            start_or_reconnect_chat(
-                                &inner.chat_runtime,
-                                &inner.db,
-                                &inner.pending_options,
-                                &inner.provider_option_templates,
-                                &chat.chat_id,
-                                &chat.workspace_id,
-                                &provider,
-                                false,
-                            )
+                        let provider_opt = inner
+                            .db
+                            .read(move |db| db.get_provider(&provider_id))
                             .await
-                        };
+                            .ok()
+                            .flatten();
 
-                        match active_result {
-                            Ok(active) => {
-                                if let Err(err) =
-                                    active.submit_prompt(wake_prompt, Vec::new(), Vec::new())
-                                {
+                        if let Some(provider) = provider_opt {
+                            let start_lock = bridge.chat_start_lock(&chat.chat_id);
+                            let _start_guard = start_lock.lock().await;
+
+                            let active_result = if let Some(active) =
+                                inner.chat_runtime.get_active_chat(&chat.chat_id)
+                            {
+                                Ok(active)
+                            } else {
+                                start_or_reconnect_chat(
+                                    &inner.chat_runtime,
+                                    &inner.db,
+                                    &inner.pending_options,
+                                    &inner.provider_option_templates,
+                                    &chat.chat_id,
+                                    &chat.workspace_id,
+                                    &provider,
+                                    false,
+                                )
+                                .await
+                            };
+
+                            match active_result {
+                                Ok(active) => {
+                                    if let Err(err) =
+                                        active.submit_prompt(wake_prompt, Vec::new(), Vec::new())
+                                    {
+                                        warn!(
+                                            chat_id = chat.chat_id.as_str(),
+                                            %err,
+                                            "failed to submit wake prompt to reconnected bot chat"
+                                        );
+                                    } else {
+                                        outcome.woke_live_chat = true;
+                                    }
+                                }
+                                Err(err) => {
                                     warn!(
                                         chat_id = chat.chat_id.as_str(),
-                                        %err,
-                                        "failed to submit wake prompt to reconnected bot chat"
+                                        error = %err.message,
+                                        "failed to reconnect dormant bot chat after answering item"
                                     );
-                                } else {
-                                    outcome.woke_live_chat = true;
                                 }
-                            }
-                            Err(err) => {
-                                warn!(
-                                    chat_id = chat.chat_id.as_str(),
-                                    error = %err.message,
-                                    "failed to reconnect dormant bot chat after answering item"
-                                );
                             }
                         }
                     }
                 }
-            }
 
-            Ok::<_, anyhow::Error>(outcome)
-        });
-
-        async move { task.await.context("answer bot item task failed")? }
+                Ok::<_, anyhow::Error>(outcome)
+            },
+        )
     }
 
     pub fn create_bot_automation(
@@ -446,12 +438,11 @@ impl AppRuntime {
         request: CreateBotAutomationRequest,
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRecord>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.create_automation(request).await?)
-        });
-        async move { task.await.context("create bot automation task failed")? }
+        self.call_bot_service(
+            cx,
+            "create bot automation task failed",
+            move |service| async move { service.create_automation(request).await },
+        )
     }
 
     pub fn update_bot_automation(
@@ -459,12 +450,11 @@ impl AppRuntime {
         request: UpdateBotAutomationRequest,
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRecord>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.update_automation(request).await?)
-        });
-        async move { task.await.context("update bot automation task failed")? }
+        self.call_bot_service(
+            cx,
+            "update bot automation task failed",
+            move |service| async move { service.update_automation(request).await },
+        )
     }
 
     pub fn delete_bot_automation(
@@ -472,12 +462,11 @@ impl AppRuntime {
         automation_id: BotAutomationId,
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
-        let service = self.bot_service();
-        let task = Tokio::spawn(cx, async move {
-            let service = service.context("Bot runtime is still starting")?;
-            Ok::<_, anyhow::Error>(service.delete_automation(automation_id).await?)
-        });
-        async move { task.await.context("delete bot automation task failed")? }
+        self.call_bot_service(
+            cx,
+            "delete bot automation task failed",
+            move |service| async move { service.delete_automation(automation_id).await },
+        )
     }
 
     pub fn run_bot_automation_now(
@@ -486,10 +475,10 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRunRecord>> + 'static + use<> {
         let scheduler = self.automation_scheduler();
-        let task = Tokio::spawn(cx, async move {
+
+        call_tokio(cx, "run bot automation now task failed", async move {
             let scheduler = scheduler.context("Automation scheduler is still starting")?;
-            Ok::<_, anyhow::Error>(scheduler.run_now(automation_id).await?)
-        });
-        async move { task.await.context("run bot automation now task failed")? }
+            Ok(scheduler.run_now(automation_id).await?)
+        })
     }
 }
