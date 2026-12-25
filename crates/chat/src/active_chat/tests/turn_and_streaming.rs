@@ -1,5 +1,6 @@
 use std::fs;
 use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -9,7 +10,7 @@ use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
 use tempfile::TempDir;
 use tokio::sync::Notify;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::super::*;
 use super::{ImmediateReplyClient, test_chat_record, test_workspace};
@@ -1215,4 +1216,71 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
             TurnOutcome::Error
         ]
     );
+}
+
+#[tokio::test]
+async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Database::open(dir.path().join("db.sqlite")).expect("open db");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
+
+    let record = test_chat_record(
+        "chat-lockfree-status",
+        "ws-lockfree",
+        ProviderType::Claude,
+        "ext-lockfree-1",
+        dir.path().to_string_lossy().to_string(),
+        "Lock-free status",
+    );
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
+        events_tx: events_tx.clone(),
+    });
+
+    let active = ActiveChat::open_empty(ActiveChatInit {
+        record,
+        initial_items: Vec::new(),
+        initial_slots: ViewSlots::default(),
+        capabilities: ClientCapabilities::default(),
+        client: Some(client),
+        events_rx: Some(events_rx),
+        publisher_config: ViewPublisherConfig::default(),
+        db,
+        blobs,
+        thought_level_memory: None,
+        mcp_approvals: None,
+        auto_allow_mcp_in_auto_mode: false,
+        prompt_injector: None,
+    });
+
+    {
+        let _guard = active.core.lock();
+
+        assert!(active.is_live());
+        assert_eq!(active.phase(), ChatPhase::Idle);
+        assert_eq!(active.provider_id(), ProviderId::from("claude"));
+        assert_eq!(active.provider_kind(), ProviderType::Claude);
+        assert_eq!(
+            active.external_chat_id(),
+            ExternalChatId::from("ext-lockfree-1")
+        );
+        assert!(!active.is_queue_paused_by_error());
+        assert_eq!(active.transcript_item_count(), 0);
+        assert_eq!(active.last_item_id(), None);
+        assert_eq!(active.pending_handoff_text(), None);
+        assert!(active.process_trees().is_empty());
+        assert!(!active.is_likely_local_external_write(now_ms()));
+    }
+
+    assert!(!events_tx.is_closed());
+    drop(active);
+
+    timeout(Duration::from_secs(2), async {
+        while !events_tx.is_closed() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("supervisor actor should exit and drop client_rx when ActiveChat drops");
 }

@@ -104,10 +104,10 @@ impl ActiveChat {
 
         if scope.includes_conversation() {
             let (chat_id, has_external_file, monitoring_enabled) = {
-                let _checkpoint_guard = self.checkpoint_lock.lock().await;
+                let _persistence_lease = self.acquire_persistence_lease().await;
 
                 let (chat_id, new_ext_id, transcript_plan, checkpoints) = {
-                    let mut core = self.core.lock();
+                    let mut core = self.lock_core_mut();
                     core.publisher.truncate_from_turn(target_turn);
                     core.rebuild_answered_async_questions();
                     core.rebuild_background_task_indices();
@@ -275,7 +275,7 @@ impl ActiveChat {
                     .unwrap_or((true, false));
 
                 if transcript_failed {
-                    self.core.lock().publisher.mark_full_replace_needed();
+                    self.lock_core_mut().publisher.mark_full_replace_needed();
                 }
 
                 (chat_id, has_external_file, monitoring_enabled)

@@ -70,7 +70,7 @@ impl ActiveChat {
         if result.is_err()
             && let Some(id) = async_question_message_id.as_deref()
         {
-            self.core.lock().release_async_question_reservation(id);
+            self.lock_core_mut().release_async_question_reservation(id);
         }
 
         result
@@ -96,7 +96,7 @@ impl ActiveChat {
         if result.is_err()
             && let Some(id) = async_question_message_id.as_deref()
         {
-            self.core.lock().release_async_question_reservation(id);
+            self.lock_core_mut().release_async_question_reservation(id);
         }
 
         result
@@ -107,7 +107,7 @@ impl ActiveChat {
         allow_drain: bool,
         mutate: impl FnOnce(&mut PromptQueue) -> bool,
     ) -> (bool, Option<QueuedPromptItem>) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
 
         if !mutate(&mut core.queue) {
             return (false, None);
@@ -258,7 +258,7 @@ impl ActiveChat {
         }
 
         let plan = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             let client = require_live_client(&core)?;
 
             if core.queue.is_editing(id) {
@@ -335,7 +335,7 @@ impl ActiveChat {
                     Ok(SteerOutcome::NoActiveTurn) => self.fallback_submit_queued_item(item),
                     Ok(SteerOutcome::Unsupported) => self.cancel_and_steer_item(item).await,
                     Err(err) => {
-                        let mut core = self.core.lock();
+                        let mut core = self.lock_core_mut();
                         core.queue.push_front(item);
                         core.sync_queue_slots();
                         core.publisher.flush();
@@ -358,7 +358,7 @@ impl ActiveChat {
         item: QueuedPromptItem,
     ) -> Result<(), ChatError> {
         let cancel_target = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             let client = match require_live_client(&core) {
                 Ok(client) => client,
@@ -406,7 +406,7 @@ impl ActiveChat {
         external_chat_id: ExternalChatId,
     ) -> Result<(), ChatError> {
         if let Err(err) = client.cancel_turn(external_chat_id).await {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if let Some(steered) = core.pending_steer.take() {
                 core.queue.push_front(steered);

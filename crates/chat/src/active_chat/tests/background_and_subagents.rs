@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use nmd_protocol::chat::{BackgroundTaskItem, BackgroundTaskType};
 use tempfile::TempDir;
+use tokio::time::sleep;
 
 use super::super::*;
 use super::{test_chat_record, test_workspace};

@@ -144,7 +144,7 @@ impl ActiveChat {
         }
 
         {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             core.full_access_active = client_side_full_access;
             core.last_mode_id = Some(mode_id.clone());
             let mut options = core.publisher.slots().config_options.clone();
@@ -299,7 +299,7 @@ impl ActiveChat {
         let mut synced_thought_value: Option<String> = None;
 
         {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if !updated.is_empty() {
                 core.driver_has_native_full_access =
@@ -325,7 +325,7 @@ impl ActiveChat {
         }
 
         if is_thought_change {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             let (active_model, _) =
                 extract_selected_model_and_thought(&core.publisher.slots().config_options);
 
@@ -387,7 +387,7 @@ impl ActiveChat {
             let follow_up_plan = if is_disabled {
                 None
             } else {
-                let mut core = self.core.lock();
+                let mut core = self.lock_core_mut();
 
                 let native_thought = core
                     .publisher
@@ -467,7 +467,7 @@ impl ActiveChat {
                         {
                             Ok(mut follow_up_options) => {
                                 self.drain_pending_events().await;
-                                let mut core = self.core.lock();
+                                let mut core = self.lock_core_mut();
 
                                 if !follow_up_options.is_empty() {
                                     core.driver_has_native_full_access =
@@ -561,7 +561,7 @@ impl ActiveChat {
     /// value, updating sticky tracking and persisted `last_thought_level` without an extra RPC.
     pub async fn record_matched_thought_level(&self, value: String, record_manual: bool) {
         let chat_id = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             let (active_model, _) =
                 extract_selected_model_and_thought(&core.publisher.slots().config_options);
 

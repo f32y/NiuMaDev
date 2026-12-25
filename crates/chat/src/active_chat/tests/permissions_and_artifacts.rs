@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use nmd_protocol::chat::{
     ChatBackendMeta, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
     PermissionOptionType, PlanStepStatus,
@@ -6,6 +8,7 @@ use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
 use tempfile::TempDir;
 use tokio::sync::Notify;
+use tokio::time::sleep;
 
 use super::super::*;
 use super::ImmediateReplyClient;

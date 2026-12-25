@@ -14,7 +14,9 @@ mod inline_images;
 mod interactions;
 mod queue;
 mod rewind;
+mod status;
 mod subagents;
+mod supervisor;
 
 #[cfg(test)]
 mod tests;
@@ -24,7 +26,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
@@ -49,11 +50,9 @@ use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot};
-use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use self::background_tasks::{
@@ -66,6 +65,8 @@ use self::config::{
 use self::external_sync::ExternalSyncState;
 use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
+use self::status::{CoreGuard, SessionStatusSnapshot, SupervisorActivityFlags};
+use self::supervisor::{SupervisorBoot, SupervisorCmd, SupervisorLocal};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree,
     PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient,
@@ -132,6 +133,8 @@ struct ChatCore {
     full_access_active: bool,
     auto_title: String,
     custom_title: Option<String>,
+    prompt_injector: Option<Arc<dyn PromptInjector>>,
+    in_flight_subagent_loads: HashSet<SubagentId>,
     flush_scheduled: bool,
     tearing_down: bool,
     closed: bool,
@@ -610,10 +613,15 @@ impl ChatCore {
     }
 }
 
+#[derive(Default)]
 enum ReactiveSettleAction {
+    #[default]
     None,
     Cancel,
-    Schedule { epoch: u64, delay_ms: u64 },
+    Schedule {
+        epoch: u64,
+        delay_ms: u64,
+    },
 }
 
 /// Extension trait injecting an optional invisible prompt prefix ahead of each agent prompt
@@ -654,19 +662,14 @@ pub struct ActiveChatInit {
     pub prompt_injector: Option<Arc<dyn PromptInjector>>,
 }
 
-struct EventPump {
-    task: JoinHandle<()>,
-    sync_tx: mpsc::UnboundedSender<oneshot::Sender<()>>,
+struct TurnActiveGuard {
+    flags: Arc<SupervisorActivityFlags>,
 }
 
-#[derive(Default)]
-struct ActiveChatTasks {
-    background_checkpoint: Option<JoinHandle<()>>,
-    pump: Option<EventPump>,
-    turn: Option<JoinHandle<()>>,
-    reactive_settle: Option<JoinHandle<()>>,
-    background_poll: Option<JoinHandle<()>>,
-    external_watermark: Option<JoinHandle<()>>,
+impl Drop for TurnActiveGuard {
+    fn drop(&mut self) {
+        self.flags.turn_active.store(false, Ordering::Release);
+    }
 }
 
 /// Live chat execution host managing one conversation's state machine, streaming patches,
@@ -677,20 +680,19 @@ pub struct ActiveChat {
     cwd: String,
     bot_session: Option<BotSessionMeta>,
     core: Mutex<ChatCore>,
+    status_tx: watch::Sender<SessionStatusSnapshot>,
+    status_rx: watch::Receiver<SessionStatusSnapshot>,
     db: Database,
     blobs: Arc<BlobStore>,
-    prompt_injector: RwLock<Option<Arc<dyn PromptInjector>>>,
-    tokio_handle: Mutex<Option<TokioHandle>>,
     config_mutation_lock: AsyncMutex<()>,
     // Steers may run concurrently, but must commit before this turn's status and queue drain.
     steer_barrier: AsyncRwLock<()>,
-    checkpoint_lock: AsyncMutex<()>,
-    tasks: Mutex<ActiveChatTasks>,
+    supervisor_tx: mpsc::UnboundedSender<SupervisorCmd>,
+    supervisor_boot: Mutex<SupervisorBoot>,
+    supervisor_flags: Arc<SupervisorActivityFlags>,
     external_sync: Arc<ExternalSyncState>,
     coalesce_ms: AtomicU64,
-    is_live: AtomicBool,
     host_observer_attached: AtomicBool,
-    in_flight_subagent_loads: Mutex<HashSet<SubagentId>>,
 }
 
 impl ActiveChat {
@@ -852,7 +854,6 @@ impl ActiveChat {
         let answered_async_questions = collect_answered_async_questions(&initial_items);
 
         let initial_coalesce_ms = publisher_config.coalesce_ms;
-        let initial_is_live = client.is_some();
 
         let mut publisher = TranscriptReducer::new(
             record.chat_id.clone(),
@@ -865,7 +866,7 @@ impl ActiveChat {
             publisher.mark_all_persisted();
         }
 
-        let core = Mutex::new(ChatCore {
+        let core_state = ChatCore {
             provider_id: resolved_provider_id,
             provider_kind: record.provider_type,
             external_chat_id: record.external_chat_id.clone(),
@@ -899,10 +900,17 @@ impl ActiveChat {
             full_access_active,
             auto_title,
             custom_title,
+            prompt_injector,
+            in_flight_subagent_loads: HashSet::new(),
             flush_scheduled: false,
             tearing_down: false,
             closed: false,
-        });
+        };
+
+        let initial_status = SessionStatusSnapshot::from_core(&core_state);
+        let (status_tx, status_rx) = watch::channel(initial_status);
+        let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
+        let core = Mutex::new(core_state);
 
         let bot_session = record.backend_meta.bot_session.clone();
 
@@ -912,26 +920,55 @@ impl ActiveChat {
             cwd: record.cwd,
             bot_session,
             core,
+            status_tx,
+            status_rx,
             db,
             blobs,
-            prompt_injector: RwLock::new(prompt_injector),
-            tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             config_mutation_lock: AsyncMutex::new(()),
             steer_barrier: AsyncRwLock::new(()),
-            checkpoint_lock: AsyncMutex::new(()),
-            tasks: Mutex::new(ActiveChatTasks::default()),
+            supervisor_tx,
+            supervisor_boot: Mutex::new(SupervisorBoot::new(TokioHandle::try_current().ok())),
+            supervisor_flags: Arc::new(SupervisorActivityFlags::default()),
             external_sync: Arc::new(ExternalSyncState::new()),
             coalesce_ms: AtomicU64::new(initial_coalesce_ms),
-            is_live: AtomicBool::new(initial_is_live),
             host_observer_attached: AtomicBool::new(false),
-            in_flight_subagent_loads: Mutex::new(HashSet::new()),
         });
 
+        SupervisorBoot::attach_or_spawn(
+            &active.supervisor_boot,
+            Arc::downgrade(&active),
+            supervisor_rx,
+        );
+
         if let Some(rx) = events_rx {
-            active.attach_event_stream(rx);
+            active.send_supervisor(SupervisorCmd::AttachClientStream(rx));
         }
 
         active
+    }
+
+    fn lock_core_mut(&self) -> CoreGuard<'_> {
+        CoreGuard::new(self.core.lock(), &self.status_tx)
+    }
+
+    fn send_supervisor(&self, cmd: SupervisorCmd) {
+        let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
+        let _ = self.supervisor_tx.send(cmd);
+    }
+
+    async fn acquire_persistence_lease(&self) -> Option<oneshot::Sender<()>> {
+        let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
+        let (reply_tx, reply_rx) = oneshot::channel();
+
+        if self
+            .supervisor_tx
+            .send(SupervisorCmd::AcquirePersistenceLease { reply: reply_tx })
+            .is_err()
+        {
+            return None;
+        }
+
+        reply_rx.await.ok()
     }
 
     pub fn chat_id(&self) -> ChatId {
@@ -939,28 +976,23 @@ impl ActiveChat {
     }
 
     pub fn pending_handoff_text(&self) -> Option<String> {
-        self.core.lock().pending_handoff_text.clone()
+        self.status_rx.borrow().pending_handoff_text.clone()
     }
 
     pub fn clear_pending_handoff(&self) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
         core.pending_handoff_text = None;
         core.handoff_in_flight = None;
     }
 
     pub fn set_pending_handoff(&self, text: Option<String>) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
         core.pending_handoff_text = text;
         core.handoff_in_flight = None;
     }
 
     pub fn last_item_id(&self) -> Option<TranscriptItemId> {
-        self.core
-            .lock()
-            .publisher
-            .items()
-            .last()
-            .map(|item| item.id().clone())
+        self.status_rx.borrow().last_item_id.clone()
     }
 
     pub fn workspace_id(&self) -> WorkspaceId {
@@ -971,11 +1003,11 @@ impl ActiveChat {
         &self,
         provider_id: &ProviderId,
     ) -> Option<SharedAgentClient> {
-        let core = self.core.lock();
-        if core.closed || &core.provider_id != provider_id {
+        let snap = self.status_rx.borrow();
+        if snap.closed || &snap.provider_id != provider_id {
             return None;
         }
-        core.client.clone()
+        snap.client.clone()
     }
 
     /// Estimates backend in-memory heap usage held by this active chat runtime.
@@ -1034,16 +1066,16 @@ impl ActiveChat {
 
     /// Returns external OS process trees currently attached to this active chat's agent client.
     pub fn process_trees(&self) -> Vec<OwnedProcessTree> {
-        let client = self.core.lock().client.clone();
+        let client = self.status_rx.borrow().client.clone();
         client.map_or_else(Vec::new, |client| client.process_trees())
     }
 
     pub fn provider_id(&self) -> ProviderId {
-        self.core.lock().provider_id.clone()
+        self.status_rx.borrow().provider_id.clone()
     }
 
     pub fn provider_kind(&self) -> ProviderType {
-        self.core.lock().provider_kind
+        self.status_rx.borrow().provider_kind
     }
 
     pub fn cwd(&self) -> String {
@@ -1051,23 +1083,23 @@ impl ActiveChat {
     }
 
     pub fn external_chat_id(&self) -> ExternalChatId {
-        self.core.lock().external_chat_id.clone()
+        self.status_rx.borrow().external_chat_id.clone()
     }
 
     pub fn phase(&self) -> ChatPhase {
-        self.core.lock().publisher.slots().phase
+        self.status_rx.borrow().phase
     }
 
     pub fn is_live(&self) -> bool {
-        self.is_live.load(Ordering::Acquire)
+        self.status_rx.borrow().is_live
     }
 
     pub fn is_queue_paused_by_error(&self) -> bool {
-        self.core.lock().queue.paused_reason() == Some(QueuePauseReason::Error)
+        self.status_rx.borrow().is_queue_paused_by_error
     }
 
     pub fn mark_auth_required(&self, message: String) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
         core.publisher
             .replace_slot(ViewSlotPatch::LastError(Some(message)));
         core.publisher
@@ -1076,7 +1108,7 @@ impl ActiveChat {
     }
 
     pub fn mark_error(&self, message: String) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
         core.publisher
             .replace_slot(ViewSlotPatch::LastError(Some(message)));
         core.publisher
@@ -1137,7 +1169,12 @@ impl ActiveChat {
     }
 
     pub fn flush_now(&self) -> Option<ChatPatch> {
-        let mut core = self.core.lock();
+        self.send_supervisor(SupervisorCmd::CancelFlush);
+        self.flush_now_inner()
+    }
+
+    pub(super) fn flush_now_inner(&self) -> Option<ChatPatch> {
+        let mut core = self.lock_core_mut();
         core.flush_scheduled = false;
         core.publisher.flush()
     }
@@ -1148,7 +1185,7 @@ impl ActiveChat {
         provider_kind: ProviderType,
         thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     ) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
 
         if core.provider_id == provider_id && core.provider_kind == provider_kind {
             return;
@@ -1179,16 +1216,11 @@ impl ActiveChat {
         client: SharedAgentClient,
         events_rx: mpsc::UnboundedReceiver<ClientEvent>,
     ) {
-        if let Some(previous) = self.tasks.lock().pump.take() {
-            previous.task.abort();
-        }
-
         {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             core.external_chat_id = external_chat_id;
             core.capabilities = capabilities.clone();
             core.client = Some(client);
-            self.is_live.store(true, Ordering::Release);
             core.closed = false;
             core.publisher
                 .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
@@ -1208,7 +1240,7 @@ impl ActiveChat {
             core.publisher.flush();
         }
 
-        self.attach_event_stream(events_rx);
+        self.send_supervisor(SupervisorCmd::AttachClientStream(events_rx));
     }
 
     pub fn apply_session_start_slots(
@@ -1216,7 +1248,7 @@ impl ActiveChat {
         mut config_options: Vec<ChatConfigOption>,
         commands: Vec<SlashCommand>,
     ) {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
 
         if !config_options.is_empty() {
             core.driver_has_native_full_access =
@@ -1242,7 +1274,7 @@ impl ActiveChat {
         status: ArtifactStatus,
     ) -> bool {
         let changed = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if core.closed {
                 return false;
@@ -1309,7 +1341,7 @@ impl ActiveChat {
         }
 
         let start_immediately = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if core.closed {
                 return Err(ChatError::not_ready("Chat is closed"));
@@ -1370,7 +1402,7 @@ impl ActiveChat {
         self.cancel_background_work_poller();
 
         let (client, external_chat_id, settled_background_wait) = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             let Some(client) = core.client.clone() else {
                 return Err(ChatError::not_ready("Chat client is not running"));
@@ -1463,15 +1495,15 @@ impl ActiveChat {
     }
 
     pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
-        *self.prompt_injector.write() = injector;
+        self.core.lock().prompt_injector = injector;
     }
 
     fn prompt_injector(&self) -> Option<Arc<dyn PromptInjector>> {
-        self.prompt_injector.read().clone()
+        self.core.lock().prompt_injector.clone()
     }
 
     pub fn transcript_item_count(&self) -> usize {
-        self.core.lock().publisher.items().len()
+        self.status_rx.borrow().transcript_item_count
     }
 
     /// Gracefully releases the underlying agent process while preserving persisted SQLite state.
@@ -1502,27 +1534,20 @@ impl ActiveChat {
         persist_checkpoint: bool,
     ) {
         {
-            let mut tasks = self.tasks.lock();
+            let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
+            let (reply_tx, reply_rx) = oneshot::channel();
 
-            if let Some(handle) = tasks.reactive_settle.take() {
-                handle.abort();
-            }
-            if let Some(handle) = tasks.background_poll.take() {
-                handle.abort();
-            }
-            if let Some(handle) = tasks.external_watermark.take() {
-                handle.abort();
-            }
-            if let Some(handle) = tasks.turn.take() {
-                handle.abort();
-            }
-            if let Some(pump) = tasks.pump.take() {
-                pump.task.abort();
+            if self
+                .supervisor_tx
+                .send(SupervisorCmd::StopActivities { reply: reply_tx })
+                .is_ok()
+            {
+                let _ = reply_rx.await;
             }
         }
 
         let client = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             core.tearing_down = true;
             core.closed = mark_closed;
 
@@ -1569,16 +1594,7 @@ impl ActiveChat {
         };
 
         if persist_checkpoint {
-            let _ = self.tasks.lock().background_checkpoint.take();
             self.checkpoint_to_storage_inner(false, false).await;
-        } else {
-            let pending_checkpoint = self.tasks.lock().background_checkpoint.take();
-            if let Some(handle) = pending_checkpoint {
-                let _ = handle.await;
-            }
-
-            // Wait for any earlier background checkpoint already past the `core.closed` check.
-            drop(self.checkpoint_lock.lock().await);
         }
 
         if let Some(client) = client {
@@ -1588,9 +1604,8 @@ impl ActiveChat {
             }
         }
 
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
         core.client = None;
-        self.is_live.store(false, Ordering::Release);
         core.tearing_down = false;
     }
 
@@ -1615,7 +1630,7 @@ impl ActiveChat {
         let raw_user_text = text.clone();
 
         let (client, external_chat_id, submission_text, title_prompt, has_active_bg_work) = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             let Some(client) = core.client.clone() else {
                 return Err(ChatError::not_ready("Chat client is not running"));
@@ -1697,8 +1712,15 @@ impl ActiveChat {
         }
 
         let active = Arc::clone(self);
+        self.supervisor_flags
+            .turn_active
+            .store(true, Ordering::Release);
 
         let handle = runtime_handle.spawn(async move {
+            let _turn_active_guard = TurnActiveGuard {
+                flags: Arc::clone(&active.supervisor_flags),
+            };
+
             // Wait for any in-flight model/effort/mode update to complete before dispatching the
             // prompt so sending a message right after switching models never uses the old model.
             let config_barrier = active.config_mutation_lock.lock().await;
@@ -1744,7 +1766,7 @@ impl ActiveChat {
             active.drain_pending_events().await;
             active.finish_turn(result, started_at_ms).await;
         });
-        self.tasks.lock().turn = Some(handle);
+        self.send_supervisor(SupervisorCmd::RegisterTurnTask(handle));
         self.schedule_background_checkpoint();
 
         Ok(())
@@ -1819,7 +1841,7 @@ impl ActiveChat {
             });
 
             {
-                let mut core = self.core.lock();
+                let mut core = self.lock_core_mut();
 
                 // Teardown can abort the turn task independently of the completion barrier.
                 if !core.turn_in_flight
@@ -1848,90 +1870,55 @@ impl ActiveChat {
         Ok(outcome)
     }
 
+    fn schedule_reactive_settle(&self, expected_epoch: u64, delay_ms: u64) {
+        self.send_supervisor(SupervisorCmd::ScheduleReactiveSettle {
+            epoch: expected_epoch,
+            delay_ms,
+        });
+    }
+
     fn cancel_reactive_settle(&self) {
-        if let Some(handle) = self.tasks.lock().reactive_settle.take() {
-            handle.abort();
-        }
+        self.send_supervisor(SupervisorCmd::CancelReactiveSettle);
     }
 
     fn cancel_background_work_poller(&self) {
-        if let Some(handle) = self.tasks.lock().background_poll.take() {
-            handle.abort();
-        }
+        self.send_supervisor(SupervisorCmd::CancelBackgroundPoller);
     }
 
     fn start_background_work_poller(self: &Arc<Self>) {
-        self.cancel_background_work_poller();
-
-        let Some(runtime_handle) = self.resolve_tokio_handle() else {
-            return;
-        };
-
-        let active = Arc::clone(self);
-
-        let handle = runtime_handle.spawn(async move {
-            loop {
-                sleep(Duration::from_millis(BACKGROUND_WORK_POLL_INTERVAL_MS)).await;
-
-                let target = {
-                    let core = active.core.lock();
-                    let should_poll = !core.closed
-                        && ((core.turn_in_flight && core.has_active_background_work())
-                            || (core.waiting_for_background_work
-                                && core.has_awaited_background_work()));
-
-                    if !should_poll {
-                        None
-                    } else {
-                        core.client
-                            .clone()
-                            .map(|client| (client, core.external_chat_id.clone()))
-                    }
-                };
-
-                let Some((client, external_chat_id)) = target else {
-                    break;
-                };
-
-                client.poll_background_work(external_chat_id).await;
-            }
-        });
-        self.tasks.lock().background_poll = Some(handle);
+        self.send_supervisor(SupervisorCmd::StartBackgroundPoller);
     }
 
     fn ensure_background_work_poller(self: &Arc<Self>) {
-        let already_running = self
-            .tasks
-            .lock()
-            .background_poll
-            .as_ref()
-            .is_some_and(|handle| !handle.is_finished());
+        self.send_supervisor(SupervisorCmd::EnsureBackgroundPoller);
+    }
 
-        if !already_running {
-            self.start_background_work_poller();
+    pub(super) fn next_background_poll_target(
+        &self,
+    ) -> Option<(SharedAgentClient, ExternalChatId)> {
+        let core = self.core.lock();
+        let should_poll = !core.closed
+            && ((core.turn_in_flight && core.has_active_background_work())
+                || (core.waiting_for_background_work && core.has_awaited_background_work()));
+
+        if !should_poll {
+            None
+        } else {
+            core.client
+                .clone()
+                .map(|client| (client, core.external_chat_id.clone()))
         }
     }
 
-    fn schedule_reactive_settle(self: &Arc<Self>, expected_epoch: u64, delay_ms: u64) {
-        self.cancel_reactive_settle();
-
-        let Some(runtime_handle) = self.resolve_tokio_handle() else {
-            return;
-        };
-
-        let active = Arc::clone(self);
-        let handle = runtime_handle.spawn(async move {
-            sleep(Duration::from_millis(delay_ms)).await;
-            active.try_settle_reactive_turn(expected_epoch).await;
-        });
-        self.tasks.lock().reactive_settle = Some(handle);
-    }
-
-    async fn try_settle_reactive_turn(self: &Arc<Self>, expected_epoch: u64) {
+    async fn try_settle_reactive_turn(
+        self: &Arc<Self>,
+        expected_epoch: u64,
+        local: &mut SupervisorLocal,
+    ) {
         let ended_at_ms = now_ms();
 
         let (settled, next_queued, clear_persisted_handoff_chat) = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if core.closed
                 || core.turn_in_flight
@@ -1991,8 +1978,8 @@ impl ActiveChat {
             return;
         }
 
-        self.cancel_background_work_poller();
-        self.checkpoint_to_storage().await;
+        local.cancel_background_poller();
+        self.execute_checkpoint_inline(false, true, local).await;
 
         if let Some(chat_id) = clear_persisted_handoff_chat {
             let _ = self
@@ -2028,7 +2015,7 @@ impl ActiveChat {
 
         let (next_queued, clear_persisted_handoff_chat, held_for_background, settled_outcome) = {
             let _steers_finished = self.steer_barrier.write().await;
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if core.closed {
                 return;

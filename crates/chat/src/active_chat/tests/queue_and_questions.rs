@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use nmd_protocol::chat::{QuestionAnswerOutcome, QuestionField};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::Notify;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::super::interactions::build_question_receipt;
 use super::super::*;

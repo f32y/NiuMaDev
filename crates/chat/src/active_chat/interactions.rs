@@ -127,7 +127,7 @@ impl ActiveChat {
             Option<(u64, u64)>,
             Option<PersistedMcpApprovals>,
         ) = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             let Some(pos) = core
                 .pending_permissions
@@ -257,7 +257,7 @@ impl ActiveChat {
     /// are immediately auto-approved.
     pub fn set_auto_allow_mcp_in_auto_mode(self: &Arc<Self>, enabled: bool) {
         let reschedule = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             core.auto_allow_mcp_in_auto_mode = enabled;
 
             if !core.should_auto_allow_all_mcp() {
@@ -286,7 +286,7 @@ impl ActiveChat {
     /// persistent approval (e.g., from another open chat).
     pub fn auto_approve_allowed_mcp_permissions(self: &Arc<Self>) {
         let reschedule = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             let Some(store) = core.mcp_approvals.as_ref().map(Arc::clone) else {
                 return;
@@ -344,7 +344,7 @@ impl ActiveChat {
         }
 
         let dispatch = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if core.closed {
                 return Err(ChatError::not_ready("Chat is closed"));
@@ -502,7 +502,7 @@ impl ActiveChat {
     /// Reopens a previously deferred/dismissed (or historical) async question batch from an
     /// assistant transcript message so the user can answer it later.
     pub fn reopen_async_question(&self, message_id: &str) -> Result<(), ChatError> {
-        let mut core = self.core.lock();
+        let mut core = self.lock_core_mut();
 
         if core.closed {
             return Err(ChatError::not_ready("Chat is closed"));
@@ -565,7 +565,7 @@ impl ActiveChat {
     ) -> Result<(), ChatError> {
         let reschedule =
             {
-                let mut core = self.core.lock();
+                let mut core = self.lock_core_mut();
 
                 let Some(pos) = core.pending_urls.iter().position(|entry| {
                     entry.prompt.elicitation_request_id == elicitation_request_id

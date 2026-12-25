@@ -1,6 +1,5 @@
 //! Subagent transcript hydration, pagination, stopping, and background task stop dispatch.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_tokio::spawn_blocking;
@@ -10,7 +9,6 @@ use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
     SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
 };
-use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
 use super::background_tasks::upsert_background_task;
@@ -117,7 +115,7 @@ impl ActiveChat {
             .await;
 
         let (result, evicted) = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
             let force_refresh_unsettled = core
                 .session_policy()
                 .force_refresh_unsettled_subagents_on_open;
@@ -143,31 +141,31 @@ impl ActiveChat {
         subagent_id: SubagentId,
     ) -> Option<SubagentViewSnapshot> {
         struct InFlightSubagentLoadGuard<'a> {
-            in_flight: &'a Mutex<HashSet<SubagentId>>,
+            chat: &'a ActiveChat,
             subagent_id: SubagentId,
         }
 
         impl Drop for InFlightSubagentLoadGuard<'_> {
             fn drop(&mut self) {
-                self.in_flight.lock().remove(&self.subagent_id);
+                self.chat
+                    .core
+                    .lock()
+                    .in_flight_subagent_loads
+                    .remove(&self.subagent_id);
             }
         }
-
-        {
-            let mut in_flight = self.in_flight_subagent_loads.lock();
-            if !in_flight.insert(subagent_id.clone()) {
-                return None;
-            }
-        }
-
-        let in_flight_guard = InFlightSubagentLoadGuard {
-            in_flight: &self.in_flight_subagent_loads,
-            subagent_id: subagent_id.clone(),
-        };
 
         let (client, external_chat_id) = {
-            let core = self.core.lock();
+            let mut core = self.lock_core_mut();
+            if !core.in_flight_subagent_loads.insert(subagent_id.clone()) {
+                return None;
+            }
             (core.client.clone(), core.external_chat_id.clone())
+        };
+
+        let in_flight_guard = InFlightSubagentLoadGuard {
+            chat: self,
+            subagent_id: subagent_id.clone(),
         };
 
         let result = if let Some(client) = client {
@@ -220,7 +218,7 @@ impl ActiveChat {
         };
 
         let (snap, dirty) = {
-            let mut core = self.core.lock();
+            let mut core = self.lock_core_mut();
 
             if core.closed {
                 return None;
@@ -319,7 +317,7 @@ impl ActiveChat {
 
         if outcome == SubagentStopOutcome::Stopped {
             let reschedule = {
-                let mut core = self.core.lock();
+                let mut core = self.lock_core_mut();
                 let now = now_ms();
                 let main_turn = core.publisher.turn_counter();
                 let mut delta = SubagentDelta::new(subagent_id);
@@ -378,7 +376,7 @@ impl ActiveChat {
 
         if outcome == SubagentStopOutcome::Stopped {
             let reschedule = {
-                let mut core = self.core.lock();
+                let mut core = self.lock_core_mut();
                 let now = now_ms();
 
                 if let Some(mut task) = core
