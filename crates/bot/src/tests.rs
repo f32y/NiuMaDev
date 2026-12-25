@@ -1,5 +1,6 @@
 use std::fs;
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -16,7 +17,8 @@ use nmd_chat::agent_client::{
 };
 use nmd_chat::host_events::{HostAttentionType, HostEvent};
 use nmd_chat::mcp::{
-    BotMcpContext, BuiltinMcpGrant, HTML_RENDER_TOOL_NAME, post_mcp_loopback_request,
+    BotMcpContext, BuiltinMcpEndpoint, BuiltinMcpGrant, HTML_RENDER_TOOL_NAME,
+    post_mcp_loopback_request,
 };
 use nmd_chat::runtime::{
     ChatRuntimeConfig, default_builtin_providers, ensure_default_providers_in_db,
@@ -27,12 +29,13 @@ use nmd_protocol::bot::{
     BotActorType, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
     BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
     BotAutomationTriggerType, BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion,
-    BotItemStatus, BotRecord, BotRecordPatch, BotSessionMode,
+    BotItemStatus, BotRecord, BotRecordPatch, BotSessionMode, BotSummary,
 };
 use nmd_protocol::chat::{ChatBackendMeta, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::ChatRecord;
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, Database};
@@ -96,43 +99,208 @@ fn sample_bot_record(first_run: bool) -> BotRecord {
     }
 }
 
-async fn start_test_bot_stack() -> (
-    TempDir,
-    Database,
-    Arc<ChatRuntime>,
-    BotRuntimeService,
-    ProviderId,
-) {
-    let dir = TempDir::new().expect("temp dir");
-    let db = Database::open_in_memory().expect("in-memory sqlite");
-    let cipher = Arc::new(SecretCipher::ephemeral());
+struct TestBotStack {
+    _dir: TempDir,
+    db: Database,
+    chat_runtime: Arc<ChatRuntime>,
+    service: BotRuntimeService,
+    provider_id: ProviderId,
+}
 
-    let providers = default_builtin_providers();
-    let provider_id = providers[0].id.clone();
+impl TestBotStack {
+    async fn start() -> Self {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let cipher = Arc::new(SecretCipher::ephemeral());
+        let provider_id = default_builtin_providers()[0].id.clone();
 
-    db.write(|db| {
-        ensure_default_providers_in_db(db)?;
-        Ok(())
-    })
+        db.write(|db| {
+            ensure_default_providers_in_db(db)?;
+            Ok(())
+        })
+        .await
+        .expect("seed default providers");
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+        let mut cfg = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
+        cfg.cipher = cipher;
+        let chat_runtime = ChatRuntime::start(cfg).await.expect("start chat runtime");
+
+        let service = BotRuntimeService::start(BotServiceConfig {
+            db: db.clone(),
+            chat_runtime: Arc::clone(&chat_runtime),
+            bots_root: dir.path().join("bots"),
+        })
+        .await
+        .expect("start bot service");
+
+        Self {
+            _dir: dir,
+            db,
+            chat_runtime,
+            service,
+            provider_id,
+        }
+    }
+
+    async fn create_bot(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        avatar_emoji: Option<&str>,
+    ) -> BotSummary {
+        self.service
+            .create_bot(CreateBotInput {
+                name: name.to_string(),
+                description: description.map(str::to_string),
+                provider_id: self.provider_id.clone(),
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
+                avatar_emoji: avatar_emoji.map(str::to_string),
+                avatar_color: None,
+            })
+            .await
+            .expect("create bot")
+    }
+
+    fn issue_grant(
+        &self,
+        chat_id: &ChatId,
+        home_dir: &Path,
+        bot_context: Option<BotMcpContext>,
+    ) -> BuiltinMcpEndpoint {
+        self.chat_runtime
+            .mcp_server()
+            .expect("builtin mcp started")
+            .issue_grant(BuiltinMcpGrant {
+                chat_id: chat_id.clone(),
+                workspace_roots: vec![home_dir.to_path_buf()],
+                allow_file_read: false,
+                bot_context,
+            })
+            .expect("issue grant")
+    }
+
+    async fn seed_chat(
+        &self,
+        chat_id: &ChatId,
+        workspace_id: &WorkspaceId,
+        cwd: &Path,
+        title: &str,
+        hibernated: bool,
+        tab_order: i64,
+    ) -> (ChatRecord, ProviderConfig) {
+        let provider = default_builtin_providers()
+            .into_iter()
+            .find(|p| p.id == self.provider_id)
+            .expect("provider");
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: workspace_id.clone(),
+            provider_id: Some(provider.id.clone()),
+            provider_type: provider.ty(),
+            external_chat_id: ExternalChatId::from(format!("ext-{}", chat_id.as_str())),
+            cwd: cwd.to_string_lossy().into_owned(),
+            title: title.to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated,
+            pinned: false,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: tab_order as u64 + 1,
+            updated_at_ms: tab_order as u64 + 1,
+            last_activity_at_ms: None,
+            archived_at_ms: None,
+        };
+        let write = record.clone();
+        self.db
+            .write(move |db| db.upsert_chat(&write))
+            .await
+            .expect("upsert chat");
+
+        (record, provider)
+    }
+
+    async fn shutdown(self) {
+        self.service.shutdown().await;
+        self.chat_runtime.shutdown().await;
+    }
+}
+
+async fn call_mcp_tool(ep: &BuiltinMcpEndpoint, id: u64, name: &str, arguments: Value) -> Value {
+    post_mcp_loopback_request(
+        &ep.url,
+        &ep.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }),
+    )
     .await
-    .expect("seed default providers");
+    .expect("mcp tool call")
+}
 
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-    let html_renders =
-        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-    let mut cfg = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
-    cfg.cipher = cipher;
-    let chat_runtime = ChatRuntime::start(cfg).await.expect("start chat runtime");
+async fn wait_until<F, Fut>(attempts: usize, step_ms: u64, mut check: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    for _ in 0..attempts {
+        if check().await {
+            return true;
+        }
+        sleep(Duration::from_millis(step_ms)).await;
+    }
 
-    let service = BotRuntimeService::start(BotServiceConfig {
-        db: db.clone(),
-        chat_runtime: Arc::clone(&chat_runtime),
-        bots_root: dir.path().join("bots"),
-    })
-    .await
-    .expect("start bot service");
+    false
+}
 
-    (dir, db, chat_runtime, service, provider_id)
+#[allow(clippy::too_many_arguments)]
+fn sample_automation(
+    id: &BotAutomationId,
+    bot_id: &BotId,
+    name: &str,
+    prompt: &str,
+    schedule: BotAutomationSchedule,
+    precheck: Option<BotAutomationPrecheck>,
+    missed_run_grace_ms: u64,
+    next_run_at_ms: u64,
+    created_at_ms: u64,
+) -> BotAutomationRecord {
+    BotAutomationRecord {
+        id: id.clone(),
+        bot_id: bot_id.clone(),
+        name: name.to_string(),
+        prompt: prompt.to_string(),
+        once: schedule.is_once(),
+        schedule,
+        timezone: Some("UTC".to_string()),
+        target_mode: BotAutomationTargetMode::NewChat,
+        precheck,
+        enabled: true,
+        missed_run_grace_ms,
+        next_run_at_ms: Some(next_run_at_ms),
+        last_run_at_ms: None,
+        created_at_ms,
+        updated_at_ms: created_at_ms,
+    }
 }
 
 #[test]
@@ -284,28 +452,16 @@ fn preamble_and_incremental_context_update_builders() {
 
 #[tokio::test]
 async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
-    let (_dir, db, chat_runtime, service, provider_id) = start_test_bot_stack().await;
-
-    let created = service
-        .create_bot(CreateBotInput {
-            name: "Scout".to_string(),
-            description: None,
-            provider_id,
-            model_override: None,
-            thought_level_override: None,
-            permission_mode: None,
-            avatar_emoji: Some("S".to_string()),
-            avatar_color: None,
-        })
-        .await
-        .expect("create bot");
+    let stack = TestBotStack::start().await;
+    let created = stack.create_bot("Scout", None, Some("S")).await;
 
     assert_eq!(created.bot.slug, "scout");
     assert!(created.bot.first_run);
     assert_eq!(created.specialty_preview, None);
 
     // BotHome workspace must stay hidden from standard workspace listings.
-    let standard_workspaces = db
+    let standard_workspaces = stack
+        .db
         .read(|db| db.list_workspaces())
         .await
         .expect("list standard workspaces");
@@ -316,7 +472,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
             .all(|ws| ws.id != created.bot.workspace_id)
     );
 
-    let catalog = service.catalog_snapshot();
+    let catalog = stack.service.catalog_snapshot();
     assert_eq!(catalog.bots.len(), 1);
     assert_eq!(catalog.bots[0].bot.id, created.bot.id);
 
@@ -324,7 +480,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     //    commits, steady-state turn returns None, external edit triggers incremental update.
     let chat_id = ChatId::from("chat-bot-e2e");
     let ws_id = created.bot.workspace_id.clone();
-    let injector = Arc::clone(service.turn_context());
+    let injector = Arc::clone(stack.service.turn_context());
 
     assert!(
         injector
@@ -362,7 +518,8 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     );
 
     // Owner updates MEMORY.md -> baseline advances and next turn gets an incremental update.
-    let owner_entry = service
+    let owner_entry = stack
+        .service
         .save_owner_memory(
             created.bot.id.clone(),
             "# Memory\n\n- Prefers dark theme\n- Uses pnpm on Windows\n".to_string(),
@@ -383,7 +540,10 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .await;
 
     // 2. Simulate unauthorized deletion by model during a turn, then emit HostEvent::TurnSettled.
-    let home_dir = service.bot_home_dir(&created.bot.slug).expect("home dir");
+    let home_dir: PathBuf = stack
+        .service
+        .bot_home_dir(&created.bot.slug)
+        .expect("home dir");
 
     atomic_write_text(
         &home_dir.join(MEMORY_FILE_NAME),
@@ -391,33 +551,31 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     )
     .expect("simulate model edit");
 
-    chat_runtime.host_events().emit(HostEvent::TurnSettled {
-        chat_id: chat_id.clone(),
-        workspace_id: ws_id.clone(),
-        outcome: TurnOutcome::Completed,
-        assistant_text: "Done".to_string(),
-    });
+    stack
+        .chat_runtime
+        .host_events()
+        .emit(HostEvent::TurnSettled {
+            chat_id: chat_id.clone(),
+            workspace_id: ws_id.clone(),
+            outcome: TurnOutcome::Completed,
+            assistant_text: "Done".to_string(),
+        });
 
     // Wait for actor to reconcile MEMORY.md and clear first_run.
-    let mut reconciled_ok = false;
-
-    for _ in 0..40 {
-        let files = service
+    let reconciled_ok = wait_until(40, 25, || async {
+        let files = stack
+            .service
             .read_home_files(created.bot.id.clone())
             .await
             .expect("read home");
-        let refreshed_bot = service.catalog_snapshot().bots[0].bot.clone();
 
-        if files.memory.contains("- Uses pnpm on Windows")
+        let refreshed_bot = stack.service.catalog_snapshot().bots[0].bot.clone();
+
+        files.memory.contains("- Uses pnpm on Windows")
             && files.memory.contains("- Learned CI runs on GitHub")
             && !refreshed_bot.first_run
-        {
-            reconciled_ok = true;
-            break;
-        }
-
-        sleep(Duration::from_millis(25)).await;
-    }
+    })
+    .await;
 
     assert!(
         reconciled_ok,
@@ -436,40 +594,25 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .await;
 
     // 3. Call `bot_memory_forget` through the real loopback BuiltinMcpServer!
-    let mcp_server = chat_runtime.mcp_server().expect("builtin mcp started");
+    let std_ep = stack.issue_grant(&ChatId::from("chat-std"), &home_dir, None);
 
-    let std_ep = mcp_server
-        .issue_grant(BuiltinMcpGrant {
-            chat_id: ChatId::from("chat-std"),
-            workspace_roots: vec![home_dir.clone()],
-            allow_file_read: false,
-            bot_context: None,
-        })
-        .expect("std grant");
+    let normal_ep = stack.issue_grant(
+        &chat_id,
+        &home_dir,
+        Some(BotMcpContext {
+            bot_id: created.bot.id.clone(),
+            mode: BotSessionMode::Normal,
+        }),
+    );
 
-    let normal_ep = mcp_server
-        .issue_grant(BuiltinMcpGrant {
-            chat_id: chat_id.clone(),
-            workspace_roots: vec![home_dir.clone()],
-            allow_file_read: false,
-            bot_context: Some(BotMcpContext {
-                bot_id: created.bot.id.clone(),
-                mode: BotSessionMode::Normal,
-            }),
-        })
-        .expect("normal grant");
-
-    let ro_ep = mcp_server
-        .issue_grant(BuiltinMcpGrant {
-            chat_id: ChatId::from("chat-ro"),
-            workspace_roots: vec![home_dir.clone()],
-            allow_file_read: false,
-            bot_context: Some(BotMcpContext {
-                bot_id: created.bot.id.clone(),
-                mode: BotSessionMode::ReadOnly,
-            }),
-        })
-        .expect("ro grant");
+    let ro_ep = stack.issue_grant(
+        &ChatId::from("chat-ro"),
+        &home_dir,
+        Some(BotMcpContext {
+            bot_id: created.bot.id.clone(),
+            mode: BotSessionMode::ReadOnly,
+        }),
+    );
 
     let list_req = json!({
         "jsonrpc": "2.0",
@@ -524,21 +667,13 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         ]
     );
 
-    let forget_resp = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_MEMORY_FORGET_TOOL_NAME,
-                "arguments": { "entry": "Uses pnpm on Windows" }
-            }
-        }),
+    let forget_resp = call_mcp_tool(
+        &normal_ep,
+        2,
+        BOT_MEMORY_FORGET_TOOL_NAME,
+        json!({ "entry": "Uses pnpm on Windows" }),
     )
-    .await
-    .expect("forget call");
+    .await;
 
     assert_eq!(
         forget_resp["result"]["structuredContent"]["removed"],
@@ -547,32 +682,39 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     let history_id = forget_resp["result"]["structuredContent"]["historyEntryId"]
         .as_i64()
         .expect("history id");
-    let after_forget = service
+
+    let after_forget = stack
+        .service
         .read_home_files(created.bot.id.clone())
         .await
         .expect("read after forget");
     assert!(!after_forget.memory.contains("Uses pnpm on Windows"));
 
     // 4. Undo the forget history entry -> restores the forgotten line and appends Undo audit row.
-    let undo_entry = service
+    let undo_entry = stack
+        .service
         .undo_memory_history(created.bot.id.clone(), history_id)
         .await
         .expect("undo forget");
     assert!(undo_entry.summary.starts_with("Undo:"));
 
-    let after_undo = service
+    let after_undo = stack
+        .service
         .read_home_files(created.bot.id.clone())
         .await
         .expect("read after undo");
     assert!(after_undo.memory.contains("- Uses pnpm on Windows"));
-    let history = service
+
+    let history = stack
+        .service
         .list_memory_history(created.bot.id.clone(), 20)
         .await
         .expect("list history");
     assert!(history.len() >= 3);
 
     // 5. Save SOUL.md and update Bot name -> refreshes specialty_preview & managed AGENTS.md.
-    service
+    stack
+        .service
         .save_soul(
             created.bot.id.clone(),
             "# Scout\n\nReviews pull requests and monitors builds.\n".to_string(),
@@ -580,7 +722,8 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         .await
         .expect("save soul");
 
-    let updated_summary = service
+    let updated_summary = stack
+        .service
         .update_bot(
             created.bot.id.clone(),
             BotRecordPatch {
@@ -600,14 +743,15 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     assert!(agents_md.contains("# CI Scout"));
 
     // 6. Delete bot with `remove_home_dir = true`.
-    service
+    stack
+        .service
         .delete_bot(created.bot.id.clone(), true)
         .await
         .expect("delete bot");
-    assert!(service.catalog_snapshot().bots.is_empty());
+
+    assert!(stack.service.catalog_snapshot().bots.is_empty());
     assert!(!home_dir.exists());
-    service.shutdown().await;
-    chat_runtime.shutdown().await;
+    stack.shutdown().await;
 }
 
 #[test]
@@ -664,67 +808,33 @@ impl TestAgentClient for WakeRecordingClient {
 
 #[tokio::test]
 async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
-    let (_dir, db, chat_runtime, service, provider_id) = start_test_bot_stack().await;
-
-    let created = service
-        .create_bot(CreateBotInput {
-            name: "Scout".to_string(),
-            description: Some("Handles release checks.".to_string()),
-            provider_id: provider_id.clone(),
-            model_override: None,
-            thought_level_override: None,
-            permission_mode: None,
-            avatar_emoji: None,
-            avatar_color: None,
-        })
-        .await
-        .expect("create bot");
+    let stack = TestBotStack::start().await;
+    let created = stack
+        .create_bot("Scout", Some("Handles release checks."), None)
+        .await;
     let bot_id = created.bot.id.clone();
 
-    let home_dir = service.bot_home_dir(&created.bot.slug).expect("home dir");
+    let home_dir = stack
+        .service
+        .bot_home_dir(&created.bot.slug)
+        .expect("home dir");
     let chat_id = ChatId::from("chat-bot-items-live");
 
     // Seed a live chat belonging to this bot so answering a `NeedsYou` card wakes it directly.
-    let provider = default_builtin_providers()
-        .into_iter()
-        .find(|p| p.id == provider_id)
-        .expect("provider");
+    let (chat_record, provider) = stack
+        .seed_chat(
+            &chat_id,
+            &created.bot.workspace_id,
+            &home_dir,
+            "Scout Home",
+            false,
+            0,
+        )
+        .await;
 
-    let chat_record = ChatRecord {
-        chat_id: chat_id.clone(),
-        workspace_id: created.bot.workspace_id.clone(),
-        provider_id: Some(provider.id.clone()),
-        provider_type: provider.ty(),
-        external_chat_id: ExternalChatId::from("ext-bot-items"),
-        cwd: home_dir.to_string_lossy().into_owned(),
-        title: "Scout Home".to_string(),
-        custom_title: None,
-        lifecycle: ChatLifecycle::Open,
-        hibernated: false,
-        pinned: false,
-        chat_type: ChatType::Main,
-        parent_chat_id: None,
-        forked_from_turn: None,
-        forked_from_item_id: None,
-        pending_handoff_text: None,
-        tab_order: 0,
-        last_mode_id: None,
-        last_model_id: None,
-        last_thought_level: None,
-        usage: None,
-        plan: Vec::new(),
-        backend_meta: ChatBackendMeta::default(),
-        created_at_ms: 1,
-        updated_at_ms: 1,
-        last_activity_at_ms: None,
-        archived_at_ms: None,
-    };
-    let chat_write = chat_record.clone();
-    db.write(move |db| db.upsert_chat(&chat_write))
-        .await
-        .expect("upsert chat");
-
-    let dormant_active = chat_runtime.register_new_local_chat(chat_record, &provider);
+    let dormant_active = stack
+        .chat_runtime
+        .register_new_local_chat(chat_record, &provider);
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let submissions = Arc::new(Mutex::new(Vec::new()));
@@ -743,116 +853,73 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         events_rx,
     );
 
-    let mcp_server = chat_runtime.mcp_server().expect("mcp server");
+    let normal_ep = stack.issue_grant(
+        &chat_id,
+        &home_dir,
+        Some(BotMcpContext {
+            bot_id: bot_id.clone(),
+            mode: BotSessionMode::Normal,
+        }),
+    );
 
-    let normal_ep = mcp_server
-        .issue_grant(BuiltinMcpGrant {
-            chat_id: chat_id.clone(),
-            workspace_roots: vec![home_dir.clone()],
-            allow_file_read: false,
-            bot_context: Some(BotMcpContext {
-                bot_id: bot_id.clone(),
-                mode: BotSessionMode::Normal,
-            }),
-        })
-        .expect("normal grant");
+    let ro_ep = stack.issue_grant(
+        &ChatId::from("chat-ro-items"),
+        &home_dir,
+        Some(BotMcpContext {
+            bot_id: bot_id.clone(),
+            mode: BotSessionMode::ReadOnly,
+        }),
+    );
 
-    let ro_ep = mcp_server
-        .issue_grant(BuiltinMcpGrant {
-            chat_id: ChatId::from("chat-ro-items"),
-            workspace_roots: vec![home_dir.clone()],
-            allow_file_read: false,
-            bot_context: Some(BotMcpContext {
-                bot_id: bot_id.clone(),
-                mode: BotSessionMode::ReadOnly,
-            }),
-        })
-        .expect("ro grant");
-
-    let mut host_events_rx = chat_runtime.subscribe_host_events();
+    let mut host_events_rx = stack.chat_runtime.subscribe_host_events();
 
     // 1. Add item via MCP `bot_item_add`.
-    let add_resp = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_ITEM_ADD_TOOL_NAME,
-                "arguments": {
-                    "title": "Cut v2.0 release",
-                    "description": "Verify changelog and tag.",
-                    "status": "working",
-                    "links": [
-                        { "link_type": "pr", "target": "https://example.com/pr/42", "label": "PR #42" }
-                    ]
-                }
-            }
+    let add_resp = call_mcp_tool(
+        &normal_ep,
+        10,
+        BOT_ITEM_ADD_TOOL_NAME,
+        json!({
+            "title": "Cut v2.0 release",
+            "description": "Verify changelog and tag.",
+            "status": "working",
+            "links": [
+                { "link_type": "pr", "target": "https://example.com/pr/42", "label": "PR #42" }
+            ]
         }),
     )
-    .await
-    .expect("bot_item_add");
+    .await;
 
     assert_ne!(add_resp["result"]["isError"], json!(true));
     assert_eq!(add_resp["result"]["structuredContent"]["number"], json!(1));
     assert_eq!(add_resp["result"]["structuredContent"]["version"], json!(1));
 
     // ReadOnly session can list/show, but cannot add or update.
-    let ro_list = post_mcp_loopback_request(
-        &ro_ep.url,
-        &ro_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 11,
-            "method": "tools/call",
-            "params": { "name": BOT_ITEM_LIST_TOOL_NAME, "arguments": {} }
-        }),
-    )
-    .await
-    .expect("ro bot_item_list");
+    let ro_list = call_mcp_tool(&ro_ep, 11, BOT_ITEM_LIST_TOOL_NAME, json!({})).await;
     assert_eq!(ro_list["result"]["structuredContent"]["count"], json!(1));
 
-    let ro_add = post_mcp_loopback_request(
-        &ro_ep.url,
-        &ro_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 12,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_ITEM_ADD_TOOL_NAME,
-                "arguments": { "title": "Should fail" }
-            }
-        }),
+    let ro_add = call_mcp_tool(
+        &ro_ep,
+        12,
+        BOT_ITEM_ADD_TOOL_NAME,
+        json!({ "title": "Should fail" }),
     )
-    .await
-    .expect("ro bot_item_add");
+    .await;
     assert_eq!(ro_add["result"]["isError"], json!(true));
 
     // 2. Move item #1 to `needs_you` with `ask` + `options` -> emits HostAttentionType::QuestionAsked!
-    let ask_resp = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 13,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_ITEM_UPDATE_TOOL_NAME,
-                "arguments": {
-                    "number": 1,
-                    "expected_version": 1,
-                    "status": "needs_you",
-                    "ask": "Approve tagging v2.0.0?",
-                    "options": ["Approve", "Hold"]
-                }
-            }
+    let ask_resp = call_mcp_tool(
+        &normal_ep,
+        13,
+        BOT_ITEM_UPDATE_TOOL_NAME,
+        json!({
+            "number": 1,
+            "expected_version": 1,
+            "status": "needs_you",
+            "ask": "Approve tagging v2.0.0?",
+            "options": ["Approve", "Hold"]
         }),
     )
-    .await
-    .expect("bot_item_update needs_you");
+    .await;
     assert_ne!(ask_resp["result"]["isError"], json!(true));
     assert_eq!(ask_resp["result"]["structuredContent"]["version"], json!(2));
 
@@ -873,31 +940,20 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     assert_eq!(attention.chat_id, chat_id);
     assert!(attention.title.contains("[Scout]"));
     assert_eq!(attention.body, "Approve tagging v2.0.0?");
-    assert_eq!(service.catalog_snapshot().bots[0].needs_you_count, 1);
+    assert_eq!(stack.service.catalog_snapshot().bots[0].needs_you_count, 1);
 
     // 3. Stale `expected_version` fails with conflict error via MCP and direct service call.
-    let stale_resp = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 14,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_ITEM_UPDATE_TOOL_NAME,
-                "arguments": {
-                    "number": 1,
-                    "expected_version": 1,
-                    "comment": "stale comment"
-                }
-            }
-        }),
+    let stale_resp = call_mcp_tool(
+        &normal_ep,
+        14,
+        BOT_ITEM_UPDATE_TOOL_NAME,
+        json!({ "number": 1, "expected_version": 1, "comment": "stale comment" }),
     )
-    .await
-    .expect("stale update");
+    .await;
     assert_eq!(stale_resp["result"]["isError"], json!(true));
 
-    let direct_conflict = service
+    let direct_conflict = stack
+        .service
         .update_item(UpdateBotItemRequest {
             item_ref: BotItemRef::Number {
                 bot_id: bot_id.clone(),
@@ -922,25 +978,13 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     assert!(matches!(direct_conflict, Err(BotError::Conflict(_))));
 
     // Adding a comment to an already-`needs_you` item with unchanged question must NOT duplicate attention.
-    let comment_resp = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 15,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_ITEM_UPDATE_TOOL_NAME,
-                "arguments": {
-                    "number": 1,
-                    "expected_version": 2,
-                    "comment": "All CI checks passed."
-                }
-            }
-        }),
+    let comment_resp = call_mcp_tool(
+        &normal_ep,
+        15,
+        BOT_ITEM_UPDATE_TOOL_NAME,
+        json!({ "number": 1, "expected_version": 2, "comment": "All CI checks passed." }),
     )
-    .await
-    .expect("comment update");
+    .await;
 
     assert_eq!(
         comment_resp["result"]["structuredContent"]["version"],
@@ -966,7 +1010,8 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     );
 
     // 4. Owner answers the `NeedsYou` card -> status returns to Working, badge drops to 0, live chat wakes up!
-    let answer_res = service
+    let answer_res = stack
+        .service
         .answer_item(
             BotItemRef::Number {
                 bot_id: bot_id.clone(),
@@ -982,7 +1027,7 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     assert_eq!(answer_res.item.version, 4);
     assert_eq!(answer_res.wake_chat_id.as_ref(), Some(&chat_id));
     assert!(answer_res.woke_live_chat);
-    assert_eq!(service.catalog_snapshot().bots[0].needs_you_count, 0);
+    assert_eq!(stack.service.catalog_snapshot().bots[0].needs_you_count, 0);
 
     timeout(Duration::from_secs(2), prompt_notify.notified())
         .await
@@ -996,18 +1041,8 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     }
 
     // 5. Inspect full timeline via `bot_item_show`.
-    let show_resp = post_mcp_loopback_request(
-        &ro_ep.url,
-        &ro_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 16,
-            "method": "tools/call",
-            "params": { "name": BOT_ITEM_SHOW_TOOL_NAME, "arguments": { "number": 1 } }
-        }),
-    )
-    .await
-    .expect("bot_item_show");
+    let show_resp =
+        call_mcp_tool(&ro_ep, 16, BOT_ITEM_SHOW_TOOL_NAME, json!({ "number": 1 })).await;
 
     let events = show_resp["result"]["structuredContent"]["events"]
         .as_array()
@@ -1027,41 +1062,19 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     // 6. Answering an item linked to a dormant chat queues a context note onto `BotTurnContext`.
     let dormant_chat_id = ChatId::from("chat-dormant-bot");
 
-    let dormant_record = ChatRecord {
-        chat_id: dormant_chat_id.clone(),
-        workspace_id: created.bot.workspace_id.clone(),
-        provider_id: Some(provider.id.clone()),
-        provider_type: provider.ty(),
-        external_chat_id: ExternalChatId::from("ext-dormant-bot"),
-        cwd: home_dir.to_string_lossy().into_owned(),
-        title: "Dormant Bot Chat".to_string(),
-        custom_title: None,
-        lifecycle: ChatLifecycle::Open,
-        hibernated: true,
-        pinned: false,
-        chat_type: ChatType::Main,
-        parent_chat_id: None,
-        forked_from_turn: None,
-        forked_from_item_id: None,
-        pending_handoff_text: None,
-        tab_order: 1,
-        last_mode_id: None,
-        last_model_id: None,
-        last_thought_level: None,
-        usage: None,
-        plan: Vec::new(),
-        backend_meta: ChatBackendMeta::default(),
-        created_at_ms: 2,
-        updated_at_ms: 2,
-        last_activity_at_ms: None,
-        archived_at_ms: None,
-    };
+    let _ = stack
+        .seed_chat(
+            &dormant_chat_id,
+            &created.bot.workspace_id,
+            &home_dir,
+            "Dormant Bot Chat",
+            true,
+            1,
+        )
+        .await;
 
-    db.write(move |db| db.upsert_chat(&dormant_record))
-        .await
-        .expect("upsert dormant chat");
-
-    let item2 = service
+    let item2 = stack
+        .service
         .create_item(CreateBotItemRequest {
             bot_id: bot_id.clone(),
             origin_chat_id: Some(dormant_chat_id.clone()),
@@ -1082,22 +1095,23 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         .await
         .expect("create dormant item");
 
-    let dormant_answer = service
+    let dormant_answer = stack
+        .service
         .answer_item(BotItemRef::Id(item2.id), "Go".to_string(), Some(1))
         .await
         .expect("answer dormant item");
     assert!(!dormant_answer.woke_live_chat);
     assert_eq!(dormant_answer.wake_chat_id.as_ref(), Some(&dormant_chat_id));
 
-    let next_prefix = service
+    let next_prefix = stack
+        .service
         .turn_context()
         .prepare_prompt_prefix(&dormant_chat_id, &created.bot.workspace_id, "Continue")
         .await
         .expect("dormant chat prefix includes queued answer note");
     assert!(next_prefix.contains("Owner answered Bot Item #2"));
     assert!(next_prefix.contains("Answer: Go"));
-    service.shutdown().await;
-    chat_runtime.shutdown().await;
+    stack.shutdown().await;
 }
 
 #[test]
@@ -1340,21 +1354,10 @@ impl AutomationRunDispatcher for MockAutomationDispatcher {
 
 #[tokio::test]
 async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e() {
-    let (_dir, db, chat_runtime, service, provider_id) = start_test_bot_stack().await;
-
-    let created = service
-        .create_bot(CreateBotInput {
-            name: "CronBot".to_string(),
-            description: Some("Runs scheduled audits.".to_string()),
-            provider_id: provider_id.clone(),
-            model_override: None,
-            thought_level_override: None,
-            permission_mode: None,
-            avatar_emoji: None,
-            avatar_color: None,
-        })
-        .await
-        .expect("create bot");
+    let stack = TestBotStack::start().await;
+    let created = stack
+        .create_bot("CronBot", Some("Runs scheduled audits."), None)
+        .await;
     let bot_id = created.bot.id.clone();
 
     let ws_id = created.bot.workspace_id.clone();
@@ -1380,64 +1383,46 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     let auto_missed_id = BotAutomationId::from("auto-missed");
     let auto_once_id = BotAutomationId::from("auto-once");
 
-    let auto_catchup = BotAutomationRecord {
-        id: auto_catchup_id.clone(),
-        bot_id: bot_id.clone(),
-        name: "Catch-up Check".to_string(),
-        prompt: "Check repo".to_string(),
-        schedule: BotAutomationSchedule::Hourly { minute: 0 },
-        timezone: Some("UTC".to_string()),
-        target_mode: BotAutomationTargetMode::NewChat,
-        precheck: Some(BotAutomationPrecheck {
+    let auto_catchup = sample_automation(
+        &auto_catchup_id,
+        &bot_id,
+        "Catch-up Check",
+        "Check repo",
+        BotAutomationSchedule::Hourly { minute: 0 },
+        Some(BotAutomationPrecheck {
             command: "git status".to_string(),
             timeout_secs: 30,
         }),
-        enabled: true,
-        once: false,
-        missed_run_grace_ms: 30 * 60 * 1000,
-        next_run_at_ms: Some(base_now - 5 * 60 * 1000),
-        last_run_at_ms: None,
-        created_at_ms: base_now - 3_600_000,
-        updated_at_ms: base_now - 3_600_000,
-    };
+        30 * 60 * 1000,
+        base_now - 5 * 60 * 1000,
+        base_now - 3_600_000,
+    );
 
-    let auto_missed = BotAutomationRecord {
-        id: auto_missed_id.clone(),
-        bot_id: bot_id.clone(),
-        name: "Expired Catch-up".to_string(),
-        prompt: "Expired task".to_string(),
-        schedule: BotAutomationSchedule::Daily { hour: 0, minute: 0 },
-        timezone: Some("UTC".to_string()),
-        target_mode: BotAutomationTargetMode::NewChat,
-        precheck: None,
-        enabled: true,
-        once: false,
-        missed_run_grace_ms: 10 * 60 * 1000,
-        next_run_at_ms: Some(base_now - 60 * 60 * 1000),
-        last_run_at_ms: None,
-        created_at_ms: base_now - 7_200_000,
-        updated_at_ms: base_now - 7_200_000,
-    };
+    let auto_missed = sample_automation(
+        &auto_missed_id,
+        &bot_id,
+        "Expired Catch-up",
+        "Expired task",
+        BotAutomationSchedule::Daily { hour: 0, minute: 0 },
+        None,
+        10 * 60 * 1000,
+        base_now - 60 * 60 * 1000,
+        base_now - 7_200_000,
+    );
 
-    let auto_once = BotAutomationRecord {
-        id: auto_once_id.clone(),
-        bot_id: bot_id.clone(),
-        name: "One-shot Reminder".to_string(),
-        prompt: "Remind me to ship".to_string(),
-        schedule: BotAutomationSchedule::Once {
+    let auto_once = sample_automation(
+        &auto_once_id,
+        &bot_id,
+        "One-shot Reminder",
+        "Remind me to ship",
+        BotAutomationSchedule::Once {
             run_at_ms: base_now + 60_000,
         },
-        timezone: Some("UTC".to_string()),
-        target_mode: BotAutomationTargetMode::NewChat,
-        precheck: None,
-        enabled: true,
-        once: true,
-        missed_run_grace_ms: 30 * 60 * 1000,
-        next_run_at_ms: Some(base_now + 60_000),
-        last_run_at_ms: None,
-        created_at_ms: base_now,
-        updated_at_ms: base_now,
-    };
+        None,
+        30 * 60 * 1000,
+        base_now + 60_000,
+        base_now,
+    );
 
     let stale_run = BotAutomationRunRecord {
         id: BotAutomationRunId::from("run-stale-interrupted"),
@@ -1461,21 +1446,23 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         let a3 = auto_once.clone();
         let sr = stale_run.clone();
 
-        db.write(move |db| {
-            db.upsert_bot_automation(&a1)?;
-            db.upsert_bot_automation(&a2)?;
-            db.upsert_bot_automation(&a3)?;
-            db.create_bot_automation_run(&sr, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)?;
-            Ok(())
-        })
-        .await
-        .expect("seed automations");
+        stack
+            .db
+            .write(move |db| {
+                db.upsert_bot_automation(&a1)?;
+                db.upsert_bot_automation(&a2)?;
+                db.upsert_bot_automation(&a3)?;
+                db.create_bot_automation_run(&sr, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)?;
+                Ok(())
+            })
+            .await
+            .expect("seed automations");
     }
 
     let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig {
-        db: db.clone(),
-        chat_runtime: Arc::clone(&chat_runtime),
-        bot_service: service.clone(),
+        db: stack.db.clone(),
+        chat_runtime: Arc::clone(&stack.chat_runtime),
+        bot_service: stack.service.clone(),
         tick_interval: Duration::from_secs(3600),
         clock: Some(Arc::clone(&clock) as Arc<dyn SchedulerClock>),
         precheck_runner: Some(Arc::clone(&precheck_runner) as Arc<dyn AutomationPrecheckRunner>),
@@ -1485,24 +1472,16 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     .expect("start scheduler");
 
     // Wait briefly for the catch-up precheck worker task to settle as SkippedPrecheck.
-    let mut catchup_skipped = false;
-
-    for _ in 0..40 {
-        let runs = service
+    let catchup_skipped = wait_until(40, 20, || async {
+        stack
+            .service
             .list_automation_runs(auto_catchup_id.clone(), 10)
             .await
-            .expect("list catchup runs");
-
-        if runs
+            .expect("list catchup runs")
             .iter()
             .any(|r| r.status == BotAutomationRunStatus::SkippedPrecheck)
-        {
-            catchup_skipped = true;
-            break;
-        }
-
-        sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await;
 
     assert!(
         catchup_skipped,
@@ -1511,7 +1490,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     assert!(dispatched.lock().is_empty());
 
     // Verify stale run was marked Failed on startup AND expired catch-up was marked Failed.
-    let missed_runs = service
+    let missed_runs = stack
+        .service
         .list_automation_runs(auto_missed_id.clone(), 10)
         .await
         .expect("list missed runs");
@@ -1532,7 +1512,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     }));
 
     // Both recovered recurring automations advanced strictly past `base_now`.
-    let autos = service
+    let autos = stack
+        .service
         .list_automations(Some(bot_id.clone()), true)
         .await
         .expect("list autos");
@@ -1558,49 +1539,42 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     let run_chat_id = dispatched.lock()[0].2.clone();
 
     // Wait briefly so SchedulerActor handles WorkerOutcome::Dispatched and registers `chat_id`.
-    for _ in 0..40 {
-        let runs = service
+    let _ = wait_until(40, 20, || async {
+        stack
+            .service
             .list_automation_runs(auto_catchup_id.clone(), 10)
             .await
-            .expect("runs");
-
-        if runs
+            .expect("runs")
             .iter()
             .any(|r| r.id == manual_run.id && r.chat_id.as_ref() == Some(&run_chat_id))
-        {
-            break;
-        }
-
-        sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await;
 
     // Emit TurnSettled -> marks run Succeeded with assistant summary and frees the serial lane.
-    chat_runtime.host_events().emit(HostEvent::TurnSettled {
-        chat_id: run_chat_id,
-        workspace_id: ws_id.clone(),
-        outcome: TurnOutcome::Completed,
-        assistant_text: "All 12 checks passed.".to_string(),
-    });
+    stack
+        .chat_runtime
+        .host_events()
+        .emit(HostEvent::TurnSettled {
+            chat_id: run_chat_id,
+            workspace_id: ws_id.clone(),
+            outcome: TurnOutcome::Completed,
+            assistant_text: "All 12 checks passed.".to_string(),
+        });
 
-    let mut succeeded = false;
-
-    for _ in 0..40 {
-        let runs = service
+    let succeeded = wait_until(40, 20, || async {
+        stack
+            .service
             .list_automation_runs(auto_catchup_id.clone(), 10)
             .await
-            .expect("runs");
-
-        if runs.iter().any(|r| {
-            r.id == manual_run.id
-                && r.status == BotAutomationRunStatus::Succeeded
-                && r.summary_text.as_deref() == Some("All 12 checks passed.")
-        }) {
-            succeeded = true;
-            break;
-        }
-
-        sleep(Duration::from_millis(20)).await;
-    }
+            .expect("runs")
+            .iter()
+            .any(|r| {
+                r.id == manual_run.id
+                    && r.status == BotAutomationRunStatus::Succeeded
+                    && r.summary_text.as_deref() == Some("All 12 checks passed.")
+            })
+    })
+    .await;
 
     assert!(succeeded, "TurnSettled should complete automation run");
 
@@ -1611,7 +1585,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         .await
         .expect("once reminder dispatched");
 
-    let once_after = service
+    let once_after = stack
+        .service
         .list_automations(Some(bot_id.clone()), true)
         .await
         .expect("list autos")
@@ -1622,7 +1597,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     assert_eq!(once_after.next_run_at_ms, None);
 
     // 4. Pause bot -> due recurring automation skips with SkippedUnavailable.
-    service
+    stack
+        .service
         .update_bot(
             bot_id.clone(),
             BotRecordPatch {
@@ -1633,7 +1609,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         .await
         .expect("pause bot");
 
-    let next_catchup_due = service
+    let next_catchup_due = stack
+        .service
         .list_automations(Some(bot_id.clone()), true)
         .await
         .expect("list autos")
@@ -1644,7 +1621,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     clock.set(next_catchup_due + 1_000);
     scheduler.tick_now().await.expect("tick paused");
 
-    let paused_runs = service
+    let paused_runs = stack
+        .service
         .list_automation_runs(auto_catchup_id.clone(), 10)
         .await
         .expect("runs after pause");
@@ -1656,63 +1634,43 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     );
 
     // 5. MCP `bot_automation_create` / `bot_automation_list` / `bot_automation_update` + delete!
-    let home_dir = service.bot_home_dir(&created.bot.slug).expect("home");
-    let mcp_server = chat_runtime.mcp_server().expect("mcp server");
+    let home_dir = stack.service.bot_home_dir(&created.bot.slug).expect("home");
 
-    let normal_ep = mcp_server
-        .issue_grant(BuiltinMcpGrant {
-            chat_id: ChatId::from("chat-auto-mcp"),
-            workspace_roots: vec![home_dir],
-            allow_file_read: false,
-            bot_context: Some(BotMcpContext {
-                bot_id: bot_id.clone(),
-                mode: BotSessionMode::Normal,
-            }),
-        })
-        .expect("normal grant");
+    let normal_ep = stack.issue_grant(
+        &ChatId::from("chat-auto-mcp"),
+        &home_dir,
+        Some(BotMcpContext {
+            bot_id: bot_id.clone(),
+            mode: BotSessionMode::Normal,
+        }),
+    );
 
-    let mcp_create = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 20,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_AUTOMATION_CREATE_TOOL_NAME,
-                "arguments": {
-                    "name": "Weekday Standup Digest",
-                    "prompt": "Summarize open PRs.",
-                    "schedule": { "type": "weekdays", "hour": 9, "minute": 0 },
-                    "timezone": "UTC",
-                    "target_mode": "home_chat"
-                }
-            }
+    let mcp_create = call_mcp_tool(
+        &normal_ep,
+        20,
+        BOT_AUTOMATION_CREATE_TOOL_NAME,
+        json!({
+            "name": "Weekday Standup Digest",
+            "prompt": "Summarize open PRs.",
+            "schedule": { "type": "weekdays", "hour": 9, "minute": 0 },
+            "timezone": "UTC",
+            "target_mode": "home_chat"
         }),
     )
-    .await
-    .expect("mcp create automation");
+    .await;
     assert_ne!(mcp_create["result"]["isError"], json!(true));
     let mcp_auto_id = mcp_create["result"]["structuredContent"]["id"]
         .as_str()
         .expect("auto id")
         .to_string();
 
-    let mcp_list = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 21,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_AUTOMATION_LIST_TOOL_NAME,
-                "arguments": { "include_disabled": false }
-            }
-        }),
+    let mcp_list = call_mcp_tool(
+        &normal_ep,
+        21,
+        BOT_AUTOMATION_LIST_TOOL_NAME,
+        json!({ "include_disabled": false }),
     )
-    .await
-    .expect("mcp list automations");
+    .await;
 
     assert!(
         mcp_list["result"]["structuredContent"]["automations"]
@@ -1722,54 +1680,31 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
             .any(|a| a["id"] == json!(mcp_auto_id))
     );
 
-    let mcp_pause = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 22,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_AUTOMATION_UPDATE_TOOL_NAME,
-                "arguments": {
-                    "automation_id": mcp_auto_id,
-                    "enabled": false
-                }
-            }
-        }),
+    let mcp_pause = call_mcp_tool(
+        &normal_ep,
+        22,
+        BOT_AUTOMATION_UPDATE_TOOL_NAME,
+        json!({ "automation_id": mcp_auto_id, "enabled": false }),
     )
-    .await
-    .expect("mcp pause automation");
+    .await;
 
     assert_eq!(
         mcp_pause["result"]["structuredContent"]["automation"]["enabled"],
         json!(false)
     );
 
-    let mcp_delete = post_mcp_loopback_request(
-        &normal_ep.url,
-        &normal_ep.token,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 23,
-            "method": "tools/call",
-            "params": {
-                "name": BOT_AUTOMATION_UPDATE_TOOL_NAME,
-                "arguments": {
-                    "automation_id": mcp_auto_id,
-                    "delete": true
-                }
-            }
-        }),
+    let mcp_delete = call_mcp_tool(
+        &normal_ep,
+        23,
+        BOT_AUTOMATION_UPDATE_TOOL_NAME,
+        json!({ "automation_id": mcp_auto_id, "delete": true }),
     )
-    .await
-    .expect("mcp delete automation");
+    .await;
 
     assert_eq!(
         mcp_delete["result"]["structuredContent"]["deleted"],
         json!(true)
     );
     scheduler.shutdown().await;
-    service.shutdown().await;
-    chat_runtime.shutdown().await;
+    stack.shutdown().await;
 }
