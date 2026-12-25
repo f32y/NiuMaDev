@@ -26,8 +26,9 @@ use self::notifications::{
 };
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
-    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, SteerOutcome,
+    ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
+    OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
+    ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest, SteerOutcome,
     TurnCheckpointType, build_workspace_roots, normalize_chat_title,
 };
 use crate::codex::normalize::{
@@ -91,6 +92,7 @@ struct CodexClientState {
     skills_by_name: Arc<HashMap<String, SlashCommand>>,
     pending_server_requests: PendingInteractionMap<JsonRpcId>,
     child_threads: HashMap<String, ChildThreadState>,
+    telemetry: Option<ProviderTelemetryHandle>,
 }
 
 /// Per-chat `AgentClient` multiplexed onto a shared `CodexSharedServer`.
@@ -108,6 +110,13 @@ pub struct CodexClient {
 impl CodexClient {
     pub fn new(
         server: Arc<CodexSharedServer>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        Self::new_with_telemetry(server, None)
+    }
+
+    pub fn new_with_telemetry(
+        server: Arc<CodexSharedServer>,
+        telemetry: Option<ProviderTelemetryHandle>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
         let (subscriber_id, server_rx) = server.attach_subscriber();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -136,6 +145,7 @@ impl CodexClient {
             skills_by_name: Arc::new(HashMap::new()),
             pending_server_requests: PendingInteractionMap::new(),
             child_threads: HashMap::new(),
+            telemetry,
         }));
 
         let title_gen =
@@ -473,61 +483,28 @@ impl AgentClient for CodexClient {
         })
     }
 
-    fn start_chat(
+    fn open_session(
         &self,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
+        request: OpenSessionRequest,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async move {
-            self.open_thread_session("thread/start", None, cwd, additional_dirs, mcp_servers)
-                .await
-        })
-    }
+            let (method, target) = match request.mode {
+                OpenSessionMode::Start => ("thread/start", None),
+                OpenSessionMode::Load(external_chat_id)
+                | OpenSessionMode::Resume(external_chat_id) => {
+                    ("thread/resume", Some((external_chat_id, false)))
+                }
+                OpenSessionMode::Fork(source_external_chat_id) => {
+                    ("thread/fork", Some((source_external_chat_id, true)))
+                }
+            };
 
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
             self.open_thread_session(
-                "thread/resume",
-                Some((external_chat_id, false)),
-                cwd,
-                additional_dirs,
-                mcp_servers,
-            )
-            .await
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        source_external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            self.open_thread_session(
-                "thread/fork",
-                Some((source_external_chat_id, true)),
-                cwd,
-                additional_dirs,
-                mcp_servers,
+                method,
+                target,
+                request.cwd,
+                request.additional_dirs,
+                request.mcp_servers,
             )
             .await
         })

@@ -478,12 +478,14 @@ pub(super) fn handle_notification(
 
     match method {
         "account/rateLimits/updated" => {
-            if let Some(rate_limits) = params.get("rateLimits").cloned() {
+            if let Some(rate_limits) = params.get("rateLimits").cloned()
+                && let Some(telemetry) = state.lock().telemetry.clone()
+            {
                 let account = server.cached_account();
-                let _ = events_tx.send(ClientEvent::LiveRateLimit(LiveRateLimitEvent::Codex {
+                telemetry.record_live_rate_limit(LiveRateLimitEvent::Codex {
                     rate_limits,
                     account,
-                }));
+                });
             }
         }
         "thread/compacted" => {
@@ -1195,6 +1197,7 @@ mod tests {
             skills_by_name: Arc::new(HashMap::new()),
             pending_server_requests: PendingInteractionMap::new(),
             child_threads: HashMap::new(),
+            telemetry: None,
         }))
     }
 

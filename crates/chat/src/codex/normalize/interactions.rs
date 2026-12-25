@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ToolCallId;
-use nmd_chat_core::{async_question_request_id, parse_async_question_reply_message};
+use nmd_chat_core::{build_async_question_prompt, parse_async_question_reply_message};
 use nmd_protocol::chat::{
     PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
     QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType,
@@ -541,17 +541,7 @@ pub fn build_codex_async_question_prompt(
     message_id: &str,
     questions: Vec<QuestionField>,
 ) -> QuestionPrompt {
-    QuestionPrompt {
-        question_request_id: async_question_request_id(message_id),
-        source: QuestionPromptSource::AsyncMessage,
-        delivery_mode: QuestionPromptDeliveryMode::Async,
-        source_message_id: Some(message_id.to_string()),
-        tool_call_id: Some(ToolCallId::from(message_id)),
-        message: None,
-        questions,
-        subagent_id: None,
-        subagent_label: None,
-    }
+    build_async_question_prompt(message_id, questions)
 }
 
 /// Extracts `(message_id, text, QuestionPrompt)` from a Codex `agentMessage` item with

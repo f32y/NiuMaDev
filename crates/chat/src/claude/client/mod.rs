@@ -33,10 +33,10 @@ use self::control::{fail_pending_state, send_claude_control_request};
 use self::incoming::handle_incoming_message;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClaudeUsageProbeData, ClientCapabilities,
-    ClientEvent, InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree,
-    ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission, RewindChatOutcome,
-    RewindChatRequest, normalize_chat_title, provisional_title_from_prompt,
-    sanitize_additional_dirs,
+    ClientEvent, InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OpenSessionMode,
+    OpenSessionRequest, OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason,
+    PromptSubmission, ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest,
+    normalize_chat_title, provisional_title_from_prompt, sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeStartMode,
@@ -113,6 +113,7 @@ struct ClaudeClientCore {
     effort_selected: bool,
     known_commands: Vec<SlashCommand>,
     account: Option<Value>,
+    telemetry: Option<ProviderTelemetryHandle>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, ChatError>>>,
     incoming_control_cancels: PendingInteractionMap<String>,
     active_turn: Option<ActiveTurnState>,
@@ -208,6 +209,13 @@ pub struct ClaudeClient {
 
 impl ClaudeClient {
     pub fn new(launch: ClaudeLaunchConfig) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        Self::new_with_telemetry(launch, None)
+    }
+
+    pub fn new_with_telemetry(
+        launch: ClaudeLaunchConfig,
+        telemetry: Option<ProviderTelemetryHandle>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
         let allow_bypass = launch.allow_bypass_permissions;
         let extra_args = launch.extra_args.clone();
         let config_dir = launch.config_dir.clone();
@@ -220,6 +228,7 @@ impl ClaudeClient {
             extra_args,
             config_dir,
             env_overrides,
+            telemetry,
         )
     }
 
@@ -235,6 +244,7 @@ impl ClaudeClient {
             extra_args,
             None,
             BTreeMap::new(),
+            None,
         )
     }
 
@@ -244,6 +254,7 @@ impl ClaudeClient {
         extra_args: Vec<String>,
         config_dir: Option<String>,
         env_overrides: BTreeMap<String, String>,
+        telemetry: Option<ProviderTelemetryHandle>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -263,6 +274,7 @@ impl ClaudeClient {
             effort_selected: false,
             known_commands: Vec::new(),
             account: None,
+            telemetry,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: None,
@@ -670,78 +682,53 @@ impl AgentClient for ClaudeClient {
         })
     }
 
-    fn start_chat(
+    fn open_session(
         &self,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
+        request: OpenSessionRequest,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async move {
-            let session_id = Uuid::new_v4().to_string();
-            self.core.lock().session_id = session_id.clone();
+            match request.mode {
+                OpenSessionMode::Start => {
+                    let session_id = Uuid::new_v4().to_string();
+                    self.core.lock().session_id = session_id.clone();
 
-            self.start_session_process(
-                ClaudeStartMode::New {
-                    session_id: &session_id,
-                },
-                cwd,
-                additional_dirs,
-                mcp_servers,
-            )
-            .await
-        })
-    }
+                    self.start_session_process(
+                        ClaudeStartMode::New {
+                            session_id: &session_id,
+                        },
+                        request.cwd,
+                        request.additional_dirs,
+                        request.mcp_servers,
+                    )
+                    .await
+                }
+                OpenSessionMode::Load(external_chat_id)
+                | OpenSessionMode::Resume(external_chat_id) => {
+                    let sid = external_chat_id.as_str().to_string();
+                    self.core.lock().session_id = sid.clone();
 
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            let sid = external_chat_id.as_str().to_string();
-            self.core.lock().session_id = sid.clone();
+                    self.start_session_process(
+                        ClaudeStartMode::Resume { session_id: &sid },
+                        request.cwd,
+                        request.additional_dirs,
+                        request.mcp_servers,
+                    )
+                    .await
+                }
+                OpenSessionMode::Fork(source_external_chat_id) => {
+                    self.core.lock().session_id.clear();
 
-            self.start_session_process(
-                ClaudeStartMode::Resume { session_id: &sid },
-                cwd,
-                additional_dirs,
-                mcp_servers,
-            )
-            .await
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-    }
-
-    fn fork_chat(
-        &self,
-        source_external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            self.core.lock().session_id.clear();
-
-            self.start_session_process(
-                ClaudeStartMode::Fork {
-                    source_session_id: source_external_chat_id.as_str(),
-                },
-                cwd,
-                additional_dirs,
-                mcp_servers,
-            )
-            .await
+                    self.start_session_process(
+                        ClaudeStartMode::Fork {
+                            source_session_id: source_external_chat_id.as_str(),
+                        },
+                        request.cwd,
+                        request.additional_dirs,
+                        request.mcp_servers,
+                    )
+                    .await
+                }
+            }
         })
     }
 

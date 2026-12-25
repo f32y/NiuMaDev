@@ -13,7 +13,6 @@ use nmd_protocol::chat::{
     SubagentStopOutcome, TokenUsageBreakdown,
 };
 use nmd_protocol::provider::ProviderType;
-use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -28,8 +27,9 @@ use self::events::{
 use self::subagent::{normalize_dsh_subagent_history, schedule_subagent_discovery};
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
-    PromptStopReason, PromptSubmission, normalize_chat_title,
+    ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
+    OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
+    normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
 use crate::dsh::normalize::{
@@ -688,73 +688,48 @@ impl AgentClient for DshClient {
         })
     }
 
-    fn start_chat(
+    fn open_session(
         &self,
-        cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
+        request: OpenSessionRequest,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async move {
             self.require_initialized()?;
 
-            let created = self
-                .server
-                .call("session/create", json!({ "request": { "cwd": cwd } }))
-                .await
-                .map_err(|err| err.to_chat_error())?;
-            let session_id = extract_dsh_session_id(&created, "session/create")?;
-            self.finish_attach_session(session_id, false).await
-        })
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            self.require_initialized()?;
-            self.finish_attach_session(external_chat_id.as_str().to_string(), true)
-                .await
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        source_external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            self.require_initialized()?;
-
-            let forked = self
-                .server
-                .call(
-                    "session/fork",
-                    json!({
-                        "request": {
-                            "sessionId": source_external_chat_id.as_str(),
-                        }
-                    }),
-                )
-                .await
-                .map_err(|err| err.to_chat_error())?;
-            let session_id = extract_dsh_session_id(&forked, "session/fork")?;
-            self.finish_attach_session(session_id, false).await
+            match request.mode {
+                OpenSessionMode::Start => {
+                    let created = self
+                        .server
+                        .call(
+                            "session/create",
+                            json!({ "request": { "cwd": request.cwd } }),
+                        )
+                        .await
+                        .map_err(|err| err.to_chat_error())?;
+                    let session_id = extract_dsh_session_id(&created, "session/create")?;
+                    self.finish_attach_session(session_id, false).await
+                }
+                OpenSessionMode::Load(external_chat_id)
+                | OpenSessionMode::Resume(external_chat_id) => {
+                    self.finish_attach_session(external_chat_id.as_str().to_string(), true)
+                        .await
+                }
+                OpenSessionMode::Fork(source_external_chat_id) => {
+                    let forked = self
+                        .server
+                        .call(
+                            "session/fork",
+                            json!({
+                                "request": {
+                                    "sessionId": source_external_chat_id.as_str(),
+                                }
+                            }),
+                        )
+                        .await
+                        .map_err(|err| err.to_chat_error())?;
+                    let session_id = extract_dsh_session_id(&forked, "session/fork")?;
+                    self.finish_attach_session(session_id, false).await
+                }
+            }
         })
     }
 

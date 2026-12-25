@@ -15,8 +15,8 @@ use tokio::time::timeout;
 
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::agent_client::{
-    AgentClient, BoxFuture, ChatSessionStart, ClientEvent, SharedAgentClient,
-    sanitize_additional_dirs,
+    AgentClient, BoxFuture, ChatSessionStart, ClientEvent, ProviderTelemetryHandle,
+    SharedAgentClient, sanitize_additional_dirs,
 };
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
@@ -119,6 +119,7 @@ pub struct ClientSpawnRequest {
     pub mcp_bridge_binary: Option<String>,
     pub debug_log_path: Option<PathBuf>,
     pub discovered_models: Vec<DiscoveredProviderModel>,
+    pub telemetry: Option<ProviderTelemetryHandle>,
 }
 
 /// Factory creating provider-specific `AgentClient` instances. Tests can supply an in-memory
@@ -345,8 +346,9 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         Box::pin(async move {
             match &request.provider.options {
                 ProviderOptions::Claude(_) => {
+                    let telemetry = request.telemetry.clone();
                     let launch = claude_launch_config_from_request(request)?;
-                    let (client, events_rx) = ClaudeClient::new(launch);
+                    let (client, events_rx) = ClaudeClient::new_with_telemetry(launch, telemetry);
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Codex(_) => {
@@ -354,7 +356,8 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let server = self
                         .codex_pool
                         .acquire_with_debug_log(key, request.debug_log_path);
-                    let (client, events_rx) = CodexClient::new(server);
+                    let (client, events_rx) =
+                        CodexClient::new_with_telemetry(server, request.telemetry);
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Dsh(_) => {

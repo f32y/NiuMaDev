@@ -23,8 +23,8 @@ use uuid::Uuid;
 use super::{ChatRuntime, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest};
 use crate::active_chat::{ActiveChat, ActiveChatInit};
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, InitializeOutcome, SharedAgentClient, build_workspace_roots,
-    normalize_chat_title, sanitize_additional_dirs,
+    ClientCapabilities, ClientEvent, InitializeOutcome, ProviderTelemetryHandle, SharedAgentClient,
+    build_workspace_roots, normalize_chat_title, sanitize_additional_dirs,
 };
 use crate::client_factory::{
     ClientSpawnRequest, provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
@@ -241,6 +241,10 @@ impl ChatRuntime {
                 mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
                 debug_log_path,
                 discovered_models,
+                telemetry: Some(ProviderTelemetryHandle::new(
+                    provider.id.clone(),
+                    Arc::new(self.quota_service.clone()),
+                )),
             })
             .await
         {
@@ -310,7 +314,6 @@ impl ChatRuntime {
             prompt_injector,
         })
         .await;
-        active.set_quota_service(self.quota_service.clone());
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
 
         self.register_active_chat(chat_id, Arc::clone(&active));
@@ -805,7 +808,6 @@ impl ChatRuntime {
         });
 
         let handle = self.resolve_tokio_handle();
-        dormant.set_quota_service(self.quota_service.clone());
         dormant.set_tokio_handle(handle.clone());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
@@ -890,7 +892,6 @@ impl ChatRuntime {
             prompt_injector,
         })
         .await;
-        dormant.set_quota_service(self.quota_service.clone());
 
         dormant.set_tokio_handle(self.resolve_tokio_handle());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());

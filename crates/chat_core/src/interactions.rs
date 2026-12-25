@@ -3,8 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
+use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    QuestionAnswerReceiptEntry, QuestionField, QuestionFieldType, UserMessageItem,
+    QuestionAnswerReceiptEntry, QuestionField, QuestionFieldType, QuestionPrompt,
+    QuestionPromptDeliveryMode, QuestionPromptSource, UserMessageItem,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +32,24 @@ pub struct AsyncQuestionReplyEntry {
 /// Builds the stable pending-question `question_request_id` for an async question message.
 pub fn async_question_request_id(message_id: &str) -> String {
     format!("{ASYNC_QUESTION_REQUEST_ID_PREFIX}{message_id}")
+}
+
+/// Builds an async `QuestionPrompt` bound to a source assistant message ID.
+pub fn build_async_question_prompt(
+    message_id: &str,
+    questions: Vec<QuestionField>,
+) -> QuestionPrompt {
+    QuestionPrompt {
+        question_request_id: async_question_request_id(message_id),
+        source: QuestionPromptSource::AsyncMessage,
+        delivery_mode: QuestionPromptDeliveryMode::Async,
+        source_message_id: Some(message_id.to_string()),
+        tool_call_id: Some(ToolCallId::from(message_id)),
+        message: None,
+        questions,
+        subagent_id: None,
+        subagent_label: None,
+    }
 }
 
 /// Builds the stable `questionItemId` matching Codex desktop & TUI:

@@ -76,7 +76,6 @@ use crate::error::ChatError;
 use crate::mcp_approvals::McpApprovalStore;
 use crate::metrics_tracker::{MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics};
 use crate::prompt_queue::PromptQueue;
-use crate::quota::ProviderQuotaService;
 use crate::subagent_coordinator::SubagentCoordinator;
 use crate::thought_level_memory::{ModelThoughtLevelMemory, SessionThoughtLevelTracker};
 use crate::time::now_ms;
@@ -127,7 +126,6 @@ struct ChatCore {
     thought_level_tracker: SessionThoughtLevelTracker,
     session_allowed_mcp_servers: HashSet<String>,
     mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
-    quota_service: Option<ProviderQuotaService>,
     auto_allow_mcp_in_auto_mode: bool,
     last_mode_id: Option<String>,
     driver_has_native_full_access: bool,
@@ -895,7 +893,6 @@ impl ActiveChat {
             thought_level_tracker,
             session_allowed_mcp_servers: HashSet::new(),
             mcp_approvals,
-            quota_service: None,
             auto_allow_mcp_in_auto_mode,
             last_mode_id: record.last_mode_id.clone(),
             driver_has_native_full_access,
@@ -968,10 +965,6 @@ impl ActiveChat {
 
     pub fn workspace_id(&self) -> WorkspaceId {
         self.workspace_id.clone()
-    }
-
-    pub(crate) fn set_quota_service(&self, service: ProviderQuotaService) {
-        self.core.lock().quota_service = Some(service);
     }
 
     pub(crate) fn live_client_if_provider(

@@ -1,12 +1,12 @@
 pub use nmd_protocol::chat::{PermissionDecision, QuestionDecision, UrlDecision};
 
 use std::future::Future;
-use std::iter;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::{fmt, iter};
 
 use nmd_base::FieldPatch;
-use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
+use nmd_base::id::{BackgroundTaskId, ExternalChatId, ProviderId, SubagentId, ToolCallId};
 use nmd_platform::ProcessTracker;
 use nmd_protocol::chat::{
     ArtifactStatus, ArtifactType, BackgroundTask, ChatConfigOption, ChatSessionStats,
@@ -603,6 +603,56 @@ pub enum LiveRateLimitEvent {
     },
 }
 
+/// Out-of-band telemetry sink allowing concrete provider clients (Claude, Codex) to report
+/// live rate-limit updates directly without routing them through chat event streams.
+pub trait ProviderTelemetrySink: Send + Sync {
+    fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent);
+}
+
+/// Cloneable, provider-bound handle to a [`ProviderTelemetrySink`].
+#[derive(Clone)]
+pub struct ProviderTelemetryHandle {
+    provider_id: ProviderId,
+    sink: Arc<dyn ProviderTelemetrySink>,
+}
+
+impl ProviderTelemetryHandle {
+    pub fn new(provider_id: ProviderId, sink: Arc<dyn ProviderTelemetrySink>) -> Self {
+        Self { provider_id, sink }
+    }
+
+    pub fn record_live_rate_limit(&self, event: LiveRateLimitEvent) {
+        self.sink
+            .record_live_rate_limit(self.provider_id.clone(), event);
+    }
+}
+
+impl fmt::Debug for ProviderTelemetryHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderTelemetryHandle")
+            .field("provider_id", &self.provider_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How [`AgentClient::open_session`] initializes a backend session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenSessionMode {
+    Start,
+    Load(ExternalChatId),
+    Resume(ExternalChatId),
+    Fork(ExternalChatId),
+}
+
+/// Unified session-opening parameters passed to [`AgentClient::open_session`].
+#[derive(Clone, Debug)]
+pub struct OpenSessionRequest {
+    pub mode: OpenSessionMode,
+    pub cwd: String,
+    pub additional_dirs: Vec<String>,
+    pub mcp_servers: Vec<McpServerConfig>,
+}
+
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
     AssistantTextDelta {
@@ -685,7 +735,6 @@ pub enum ClientEvent {
     ContextCompacted {
         message: Option<String>,
     },
-    LiveRateLimit(LiveRateLimitEvent),
     Disconnected {
         reason: String,
     },
@@ -709,12 +758,24 @@ pub struct OwnedProcessTree {
 pub trait AgentClient: Send + Sync {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>>;
 
+    fn open_session(
+        &self,
+        request: OpenSessionRequest,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>>;
+
     fn start_chat(
         &self,
         cwd: String,
         additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>>;
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        self.open_session(OpenSessionRequest {
+            mode: OpenSessionMode::Start,
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        })
+    }
 
     fn load_chat(
         &self,
@@ -722,7 +783,14 @@ pub trait AgentClient: Send + Sync {
         cwd: String,
         additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>>;
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        self.open_session(OpenSessionRequest {
+            mode: OpenSessionMode::Load(external_chat_id),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        })
+    }
 
     fn resume_chat(
         &self,
@@ -730,7 +798,14 @@ pub trait AgentClient: Send + Sync {
         cwd: String,
         additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>>;
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        self.open_session(OpenSessionRequest {
+            mode: OpenSessionMode::Resume(external_chat_id),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        })
+    }
 
     fn fork_chat(
         &self,
@@ -738,7 +813,14 @@ pub trait AgentClient: Send + Sync {
         cwd: String,
         additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>>;
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        self.open_session(OpenSessionRequest {
+            mode: OpenSessionMode::Fork(source_external_chat_id),
+            cwd,
+            additional_dirs,
+            mcp_servers,
+        })
+    }
 
     fn list_chats(
         &self,

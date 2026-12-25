@@ -18,7 +18,6 @@ use nmd_protocol::chat::{
     PlanStep, PlanStepStatus, QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt,
     QuestionPromptSource, ToolCallStatus, ToolCallType, UrlPrompt,
 };
-use nmd_storage::mcp::McpServerConfig;
 use nmd_ui::CollapsibleMotion;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -1877,8 +1876,8 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     use nmd_chat::agent_client::{
         AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent,
-        InitializeOutcome, ListedExternalChat, PromptOutcome, PromptStopReason, PromptSubmission,
-        QuestionDecision, SteerOutcome,
+        InitializeOutcome, ListedExternalChat, OpenSessionMode, OpenSessionRequest, PromptOutcome,
+        PromptStopReason, PromptSubmission, QuestionDecision, SteerOutcome,
     };
     use nmd_protocol::chat::{
         QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt,
@@ -1908,28 +1907,17 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
             })
         }
 
-        fn start_chat(
+        fn open_session(
             &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
+            request: OpenSessionRequest,
         ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-async-ui-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
+            let external_chat_id = match request.mode {
+                OpenSessionMode::Start => ExternalChatId::from("ext-async-ui-1"),
+                OpenSessionMode::Load(id)
+                | OpenSessionMode::Resume(id)
+                | OpenSessionMode::Fork(id) => id,
+            };
 
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             Box::pin(async move {
                 Ok(ChatSessionStart {
                     external_chat_id,
@@ -1937,26 +1925,6 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
                     commands: Vec::new(),
                 })
             })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn list_chats(

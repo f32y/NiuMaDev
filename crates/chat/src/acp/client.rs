@@ -42,9 +42,9 @@ use crate::acp::subagent_loader::{
 };
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, PermissionDecision,
-    ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
-    SubagentDelta, UrlDecision, sanitize_additional_dirs,
+    ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
+    OwnedProcessTree, PermissionDecision, ProcessOwnership, PromptOutcome, PromptStopReason,
+    PromptSubmission, QuestionDecision, SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
 use crate::client_factory::ClientIdentity;
 use crate::drivers::driver_for_kind;
@@ -768,156 +768,135 @@ impl AgentClient for AcpClient {
         })
     }
 
-    fn start_chat(
+    fn open_session(
         &self,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
+        request: OpenSessionRequest,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async move {
-            let request = acp::NewSessionRequest::new(PathBuf::from(&cwd))
-                .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
-                .mcp_servers(self.map_mcp_servers(&mcp_servers));
+            let additional =
+                self.map_additional_directories(&request.cwd, &request.additional_dirs);
+            let mcp_servers = self.map_mcp_servers(&request.mcp_servers);
 
-            let response = self
-                .connection
-                .send_request(request)
-                .block_task()
-                .await
-                .map_err(map_acp_error)?;
+            match request.mode {
+                OpenSessionMode::Start => {
+                    let req = acp::NewSessionRequest::new(PathBuf::from(&request.cwd))
+                        .additional_directories(additional)
+                        .mcp_servers(mcp_servers);
 
-            let config_options = normalize_session_setup_config(
-                response.modes.as_ref(),
-                response.config_options.as_deref(),
-            );
-            let session_id = response.session_id.to_string();
-            self.record_session_and_capture_baseline(&session_id, false)
-                .await;
+                    let response = self
+                        .connection
+                        .send_request(req)
+                        .block_task()
+                        .await
+                        .map_err(map_acp_error)?;
 
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(session_id),
-                config_options,
-                commands: Vec::new(),
-            })
-        })
-    }
+                    let config_options = normalize_session_setup_config(
+                        response.modes.as_ref(),
+                        response.config_options.as_deref(),
+                    );
+                    let session_id = response.session_id.to_string();
+                    self.record_session_and_capture_baseline(&session_id, false)
+                        .await;
 
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            self.shared.lock().replaying = true;
-            let replay_guard = ReplayResetGuard {
-                shared: &self.shared,
-            };
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from(session_id),
+                        config_options,
+                        commands: Vec::new(),
+                    })
+                }
+                OpenSessionMode::Load(external_chat_id) => {
+                    self.shared.lock().replaying = true;
+                    let replay_guard = ReplayResetGuard {
+                        shared: &self.shared,
+                    };
 
-            let request = acp::LoadSessionRequest::new(
-                acp::SessionId::new(external_chat_id.as_str()),
-                PathBuf::from(&cwd),
-            )
-            .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
-            .mcp_servers(self.map_mcp_servers(&mcp_servers));
+                    let req = acp::LoadSessionRequest::new(
+                        acp::SessionId::new(external_chat_id.as_str()),
+                        PathBuf::from(&request.cwd),
+                    )
+                    .additional_directories(additional)
+                    .mcp_servers(mcp_servers);
 
-            let result = self
-                .connection
-                .send_request(request)
-                .block_task()
-                .await
-                .map_err(map_acp_error);
+                    let result = self
+                        .connection
+                        .send_request(req)
+                        .block_task()
+                        .await
+                        .map_err(map_acp_error);
 
-            drop(replay_guard);
-            let response = result?;
-            self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
-                .await;
-            let config_options = normalize_session_setup_config(
-                response.modes.as_ref(),
-                response.config_options.as_deref(),
-            );
+                    drop(replay_guard);
+                    let response = result?;
+                    self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
+                        .await;
+                    let config_options = normalize_session_setup_config(
+                        response.modes.as_ref(),
+                        response.config_options.as_deref(),
+                    );
 
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options,
-                commands: Vec::new(),
-            })
-        })
-    }
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options,
+                        commands: Vec::new(),
+                    })
+                }
+                OpenSessionMode::Resume(external_chat_id) => {
+                    let req = acp::ResumeSessionRequest::new(
+                        acp::SessionId::new(external_chat_id.as_str()),
+                        PathBuf::from(&request.cwd),
+                    )
+                    .additional_directories(additional)
+                    .mcp_servers(mcp_servers);
 
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            let request = acp::ResumeSessionRequest::new(
-                acp::SessionId::new(external_chat_id.as_str()),
-                PathBuf::from(&cwd),
-            )
-            .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
-            .mcp_servers(self.map_mcp_servers(&mcp_servers));
+                    let response = self
+                        .connection
+                        .send_request(req)
+                        .block_task()
+                        .await
+                        .map_err(map_acp_error)?;
 
-            let response = self
-                .connection
-                .send_request(request)
-                .block_task()
-                .await
-                .map_err(map_acp_error)?;
+                    let config_options = normalize_session_setup_config(
+                        response.modes.as_ref(),
+                        response.config_options.as_deref(),
+                    );
+                    self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
+                        .await;
 
-            let config_options = normalize_session_setup_config(
-                response.modes.as_ref(),
-                response.config_options.as_deref(),
-            );
-            self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
-                .await;
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options,
+                        commands: Vec::new(),
+                    })
+                }
+                OpenSessionMode::Fork(source_external_chat_id) => {
+                    let req = acp::ForkSessionRequest::new(
+                        acp::SessionId::new(source_external_chat_id.as_str()),
+                        PathBuf::from(&request.cwd),
+                    )
+                    .additional_directories(additional)
+                    .mcp_servers(mcp_servers);
 
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options,
-                commands: Vec::new(),
-            })
-        })
-    }
+                    let response = self
+                        .connection
+                        .send_request(req)
+                        .block_task()
+                        .await
+                        .map_err(map_acp_error)?;
 
-    fn fork_chat(
-        &self,
-        source_external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async move {
-            let request = acp::ForkSessionRequest::new(
-                acp::SessionId::new(source_external_chat_id.as_str()),
-                PathBuf::from(&cwd),
-            )
-            .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
-            .mcp_servers(self.map_mcp_servers(&mcp_servers));
+                    let config_options = normalize_session_setup_config(
+                        response.modes.as_ref(),
+                        response.config_options.as_deref(),
+                    );
+                    let session_id = response.session_id.to_string();
+                    self.record_session_and_capture_baseline(&session_id, false)
+                        .await;
 
-            let response = self
-                .connection
-                .send_request(request)
-                .block_task()
-                .await
-                .map_err(map_acp_error)?;
-
-            let config_options = normalize_session_setup_config(
-                response.modes.as_ref(),
-                response.config_options.as_deref(),
-            );
-            let session_id = response.session_id.to_string();
-            self.record_session_and_capture_baseline(&session_id, false)
-                .await;
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(session_id),
-                config_options,
-                commands: Vec::new(),
-            })
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from(session_id),
+                        config_options,
+                        commands: Vec::new(),
+                    })
+                }
+            }
         })
     }
 

@@ -12,8 +12,9 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
-    RewindChatOutcome, RewindChatRequest, SharedAgentClient, SteerOutcome,
+    ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest, PromptOutcome,
+    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, SharedAgentClient,
+    SteerOutcome,
 };
 use crate::error::ChatError;
 use crate::runtime::{AgentClientFactory, ClientSpawnRequest};
@@ -192,49 +193,39 @@ impl<T: TestAgentClient> AgentClient for T {
         TestAgentClient::initialize(self)
     }
 
-    fn start_chat(
+    fn open_session(
         &self,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
+        request: OpenSessionRequest,
     ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        TestAgentClient::start_chat(self, cwd, additional_dirs, mcp_servers)
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        TestAgentClient::load_chat(self, external_chat_id, cwd, additional_dirs, mcp_servers)
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        TestAgentClient::resume_chat(self, external_chat_id, cwd, additional_dirs, mcp_servers)
-    }
-
-    fn fork_chat(
-        &self,
-        source_external_chat_id: ExternalChatId,
-        cwd: String,
-        additional_dirs: Vec<String>,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        TestAgentClient::fork_chat(
-            self,
-            source_external_chat_id,
-            cwd,
-            additional_dirs,
-            mcp_servers,
-        )
+        match request.mode {
+            OpenSessionMode::Start => TestAgentClient::start_chat(
+                self,
+                request.cwd,
+                request.additional_dirs,
+                request.mcp_servers,
+            ),
+            OpenSessionMode::Load(external_chat_id) => TestAgentClient::load_chat(
+                self,
+                external_chat_id,
+                request.cwd,
+                request.additional_dirs,
+                request.mcp_servers,
+            ),
+            OpenSessionMode::Resume(external_chat_id) => TestAgentClient::resume_chat(
+                self,
+                external_chat_id,
+                request.cwd,
+                request.additional_dirs,
+                request.mcp_servers,
+            ),
+            OpenSessionMode::Fork(source_external_chat_id) => TestAgentClient::fork_chat(
+                self,
+                source_external_chat_id,
+                request.cwd,
+                request.additional_dirs,
+                request.mcp_servers,
+            ),
+        }
     }
 
     fn list_chats(

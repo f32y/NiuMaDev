@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
-    AsyncQuestionReplyEntry, async_question_item_id, format_async_question_reply_message,
-    normalize_question_receipt_entries,
+    AsyncQuestionReplyEntry, async_question_item_id, build_async_question_prompt,
+    format_async_question_reply_message, normalize_question_receipt_entries,
 };
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
@@ -21,7 +21,6 @@ use uuid::Uuid;
 
 use super::{ActiveChat, AsyncQuestionSource, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS};
 use crate::agent_client::{PermissionDecision, QuestionDecision, SteerOutcome, UrlDecision};
-use crate::codex::normalize::build_codex_async_question_prompt;
 use crate::error::ChatError;
 use crate::mcp_approvals::find_native_mcp_allow_option_id;
 use crate::time::now_ms;
@@ -530,8 +529,7 @@ impl ActiveChat {
             ));
         }
 
-        let prompt =
-            build_codex_async_question_prompt(&attachment.message_id, attachment.questions);
+        let prompt = build_async_question_prompt(&attachment.message_id, attachment.questions);
         let request_id = prompt.question_request_id.clone();
 
         if let Some(pos) = core

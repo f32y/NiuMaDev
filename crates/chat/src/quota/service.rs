@@ -28,7 +28,9 @@ use super::claude::{
 use super::codex::{
     extract_codex_account_meta, normalize_codex_rate_limit_update, normalize_codex_rate_limits,
 };
-use crate::agent_client::{BoxFuture, ClaudeUsageProbeData, LiveRateLimitEvent};
+use crate::agent_client::{
+    BoxFuture, ClaudeUsageProbeData, LiveRateLimitEvent, ProviderTelemetrySink,
+};
 use crate::error::ChatError;
 use crate::host_events::{HostEvent, HostEventBus};
 use crate::provider_ops::provider_has_custom_endpoint;
@@ -385,6 +387,12 @@ impl ProviderQuotaService {
     /// Signals the actor task to abort active probes and terminate cleanly.
     pub fn shutdown(&self) {
         let _ = self.cmd_tx.send(QuotaActorMsg::Shutdown);
+    }
+}
+
+impl ProviderTelemetrySink for ProviderQuotaService {
+    fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
+        self.ingest_live_rate_limit(provider_id, event);
     }
 }
 

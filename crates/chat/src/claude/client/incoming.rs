@@ -53,11 +53,17 @@ pub(super) fn handle_incoming_message(
         "result" => handle_result_message(core, events_tx, &message),
         "rate_limit_event" => {
             if let Some(rate_limit_info) = message.get("rate_limit_info").cloned() {
-                let account = core.lock().account.clone();
-                let _ = events_tx.send(ClientEvent::LiveRateLimit(LiveRateLimitEvent::Claude {
-                    rate_limit_info,
-                    account,
-                }));
+                let (account, telemetry) = {
+                    let guard = core.lock();
+                    (guard.account.clone(), guard.telemetry.clone())
+                };
+
+                if let Some(telemetry) = telemetry {
+                    telemetry.record_live_rate_limit(LiveRateLimitEvent::Claude {
+                        rate_limit_info,
+                        account,
+                    });
+                }
             }
         }
         "custom-title" => {
@@ -1260,6 +1266,7 @@ mod error_dedup_tests {
             effort_selected: false,
             known_commands: Vec::new(),
             account: None,
+            telemetry: None,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: None,
@@ -1760,6 +1767,52 @@ mod error_dedup_tests {
         assert!(matches!(
             events_rx.try_recv(),
             Ok(ClientEvent::ContextCompositionUpdated(None))
+        ));
+    }
+
+    #[test]
+    fn rate_limit_event_routes_directly_to_telemetry_sink_without_emitting_client_event() {
+        use nmd_base::id::ProviderId;
+
+        use crate::agent_client::{ProviderTelemetryHandle, ProviderTelemetrySink};
+
+        struct RecordingSink {
+            recorded: Mutex<Vec<(ProviderId, LiveRateLimitEvent)>>,
+        }
+
+        impl ProviderTelemetrySink for RecordingSink {
+            fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
+                self.recorded.lock().push((provider_id, event));
+            }
+        }
+
+        let sink = Arc::new(RecordingSink {
+            recorded: Mutex::new(Vec::new()),
+        });
+        let core = test_core("claude-rate-limit");
+        core.lock().telemetry = Some(ProviderTelemetryHandle::new(
+            ProviderId::from("prov-claude"),
+            Arc::clone(&sink) as Arc<dyn ProviderTelemetrySink>,
+        ));
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        handle_incoming_message(
+            &core,
+            &events_tx,
+            json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": { "status": "allowed" }
+            }),
+        );
+
+        assert!(events_rx.try_recv().is_err());
+        let recorded = sink.recorded.lock();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0.as_str(), "prov-claude");
+        assert!(matches!(
+            &recorded[0].1,
+            LiveRateLimitEvent::Claude { rate_limit_info, .. }
+                if rate_limit_info.get("status").and_then(Value::as_str) == Some("allowed")
         ));
     }
 }

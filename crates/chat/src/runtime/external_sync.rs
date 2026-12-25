@@ -112,6 +112,7 @@ impl ChatRuntime {
                     mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
                     debug_log_path,
                     discovered_models: Vec::new(),
+                    telemetry: None,
                 }),
             )
             .await;

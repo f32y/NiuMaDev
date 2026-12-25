@@ -8,7 +8,7 @@ pub use self::interactions::{
     ASYNC_QUESTION_REQUEST_ID_PREFIX, ASYNC_QUESTION_TOOL_NAME, AnsweredAsyncQuestionIndex,
     AnsweredAsyncQuestionKey, AsyncQuestionReplyEntry, async_question_item_id,
     async_question_replies_to_receipt_entries, async_question_request_id,
-    extract_async_question_message_id, fold_optional_freeform_fields,
+    build_async_question_prompt, extract_async_question_message_id, fold_optional_freeform_fields,
     format_async_question_reply_display, format_async_question_reply_message,
     is_async_question_message_answered, normalize_question_receipt_entries,
     parse_answered_async_question_key, parse_async_question_reply_message,
