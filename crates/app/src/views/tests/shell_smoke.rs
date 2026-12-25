@@ -11,6 +11,7 @@ use gpui::{
     MouseUpEvent, OperatingSystem, TestAppContext, VisualTestContext, WindowBounds,
     WindowVisibility, point, px, size,
 };
+use gpui_tokio::Tokio;
 use nmd_app_core::HIDDEN_PUBLISHER_COALESCE_MS;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
 use nmd_chat::agent_client::{
@@ -58,20 +59,20 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let tokio_ready = view.read_with(visual_cx, |main_view, cx| main_view.tokio_ready(cx));
-    assert!(tokio_ready);
+    let tokio_probe = visual_cx.update(|_window, cx| Tokio::spawn(cx, async { true }));
+    assert!(tokio_probe.await.expect("tokio bridge ready"));
     let initial_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
     assert_eq!(initial_surface, ActiveSurface::Workspace);
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.set_surface(ActiveSurface::Gallery, cx);
+        main_view.set_surface(ActiveSurface::Feed, cx);
         main_view.toggle_quick_appearance(cx);
         main_view.toggle_locale(cx);
     });
 
     visual_cx.run_until_parked();
     let updated_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
-    assert_eq!(updated_surface, ActiveSurface::Gallery);
+    assert_eq!(updated_surface, ActiveSurface::Feed);
     let (is_dark, locale) = visual_cx.update(|_window, cx| (cx.theme().is_dark(), cx.ui_locale()));
     assert!(is_dark);
     assert_eq!(locale, ResolvedLocale::ZhCn);

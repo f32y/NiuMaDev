@@ -1,31 +1,34 @@
+//! Standalone developer UI gallery showcasing `nmd_ui` and `nmd_chat_ui` components.
+//!
+//! Run with: `cargo run -p nmd_app --example ui_gallery`
+
+use std::borrow::Cow;
+
 use gpui::{
-    Anchor, AnyElement, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, OperatingSystem, ParentElement, Pixels, Point,
-    Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, point, px,
+    Anchor, AnyElement, App, AppContext, AssetSource, Bounds, Context, Entity, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, OperatingSystem, ParentElement,
+    Pixels, Point, Render, Result, ScrollHandle, SharedString, Styled, Subscription, Window,
+    WindowAppearance, WindowBounds, WindowOptions, bounds, div, point, px, size,
 };
-use gpui_tokio::Tokio;
+use gpui_platform::application;
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
     AgentStatusIcon, AgentVisualStatus, ArtifactCardVariant, ContextUsageRing, FeedBlockerPreview,
     FeedCardData, FeedCardStatus, FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
     PlanArtifactCard, PlanArtifactCardData, ProviderIcon, ProviderLogo,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
-use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, Disableable, DotPulseSpinner,
     IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
-    PromptCaretIndicator, Radio, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot,
-    SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
-    ToastTone, ToastViewport, ToggleSwitch, UiTone, dismiss_active_select, primary_shortcut_label,
-    tooltip_text, tooltip_with_shortcut,
+    PromptCaretIndicator, ProviderAssets, Radio, ScrollArea, SegmentOption, SegmentedControl,
+    Select, SelectAlign, SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner,
+    StatusDot, SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView, Theme,
+    ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiAssets, UiTone, dismiss_active_select,
+    primary_shortcut_label, tooltip_text, tooltip_with_shortcut,
 };
-
-use super::INSET_MARGIN;
-use crate::app_state::{ActiveSurface, AppState};
 
 const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#2F75C3", "Blue"),
@@ -34,6 +37,24 @@ const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#F59E0B", "Amber"),
     ("#F43F5E", "Rose"),
 ];
+
+struct GalleryAssets;
+
+impl AssetSource for GalleryAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = UiAssets.load(path)? {
+            return Ok(Some(bytes));
+        }
+
+        ProviderAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut results = UiAssets.list(path)?;
+        results.extend(ProviderAssets.list(path)?);
+        Ok(results)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveDialog {
@@ -47,40 +68,28 @@ enum GalleryMenuAnchor {
     Button(Bounds<Pixels>),
 }
 
-pub(crate) struct ContentView {
+struct GalleryView {
     scroll_handle: ScrollHandle,
     toasts: Entity<ToastQueue>,
     search_input: Entity<TextInputView>,
     text_input: Entity<TextInputView>,
     password_input: Entity<TextInputView>,
     prompt_area: Entity<TextAreaView>,
-    tokio_ready: bool,
     open_dialog: AnimatedPresence<ActiveDialog>,
     context_menu: AnimatedPresence<GalleryMenuAnchor>,
     toast_cycle: usize,
     volume_percent: f32,
-    gallery_select_index: usize,
-    gallery_radio_index: usize,
-    gallery_toggle: bool,
-    gallery_checkbox: bool,
-    gallery_segment: usize,
-    gallery_collapsible_open: bool,
-    _tokio_probe_task: Task<()>,
+    select_index: usize,
+    radio_index: usize,
+    toggle_on: bool,
+    checkbox_on: bool,
+    segment_index: usize,
+    collapsible_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-impl ContentView {
-    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let probe_task = Tokio::spawn(cx, async {});
-
-        let _tokio_probe_task = cx.spawn(async move |pane, cx| {
-            let ready = probe_task.await.is_ok();
-            let _ = pane.update(cx, |this, cx| {
-                this.tokio_ready = ready;
-                cx.notify();
-            });
-        });
-
+impl GalleryView {
+    fn new(cx: &mut Context<Self>) -> Self {
         let toasts = cx.new(|_| ToastQueue::new());
 
         let search_input = cx.new(|cx| {
@@ -106,44 +115,6 @@ impl ContentView {
                 .min_lines(2)
                 .max_lines(6)
                 .placeholder("Ask anything... (Shift+Enter for newline)")
-        });
-        let prompt_area_for_state = prompt_area.clone();
-
-        let mut last_gallery_state = {
-            let s = store.read(cx);
-            (
-                s.active_surface() == ActiveSurface::Gallery,
-                s.settings_revision(),
-            )
-        };
-
-        let state_sub = cx.observe(&store, move |_this, store, cx| {
-            let s = store.read(cx);
-            let next_state = (
-                s.active_surface() == ActiveSurface::Gallery,
-                s.settings_revision(),
-            );
-
-            if next_state == last_gallery_state {
-                return;
-            }
-
-            last_gallery_state = next_state;
-
-            if !next_state.0 {
-                return;
-            }
-
-            let shortcut = match s.preferences().send_shortcut {
-                SendShortcut::ModEnter => SubmitShortcut::CmdEnter,
-                SendShortcut::Enter => SubmitShortcut::Enter,
-            };
-
-            dismiss_active_select(cx);
-            prompt_area_for_state.update(cx, |area, cx| {
-                area.set_submit_shortcut(shortcut, cx);
-            });
-            cx.notify();
         });
 
         let toasts_sub = cx.observe(&toasts, |_this, _toasts, cx| cx.notify());
@@ -183,20 +154,17 @@ impl ContentView {
             text_input,
             password_input,
             prompt_area,
-            tokio_ready: false,
             open_dialog: AnimatedPresence::closed(),
             context_menu: AnimatedPresence::closed(),
             toast_cycle: 0,
             volume_percent: 100.0,
-            gallery_select_index: 1,
-            gallery_radio_index: 0,
-            gallery_toggle: true,
-            gallery_checkbox: true,
-            gallery_segment: 0,
-            gallery_collapsible_open: false,
-            _tokio_probe_task,
+            select_index: 1,
+            radio_index: 0,
+            toggle_on: true,
+            checkbox_on: true,
+            segment_index: 0,
+            collapsible_open: false,
             _subscriptions: vec![
-                state_sub,
                 toasts_sub,
                 theme_sub,
                 locale_sub,
@@ -204,11 +172,6 @@ impl ContentView {
                 area_submit_sub,
             ],
         }
-    }
-
-    #[cfg(test)]
-    pub fn tokio_ready(&self) -> bool {
-        self.tokio_ready
     }
 
     fn push_toast(
@@ -253,14 +216,15 @@ impl ContentView {
 
     fn render_gallery(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let collapsible_open = self.gallery_collapsible_open;
-        let toggle_on = self.gallery_toggle;
-        let checkbox_on = self.gallery_checkbox;
-        let segment_idx = self.gallery_segment;
-        let radio_idx = self.gallery_radio_index;
-        let select_idx = self.gallery_select_index;
-
+        let is_dark = theme.is_dark();
+        let collapsible_open = self.collapsible_open;
+        let toggle_on = self.toggle_on;
+        let checkbox_on = self.checkbox_on;
+        let segment_idx = self.segment_index;
+        let radio_idx = self.radio_index;
+        let select_idx = self.select_index;
         let volume = self.volume_percent;
+
         let mut provider_grid = div().flex().flex_wrap().gap(px(8.0));
 
         for (index, logo) in ProviderLogo::ALL.iter().copied().enumerate() {
@@ -321,7 +285,25 @@ impl ContentView {
                                     .gap(px(6.0))
                                     .child(Badge::new("55 Lucide").tone(UiTone::Neutral))
                                     .child(Badge::new("14 Providers").tone(UiTone::Accent))
-                                    .child(Badge::new("IME + Overlays").tone(UiTone::Ok)),
+                                    .child(Badge::new("IME + Overlays").tone(UiTone::Ok))
+                                    .child(
+                                        Button::new(
+                                            "gallery-toggle-theme",
+                                            if is_dark { "Light" } else { "Dark" },
+                                        )
+                                        .secondary()
+                                        .on_click(
+                                            |_event, _window, cx| {
+                                                let next = if cx.theme().is_dark() {
+                                                    Theme::default_light()
+                                                } else {
+                                                    Theme::default_dark()
+                                                };
+
+                                                cx.set_global(next);
+                                            },
+                                        ),
+                                    ),
                             ),
                     )
                     .child(
@@ -358,7 +340,10 @@ impl ContentView {
             .child(
                 Card::new()
                     .padding(16.0)
-                    .child(section_heading("Overlays, Modals, Menus, Toasts & Slider", theme))
+                    .child(section_heading(
+                        "Overlays, Modals, Menus, Toasts & Slider",
+                        theme,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -414,7 +399,6 @@ impl ContentView {
                                             cx.listener(
                                                 |this, event: &MouseDownEvent, _window, cx| {
                                                     cx.stop_propagation();
-
                                                     dismiss_active_select(cx);
 
                                                     this.context_menu.open(
@@ -550,12 +534,23 @@ impl ContentView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(DotPulseSpinner::new("gal-dots-12").size(px(12.0)).color(theme.accent))
-                                    .child(DotPulseSpinner::new("gal-dots-16").size(px(16.0)).color(theme.accent))
                                     .child(
-                                        ShimmerText::new("gal-shimmer-sync", "2x2 Dot Chase (1400ms synced)")
-                                            .active(true)
-                                            .font_size(px(12.0)),
+                                        DotPulseSpinner::new("gal-dots-12")
+                                            .size(px(12.0))
+                                            .color(theme.accent),
+                                    )
+                                    .child(
+                                        DotPulseSpinner::new("gal-dots-16")
+                                            .size(px(16.0))
+                                            .color(theme.accent),
+                                    )
+                                    .child(
+                                        ShimmerText::new(
+                                            "gal-shimmer-sync",
+                                            "2x2 Dot Chase (1400ms synced)",
+                                        )
+                                        .active(true)
+                                        .font_size(px(12.0)),
                                     ),
                             )
                             .child(
@@ -563,7 +558,11 @@ impl ContentView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(PromptCaretIndicator::new("gal-caret").size(px(16.0)).color(theme.accent))
+                                    .child(
+                                        PromptCaretIndicator::new("gal-caret")
+                                            .size(px(16.0))
+                                            .color(theme.accent),
+                                    )
                                     .child(
                                         div()
                                             .text_size(px(12.0))
@@ -581,8 +580,11 @@ impl ContentView {
                                 .size(px(15.0)),
                             )
                             .child(
-                                AgentStatusIcon::new("gal-status-unread", AgentVisualStatus::Unread)
-                                    .size(px(15.0)),
+                                AgentStatusIcon::new(
+                                    "gal-status-unread",
+                                    AgentVisualStatus::Unread,
+                                )
+                                .size(px(15.0)),
                             )
                             .child(
                                 div()
@@ -619,7 +621,9 @@ impl ContentView {
                                         summary: Some(SharedString::new_static(
                                             "Port Onyx multi-layer shadows, 2x2 clockwise dot chase, terminal caret, Plan Artifact cards, and Feed overview.",
                                         )),
-                                        path: Some(SharedString::new_static("implementation_plan.md")),
+                                        path: Some(SharedString::new_static(
+                                            "implementation_plan.md",
+                                        )),
                                         request_feedback: true,
                                         status: ArtifactStatus::AwaitingReview,
                                     },
@@ -636,7 +640,9 @@ impl ContentView {
                                         summary: Some(SharedString::new_static(
                                             "Compact horizontal bubble variant for inline plan approvals.",
                                         )),
-                                        path: Some(SharedString::new_static("architecture_notes.md")),
+                                        path: Some(SharedString::new_static(
+                                            "architecture_notes.md",
+                                        )),
                                         request_feedback: true,
                                         status: ArtifactStatus::AwaitingReview,
                                     },
@@ -670,7 +676,9 @@ impl ContentView {
                                         summary: Some(SharedString::new_static(
                                             "Phased migration of Onyx UI patterns into Rust GPUI",
                                         )),
-                                        path: Some(SharedString::new_static("implementation_plan.md")),
+                                        path: Some(SharedString::new_static(
+                                            "implementation_plan.md",
+                                        )),
                                         awaiting_review: false,
                                     }),
                                     blocker: None,
@@ -729,7 +737,7 @@ impl ContentView {
                                     }
                                 }))
                                 .on_select(cx.listener(|this, &index, _window, cx| {
-                                    this.gallery_select_index = index;
+                                    this.select_index = index;
                                     cx.notify();
                                 })),
                             )
@@ -749,14 +757,24 @@ impl ContentView {
                                     segment_idx,
                                 )
                                 .on_select(cx.listener(|this, &index, _window, cx| {
-                                    this.gallery_segment = index;
+                                    this.segment_index = index;
+
+                                    let shortcut = if index == 0 {
+                                        SubmitShortcut::Enter
+                                    } else {
+                                        SubmitShortcut::CmdEnter
+                                    };
+
+                                    this.prompt_area.update(cx, |area, cx| {
+                                        area.set_submit_shortcut(shortcut, cx);
+                                    });
                                     cx.notify();
                                 })),
                             )
                             .child(
                                 ToggleSwitch::new("gallery-toggle", toggle_on).on_toggle(
                                     cx.listener(|this, &checked, _window, cx| {
-                                        this.gallery_toggle = checked;
+                                        this.toggle_on = checked;
                                         cx.notify();
                                     }),
                                 ),
@@ -765,7 +783,7 @@ impl ContentView {
                                 Checkbox::new("gallery-checkbox", checkbox_on)
                                     .label("Unmount closed panels")
                                     .on_toggle(cx.listener(|this, &checked, _window, cx| {
-                                        this.gallery_checkbox = checked;
+                                        this.checkbox_on = checked;
                                         cx.notify();
                                     })),
                             ),
@@ -781,7 +799,7 @@ impl ContentView {
                                 Radio::new("gallery-radio-0", "Default approval", radio_idx == 0)
                                     .description("Ask before sensitive operations.")
                                     .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.gallery_radio_index = 0;
+                                        this.radio_index = 0;
                                         cx.notify();
                                     })),
                             )
@@ -789,7 +807,7 @@ impl ContentView {
                                 Radio::new("gallery-radio-1", "Auto approve", radio_idx == 1)
                                     .description("Automatically decide if commands run.")
                                     .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.gallery_radio_index = 1;
+                                        this.radio_index = 1;
                                         cx.notify();
                                     })),
                             ),
@@ -864,7 +882,7 @@ impl ContentView {
                                     collapsible_open,
                                 )
                                 .on_toggle(cx.listener(|this, _event, _window, cx| {
-                                    this.gallery_collapsible_open = !this.gallery_collapsible_open;
+                                    this.collapsible_open = !this.collapsible_open;
                                     cx.notify();
                                 }))
                                 .body(
@@ -1090,8 +1108,9 @@ impl ContentView {
     }
 }
 
-impl Render for ContentView {
+impl Render for GalleryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg_frame = cx.theme().bg_frame;
         let inner = self.render_gallery(cx).into_any_element();
 
         let mut root = div()
@@ -1100,11 +1119,11 @@ impl Render for ContentView {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .pr(px(INSET_MARGIN))
-            .pb(px(INSET_MARGIN))
+            .bg(bg_frame)
+            .p(px(8.0))
             .child(
                 InsetCanvas::new().child(
-                    ScrollArea::new("main-canvas-scroll", self.scroll_handle.clone())
+                    ScrollArea::new("gallery-canvas-scroll", self.scroll_handle.clone())
                         .px(px(28.0))
                         .py(px(28.0))
                         .child(div().flex().flex_col().items_center().w_full().child(inner)),
@@ -1157,4 +1176,32 @@ const fn provider_logo_label(logo: ProviderLogo) -> &'static str {
         ProviderLogo::RooCode => "Roo Code",
         ProviderLogo::Windsurf => "Windsurf",
     }
+}
+
+fn main() {
+    application()
+        .with_assets(GalleryAssets)
+        .run(|cx: &mut App| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+            cx.set_smooth_wheel_scrolling(true);
+
+            let window_bounds = WindowBounds::Windowed(bounds(
+                point(px(120.0), px(80.0)),
+                size(px(960.0), px(820.0)),
+            ));
+
+            let options = WindowOptions {
+                window_bounds: Some(window_bounds),
+                ..WindowOptions::default()
+            };
+
+            let task = cx.open_window(options, |_window, cx| cx.new(GalleryView::new));
+
+            cx.spawn(async move |cx| {
+                let _ = task.await;
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
+        });
 }

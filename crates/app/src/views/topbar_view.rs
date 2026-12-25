@@ -843,7 +843,6 @@ impl TopbarView {
             let section_label = match slice.active_surface {
                 ActiveSurface::Workspace => SharedString::new_static(""),
                 ActiveSurface::Feed => tr!(cx, "nav.feed"),
-                ActiveSurface::Gallery => tr!(cx, "nav.gallery"),
             };
 
             let store_home = self.store.clone();
@@ -1541,7 +1540,6 @@ impl Render for TopbarRightCluster {
             px(12.0)
         };
 
-        let store_gallery = self.store.clone();
         let overlays_add_ws = self.overlays.clone();
         let overlays_settings = self.overlays.clone();
         let topbar_for_menu = self.topbar.clone();
@@ -1632,15 +1630,6 @@ impl Render for TopbarRightCluster {
                 );
 
                 items.push(ContextMenuItem::Separator);
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
-                        store_gallery.update(cx, |store, cx| {
-                            store.set_surface(ActiveSurface::Gallery, cx);
-                        });
-                    })
-                    .with_icon(IconName::Palette),
-                );
 
                 items.push(
                     ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {

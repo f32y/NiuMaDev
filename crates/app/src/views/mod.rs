@@ -13,7 +13,6 @@ mod chat_stream;
 mod clipboard_media;
 mod composer_view;
 mod confirm_overlays;
-mod content_view;
 mod feed_view;
 mod onboarding_dialog;
 mod overlay_host_view;
@@ -75,7 +74,6 @@ use nmd_ui::{
 #[cfg(not(test))]
 use tracing::warn;
 
-use self::content_view::ContentView;
 use self::feed_view::FeedView;
 use self::onboarding_dialog::OnboardingDialog;
 #[cfg(not(test))]
@@ -126,7 +124,6 @@ pub struct MainView {
     sidebar: Entity<SidebarView>,
     workspace_view: Entity<WorkspaceView>,
     feed_view: Entity<FeedView>,
-    preview_view: Entity<ContentView>,
     overlay_host: Entity<ShellOverlayHostView>,
     #[cfg(test)]
     quick_search: Entity<QuickSearchDialog>,
@@ -247,7 +244,6 @@ impl MainView {
             WorkspaceView::new(store.clone(), overlays.clone(), topbar.clone(), window, cx)
         });
         let feed_view = cx.new(|cx| FeedView::new(store.clone(), cx));
-        let preview_view = cx.new(|cx| ContentView::new(store.clone(), cx));
         let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
         let resume_session =
             cx.new(|cx| ResumeSessionDialog::new(store.clone(), overlays.clone(), cx));
@@ -612,7 +608,6 @@ impl MainView {
             sidebar,
             workspace_view,
             feed_view,
-            preview_view,
             overlay_host,
             #[cfg(test)]
             quick_search,
@@ -907,11 +902,6 @@ impl MainView {
     }
 
     #[cfg(test)]
-    pub fn tokio_ready(&self, cx: &App) -> bool {
-        self.preview_view.read(cx).tokio_ready()
-    }
-
-    #[cfg(test)]
     pub(crate) fn topbar(&self) -> &Entity<TopbarView> {
         &self.topbar
     }
@@ -1095,16 +1085,6 @@ impl Render for MainView {
                 .size_full()
                 .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
                 .child(PaneSlot::fill(self.feed_view.clone()))
-                .into_any_element(),
-            ActiveSurface::Gallery => div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .size_full()
-                .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
-                .child(PaneSlot::fill(self.preview_view.clone()))
                 .into_any_element(),
         };
 
