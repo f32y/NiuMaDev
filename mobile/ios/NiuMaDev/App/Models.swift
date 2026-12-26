@@ -1,7 +1,41 @@
 import Foundation
 import SwiftUI
+import os
 
 import NiuMaDevCore
+
+private let payloadDecodeLogger = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? "io.f32.niumadev",
+    category: "ProtocolDecode"
+)
+
+func decodeJsonOrLog<T: Decodable>(
+    _ type: T.Type,
+    from raw: String,
+    context: String
+) -> T? {
+    guard let data = raw.data(using: .utf8) else {
+        payloadDecodeLogger.error("UTF-8 conversion failed for \(context, privacy: .public)")
+        return nil
+    }
+
+    return decodeJsonOrLog(type, from: data, context: context)
+}
+
+func decodeJsonOrLog<T: Decodable>(
+    _ type: T.Type,
+    from data: Data,
+    context: String
+) -> T? {
+    do {
+        return try JSONDecoder().decode(type, from: data)
+    } catch {
+        payloadDecodeLogger.error(
+            "JSON decode failed for \(context, privacy: .public) (\(String(describing: type), privacy: .public)): \(error.localizedDescription, privacy: .public)"
+        )
+        return nil
+    }
+}
 
 struct ChatRoute: Hashable, Identifiable {
     let hostId: String

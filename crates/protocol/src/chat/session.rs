@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use nmd_base::impl_str_enum;
 use serde::{Deserialize, Serialize};
 
 use super::transcript::{BlobRef, FileReference, TurnOutcome};
@@ -599,6 +600,19 @@ pub enum ChatPhase {
     Error,
     Closed,
 }
+
+impl_str_enum!(ChatPhase {
+    Idle => "idle",
+    Starting => "starting",
+    Replaying => "replaying",
+    Ready => "ready",
+    Prompting => "prompting",
+    AwaitingPermission => "awaiting_permission",
+    Cancelling => "cancelling",
+    AuthRequired => "auth_required",
+    Error => "error",
+    Closed => "closed",
+});
 
 impl ChatPhase {
     /// Returns `true` when the chat is actively running or starting a turn, during which

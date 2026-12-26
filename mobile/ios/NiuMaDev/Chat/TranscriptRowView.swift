@@ -87,6 +87,8 @@ struct TranscriptRowView: View {
                 Rectangle().fill(Theme.rule).frame(height: 0.5)
             }
             .padding(.vertical, 10)
+        case .unknown:
+            EmptyView()
         }
     }
 }
@@ -269,6 +271,8 @@ private struct WorkGroupCard: View {
                                     fontSize: fontSize,
                                     callbacks: callbacks
                                 )
+                            case .unknown:
+                                EmptyView()
                             }
                         }
                     }
@@ -331,6 +335,8 @@ private struct WorkGroupCard: View {
                         otherTools += 1
                     }
                 }
+            case .unknown:
+                break
             }
         }
 
@@ -1081,7 +1087,7 @@ private struct BackgroundTaskGroupCard: View {
                             onSelect(task)
                         } label: {
                             HStack(spacing: 8) {
-                                if task.status == "running" || task.status == "pending" {
+                                if isBackgroundTaskActiveStatus(task.status) {
                                     ProgressView()
                                         .controlSize(.mini)
                                         .tint(Theme.accent)

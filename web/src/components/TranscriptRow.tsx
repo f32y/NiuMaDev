@@ -8,6 +8,7 @@ import {
   Code2,
   FileCode,
   FileDiff,
+  Folder,
   Globe,
   Loader2,
   Terminal,
@@ -18,7 +19,11 @@ import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { t } from "../i18n";
-import type { ToolCallItem, WebGroupedRow } from "../protocol/types";
+import {
+  type ToolCallItem,
+  type WebGroupedRow,
+  isBackgroundTaskActive,
+} from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { BlobImage } from "./BlobImage";
 
@@ -157,12 +162,16 @@ export function TranscriptRow({
               <div className="flex flex-wrap gap-1.5">
                 {row.item.references.map((ref, idx) => (
                   <span
-                    key={idx}
+                    key={ref.absolutePath || idx}
                     className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono"
                     style={{ background: "var(--nmd-card)", color: "var(--nmd-directory)" }}
                   >
-                    <FileCode className="h-3 w-3" />
-                    @{ref.label || ref.path}
+                    {ref.referenceType === "directory" ? (
+                      <Folder className="h-3 w-3" />
+                    ) : (
+                      <FileCode className="h-3 w-3" />
+                    )}
+                    @{ref.relativePath}
                   </span>
                 ))}
               </div>
@@ -246,14 +255,10 @@ export function TranscriptRow({
                     className="rounded-lg p-2.5 text-xs whitespace-pre-wrap"
                     style={{ background: "var(--nmd-fill)", color: "var(--nmd-secondary)" }}
                   >
-                    {String(step.item.text ?? "")}
+                    {step.item.text}
                   </div>
                 ) : (
-                  <ToolCallCard
-                    key={idx}
-                    hostId={hostId}
-                    item={step.item as unknown as ToolCallItem}
-                  />
+                  <ToolCallCard key={idx} hostId={hostId} item={step.item} />
                 ),
               )}
             </div>
@@ -354,7 +359,14 @@ export function TranscriptRow({
               style={{ background: "var(--nmd-card)", borderColor: "var(--nmd-rule)" }}
             >
               <span className="inline-flex items-center gap-2 min-w-0">
-                <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-accent)" }} />
+                {isBackgroundTaskActive(task.status) ? (
+                  <Loader2
+                    className="h-3.5 w-3.5 shrink-0 animate-spin"
+                    style={{ color: "var(--nmd-accent)" }}
+                  />
+                ) : (
+                  <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-accent)" }} />
+                )}
                 <span className="font-medium truncate">{task.label || task.command}</span>
               </span>
               <span

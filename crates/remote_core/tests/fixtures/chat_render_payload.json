@@ -1,0 +1,774 @@
+{
+  "chatId": "chat-golden-1",
+  "revision": 7,
+  "startIndex": 0,
+  "endIndex": 15,
+  "totalItems": 15,
+  "hasOlder": false,
+  "isHibernatedPreview": false,
+  "isLoading": false,
+  "errorMessage": null,
+  "slots": {
+    "phase": "awaiting_permission",
+    "title": "Golden Session",
+    "configOptions": [
+      {
+        "id": "model",
+        "name": "Model",
+        "optionCategory": "model",
+        "category": "model",
+        "description": "Active reasoning model",
+        "type": "select",
+        "currentValue": "claude-opus-4-6",
+        "options": [
+          {
+            "value": "claude-opus-4-6",
+            "name": "Claude Opus 4.6",
+            "description": "Highest capability",
+            "isCustom": false,
+            "isFavorite": true
+          },
+          {
+            "value": "bypass-permissions",
+            "name": "Bypass",
+            "isElevatedPermission": true
+          }
+        ]
+      },
+      {
+        "id": "fast_mode",
+        "name": "Fast Mode",
+        "optionCategory": "other",
+        "description": "Prefer lower-latency responses.",
+        "type": "boolean",
+        "currentValue": "true",
+        "options": []
+      }
+    ],
+    "commands": [
+      {
+        "name": "compact",
+        "description": "Compact conversation context",
+        "commandType": "command",
+        "argumentHint": "[focus]"
+      },
+      {
+        "name": "review-pr",
+        "description": "Review pull request changes",
+        "commandType": "skill",
+        "path": "/workspace/demo/.skills/review-pr/SKILL.md"
+      }
+    ],
+    "plan": [
+      {
+        "content": "Audit schema fields",
+        "status": "completed",
+        "priority": "high"
+      },
+      {
+        "content": "Verify golden JSON fixtures",
+        "status": "in_progress",
+        "priority": "medium"
+      },
+      {
+        "content": "Ship client updates",
+        "status": "pending",
+        "priority": "low"
+      }
+    ],
+    "pendingPermissions": [
+      {
+        "permissionRequestId": "perm-req-1",
+        "toolCallId": "call-perm-1",
+        "title": "Switch to edit mode",
+        "toolType": "switch_mode",
+        "isQuestion": false,
+        "rawInputPreview": "{\"mode\":\"edit\"}",
+        "options": [
+          {
+            "optionId": "allow-once",
+            "name": "Allow once",
+            "optionType": "allow_once",
+            "warning": "Allows modifying files in this turn"
+          },
+          {
+            "optionId": "reject-once",
+            "name": "Reject",
+            "optionType": "reject_once"
+          }
+        ],
+        "subagentId": "sub-1",
+        "subagentLabel": "Schema Auditor",
+        "mcpTarget": {
+          "serverName": "niumadev_ui",
+          "toolName": "html_render"
+        }
+      }
+    ],
+    "pendingQuestions": [
+      {
+        "questionRequestId": "q-req-1",
+        "source": "elicitation_form",
+        "deliveryMode": "blocking",
+        "toolCallId": "call-q-1",
+        "message": "Confirm deployment targets",
+        "questions": [
+          {
+            "id": "target",
+            "header": "Primary Target",
+            "prompt": "Which target should ship first?",
+            "inputType": "single_select",
+            "options": [
+              {
+                "id": "ios",
+                "label": "iOS",
+                "description": "Mobile client",
+                "recommended": true
+              },
+              {
+                "id": "web",
+                "label": "Web",
+                "description": "Browser SPA"
+              }
+            ],
+            "required": true,
+            "allowOther": true,
+            "otherFieldId": "target_other",
+            "otherPlaceholder": "Specify custom target",
+            "defaultValue": "ios",
+            "minLength": 3
+          },
+          {
+            "id": "platforms",
+            "header": "Rollout",
+            "prompt": "Select platforms to verify",
+            "inputType": "multi_select",
+            "options": [
+              {
+                "id": "macos",
+                "label": "macOS"
+              },
+              {
+                "id": "ios",
+                "label": "iOS"
+              },
+              {
+                "id": "web",
+                "label": "Web"
+              }
+            ],
+            "required": true,
+            "allowOther": true,
+            "otherFieldId": "platforms_other",
+            "otherPlaceholder": "Additional platform",
+            "minItems": 1,
+            "maxItems": 2
+          }
+        ]
+      }
+    ],
+    "pendingUrlElicitations": [
+      {
+        "elicitationRequestId": "url-req-1",
+        "elicitationId": "elicit-1",
+        "toolCallId": "call-url-1",
+        "message": "Complete OAuth sign-in",
+        "url": "https://auth.example.com/device",
+        "displayHost": "auth.example.com"
+      }
+    ],
+    "usage": {
+      "usedTokens": 48000,
+      "windowTokens": 200000,
+      "current": {
+        "totalTokens": 48000,
+        "inputTokens": 40000,
+        "cacheReadInputTokens": 30000,
+        "cacheWriteInputTokens": 2000,
+        "outputTokens": 6000,
+        "reasoningOutputTokens": 2000
+      },
+      "cumulative": {
+        "scope": "thread",
+        "breakdown": {
+          "totalTokens": 96000
+        }
+      }
+    },
+    "contextComposition": {
+      "segments": [
+        {
+          "label": "Messages",
+          "tokens": 32000,
+          "color": "#3b82f6",
+          "deferred": false
+        }
+      ],
+      "usedTokens": 48000,
+      "maxTokens": 200000,
+      "rawMaxTokens": 200000,
+      "autoCompactThreshold": 160000
+    },
+    "sessionStats": {
+      "turns": 3,
+      "steps": 5,
+      "modelMs": 4200,
+      "toolMs": 950,
+      "decodeTokens": 1800,
+      "decodeMs": 3600
+    },
+    "turnMetrics": {
+      "turn": 3,
+      "ttftMs": 320,
+      "apiTtftMs": 280,
+      "cacheHitRate": 0.75,
+      "cachedReadTokens": 30000,
+      "cacheWriteTokens": 2000,
+      "totalInputTokens": 40000,
+      "outputTokens": 600,
+      "generationMs": 1500,
+      "tokensPerSec": 400.0,
+      "tokensPerSecEstimated": false,
+      "streaming": true,
+      "updatedAtMs": 1750000009000
+    },
+    "lastError": null,
+    "supportsImages": true,
+    "queuedPrompts": [
+      {
+        "id": "queue-1",
+        "text": "Follow up after approval",
+        "attachments": [],
+        "references": [
+          {
+            "relativePath": "crates/protocol/src/chat/transcript.rs",
+            "absolutePath": "/workspace/demo/crates/protocol/src/chat/transcript.rs",
+            "referenceType": "file"
+          },
+          {
+            "relativePath": "web/src/protocol",
+            "absolutePath": "/workspace/demo/web/src/protocol",
+            "referenceType": "directory"
+          }
+        ],
+        "createdAtMs": 1750000008500,
+        "editing": false
+      }
+    ],
+    "queuePausedReason": "manual",
+    "steeringMode": "prompt_inject",
+    "activeTurnStartedAtMs": 1750000008000,
+    "lastModelActivityAtMs": 1750000009000,
+    "subagents": [
+      {
+        "subagentId": "sub-1",
+        "turn": 1,
+        "label": "Schema Auditor",
+        "agentType": "research",
+        "model": "claude-opus-4-6",
+        "effort": "high",
+        "status": "running",
+        "startedAtMs": 1750000001000,
+        "tokens": 4200,
+        "toolCount": 3,
+        "currentOperation": {
+          "toolName": "read_file",
+          "summary": "Reading transcript.rs"
+        },
+        "lastMessage": "Checking serde field names",
+        "isBackground": true,
+        "canStop": true,
+        "hasTranscript": true
+      }
+    ],
+    "backgroundTasks": [
+      {
+        "taskId": "bg-1",
+        "groupId": "bg-group-1",
+        "turn": 1,
+        "taskType": "command",
+        "label": "cargo test",
+        "command": "cargo test -p nmd_remote_core",
+        "cwd": "/workspace/demo",
+        "status": "stopping",
+        "startedAtMs": 1750000002000,
+        "progress": "Stopping test runner",
+        "outputPreview": "running 12 tests",
+        "outputFile": "/tmp/bg-1.log",
+        "resourceLinks": [
+          {
+            "name": "log",
+            "uri": "file:///tmp/bg-1.log",
+            "title": "Task log",
+            "description": "Captured stdout and stderr"
+          }
+        ],
+        "parentToolCallId": "call-1",
+        "canStop": false,
+        "hasOutput": true,
+        "isDaemon": false
+      }
+    ],
+    "latestPlanArtifact": {
+      "id": "art-review-1",
+      "turn": 1,
+      "artifactId": "artifact-plan-1",
+      "artifactType": "plan",
+      "title": "Cross-Platform Schema Alignment",
+      "summary": "Align Rust, Web, and iOS payload models.",
+      "path": "/workspace/demo/plan.md",
+      "requestFeedback": true,
+      "status": "awaiting_review",
+      "createdAtMs": 1750000003500
+    },
+    "canBackgroundTools": true,
+    "rewindCapabilities": {
+      "conversation": true,
+      "files": true
+    }
+  },
+  "rows": [
+    {
+      "kind": "user",
+      "item": {
+        "id": "u-1",
+        "turn": 1,
+        "text": "Inspect the schema and prepare a plan.",
+        "attachments": [
+          {
+            "blobId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "mediaType": "image/png",
+            "byteLength": 2048
+          }
+        ],
+        "references": [
+          {
+            "relativePath": "crates/protocol/src/chat/transcript.rs",
+            "absolutePath": "/workspace/demo/crates/protocol/src/chat/transcript.rs",
+            "referenceType": "file"
+          },
+          {
+            "relativePath": "web/src/protocol",
+            "absolutePath": "/workspace/demo/web/src/protocol",
+            "referenceType": "directory"
+          }
+        ],
+        "createdAtMs": 1750000000000
+      }
+    },
+    {
+      "kind": "work_group",
+      "id": "wg-th-1",
+      "turn": 1,
+      "steps": [
+        {
+          "kind": "thought",
+          "item": {
+            "id": "th-1",
+            "turn": 1,
+            "text": "Checking transcript types and diff hashes.",
+            "streaming": false,
+            "createdAtMs": 1750000000500
+          }
+        },
+        {
+          "kind": "tool_call",
+          "item": {
+            "id": "tc-1",
+            "turn": 1,
+            "toolCallId": "call-1",
+            "name": "edit_file",
+            "title": "Update transcript.rs",
+            "toolType": "edit",
+            "status": "completed",
+            "locations": [
+              {
+                "path": "crates/protocol/src/chat/transcript.rs",
+                "line": 140
+              }
+            ],
+            "diffs": [
+              {
+                "path": "crates/protocol/src/chat/transcript.rs",
+                "oldText": "let old = 1;\n",
+                "newText": "let next = 2;\nlet extra = 3;\n",
+                "changeType": "edited",
+                "truncated": false,
+                "precomputed": {
+                  "added": 2,
+                  "deleted": 1,
+                  "contentHash": "18446744073709551615",
+                  "hunks": [
+                    {
+                      "oldStart": 1,
+                      "oldCount": 1,
+                      "newStart": 1,
+                      "newCount": 2,
+                      "lines": [
+                        "-let old = 1;",
+                        "+let next = 2;",
+                        "+let extra = 3;"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "images": [
+              {
+                "blobId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "mediaType": "image/png",
+                "byteLength": 2048
+              }
+            ],
+            "htmlRender": {
+              "renderId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "title": "Diff Summary",
+              "height": 320,
+              "byteLength": 4096
+            },
+            "inputText": "{\"path\":\"crates/protocol/src/chat/transcript.rs\"}",
+            "outputText": "Updated 1 hunk",
+            "exitCode": 0,
+            "createdAtMs": 1750000001000
+          }
+        }
+      ],
+      "isStreaming": false,
+      "completedCount": 2,
+      "failedCount": 0,
+      "activePreview": null
+    },
+    {
+      "kind": "assistant",
+      "item": {
+        "id": "a-1",
+        "turn": 1,
+        "text": "Updated the schema and attached the review plan.",
+        "images": [
+          {
+            "blobId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "mediaType": "image/png",
+            "byteLength": 2048
+          }
+        ],
+        "asyncQuestions": {
+          "messageId": "a-1",
+          "questions": [
+            {
+              "id": "followup",
+              "header": "Follow-up",
+              "prompt": "Run full suite now?",
+              "inputType": "boolean",
+              "options": [],
+              "required": false,
+              "allowOther": false,
+              "defaultValue": "true"
+            }
+          ]
+        },
+        "streaming": false,
+        "createdAtMs": 1750000001500
+      }
+    },
+    {
+      "kind": "question_answer",
+      "item": {
+        "id": "qa-1",
+        "turn": 1,
+        "requestType": "form",
+        "title": "Target Confirmation",
+        "entries": [
+          {
+            "question": "Which target should ship first?",
+            "answer": "iOS"
+          }
+        ],
+        "outcome": "answered",
+        "completedAtMs": 1750000001800,
+        "createdAtMs": 1750000001800
+      }
+    },
+    {
+      "kind": "notice",
+      "item": {
+        "id": "n-1",
+        "turn": 1,
+        "level": "info",
+        "noticeType": "context_compacted",
+        "message": "Context compacted",
+        "createdAtMs": 1750000002000
+      }
+    },
+    {
+      "kind": "subagent_group",
+      "id": "subgrp-sub-item-1",
+      "turn": 1,
+      "items": [
+        {
+          "id": "sub-item-1",
+          "subagentId": "sub-1",
+          "turn": 1,
+          "label": "Schema Auditor",
+          "agentType": "research",
+          "model": "claude-opus-4-6",
+          "effort": "high",
+          "status": "running",
+          "startedAtMs": 1750000001000,
+          "tokens": 4200,
+          "toolCount": 3,
+          "currentOperation": {
+            "toolName": "read_file",
+            "summary": "Reading transcript.rs"
+          },
+          "lastMessage": "Checking serde field names",
+          "isBackground": true,
+          "canStop": true,
+          "hasTranscript": true,
+          "createdAtMs": 1750000002200
+        }
+      ]
+    },
+    {
+      "kind": "background_task_group",
+      "id": "bggrp-bg-item-1",
+      "turn": 1,
+      "items": [
+        {
+          "id": "bg-item-1",
+          "turn": 1,
+          "taskId": "bg-1",
+          "groupId": "bg-group-1",
+          "taskType": "command",
+          "label": "cargo test",
+          "command": "cargo test -p nmd_remote_core",
+          "cwd": "/workspace/demo",
+          "status": "stopping",
+          "startedAtMs": 1750000002000,
+          "progress": "Stopping test runner",
+          "outputPreview": "running 12 tests",
+          "outputFile": "/tmp/bg-1.log",
+          "parentToolCallId": "call-1",
+          "canStop": false,
+          "hasOutput": true,
+          "createdAtMs": 1750000002500
+        }
+      ]
+    },
+    {
+      "kind": "artifact",
+      "item": {
+        "id": "art-draft-1",
+        "turn": 1,
+        "artifactId": "artifact-draft-1",
+        "artifactType": "document",
+        "title": "Working Notes",
+        "summary": "Draft scratchpad notes.",
+        "path": "/workspace/demo/notes.md",
+        "requestFeedback": false,
+        "status": "draft",
+        "createdAtMs": 1750000003000
+      }
+    },
+    {
+      "kind": "artifact",
+      "item": {
+        "id": "art-review-1",
+        "turn": 1,
+        "artifactId": "artifact-plan-1",
+        "artifactType": "plan",
+        "title": "Cross-Platform Schema Alignment",
+        "summary": "Align Rust, Web, and iOS payload models.",
+        "path": "/workspace/demo/plan.md",
+        "requestFeedback": true,
+        "status": "awaiting_review",
+        "createdAtMs": 1750000003500
+      }
+    },
+    {
+      "kind": "turn_diff_rollup",
+      "id": "diff-rollup-1",
+      "turn": 1,
+      "files": [
+        {
+          "path": "crates/protocol/src/chat/transcript.rs",
+          "changeType": "edited",
+          "added": 2,
+          "deleted": 1,
+          "truncated": false,
+          "diff": {
+            "path": "crates/protocol/src/chat/transcript.rs",
+            "oldText": "let old = 1;\n",
+            "newText": "let next = 2;\nlet extra = 3;\n",
+            "changeType": "edited",
+            "truncated": false,
+            "precomputed": {
+              "added": 2,
+              "deleted": 1,
+              "contentHash": "18446744073709551615",
+              "hunks": [
+                {
+                  "oldStart": 1,
+                  "oldCount": 1,
+                  "newStart": 1,
+                  "newCount": 2,
+                  "lines": [
+                    "-let old = 1;",
+                    "+let next = 2;",
+                    "+let extra = 3;"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "totalAdded": 2,
+      "totalDeleted": 1,
+      "partial": false
+    },
+    {
+      "kind": "turn_status",
+      "item": {
+        "id": "ts-1",
+        "turn": 1,
+        "status": "completed",
+        "startedAtMs": 1750000000000,
+        "endedAtMs": 1750000004000,
+        "durationMs": 4000,
+        "plan": [
+          {
+            "content": "Audit schema fields",
+            "status": "completed"
+          }
+        ],
+        "createdAtMs": 1750000004000
+      }
+    },
+    {
+      "kind": "single_thought",
+      "item": {
+        "id": "th-2",
+        "turn": 2,
+        "text": "Standalone reasoning note.",
+        "streaming": false,
+        "createdAtMs": 1750000005000
+      }
+    },
+    {
+      "kind": "assistant",
+      "item": {
+        "id": "a-2",
+        "turn": 2,
+        "text": "Running a quick single edit check.",
+        "streaming": false,
+        "createdAtMs": 1750000005500
+      }
+    },
+    {
+      "kind": "single_tool_call",
+      "item": {
+        "id": "tc-2",
+        "turn": 2,
+        "toolCallId": "call-2",
+        "name": "edit_file",
+        "title": "Update types.ts",
+        "toolType": "edit",
+        "status": "completed",
+        "locations": [
+          {
+            "path": "web/src/protocol/types.ts",
+            "line": 12
+          }
+        ],
+        "diffs": [
+          {
+            "path": "web/src/protocol/types.ts",
+            "oldText": "let old = 1;\n",
+            "newText": "let next = 2;\nlet extra = 3;\n",
+            "changeType": "edited",
+            "truncated": false,
+            "precomputed": {
+              "added": 2,
+              "deleted": 1,
+              "contentHash": "18446744073709551615",
+              "hunks": [
+                {
+                  "oldStart": 1,
+                  "oldCount": 1,
+                  "newStart": 1,
+                  "newCount": 2,
+                  "lines": [
+                    "-let old = 1;",
+                    "+let next = 2;",
+                    "+let extra = 3;"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "outputText": "ok",
+        "exitCode": 0,
+        "createdAtMs": 1750000006000
+      }
+    },
+    {
+      "kind": "turn_diff_rollup",
+      "id": "diff-rollup-2",
+      "turn": 2,
+      "files": [
+        {
+          "path": "web/src/protocol/types.ts",
+          "changeType": "edited",
+          "added": 2,
+          "deleted": 1,
+          "truncated": false,
+          "diff": {
+            "path": "web/src/protocol/types.ts",
+            "oldText": "let old = 1;\n",
+            "newText": "let next = 2;\nlet extra = 3;\n",
+            "changeType": "edited",
+            "truncated": false,
+            "precomputed": {
+              "added": 2,
+              "deleted": 1,
+              "contentHash": "18446744073709551615",
+              "hunks": [
+                {
+                  "oldStart": 1,
+                  "oldCount": 1,
+                  "newStart": 1,
+                  "newCount": 2,
+                  "lines": [
+                    "-let old = 1;",
+                    "+let next = 2;",
+                    "+let extra = 3;"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "totalAdded": 2,
+      "totalDeleted": 1,
+      "partial": false
+    },
+    {
+      "kind": "turn_divider",
+      "id": "turn-divider-2",
+      "turn": 2
+    },
+    {
+      "kind": "user",
+      "item": {
+        "id": "u-3",
+        "turn": 3,
+        "text": "Proceed with permission check.",
+        "attachments": [],
+        "createdAtMs": 1750000008000
+      }
+    }
+  ]
+}

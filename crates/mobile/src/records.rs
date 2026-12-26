@@ -296,7 +296,7 @@ mirror_uniffi_record!(
         display_title: String => expr(summary.display_title().to_string()),
         lifecycle: String => str,
         is_archived: bool => expr(summary.lifecycle == ChatLifecycle::Archived),
-        phase: String => expr(format!("{:?}", summary.phase).to_ascii_lowercase()),
+        phase: String => str,
         is_hibernated: bool => copy,
         is_working: bool => expr(summary.is_working()),
         needs_attention: bool => expr(summary.needs_attention()),
@@ -397,4 +397,59 @@ pub trait CoreObserver: Send + Sync {
 #[uniffi::export(callback_interface)]
 pub trait StateObserver: Send + Sync {
     fn changed(&self);
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+    use nmd_protocol::chat::ChatPhase;
+    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+    use nmd_remote_core::protocol::RemoteChatSummary;
+
+    use super::ChatSummaryRecord;
+
+    fn sample_summary(phase: ChatPhase) -> RemoteChatSummary {
+        RemoteChatSummary {
+            chat_id: ChatId::from("chat-1"),
+            workspace_id: WorkspaceId::from("ws-1"),
+            provider_id: ProviderId::from("claude"),
+            title: "Test".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            phase,
+            is_hibernated: false,
+            has_pending_permission: phase == ChatPhase::AwaitingPermission,
+            has_pending_question: false,
+            has_pending_url_elicitation: false,
+            has_artifact_review: false,
+            has_unread: false,
+            active_subagent_count: 0,
+            active_bg_task_count: 0,
+            latest_preview: None,
+            plan_completed: 0,
+            plan_total: 0,
+            changed_files_count: 0,
+            created_at_ms: 100,
+            updated_at_ms: 200,
+        }
+    }
+
+    #[test]
+    fn chat_summary_record_preserves_snake_case_phase_names() {
+        let awaiting = ChatSummaryRecord::from_summary(
+            &sample_summary(ChatPhase::AwaitingPermission),
+            "host-1",
+        );
+        assert_eq!(awaiting.phase, "awaiting_permission");
+        assert!(awaiting.is_working);
+        assert!(awaiting.needs_attention);
+
+        let auth =
+            ChatSummaryRecord::from_summary(&sample_summary(ChatPhase::AuthRequired), "host-1");
+        assert_eq!(auth.phase, "auth_required");
+        assert!(!auth.is_working);
+        assert!(!auth.needs_attention);
+    }
 }

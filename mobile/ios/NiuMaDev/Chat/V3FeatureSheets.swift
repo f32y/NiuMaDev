@@ -47,9 +47,14 @@ private final class SubagentSheetModel {
     func refresh() {
         guard let handle else { return }
         let json = handle.renderStateJson()
-        guard let data = json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(SubagentRenderPayload.self, from: data)
-        else { return }
+        guard !json.isEmpty, json != "{}" else { return }
+
+        guard let decoded = decodeJsonOrLog(
+            SubagentRenderPayload.self,
+            from: json,
+            context: "subagentRenderState"
+        ) else { return }
+
         payload = decoded
     }
 
@@ -90,9 +95,16 @@ struct SubagentSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
+                        let statusColor: Color = switch status {
+                        case "pending", "running": Theme.attention
+                        case "completed": Theme.online
+                        case "failed": Theme.danger
+                        default: Theme.secondary
+                        }
+
                         StatusBadge(
                             text: status.capitalized,
-                            color: status == "running" ? Theme.attention : (status == "failed" ? Theme.danger : Theme.online)
+                            color: statusColor
                         )
 
                         if let agentType = summary?.agentType ?? subagent.agentType {
@@ -241,9 +253,14 @@ private final class BackgroundTaskSheetModel {
     func refreshFromHandle() {
         guard let handle else { return }
         let json = handle.snapshotJson()
-        guard let data = json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(BackgroundTaskOutputSnapshotPayload.self, from: data)
-        else { return }
+        guard !json.isEmpty, json != "{}" else { return }
+
+        guard let decoded = decodeJsonOrLog(
+            BackgroundTaskOutputSnapshotPayload.self,
+            from: json,
+            context: "backgroundTaskSnapshot"
+        ) else { return }
+
         snapshot = decoded
     }
 
@@ -274,16 +291,30 @@ struct BackgroundTaskSheet: View {
     var body: some View {
         let summary = model.snapshot?.summary
         let status = summary?.status ?? task.status
+        let isActive = isBackgroundTaskActiveStatus(status)
         let canStop = (summary?.canStop ?? task.canStop ?? false)
             && (status == "running" || status == "pending")
+
+        let statusColor: Color = switch status {
+        case "pending", "running", "stopping": Theme.attention
+        case "completed": Theme.online
+        case "failed": Theme.danger
+        default: Theme.secondary
+        }
 
         NavigationStack {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
+                        if isActive {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Theme.accent)
+                        }
+
                         StatusBadge(
                             text: status.capitalized,
-                            color: status == "running" ? Theme.attention : (status == "completed" ? Theme.online : Theme.danger)
+                            color: statusColor
                         )
 
                         if let exitCode = summary?.exitCode ?? task.exitCode {

@@ -1,0 +1,475 @@
+{
+  "hostInfo": {
+    "hostId": "0123456789abcdef",
+    "hostName": "Studio Mac",
+    "platform": "macos",
+    "appVersion": "3.0.0",
+    "protocolVersion": 3,
+    "lanAddresses": [
+      "192.168.1.20:47470"
+    ],
+    "workspaces": [
+      {
+        "id": "ws-main",
+        "name": "NiuMaDev",
+        "rootPath": "/workspace/demo",
+        "defaultProviderId": "claude",
+        "gitBranch": "main",
+        "updatedAtMs": 1750000000000
+      },
+      {
+        "id": "ws-temp",
+        "name": "Scratchpad",
+        "rootPath": "/tmp/scratch",
+        "temporary": true,
+        "updatedAtMs": 1750000005000
+      }
+    ],
+    "providers": [
+      {
+        "id": "claude",
+        "providerType": "claude",
+        "name": "Claude Code",
+        "icon": "claude",
+        "accentColor": "#d97757",
+        "enabled": true
+      }
+    ],
+    "providerQuotas": [
+      {
+        "providerId": "claude",
+        "providerType": "claude",
+        "status": "ok",
+        "source": "sdk",
+        "planType": "max",
+        "email": "dev@example.com",
+        "windows": [
+          {
+            "id": "five_hour",
+            "windowType": "session",
+            "label": "5h Session",
+            "usedPercent": 42.5,
+            "resetsAtMs": 1750018000000,
+            "windowDurationMins": 300
+          }
+        ],
+        "extraUsage": {
+          "unit": "currency",
+          "enabled": true,
+          "currencyCode": "USD",
+          "spent": 12.5,
+          "limit": 50.0,
+          "spentPercent": 25.0,
+          "balance": 37.5
+        },
+        "checkedAtMs": 1750000000000,
+        "updatedAtMs": 1750000000000
+      },
+      {
+        "providerId": "codex",
+        "providerType": "codex",
+        "status": "ok",
+        "source": "rpc",
+        "planType": "pro",
+        "windows": [],
+        "extraUsage": {
+          "unit": "credits",
+          "enabled": true,
+          "balance": 500.0,
+          "unlimited": false
+        },
+        "checkedAtMs": 1750000000000,
+        "updatedAtMs": 1750000000000
+      }
+    ],
+    "chats": [
+      {
+        "chatId": "chat-perm",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-perm",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "awaiting_permission",
+        "isHibernated": false,
+        "hasPendingPermission": true,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      {
+        "chatId": "chat-replay",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-replay",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "replaying",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 1,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      {
+        "chatId": "chat-auth",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-auth",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "auth_required",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      {
+        "chatId": "chat-start",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-start",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "starting",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 1,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      {
+        "chatId": "chat-ready",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-ready",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "ready",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": true,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      }
+    ]
+  },
+  "feed": [
+    {
+      "chat": {
+        "chatId": "chat-perm",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-perm",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "awaiting_permission",
+        "isHibernated": false,
+        "hasPendingPermission": true,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "needs_you",
+      "blocker": {
+        "kind": "permission",
+        "requestId": "perm-req-1",
+        "toolName": "switch_mode",
+        "title": "Switch to edit mode",
+        "options": [
+          {
+            "optionId": "allow-once",
+            "name": "Allow once",
+            "optionType": "allow_once"
+          }
+        ]
+      }
+    },
+    {
+      "chat": {
+        "chatId": "chat-question",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-question",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "prompting",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": true,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "needs_you",
+      "blocker": {
+        "kind": "question",
+        "requestId": "q-req-1",
+        "title": "Confirm deployment targets"
+      }
+    },
+    {
+      "chat": {
+        "chatId": "chat-url",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-url",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "prompting",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": true,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "needs_you",
+      "blocker": {
+        "kind": "url_elicitation",
+        "requestId": "url-req-1",
+        "displayHost": "auth.example.com",
+        "message": "Complete OAuth sign-in"
+      }
+    },
+    {
+      "chat": {
+        "chatId": "chat-artifact",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-artifact",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "ready",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": true,
+        "hasUnread": true,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "needs_you",
+      "blocker": {
+        "kind": "artifact_review",
+        "artifactId": "artifact-plan-1",
+        "title": "Cross-Platform Schema Alignment"
+      }
+    },
+    {
+      "chat": {
+        "chatId": "chat-replay",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-replay",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "replaying",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 1,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "working"
+    },
+    {
+      "chat": {
+        "chatId": "chat-ready",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-ready",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "ready",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": true,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "unread"
+    },
+    {
+      "chat": {
+        "chatId": "chat-auth",
+        "workspaceId": "ws-main",
+        "providerId": "claude",
+        "title": "Session chat-auth",
+        "lifecycle": "open",
+        "chatType": "main",
+        "phase": "auth_required",
+        "isHibernated": false,
+        "hasPendingPermission": false,
+        "hasPendingQuestion": false,
+        "hasPendingUrlElicitation": false,
+        "hasArtifactReview": false,
+        "hasUnread": false,
+        "activeSubagentCount": 0,
+        "activeBgTaskCount": 0,
+        "latestPreview": "Latest summary preview",
+        "planCompleted": 1,
+        "planTotal": 3,
+        "changedFilesCount": 2,
+        "createdAtMs": 1750000000000,
+        "updatedAtMs": 1750000010000
+      },
+      "workspaceName": "NiuMaDev",
+      "providerName": "Claude Code",
+      "bucket": "earlier"
+    }
+  ],
+  "backgroundTaskOutput": {
+    "sessionId": "chat-golden-1",
+    "taskId": "bg-1",
+    "summary": {
+      "taskId": "bg-1",
+      "groupId": "bg-group-1",
+      "turn": 1,
+      "taskType": "command",
+      "label": "cargo test",
+      "command": "cargo test -p nmd_remote_core",
+      "cwd": "/workspace/demo",
+      "status": "stopping",
+      "startedAtMs": 1750000002000,
+      "progress": "Stopping test runner",
+      "outputPreview": "running 12 tests",
+      "outputFile": "/tmp/bg-1.log",
+      "resourceLinks": [
+        {
+          "name": "log",
+          "uri": "file:///tmp/bg-1.log",
+          "title": "Task log",
+          "description": "Captured stdout and stderr"
+        }
+      ],
+      "parentToolCallId": "call-1",
+      "canStop": false,
+      "hasOutput": true,
+      "isDaemon": false
+    },
+    "chunks": [
+      {
+        "text": "running 12 tests\n",
+        "atMs": 1750000002100,
+        "gapBefore": true
+      },
+      {
+        "text": "warning: shutting down\n",
+        "channel": "stderr",
+        "atMs": 1750000002500
+      }
+    ],
+    "truncated": false,
+    "streaming": true,
+    "canRefresh": true
+  }
+}

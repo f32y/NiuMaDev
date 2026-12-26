@@ -107,6 +107,7 @@ export interface RemoteWorkspaceSummary {
   rootPath: string;
   defaultProviderId?: string;
   gitBranch?: string;
+  temporary?: boolean;
   updatedAtMs: number;
 }
 
@@ -274,22 +275,49 @@ export interface BlobRef {
 
 export interface HtmlRenderRef {
   renderId: string;
-  title?: string;
-  byteLength?: number;
+  title: string;
+  height: number;
+  byteLength: number;
 }
 
+export type FileReferenceType = "file" | "directory";
+
 export interface FileReference {
-  path: string;
-  referenceType?: "file" | "directory";
-  label?: string;
+  relativePath: string;
+  absolutePath: string;
+  referenceType: FileReferenceType;
+}
+
+export type ToolDiffChangeType = "added" | "edited" | "deleted";
+
+export interface ToolDiffHunk {
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+  omittedBefore?: number;
+  lines: string[];
+}
+
+export interface PrecomputedToolDiff {
+  added: number;
+  deleted: number;
+  contentHash: string;
+  hunks: ToolDiffHunk[];
 }
 
 export interface ToolDiff {
   path: string;
   oldText?: string;
-  newText?: string;
-  changeType?: string;
-  precomputed?: unknown;
+  newText: string;
+  changeType?: ToolDiffChangeType;
+  truncated?: boolean;
+  precomputed?: PrecomputedToolDiff;
+}
+
+export interface McpPermissionTarget {
+  serverName: string;
+  toolName?: string;
 }
 
 export interface PermissionPrompt {
@@ -302,6 +330,7 @@ export interface PermissionPrompt {
   options: PermissionOption[];
   subagentId?: string;
   subagentLabel?: string;
+  mcpTarget?: McpPermissionTarget;
 }
 
 export interface QuestionOption {
@@ -319,13 +348,26 @@ export interface QuestionField {
   options: QuestionOption[];
   required: boolean;
   allowOther: boolean;
+  otherFieldId?: string;
   otherPlaceholder?: string;
   defaultValue?: string;
+  minLength?: number;
+  minItems?: number;
+  maxItems?: number;
+}
+
+export type QuestionPromptDeliveryMode = "blocking" | "optional" | "async";
+
+export interface AsyncQuestionAttachment {
+  messageId: string;
+  questions: QuestionField[];
 }
 
 export interface QuestionPrompt {
   questionRequestId: string;
-  source: string;
+  source: "elicitation_form" | "async_message" | string;
+  deliveryMode?: QuestionPromptDeliveryMode;
+  sourceMessageId?: string;
   toolCallId?: string;
   message?: string;
   questions: QuestionField[];
@@ -350,41 +392,138 @@ export interface PlanStep {
   priority?: "low" | "medium" | "high";
 }
 
+export type ChatConfigOptionCategory = "mode" | "model" | "thought_level" | "other";
+
+export type ChatConfigOptionType = "select" | "boolean";
+
 export interface ConfigSelectOption {
   value: string;
   name: string;
   description?: string;
+  isCustom?: boolean;
+  isFavorite?: boolean;
+  isElevatedPermission?: boolean;
 }
 
 export interface ChatConfigOption {
   id: string;
   name: string;
+  optionCategory: ChatConfigOptionCategory;
   category?: string;
+  description?: string;
+  type: ChatConfigOptionType;
   currentValue: string;
-  options?: ConfigSelectOption[];
-  optionGroups?: Array<{ group: string; name: string; options: ConfigSelectOption[] }>;
+  options: ConfigSelectOption[];
+}
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+  commandType: "command" | "skill";
+  argumentHint?: string;
+  path?: string;
+}
+
+export interface TokenUsageBreakdown {
+  totalTokens: number;
+  inputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheWriteInputTokens?: number;
+  outputTokens?: number;
+  reasoningOutputTokens?: number;
+}
+
+export interface ScopedTokenUsage {
+  scope: "thread" | "lastTurn";
+  breakdown: TokenUsageBreakdown;
+}
+
+export interface ContextUsage {
+  usedTokens: number;
+  windowTokens: number;
+  current?: TokenUsageBreakdown;
+  cumulative?: ScopedTokenUsage;
+}
+
+export interface ContextSegment {
+  label: string;
+  tokens: number;
+  color?: string;
+  deferred?: boolean;
+}
+
+export interface ContextComposition {
+  segments: ContextSegment[];
+  usedTokens: number;
+  maxTokens?: number;
+  rawMaxTokens?: number;
+  autoCompactThreshold?: number;
+}
+
+export interface ChatSessionStats {
+  turns: number;
+  steps: number;
+  modelMs: number;
+  toolMs: number;
+  decodeTokens?: number;
+  decodeMs?: number;
+}
+
+export interface ChatTurnMetrics {
+  turn: number;
+  ttftMs: number | null;
+  apiTtftMs?: number;
+  cacheHitRate: number | null;
+  cachedReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalInputTokens?: number;
+  outputTokens: number | null;
+  generationMs: number | null;
+  tokensPerSec: number | null;
+  tokensPerSecEstimated: boolean;
+  streaming: boolean;
+  updatedAtMs: number;
 }
 
 export interface QueuedPromptItem {
   id: string;
   text: string;
+  asyncQuestionMessageId?: string;
   attachments: BlobRef[];
   references?: FileReference[];
   createdAtMs: number;
   editing?: boolean;
 }
 
+export type ArtifactType = "plan" | "document" | "other";
+
+export type ArtifactStatus = "draft" | "awaiting_review" | "approved" | "dismissed";
+
 export interface ArtifactItem {
   id: string;
   turn: number;
   artifactId: string;
-  artifactType: string;
+  artifactType: ArtifactType;
   title: string;
   summary?: string;
   path?: string;
   requestFeedback: boolean;
-  status: "active" | "awaiting_review" | "approved" | "dismissed";
+  status: ArtifactStatus;
   createdAtMs: number;
+}
+
+export type SubagentStatus =
+  | "pending"
+  | "running"
+  | "idle"
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "unknown";
+
+export interface SubagentOperation {
+  toolName: string;
+  summary?: string;
 }
 
 export interface SubagentSummary {
@@ -394,31 +533,71 @@ export interface SubagentSummary {
   label: string;
   agentType?: string;
   model?: string;
-  status: string;
+  effort?: string;
+  status: SubagentStatus;
+  startedAtMs: number;
+  settledAtMs?: number;
   tokens?: number;
   toolCount?: number;
+  currentOperation?: SubagentOperation;
   lastMessage?: string;
   error?: string;
-  canStop?: boolean;
-  hasTranscript?: boolean;
+  isBackground: boolean;
+  canStop: boolean;
+  hasTranscript: boolean;
+}
+
+export type BackgroundTaskType = "command" | "workflow" | "monitor" | "unknown";
+
+export type BackgroundTaskStatus =
+  | "pending"
+  | "running"
+  | "stopping"
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "unknown";
+
+export interface BackgroundTaskResourceLink {
+  name: string;
+  uri: string;
+  title?: string;
+  description?: string;
 }
 
 export interface BackgroundTask {
   taskId: string;
+  groupId: string;
+  turn: number;
+  taskType: BackgroundTaskType;
   label: string;
   command?: string;
-  status: string;
+  cwd?: string;
+  status: BackgroundTaskStatus;
+  startedAtMs: number;
+  settledAtMs?: number;
+  durationMs?: number;
   exitCode?: number;
+  progress?: string;
   summary?: string;
   error?: string;
   outputPreview?: string;
+  outputFile?: string;
+  resourceLinks?: BackgroundTaskResourceLink[];
+  parentToolCallId?: string;
+  parentSubagentId?: string;
   canStop?: boolean;
+  hasOutput?: boolean;
+  isDaemon?: boolean;
 }
 
+export type BackgroundTaskOutputChannel = "stdout" | "stderr" | "log";
+
 export interface BackgroundTaskOutputChunk {
-  channel: string;
   text: string;
+  channel?: BackgroundTaskOutputChannel;
   atMs?: number;
+  gapBefore?: boolean;
 }
 
 export interface BackgroundTaskOutputSnapshot {
@@ -428,6 +607,7 @@ export interface BackgroundTaskOutputSnapshot {
   chunks: BackgroundTaskOutputChunk[];
   truncated: boolean;
   streaming: boolean;
+  canRefresh?: boolean;
 }
 
 export interface BackgroundTaskOutputDelta {
@@ -444,35 +624,112 @@ export interface ViewSlots {
   phase: ChatPhase;
   title: string;
   configOptions: ChatConfigOption[];
-  commands: Array<{ name: string; description: string; commandType?: string; argumentHint?: string }>;
+  commands: SlashCommand[];
   plan: PlanStep[];
   pendingPermissions: PermissionPrompt[];
   pendingQuestions?: QuestionPrompt[];
   pendingUrlElicitations?: UrlPrompt[];
-  usage?: { usedTokens: number; windowTokens: number } | null;
+  usage?: ContextUsage | null;
+  contextComposition?: ContextComposition;
+  sessionStats?: ChatSessionStats;
+  turnMetrics?: ChatTurnMetrics;
   lastError?: string | null;
   supportsImages?: boolean;
   queuedPrompts?: QueuedPromptItem[];
   queuePausedReason?: "cancelled" | "error" | "manual";
-  steeringMode?: string;
+  steeringMode?: "prompt_inject" | "extension" | "cancel_restart";
+  activeTurnStartedAtMs?: number;
+  lastModelActivityAtMs?: number;
   subagents?: SubagentSummary[];
   backgroundTasks?: BackgroundTask[];
   latestPlanArtifact?: ArtifactItem;
+  canBackgroundTools?: boolean;
   rewindCapabilities?: { conversation: boolean; files: boolean };
 }
 
 export interface FileDiffSummary {
   path: string;
-  changeType: string;
+  changeType: ToolDiffChangeType;
   added: number;
   deleted: number;
   truncated: boolean;
   diff: ToolDiff;
 }
 
-export interface WorkStepEntry {
-  kind: "thought" | "tool_call";
-  item: Record<string, unknown>;
+export type WorkStepEntry =
+  | { kind: "thought"; item: ThoughtItem }
+  | { kind: "tool_call"; item: ToolCallItem };
+
+export interface QuestionAnswerReceiptEntry {
+  question: string;
+  answer: string;
+  skipped?: boolean;
+}
+
+export interface QuestionAnswerItem {
+  id: string;
+  turn: number;
+  requestType: "form" | "url";
+  title?: string;
+  entries: QuestionAnswerReceiptEntry[];
+  outcome: "answered" | "accepted" | "declined" | "cancelled";
+  url?: string;
+  displayHost?: string;
+  elicitationId?: string;
+  completedAtMs?: number;
+  createdAtMs: number;
+}
+
+export interface NoticeItem {
+  id: string;
+  turn: number;
+  level: "info" | "warning" | "error";
+  noticeType?: "general" | "context_compacted";
+  message: string;
+  createdAtMs: number;
+}
+
+export interface TurnStatusItem {
+  id: string;
+  turn: number;
+  status: "completed" | "cancelled" | "error";
+  startedAtMs: number;
+  endedAtMs: number;
+  durationMs: number;
+  plan?: PlanStep[];
+  createdAtMs: number;
+}
+
+export interface SubagentItem extends SubagentSummary {
+  id: string;
+  createdAtMs: number;
+}
+
+export interface BackgroundTaskItem {
+  id: string;
+  turn: number;
+  taskId: string;
+  groupId: string;
+  taskType: BackgroundTaskType;
+  label: string;
+  command?: string;
+  cwd?: string;
+  status: BackgroundTaskStatus;
+  startedAtMs: number;
+  settledAtMs?: number;
+  durationMs?: number;
+  exitCode?: number;
+  progress?: string;
+  summary?: string;
+  error?: string;
+  outputPreview?: string;
+  outputFile?: string;
+  resourceLinks?: BackgroundTaskResourceLink[];
+  parentToolCallId?: string;
+  parentSubagentId?: string;
+  canStop?: boolean;
+  hasOutput?: boolean;
+  createdAtMs: number;
 }
 
 export type WebGroupedRow =
@@ -499,11 +756,11 @@ export type WebGroupedRow =
       partial: boolean;
       files: FileDiffSummary[];
     }
-  | { kind: "question_answer"; item: Record<string, unknown> }
-  | { kind: "notice"; item: { id: string; turn: number; level: string; message: string } }
-  | { kind: "turn_status"; item: { id: string; turn: number; status: string; durationMs: number } }
-  | { kind: "subagent_group"; id: string; turn: number; items: Array<SubagentSummary & { id: string }> }
-  | { kind: "background_task_group"; id: string; turn: number; items: Array<BackgroundTask & { id: string }> }
+  | { kind: "question_answer"; item: QuestionAnswerItem }
+  | { kind: "notice"; item: NoticeItem }
+  | { kind: "turn_status"; item: TurnStatusItem }
+  | { kind: "subagent_group"; id: string; turn: number; items: SubagentItem[] }
+  | { kind: "background_task_group"; id: string; turn: number; items: BackgroundTaskItem[] }
   | { kind: "artifact"; item: ArtifactItem }
   | { kind: "turn_divider"; id: string; turn: number };
 
@@ -521,6 +778,7 @@ export interface AssistantMessageItem {
   turn: number;
   text: string;
   images?: BlobRef[];
+  asyncQuestions?: AsyncQuestionAttachment;
   streaming: boolean;
   createdAtMs: number;
 }
@@ -545,6 +803,7 @@ export interface ToolCallItem {
   diffs?: ToolDiff[];
   images?: BlobRef[];
   htmlRender?: HtmlRenderRef;
+  inputText?: string;
   outputText?: string;
   exitCode?: number;
   createdAtMs: number;
@@ -645,4 +904,86 @@ export function isRemoteVisibleChat(chat: RemoteChatSummary): boolean {
 
 export function isRemoteVisibleFeedEntry(entry: RemoteFeedEntry): boolean {
   return entry.chat.chatType !== "side" && entry.chat.lifecycle === "open";
+}
+
+export function isChatPhaseWorking(phase?: ChatPhase | null): boolean {
+  return (
+    phase === "starting" ||
+    phase === "replaying" ||
+    phase === "prompting" ||
+    phase === "awaiting_permission" ||
+    phase === "cancelling"
+  );
+}
+
+export function isChatSummaryWorking(chat: RemoteChatSummary): boolean {
+  return (
+    (!chat.isHibernated && isChatPhaseWorking(chat.phase)) ||
+    chat.activeSubagentCount > 0 ||
+    chat.activeBgTaskCount > 0
+  );
+}
+
+export function doesChatSummaryNeedAttention(chat: RemoteChatSummary): boolean {
+  return (
+    chat.hasPendingPermission ||
+    chat.hasPendingQuestion ||
+    chat.hasPendingUrlElicitation ||
+    chat.hasArtifactReview ||
+    chat.phase === "awaiting_permission"
+  );
+}
+
+export function isBackgroundTaskActive(status: string): boolean {
+  return status === "pending" || status === "running" || status === "stopping";
+}
+
+export function mergeQuestionAnswers(
+  questions: QuestionField[],
+  answers: Record<string, unknown>,
+  otherText: Record<string, string>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...answers };
+
+  for (const field of questions) {
+    const trimmed = (otherText[field.id] ?? "").trim();
+    if (!trimmed) continue;
+
+    if (field.otherFieldId) {
+      merged[field.otherFieldId] = trimmed;
+    } else if (field.inputType === "multi_select" && field.options.length > 0) {
+      const existing = Array.isArray(merged[field.id]) ? [...(merged[field.id] as string[])] : [];
+      if (!existing.includes(trimmed)) {
+        existing.push(trimmed);
+      }
+      merged[field.id] = existing;
+    } else {
+      merged[field.id] = trimmed;
+    }
+  }
+
+  return merged;
+}
+
+export function sanitizeToolDiffForCompute(diff: ToolDiff): ToolDiff {
+  if (!diff.precomputed) return diff;
+
+  const rawHash = diff.precomputed.contentHash as string | number;
+
+  if (typeof rawHash === "string" && /^\d+$/.test(rawHash)) {
+    return diff;
+  }
+
+  const safeHash =
+    typeof rawHash === "number" && Number.isFinite(rawHash) && rawHash >= 0
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(rawHash))
+      : 0;
+
+  return {
+    ...diff,
+    precomputed: {
+      ...diff.precomputed,
+      contentHash: String(safeHash),
+    },
+  };
 }

@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { displayChatTitle } from "../protocol/types";
+import { displayChatTitle, isChatPhaseWorking } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { Composer } from "./Composer";
 import { ConnectionBadge } from "./ConnectionBadge";
@@ -78,10 +78,7 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
   const slots = chatRender?.slots;
   const title = slots?.title || (summary ? displayChatTitle(summary) : selectedChat.chatId);
 
-  const isWorking =
-    slots?.phase === "prompting" ||
-    slots?.phase === "starting" ||
-    slots?.phase === "cancelling";
+  const isWorking = isChatPhaseWorking(slots?.phase);
 
   const activePlanSteps = (slots?.plan ?? []).filter((p) => p.status !== "completed");
   const showPlan = (slots?.plan.length ?? 0) > 0 && activePlanSteps.length > 0;
@@ -119,13 +116,30 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {slots?.configOptions.slice(0, 2).map((opt) => {
-            const flatOptions = [
-              ...(opt.options ?? []),
-              ...(opt.optionGroups?.flatMap((g) => g.options) ?? []),
-            ];
+          {slots?.configOptions.map((opt) => {
+            if (opt.type === "boolean") {
+              const enabled = opt.currentValue === "true";
 
-            if (flatOptions.length === 0) return null;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void setConfigOption(opt.id, enabled ? "false" : "true")}
+                  aria-pressed={enabled}
+                  className="hidden sm:inline-flex items-center rounded-lg px-2 py-1 text-xs font-medium border cursor-pointer"
+                  style={{
+                    background: enabled ? "var(--nmd-accent)" : "var(--nmd-card)",
+                    borderColor: enabled ? "var(--nmd-accent)" : "var(--nmd-rule)",
+                    color: enabled ? "var(--nmd-on-accent)" : "var(--nmd-ink)",
+                  }}
+                  title={opt.description || opt.name}
+                >
+                  {opt.name}
+                </button>
+              );
+            }
+
+            if (opt.options.length === 0) return null;
 
             return (
               <select
@@ -138,9 +152,9 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
                   borderColor: "var(--nmd-rule)",
                   color: "var(--nmd-ink)",
                 }}
-                title={opt.name}
+                title={opt.description || opt.name}
               >
-                {flatOptions.map((item) => (
+                {opt.options.map((item) => (
                   <option key={item.value} value={item.value}>
                     {item.name}
                   </option>

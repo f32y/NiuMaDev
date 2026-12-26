@@ -16,7 +16,9 @@ import {
   type NetworkPreference,
   type PairedHostRecord,
   displayChatTitle,
+  doesChatSummaryNeedAttention,
   getRelayUrls,
+  isChatSummaryWorking,
 } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { ConnectionBadge } from "./ConnectionBadge";
@@ -243,11 +245,8 @@ export function HostPanel() {
                               selectedChat?.hostId === host.hostId &&
                               selectedChat?.chatId === chat.chatId;
 
-                            const needsAttn =
-                              chat.hasPendingPermission ||
-                              chat.hasPendingQuestion ||
-                              chat.hasPendingUrlElicitation ||
-                              chat.hasArtifactReview;
+                            const needsAttn = doesChatSummaryNeedAttention(chat);
+                            const working = isChatSummaryWorking(chat);
 
                             return (
                               <button
@@ -272,7 +271,7 @@ export function HostPanel() {
                                       style={{ background: "var(--nmd-attention)" }}
                                     />
                                   )}
-                                  {chat.phase === "prompting" && (
+                                  {working && (
                                     <span
                                       className="h-2 w-2 rounded-full animate-pulse"
                                       style={{ background: "var(--nmd-online)" }}

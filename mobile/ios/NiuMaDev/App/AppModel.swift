@@ -366,7 +366,13 @@ final class AppModel {
 
     func reloadAllSnapshots() {
         guard let core else { return }
-        let latestHosts = Self.decodeJson([PairedHostRecordView].self, from: core.pairedHostsJson(), fallback: [])
+
+        let latestHosts = Self.decodeJson(
+            [PairedHostRecordView].self,
+            from: core.pairedHostsJson(),
+            context: "pairedHosts",
+            fallback: []
+        )
         hosts = latestHosts
 
         for host in latestHosts {
@@ -375,7 +381,13 @@ final class AppModel {
             chatsByHost[host.hostId] = core.chats(hostId: host.hostId)
         }
 
-        feedEntries = Self.decodeJson([FeedEntryRecord].self, from: core.feedEntriesJson(), fallback: [])
+        feedEntries = Self.decodeJson(
+            [FeedEntryRecord].self,
+            from: core.feedEntriesJson(),
+            context: "feedEntries",
+            fallback: []
+        )
+
         syncPushRegistrations()
     }
 
@@ -384,12 +396,24 @@ final class AppModel {
         workspacesByHost[hostId] = core.workspaces(hostId: hostId)
         providersByHost[hostId] = core.providers(hostId: hostId)
         chatsByHost[hostId] = core.chats(hostId: hostId)
-        feedEntries = Self.decodeJson([FeedEntryRecord].self, from: core.feedEntriesJson(), fallback: [])
+
+        feedEntries = Self.decodeJson(
+            [FeedEntryRecord].self,
+            from: core.feedEntriesJson(),
+            context: "feedEntries",
+            fallback: []
+        )
     }
 
     func reloadFeed() {
         guard let core else { return }
-        feedEntries = Self.decodeJson([FeedEntryRecord].self, from: core.feedEntriesJson(), fallback: [])
+
+        feedEntries = Self.decodeJson(
+            [FeedEntryRecord].self,
+            from: core.feedEntriesJson(),
+            context: "feedEntries",
+            fallback: []
+        )
     }
 
     func refreshAll() {
@@ -855,7 +879,7 @@ final class AppModel {
             if let (data, resp) = try? await session.data(from: healthUrl),
                let http = resp as? HTTPURLResponse,
                (200..<300).contains(http.statusCode),
-               let parsed = try? JSONDecoder().decode(HealthResponse.self, from: data)
+               let parsed = decodeJsonOrLog(HealthResponse.self, from: data, context: "relayHealth")
             {
                 if parsed.capabilities?.apns == false {
                     continue
@@ -943,12 +967,13 @@ final class AppModel {
         backgroundTaskId = .invalid
     }
 
-    private static func decodeJson<T: Decodable>(_ type: T.Type, from raw: String, fallback: T) -> T {
-        guard let data = raw.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(type, from: data)
-        else { return fallback }
-
-        return decoded
+    private static func decodeJson<T: Decodable>(
+        _ type: T.Type,
+        from raw: String,
+        context: String,
+        fallback: T
+    ) -> T {
+        decodeJsonOrLog(type, from: raw, context: context) ?? fallback
     }
 
     private func networkModeRaw(_ mode: NetworkMode) -> String {

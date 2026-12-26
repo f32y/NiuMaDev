@@ -255,3 +255,92 @@ fn context_usage_preserves_legacy_json_and_rich_detail_round_trip() {
     assert_eq!(decoded, rich);
     assert_eq!(decoded.used_percent(), Some(75));
 }
+
+#[test]
+fn chat_phase_and_tool_call_type_as_str_match_serde_snake_case() {
+    use super::{ChatPhase, ToolCallType};
+
+    let phases = [
+        ChatPhase::Idle,
+        ChatPhase::Starting,
+        ChatPhase::Replaying,
+        ChatPhase::Ready,
+        ChatPhase::Prompting,
+        ChatPhase::AwaitingPermission,
+        ChatPhase::Cancelling,
+        ChatPhase::AuthRequired,
+        ChatPhase::Error,
+        ChatPhase::Closed,
+    ];
+
+    for phase in phases {
+        let json = serde_json::to_value(phase).expect("serialize ChatPhase");
+        assert_eq!(json, serde_json::Value::String(phase.as_str().to_string()));
+    }
+
+    assert_eq!(
+        ChatPhase::AwaitingPermission.as_str(),
+        "awaiting_permission"
+    );
+    assert_eq!(ChatPhase::AuthRequired.as_str(), "auth_required");
+
+    let tool_types = [
+        ToolCallType::Read,
+        ToolCallType::Edit,
+        ToolCallType::Delete,
+        ToolCallType::Move,
+        ToolCallType::Search,
+        ToolCallType::Execute,
+        ToolCallType::Think,
+        ToolCallType::Fetch,
+        ToolCallType::SwitchMode,
+        ToolCallType::Other,
+    ];
+
+    for tool_type in tool_types {
+        let json = serde_json::to_value(tool_type).expect("serialize ToolCallType");
+        assert_eq!(
+            json,
+            serde_json::Value::String(tool_type.as_str().to_string())
+        );
+    }
+
+    assert_eq!(ToolCallType::SwitchMode.as_str(), "switch_mode");
+}
+
+#[test]
+fn precomputed_tool_diff_content_hash_serializes_as_js_safe_string_and_accepts_legacy_numbers() {
+    use super::{PrecomputedToolDiff, ToolDiffHunk};
+
+    let diff = PrecomputedToolDiff {
+        added: 2,
+        deleted: 1,
+        content_hash: u64::MAX,
+        hunks: vec![ToolDiffHunk {
+            old_start: 1,
+            old_count: 1,
+            new_start: 1,
+            new_count: 2,
+            omitted_before: 0,
+            lines: vec!["-old".to_string(), "+new".to_string(), "+extra".to_string()],
+        }],
+    };
+
+    let encoded = serde_json::to_value(&diff).expect("serialize PrecomputedToolDiff");
+    assert_eq!(encoded["contentHash"], "18446744073709551615");
+
+    let decoded_str: PrecomputedToolDiff =
+        serde_json::from_value(encoded).expect("deserialize string contentHash");
+    assert_eq!(decoded_str, diff);
+
+    let legacy_int = r#"{"added":2,"deleted":1,"contentHash":18446744073709551615,"hunks":[]}"#;
+    let decoded_int: PrecomputedToolDiff =
+        serde_json::from_str(legacy_int).expect("deserialize legacy integer contentHash");
+    assert_eq!(decoded_int.content_hash, u64::MAX);
+
+    let legacy_js_float =
+        r#"{"added":2,"deleted":1,"contentHash":1.8446744073709552e19,"hunks":[]}"#;
+    let decoded_float: PrecomputedToolDiff =
+        serde_json::from_str(legacy_js_float).expect("deserialize legacy float contentHash");
+    assert_eq!(decoded_float.content_hash, u64::MAX);
+}

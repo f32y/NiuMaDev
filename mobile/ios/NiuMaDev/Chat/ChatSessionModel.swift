@@ -90,9 +90,11 @@ final class ChatSessionModel {
         guard let handle else { return }
         let json = handle.renderStateJson()
 
-        guard let data = json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(ChatRenderPayload.self, from: data)
-        else { return }
+        guard let decoded = decodeJsonOrLog(
+            ChatRenderPayload.self,
+            from: json,
+            context: "chatRenderState"
+        ) else { return }
 
         state = decoded
         refreshTick &+= 1
@@ -341,9 +343,13 @@ final class ChatSessionModel {
                 limit: 20
             )
         }.value
-        guard let json, let data = json.data(using: .utf8) else { return [] }
+        guard let json else { return [] }
 
-        return (try? JSONDecoder().decode([FileReferencePayload].self, from: data)) ?? []
+        return decodeJsonOrLog(
+            [FileReferencePayload].self,
+            from: json,
+            context: "workspaceSearchFiles"
+        ) ?? []
     }
 
     func uploadImageBlob(data: Data, mediaType: String) async throws -> BlobRefPayload {

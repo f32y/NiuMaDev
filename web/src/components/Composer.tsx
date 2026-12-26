@@ -1,4 +1,4 @@
-import { FileCode, ImagePlus, Send, Square, X } from "lucide-react";
+import { FileCode, Folder, ImagePlus, Send, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import type { BlobRef, FileReference } from "../protocol/types";
@@ -27,7 +27,7 @@ export function Composer({
   const [references, setReferences] = useState<FileReference[]>([]);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
-  const [fileResults, setFileResults] = useState<string[]>([]);
+  const [fileResults, setFileResults] = useState<FileReference[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // @-mention workspace file search
@@ -45,17 +45,28 @@ export function Composer({
       if (!client || client.getState().status !== "online") return;
 
       void client
-        .request<Array<{ path?: string; relativePath?: string } | string>>({
+        .request<FileReference[]>({
           op: "workspace_search_files",
           workspaceId,
           query,
           limit: 8,
         })
         .then((rows) => {
-          const paths = (Array.isArray(rows) ? rows : [])
-            .map((r) => (typeof r === "string" ? r : r.relativePath || r.path || ""))
-            .filter(Boolean);
-          setFileResults(paths);
+          const valid = (Array.isArray(rows) ? rows : [])
+            .filter(
+              (r): r is FileReference =>
+                Boolean(r) &&
+                typeof r.relativePath === "string" &&
+                r.relativePath.length > 0 &&
+                typeof r.absolutePath === "string" &&
+                r.absolutePath.length > 0,
+            )
+            .map((r) => ({
+              relativePath: r.relativePath,
+              absolutePath: r.absolutePath,
+              referenceType: r.referenceType === "directory" ? ("directory" as const) : ("file" as const),
+            }));
+          setFileResults(valid);
         })
         .catch(() => setFileResults([]));
     }, 180);
@@ -99,9 +110,11 @@ export function Composer({
     }
   }
 
-  function pickFileRef(path: string) {
+  function pickFileRef(ref: FileReference) {
     setReferences((prev) =>
-      prev.some((r) => r.path === path) ? prev : [...prev, { path, referenceType: "file" }],
+      prev.some((r) => r.absolutePath === ref.absolutePath || r.relativePath === ref.relativePath)
+        ? prev
+        : [...prev, ref],
     );
     setText((prev) => prev.replace(/(?:^|\s)@([^\s@]{1,64})$/, " ").trimStart());
     setFileResults([]);
@@ -122,16 +135,20 @@ export function Composer({
           className="rounded-xl border p-1.5 max-h-40 overflow-y-auto space-y-0.5 text-xs"
           style={{ background: "var(--nmd-card)", borderColor: "var(--nmd-rule)" }}
         >
-          {fileResults.map((path) => (
+          {fileResults.map((item) => (
             <button
-              key={path}
+              key={item.absolutePath}
               type="button"
-              onClick={() => pickFileRef(path)}
+              onClick={() => pickFileRef(item)}
               className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono cursor-pointer hover:opacity-80"
               style={{ background: "var(--nmd-fill)" }}
             >
-              <FileCode className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-directory)" }} />
-              <span className="truncate">{path}</span>
+              {item.referenceType === "directory" ? (
+                <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-directory)" }} />
+              ) : (
+                <FileCode className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-directory)" }} />
+              )}
+              <span className="truncate">{item.relativePath}</span>
             </button>
           ))}
         </div>
@@ -141,14 +158,16 @@ export function Composer({
         <div className="flex flex-wrap gap-1.5 text-xs">
           {references.map((ref) => (
             <span
-              key={ref.path}
+              key={ref.absolutePath}
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono"
               style={{ background: "var(--nmd-fill)", color: "var(--nmd-directory)" }}
             >
-              @{ref.path}
+              @{ref.relativePath}
               <button
                 type="button"
-                onClick={() => setReferences((p) => p.filter((r) => r.path !== ref.path))}
+                onClick={() =>
+                  setReferences((p) => p.filter((r) => r.absolutePath !== ref.absolutePath))
+                }
                 className="cursor-pointer"
               >
                 <X className="h-3 w-3" />

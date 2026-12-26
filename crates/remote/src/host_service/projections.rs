@@ -301,7 +301,7 @@ impl RemoteHostService {
         if let Some(perm) = slots.pending_permissions.first() {
             return Some(RemoteFeedBlocker::Permission {
                 request_id: perm.permission_request_id.clone(),
-                tool_name: format!("{:?}", perm.tool_type).to_ascii_lowercase(),
+                tool_name: perm.tool_type.as_str().to_string(),
                 title: perm.title.clone(),
                 options: perm.options.clone(),
             });

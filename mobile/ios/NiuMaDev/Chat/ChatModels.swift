@@ -53,6 +53,7 @@ enum MobileGroupedRow: Decodable, Identifiable {
     case backgroundTaskGroup(BackgroundTaskGroupPayload)
     case artifact(ArtifactItemPayload)
     case turnDivider(id: String, turn: UInt32)
+    case unknown(id: String, kind: String)
 
     var id: String {
         switch self {
@@ -69,6 +70,7 @@ enum MobileGroupedRow: Decodable, Identifiable {
         case .backgroundTaskGroup(let group): group.id
         case .artifact(let item): item.id
         case .turnDivider(let id, _): id
+        case .unknown(let id, _): id
         }
     }
 
@@ -128,7 +130,7 @@ enum MobileGroupedRow: Decodable, Identifiable {
             self = .turnDivider(id: id, turn: turn)
         default:
             let id = (try? container.decode(String.self, forKey: .id)) ?? UUID().uuidString
-            self = .turnDivider(id: id, turn: 0)
+            self = .unknown(id: id, kind: kind)
         }
     }
 }
@@ -146,11 +148,13 @@ struct WorkGroupPayload: Decodable, Identifiable {
 enum WorkStepPayload: Decodable, Identifiable {
     case thought(ThoughtPayload)
     case toolCall(ToolCallPayload)
+    case unknown(id: String, kind: String)
 
     var id: String {
         switch self {
         case .thought(let item): item.id
         case .toolCall(let item): item.id
+        case .unknown(let id, _): id
         }
     }
 
@@ -163,10 +167,13 @@ enum WorkStepPayload: Decodable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(String.self, forKey: .kind)
 
-        if kind == "thought" {
+        switch kind {
+        case "thought":
             self = .thought(try container.decode(ThoughtPayload.self, forKey: .item))
-        } else {
+        case "tool_call":
             self = .toolCall(try container.decode(ToolCallPayload.self, forKey: .item))
+        default:
+            self = .unknown(id: UUID().uuidString, kind: kind)
         }
     }
 }
@@ -291,8 +298,29 @@ struct ToolDiffHunkPayload: Codable, Hashable {
 struct PrecomputedToolDiffPayload: Codable, Hashable {
     let added: UInt32
     let deleted: UInt32
-    let contentHash: UInt64
+    let contentHash: String
     let hunks: [ToolDiffHunkPayload]
+
+    private enum CodingKeys: String, CodingKey {
+        case added
+        case deleted
+        case contentHash
+        case hunks
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        added = try container.decode(UInt32.self, forKey: .added)
+        deleted = try container.decode(UInt32.self, forKey: .deleted)
+
+        if let str = try? container.decode(String.self, forKey: .contentHash) {
+            contentHash = str
+        } else {
+            contentHash = String(try container.decode(UInt64.self, forKey: .contentHash))
+        }
+
+        hunks = try container.decode([ToolDiffHunkPayload].self, forKey: .hunks)
+    }
 }
 
 struct ToolDiffPayload: Codable, Identifiable, Hashable {
@@ -413,6 +441,10 @@ struct SubagentItemPayload: Decodable, Identifiable, Hashable {
     let createdAtMs: UInt64
 }
 
+func isBackgroundTaskActiveStatus(_ status: String) -> Bool {
+    status == "pending" || status == "running" || status == "stopping"
+}
+
 struct BackgroundTaskItemPayload: Decodable, Identifiable, Hashable {
     let id: String
     let turn: UInt32
@@ -506,6 +538,7 @@ struct ConfigSelectOptionPayload: Decodable, Identifiable, Hashable {
     let description: String?
     let isCustom: Bool?
     let isFavorite: Bool?
+    let isElevatedPermission: Bool?
 }
 
 struct ChatConfigOptionPayload: Decodable, Identifiable, Hashable {
@@ -619,11 +652,17 @@ struct QuestionPromptPayload: Decodable, Identifiable, Hashable {
 
     let questionRequestId: String
     let source: String
+    let deliveryMode: String?
+    let sourceMessageId: String?
     let toolCallId: String?
     let message: String?
     let questions: [QuestionFieldPayload]
     let subagentId: String?
     let subagentLabel: String?
+
+    var blocksTurn: Bool {
+        deliveryMode != "async" && source != "async_message"
+    }
 }
 
 struct UrlPromptPayload: Decodable, Identifiable, Hashable {
@@ -710,7 +749,20 @@ struct ViewSlotsPayload: Decodable {
     let rewindCapabilities: RewindCapabilitiesPayload?
 
     var isWorking: Bool {
-        phase == "prompting" || phase == "awaiting_permission" || phase == "cancelling"
+        phase == "starting"
+            || phase == "replaying"
+            || phase == "prompting"
+            || phase == "awaiting_permission"
+            || phase == "cancelling"
+    }
+
+    var needsAttention: Bool {
+        phase == "awaiting_permission"
+            || !pendingPermissions.isEmpty
+            || (pendingQuestions?.contains { $0.blocksTurn } ?? false)
+            || !(pendingUrlElicitations?.isEmpty ?? true)
+            || (latestPlanArtifact?.requestFeedback == true
+                && latestPlanArtifact?.status == "awaiting_review")
     }
 
     var hasActivePlan: Bool {

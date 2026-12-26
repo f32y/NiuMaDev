@@ -1,7 +1,11 @@
 import { Copy, Loader2, Square, X } from "lucide-react";
 import { useMemo } from "react";
 import { t } from "../i18n";
-import type { DiffResultPayload, WebGroupedRow } from "../protocol/types";
+import {
+  type DiffResultPayload,
+  type WebGroupedRow,
+  sanitizeToolDiffForCompute,
+} from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { computeToolDiffJson } from "../wasm/loader";
 import { TranscriptRow } from "./TranscriptRow";
@@ -25,7 +29,8 @@ export function InspectorModals() {
   const computedDiff = useMemo<DiffResultPayload | null>(() => {
     if (!diffModal) return null;
     try {
-      return JSON.parse(computeToolDiffJson(JSON.stringify(diffModal.diff))) as DiffResultPayload;
+      const sanitized = sanitizeToolDiffForCompute(diffModal.diff);
+      return JSON.parse(computeToolDiffJson(JSON.stringify(sanitized))) as DiffResultPayload;
     } catch {
       return null;
     }

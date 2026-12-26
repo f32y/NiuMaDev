@@ -11,11 +11,12 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { t } from "../i18n";
-import type {
-  PermissionPrompt,
-  QuestionPrompt,
-  QueuedPromptItem,
-  UrlPrompt,
+import {
+  type PermissionPrompt,
+  type QuestionPrompt,
+  type QueuedPromptItem,
+  type UrlPrompt,
+  mergeQuestionAnswers,
 } from "../protocol/types";
 import { sanitizeExternalHttpUrl } from "../protocol/urlSafety";
 import { useAppStore } from "../state/appStore";
@@ -110,10 +111,7 @@ export function QuestionCard({
   async function submit() {
     setBusy(true);
     try {
-      const merged: Record<string, unknown> = { ...answers };
-      for (const [k, v] of Object.entries(otherText)) {
-        if (v.trim()) merged[k] = v.trim();
-      }
+      const merged = mergeQuestionAnswers(prompt.questions, answers, otherText);
       await respondQuestion(hostId, chatId, prompt.questionRequestId, merged);
     } finally {
       setBusy(false);
@@ -156,8 +154,11 @@ export function QuestionCard({
                               ? [...(prev[field.id] as string[])]
                               : [];
                             const idx = arr.indexOf(opt.id);
-                            if (idx >= 0) arr.splice(idx, 1);
-                            else arr.push(opt.id);
+                            if (idx >= 0) {
+                              arr.splice(idx, 1);
+                            } else if (field.maxItems === undefined || arr.length < field.maxItems) {
+                              arr.push(opt.id);
+                            }
                             return { ...prev, [field.id]: arr };
                           }
                           return { ...prev, [field.id]: opt.id };
@@ -183,6 +184,7 @@ export function QuestionCard({
             {(field.allowOther || field.options.length === 0) && (
               <input
                 type="text"
+                minLength={field.minLength}
                 value={otherText[field.id] ?? ""}
                 onChange={(e) => setOtherText((p) => ({ ...p, [field.id]: e.target.value }))}
                 placeholder={field.otherPlaceholder || "Type your answer…"}

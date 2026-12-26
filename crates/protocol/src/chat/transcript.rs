@@ -132,11 +132,58 @@ pub struct ToolDiffHunk {
     pub lines: Vec<String>,
 }
 
+mod js_safe_u64 {
+    use std::fmt;
+
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        struct U64Visitor;
+
+        impl Visitor<'_> for U64Visitor {
+            type Value = u64;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a u64 integer or decimal string")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<u64, E> {
+                Ok(value)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<u64, E> {
+                u64::try_from(value)
+                    .map_err(|_| E::custom(format!("negative u64 integer: {value}")))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<u64, E> {
+                if !value.is_finite() || value < 0.0 {
+                    return Err(E::custom(format!("invalid u64 float: {value}")));
+                }
+
+                Ok(value.min(u64::MAX as f64) as u64)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<u64, E> {
+                value.trim().parse::<u64>().map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_any(U64Visitor)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrecomputedToolDiff {
     pub added: u32,
     pub deleted: u32,
+    #[serde(with = "js_safe_u64")]
     pub content_hash: u64,
     pub hunks: Vec<ToolDiffHunk>,
 }
