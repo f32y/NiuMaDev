@@ -98,7 +98,7 @@ struct RewindForkSheet: View {
 
     @State private var outline: ConversationOutlinePayload?
     @State private var selectedTurn: UInt32?
-    @State private var rewindScope: RewindScope = .conversationAndFiles
+    @State private var rewindScope: NiuMaDevCore.RewindScope = .conversationAndFiles
     @State private var isWorking = false
     @State private var errorMessage: String?
 
@@ -172,13 +172,13 @@ struct RewindForkSheet: View {
                     Section {
                         Picker(tr("Rewind Scope"), selection: $rewindScope) {
                             if capabilities.conversation && capabilities.files {
-                                Text(tr("Conversation & Files")).tag(RewindScope.conversationAndFiles)
+                                Text(tr("Conversation & Files")).tag(NiuMaDevCore.RewindScope.conversationAndFiles)
                             }
                             if capabilities.conversation {
-                                Text(tr("Conversation Only")).tag(RewindScope.conversationOnly)
+                                Text(tr("Conversation Only")).tag(NiuMaDevCore.RewindScope.conversationOnly)
                             }
                             if capabilities.files {
-                                Text(tr("Files Only")).tag(RewindScope.filesOnly)
+                                Text(tr("Files Only")).tag(NiuMaDevCore.RewindScope.filesOnly)
                             }
                         }
 
@@ -207,7 +207,9 @@ struct RewindForkSheet: View {
                 }
             }
             .task {
-                if !capabilities.files && capabilities.conversation {
+                if let defaultScope = session.state.derived.defaultRewindScope?.coreScope {
+                    rewindScope = defaultScope
+                } else if !capabilities.files && capabilities.conversation {
                     rewindScope = .conversationOnly
                 } else if !capabilities.conversation && capabilities.files {
                     rewindScope = .filesOnly

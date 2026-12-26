@@ -22,12 +22,15 @@ pub mod streams;
 
 use nmd_base::id::DeviceId;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{RemoteChatSummary, RemoteConnectionPath, RemoteFeedEntry};
 
 /// Client-side host connection lifecycle shared by native transports and sync state machines.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ClientConnectionState {
     #[default]
@@ -88,6 +91,7 @@ pub fn connection_state_error_message(state: &ClientConnectionState) -> Option<S
 
 /// Page sizes used by chat and subagent sync engines when issuing initial and older-page RPCs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPageConfig {
     pub initial_page_size: u32,
@@ -105,6 +109,7 @@ impl Default for SyncPageConfig {
 
 /// Transport or decode failure fed back to a sync state machine after an RPC finishes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncRpcError {
     pub message: String,
@@ -130,6 +135,7 @@ impl SyncRpcError {
 
 /// Tagged RPC response outcome used across native and JSON/WASM sync state machine inputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SyncRpcResult<T> {
     Ok { data: T },

@@ -273,7 +273,12 @@ describe("appStore concurrency and pagination guards", () => {
       queryLocalNetworkPermission: vi.fn(async () => "unsupported"),
     }));
 
+    const actualWebPush = await vi.importActual<typeof import("../transport/webPush")>(
+      "../transport/webPush",
+    );
+
     vi.doMock("../transport/webPush", () => ({
+      ...actualWebPush,
       buildWebPushRelayEndpoint: vi.fn(() => ""),
       ensureBrowserPushSubscriptionForRelay: vi.fn(),
       getExistingPushSubscription: vi.fn(async () => null),

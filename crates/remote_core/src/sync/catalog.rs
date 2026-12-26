@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use nmd_base::id::{ChatId, DeviceId};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::ChatType;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
@@ -19,6 +21,7 @@ use crate::sync::{
 
 /// Serializable snapshot of one host's cached catalog and feed for local persistence.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CachedHostCatalog {
     pub workspaces: Vec<RemoteWorkspaceSummary>,
@@ -63,6 +66,7 @@ impl HostCatalogEntry {
 
 /// Inputs driving [`HostCatalogSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CatalogSyncInput {
     #[serde(rename_all = "camelCase")]
@@ -133,6 +137,7 @@ pub enum CatalogSyncInput {
 
 /// Effects emitted by [`HostCatalogSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CatalogSyncEffect {
     #[serde(rename_all = "camelCase")]

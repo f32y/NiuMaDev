@@ -25,6 +25,7 @@ pub use crate::pairing::{PAIRING_PSK_LEN, PairingUri};
 pub use crate::preface::{
     PREFACE_LEN, PREFACE_MAGIC, Preface, PrefaceType, build_noise_prologue, negotiate_preface,
 };
+pub use crate::protocol::normalize_provider_logo_key;
 pub use crate::push::{
     MAX_SEALED_PUSH_B64_LEN, build_bounded_push_payload, derive_collapse_id, open_push_payload,
     seal_push_payload,
@@ -32,13 +33,13 @@ pub use crate::push::{
 pub use crate::push_coordinator::{
     HostPushRegistrationState, PUSH_MAX_AUTO_RETRIES, PUSH_RETRY_BASE_DELAY_MS,
     PUSH_RETRY_MAX_DELAY_MS, PushRegistrationCoordinator, PushRegistrationPlan,
-    candidate_push_relay_urls, compute_push_registration_fingerprint, plan_push_registration,
-    push_retry_delay_ms,
+    PushRegistrationPlanInput, candidate_push_relay_urls, compute_push_registration_fingerprint,
+    plan_push_registration, push_retry_delay_ms,
 };
 pub use crate::render_payload::{
-    ChatRenderPayload, DiffPayloadError, DiffResultPayload, SubagentRenderPayload,
-    active_turn_for_replica, compute_diff_payload_json, group_replica_rows, normalize_view_slots,
-    render_chat_payload_json, render_subagent_payload_json, render_subagent_rows_json,
+    ChatRenderPayload, DerivedChatSlots, DiffPayloadError, DiffResultPayload,
+    SubagentRenderPayload, active_turn_for_replica, compute_diff_payload_json, group_replica_rows,
+    normalize_view_slots, render_chat_payload_json, render_subagent_payload_json,
 };
 pub use crate::replica::{
     ChatViewReplica, PagePrependRequest, PatchApplyOutcome, PrependOutcome, PrependRejectReason,
@@ -54,10 +55,10 @@ pub use crate::transport_policy::{
     RELAY_TICKET_PREFETCH_MS, RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, TransportConstants,
     WAKEUP_PING_TIMEOUT_MS, WEB_DIAL_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_GOING_AWAY,
     WS_CLOSE_HOST_OFFLINE, WS_CLOSE_KEEPALIVE_TIMEOUT, WS_CLOSE_NORMAL, WS_CLOSE_PAIRING_FAILED,
-    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH, WsCloseKind,
-    allocate_monotonic_hello_ms, classify_ws_close_code, classify_ws_close_to_retry_failure,
-    dial_error_priority, is_terminal_ws_close_code, merge_host_hello_endpoints,
-    pick_higher_priority_failure,
+    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH,
+    WsCloseClassification, WsCloseKind, allocate_monotonic_hello_ms, classify_ws_close,
+    classify_ws_close_code, classify_ws_close_to_retry_failure, dial_error_priority,
+    is_terminal_ws_close_code, merge_host_hello_endpoints, pick_higher_priority_failure,
 };
 
 pub mod base32;

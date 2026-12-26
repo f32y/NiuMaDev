@@ -3,7 +3,10 @@ import {
   type ByteTransport,
   type TransportCloseReason,
   TransportDialError,
+  classifyWsClose,
   classifyWsCloseCode,
+  closeReasonToDialErrorKind,
+  getTransportConstants,
   logDiagnostic,
 } from "./types";
 
@@ -151,10 +154,11 @@ export class WebSocketByteTransport implements ByteTransport {
         finish(new TransportDialError("transport", `WebSocket connect error (${endpoint})`));
       };
       ws.onclose = (ev: CloseEvent) => {
+        const classified = classifyWsClose(ev.code, ev.reason, false);
         finish(
           new TransportDialError(
-            ev.code === 4404 ? "host_offline" : "transport",
-            `WebSocket closed during dial (${ev.code})`,
+            classified.dialErrorKind,
+            `WebSocket closed during dial (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`,
           ),
         );
       };
@@ -195,7 +199,7 @@ export class WebSocketByteTransport implements ByteTransport {
     this.ws.send(payload);
   }
 
-  recvBinary(timeoutMs = 10_000): Promise<Uint8Array> {
+  recvBinary(timeoutMs = getTransportConstants().handshakeTimeoutMs): Promise<Uint8Array> {
     if (this.recvQueue.length > 0) {
       return Promise.resolve(this.recvQueue.shift()!);
     }
@@ -203,11 +207,7 @@ export class WebSocketByteTransport implements ByteTransport {
     if (this.closedReason) {
       return Promise.reject(
         new TransportDialError(
-          this.closedReason.kind === "device_revoked"
-            ? "device_revoked"
-            : this.closedReason.kind === "host_offline"
-              ? "host_offline"
-              : "transport",
+          closeReasonToDialErrorKind(this.closedReason),
           `WebSocket closed: ${this.closedReason.kind}`,
         ),
       );
@@ -275,11 +275,7 @@ export class WebSocketByteTransport implements ByteTransport {
       const waiter = this.waiters.shift()!;
       waiter.reject(
         new TransportDialError(
-          reason.kind === "device_revoked"
-            ? "device_revoked"
-            : reason.kind === "host_offline"
-              ? "host_offline"
-              : "transport",
+          closeReasonToDialErrorKind(reason),
           `WebSocket closed: ${reason.kind}`,
         ),
       );

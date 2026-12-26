@@ -2,6 +2,20 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  type ChatRenderPayload,
+  HTML_RENDER_DOCUMENT_CSP,
+  type PairedHostEndpoints,
+  type PushRegistrationPlan,
+  type TransportConstants,
+  WS_CLOSE_DEVICE_REVOKED,
+  WS_CLOSE_HOST_OFFLINE,
+  WS_CLOSE_KEEPALIVE_TIMEOUT,
+  WS_CLOSE_PAIRING_FAILED,
+  WS_CLOSE_RELAY_QUOTA,
+  WS_CLOSE_VERSION_MISMATCH,
+  type WsCloseClassification,
+} from "../protocol/generated";
+import {
   WasmBackgroundTaskSyncEngine,
   WasmChatReplica,
   WasmChatSyncEngine,
@@ -9,20 +23,29 @@ import {
   WasmDeviceKey,
   WasmHostCatalogSyncEngine,
   WasmSubagentSyncEngine,
+  allocateMonotonicHelloMs,
   buildQuestionAnswersJson,
+  classifyWsCloseCodeJson,
+  computePushFingerprintJson,
   computeToolDiffJson,
   decodeBase64Url32,
   decryptPushPayloadJson,
+  dialErrorPriority,
   htmlRenderDocumentCsp,
   initSync,
   isClientMcpApprovalOptionId,
+  isInlineSigilBoundary,
+  mergeHostHelloEndpointsJson,
+  normalizeProviderLogoKey,
   orderRelayUrlsJson,
   parsePairingUri,
+  planPushRegistrationJson,
   questionFormDefaultsJson,
   questionOtherOptionSentinel,
   sanitizeExternalHttpUrl,
   sealPushPayloadJson,
   sha256Hex,
+  transportConstantsJson,
   validateQuestionAnswersJson,
   wrapHtmlRenderDocument,
 } from "./loader";
@@ -281,6 +304,7 @@ describe("nmd_web_core WASM module", () => {
     expect(sanitizeExternalHttpUrl("javascript:alert(1)")).toBeUndefined();
     expect(sanitizeExternalHttpUrl("https://example.com/a b")).toBeUndefined();
 
+    expect(htmlRenderDocumentCsp()).toBe(HTML_RENDER_DOCUMENT_CSP);
     expect(htmlRenderDocumentCsp()).toContain("connect-src 'none'");
     const wrapped = wrapHtmlRenderDocument("<html><head><title>X</title></head><body>Hi</body></html>");
     expect(wrapped).toContain('http-equiv="Content-Security-Policy"');
@@ -369,5 +393,223 @@ describe("nmd_web_core WASM module", () => {
       ),
     ) as Record<string, unknown>;
     expect(builtStale).toEqual({ choice: "a", count: 7 });
+  });
+
+  it("exports transport policy, WS close classification, endpoint merge, push planner, and composer helpers", () => {
+    const constants = JSON.parse(transportConstantsJson()) as TransportConstants;
+    expect(constants.wsCloseVersionMismatch).toBe(WS_CLOSE_VERSION_MISMATCH);
+    expect(constants.wsClosePairingFailed).toBe(WS_CLOSE_PAIRING_FAILED);
+    expect(constants.wsCloseDeviceRevoked).toBe(WS_CLOSE_DEVICE_REVOKED);
+    expect(constants.wsCloseHostOffline).toBe(WS_CLOSE_HOST_OFFLINE);
+    expect(constants.wsCloseKeepaliveTimeout).toBe(WS_CLOSE_KEEPALIVE_TIMEOUT);
+    expect(constants.wsCloseRelayQuota).toBe(WS_CLOSE_RELAY_QUOTA);
+    expect(constants.lanDialTimeoutMs).toBe(3_000);
+    expect(constants.relayDialTimeoutMs).toBe(12_000);
+    expect(constants.rpcTimeoutMs).toBe(20_000);
+    expect(constants.keepaliveIdleMs).toBe(25_000);
+    expect(constants.keepalivePongTimeoutMs).toBe(5_000);
+    expect(constants.earlyBinaryBufferCap).toBe(16);
+    expect(constants.relayToLanUpgradeIntervalMs).toBe(120_000);
+
+    const quotaClose = JSON.parse(
+      classifyWsCloseCodeJson(WS_CLOSE_RELAY_QUOTA, "quota", false),
+    ) as WsCloseClassification;
+    expect(quotaClose.wsCloseKind).toBe("relay_quota_exceeded");
+    expect(quotaClose.isTerminal).toBe(false);
+    expect(quotaClose.dialErrorKind).toBe("relay_quota_exceeded");
+
+    const revokedClose = JSON.parse(
+      classifyWsCloseCodeJson(WS_CLOSE_DEVICE_REVOKED, undefined, false),
+    ) as WsCloseClassification;
+    expect(revokedClose.wsCloseKind).toBe("device_revoked");
+    expect(revokedClose.isTerminal).toBe(true);
+    expect(revokedClose.retryFailureKind).toEqual({ kind: "device_revoked" });
+
+    const droppedClose = JSON.parse(
+      classifyWsCloseCodeJson(1006, "", true),
+    ) as WsCloseClassification;
+    expect(droppedClose.wsCloseKind).toBe("transport");
+    expect(droppedClose.dialErrorKind).toBe("closed_after_preface");
+    expect(droppedClose.retryFailureKind).toEqual({ kind: "closed_after_preface" });
+
+    expect(dialErrorPriority("version_mismatch")).toBeGreaterThan(
+      dialErrorPriority("device_revoked"),
+    );
+    expect(dialErrorPriority("host_offline")).toBeGreaterThan(
+      dialErrorPriority("relay_quota_exceeded"),
+    );
+    expect(dialErrorPriority("relay_quota_exceeded")).toBeGreaterThan(dialErrorPriority("config"));
+    expect(dialErrorPriority("unknown_kind")).toBe(0);
+
+    const preserved = JSON.parse(
+      mergeHostHelloEndpointsJson(
+        JSON.stringify({
+          lanAddresses: ["192.168.1.5:47470"],
+          lanWtCertHashes: ["hash-old"],
+          lanWssUrls: ["wss://old.example/v3"],
+          relay: { url: "https://relay-old.example", accessKey: "k" },
+        } satisfies PairedHostEndpoints),
+        JSON.stringify({
+          hostId: "0123456789abcdef",
+          hostName: "Studio",
+          platform: "macos",
+          appVersion: "3.0.0",
+          protocolVersion: 3,
+          lanAddresses: [],
+          lanWtCertHashes: [],
+          lanWssUrls: [],
+          relay: null,
+        }),
+      ),
+    ) as PairedHostEndpoints;
+    expect(preserved.lanAddresses).toEqual(["192.168.1.5:47470"]);
+    expect(preserved.lanWtCertHashes).toEqual(["hash-old"]);
+    expect(preserved.lanWssUrls).toEqual(["wss://old.example/v3"]);
+    expect(preserved.relay?.url).toBe("https://relay-old.example");
+
+    expect(allocateMonotonicHelloMs(0, 0)).toBe(1);
+    expect(allocateMonotonicHelloMs(500, 100)).toBe(501);
+    expect(allocateMonotonicHelloMs(500, 900)).toBe(900);
+
+    const fpA = computePushFingerprintJson(
+      "sub-token-1",
+      JSON.stringify(["question_asked", "turn_finished"]),
+      "production",
+      JSON.stringify(["https://relay-a.example", "https://relay-b.example"]),
+    );
+    const fpB = computePushFingerprintJson(
+      " sub-token-1 ",
+      JSON.stringify(["turn_finished", "question_asked", "turn_finished"]),
+      "production",
+      JSON.stringify([" https://relay-a.example ", "https://relay-b.example", "https://relay-a.example"]),
+    );
+    expect(fpA).toHaveLength(64);
+    expect(fpA).toBe(fpB);
+
+    const regPlan = JSON.parse(
+      planPushRegistrationJson(
+        JSON.stringify({
+          desiredFingerprint: fpA,
+          lastRegisteredFingerprint: undefined,
+          isOnline: true,
+          nextRetryAtMs: undefined,
+          nowMs: 1_000,
+        }),
+      ),
+    ) as PushRegistrationPlan;
+    expect(regPlan).toEqual({ action: "register", fingerprint: fpA });
+
+    const backoffPlan = JSON.parse(
+      planPushRegistrationJson(
+        JSON.stringify({
+          desiredFingerprint: fpA,
+          lastRegisteredFingerprint: undefined,
+          isOnline: true,
+          nextRetryAtMs: 5_000,
+          nowMs: 4_999,
+        }),
+      ),
+    ) as PushRegistrationPlan;
+    expect(backoffPlan).toEqual({ action: "no_op" });
+
+    expect(isInlineSigilBoundary("")).toBe(true);
+    expect(isInlineSigilBoundary("hello ")).toBe(true);
+    expect(isInlineSigilBoundary("open(")).toBe(true);
+    expect(isInlineSigilBoundary("中文（")).toBe(true);
+    expect(isInlineSigilBoundary("user")).toBe(false);
+
+    expect(normalizeProviderLogoKey("claude-code")).toBe("claudecode");
+    expect(normalizeProviderLogoKey("unknown-provider")).toBeUndefined();
+  });
+
+  it("projects DerivedChatSlots and semantic WorkGroup summaries from WasmChatReplica", () => {
+    const replica = WasmChatReplica.fromSnapshotJson(
+      JSON.stringify({
+        sessionId: "chat-derived",
+        cursor: { revision: 1, startIndex: 0, endIndex: 2, totalItems: 2 },
+        slots: {
+          title: "Derived Chat",
+          phase: "ready",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              optionCategory: "model",
+              type: "select",
+              currentValue: "claude-sonnet",
+              options: [{ value: "claude-sonnet", name: "Sonnet" }],
+            },
+            {
+              id: "reasoning_effort",
+              name: "Effort",
+              optionCategory: "thought_level",
+              type: "select",
+              currentValue: "high",
+              options: [{ value: "high", name: "High" }],
+            },
+          ],
+          commands: [],
+          plan: [{ content: "Done step", status: "completed" }],
+          pendingPermissions: [],
+          usage: null,
+          lastError: null,
+          rewindCapabilities: { conversation: false, files: true },
+          subagents: [
+            {
+              subagentId: "sub-1",
+              turn: 1,
+              label: "Worker",
+              status: "running",
+              startedAtMs: 100,
+              isBackground: false,
+              canStop: true,
+              hasTranscript: true,
+            },
+          ],
+        },
+        items: [
+          {
+            kind: "tool_call",
+            id: "tc-1",
+            turn: 1,
+            toolCallId: "call-1",
+            name: "edit_file",
+            title: "Edit a.ts",
+            toolType: "edit",
+            status: "completed",
+            locations: [{ path: "src/a.ts" }],
+            createdAtMs: 100,
+          },
+          {
+            kind: "tool_call",
+            id: "tc-2",
+            turn: 1,
+            toolCallId: "call-2",
+            name: "edit_file",
+            title: "Edit b.ts",
+            toolType: "edit",
+            status: "completed",
+            locations: [{ path: "src/b.ts" }],
+            createdAtMs: 101,
+          },
+        ],
+      }),
+    );
+
+    const payload = JSON.parse(replica.renderPayloadJson(false, false, null)) as ChatRenderPayload;
+    expect(payload.derived.isWorking).toBe(true);
+    expect(payload.derived.canCancel).toBe(false);
+    expect(payload.derived.hasActivePlan).toBe(false);
+    expect(payload.derived.defaultRewindScope).toBe("files_only");
+    expect(payload.derived.modelOptionId).toBe("model");
+    expect(payload.derived.effortOptionId).toBe("reasoning_effort");
+
+    const workGroup = payload.rows.find((r) => r.kind === "work_group");
+    expect(workGroup?.kind).toBe("work_group");
+    if (workGroup?.kind === "work_group") {
+      expect(workGroup.semanticSummary).toBe("Edited 2 files");
+    }
+
+    replica.free();
   });
 });

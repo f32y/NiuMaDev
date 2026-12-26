@@ -135,6 +135,31 @@ pub fn classify_ws_close_to_retry_failure(
     }
 }
 
+/// Combined WebSocket close classification bundling protocol kind, terminal flag,
+/// retry-policy failure, and dial error ranking kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WsCloseClassification {
+    pub ws_close_kind: WsCloseKind,
+    pub is_terminal: bool,
+    pub retry_failure_kind: DialFailureKind,
+    pub dial_error_kind: DialErrorKind,
+}
+
+/// Classifies a WebSocket close code into its protocol category, terminal flag,
+/// retry failure kind, and dial error ranking kind.
+pub fn classify_ws_close(code: u16, reason: &str, after_preface: bool) -> WsCloseClassification {
+    let ws_close_kind = classify_ws_close_code(code);
+
+    WsCloseClassification {
+        ws_close_kind,
+        is_terminal: ws_close_kind.is_terminal(),
+        retry_failure_kind: classify_ws_close_to_retry_failure(code, reason, after_preface),
+        dial_error_kind: ws_close_kind.to_dial_error_kind(after_preface),
+    }
+}
+
 /// Serializable bundle of all v3 remote transport close codes, timeouts, and buffer caps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -418,6 +443,21 @@ mod tests {
             WsCloseKind::Transport.to_dial_error_kind(false),
             DialErrorKind::Transport
         );
+
+        let revoked = classify_ws_close(WS_CLOSE_DEVICE_REVOKED, "", false);
+        assert_eq!(revoked.ws_close_kind, WsCloseKind::DeviceRevoked);
+        assert!(revoked.is_terminal);
+        assert_eq!(revoked.retry_failure_kind, DialFailureKind::DeviceRevoked);
+        assert_eq!(revoked.dial_error_kind, DialErrorKind::DeviceRevoked);
+
+        let dropped = classify_ws_close(1006, "", true);
+        assert_eq!(dropped.ws_close_kind, WsCloseKind::Transport);
+        assert!(!dropped.is_terminal);
+        assert_eq!(
+            dropped.retry_failure_kind,
+            DialFailureKind::ClosedAfterPreface
+        );
+        assert_eq!(dropped.dial_error_kind, DialErrorKind::ClosedAfterPreface);
     }
 
     #[test]

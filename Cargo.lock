@@ -5051,6 +5051,7 @@ version = "0.1.0"
 dependencies = [
  "nmd_base",
  "nmd_chat",
+ "nmd_chat_core",
  "nmd_protocol",
  "nmd_remote",
  "nmd_remote_core",
@@ -6457,6 +6458,7 @@ dependencies = [
 name = "protocol-codegen"
 version = "0.1.0"
 dependencies = [
+ "nmd_html_render",
  "nmd_protocol",
  "nmd_remote_core",
  "schemars 1.2.3",

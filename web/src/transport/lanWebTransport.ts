@@ -3,10 +3,11 @@ import {
   type ByteTransport,
   type TransportCloseReason,
   TransportDialError,
+  classifyWsCloseCode,
+  closeReasonToDialErrorKind,
+  getTransportConstants,
   logDiagnostic,
 } from "./types";
-
-const MAX_WT_FRAME_BYTES = 65_535 + 1024;
 
 interface WebTransportLike {
   readonly ready: Promise<void>;
@@ -185,7 +186,7 @@ export class WebTransportLanTransport implements ByteTransport {
       return Promise.reject(new TransportDialError("transport", "WebTransport already closed"));
     }
 
-    if (bytes.byteLength > MAX_WT_FRAME_BYTES) {
+    if (bytes.byteLength > getTransportConstants().maxWtMessageBytes) {
       return Promise.reject(new TransportDialError("transport", "WebTransport frame too large"));
     }
 
@@ -200,14 +201,17 @@ export class WebTransportLanTransport implements ByteTransport {
     return next;
   }
 
-  recvBinary(timeoutMs = 10_000): Promise<Uint8Array> {
+  recvBinary(timeoutMs = getTransportConstants().handshakeTimeoutMs): Promise<Uint8Array> {
     if (this.recvQueue.length > 0) {
       return Promise.resolve(this.recvQueue.shift()!);
     }
 
     if (this.closedReason) {
       return Promise.reject(
-        new TransportDialError("transport", `WebTransport closed: ${this.closedReason.kind}`),
+        new TransportDialError(
+          closeReasonToDialErrorKind(this.closedReason),
+          `WebTransport closed: ${this.closedReason.kind}`,
+        ),
       );
     }
 
@@ -251,21 +255,7 @@ export class WebTransportLanTransport implements ByteTransport {
     try {
       const info = await this.wt.closed;
       const code = info?.closeCode ?? 1000;
-
-      if (code === 4403) {
-        this.finishClose({ kind: "device_revoked" });
-      } else if (code === 4400) {
-        this.finishClose({ kind: "version_mismatch" });
-      } else if (code === 4408) {
-        this.finishClose({ kind: "keepalive_timeout" });
-      } else if (code === 1000) {
-        this.finishClose({ kind: "normal" });
-      } else {
-        this.finishClose({
-          kind: "transport",
-          message: `WebTransport closed (${code}${info?.reason ? `: ${info.reason}` : ""})`,
-        });
-      }
+      this.finishClose(classifyWsCloseCode(code, info?.reason ?? "", false));
     } catch (err) {
       this.finishClose({ kind: "transport", message: String(err) });
     }
@@ -305,7 +295,7 @@ export class WebTransportLanTransport implements ByteTransport {
 
         const len = new DataView(lenBytes.buffer, lenBytes.byteOffset, 4).getUint32(0, true);
 
-        if (len > MAX_WT_FRAME_BYTES) {
+        if (len > getTransportConstants().maxWtMessageBytes) {
           this.close(1009, "frame too large");
           this.finishClose({ kind: "protocol_error", message: `Oversized WT frame (${len})` });
           return;
@@ -350,7 +340,7 @@ export class WebTransportLanTransport implements ByteTransport {
       const waiter = this.waiters.shift()!;
       waiter.reject(
         new TransportDialError(
-          reason.kind === "device_revoked" ? "device_revoked" : "transport",
+          closeReasonToDialErrorKind(reason),
           `WebTransport closed: ${reason.kind}`,
         ),
       );

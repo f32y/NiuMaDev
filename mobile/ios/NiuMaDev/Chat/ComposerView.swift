@@ -26,6 +26,10 @@ struct ComposerView: View {
         session.state.slots
     }
 
+    private var derived: DerivedChatSlots {
+        session.state.derived
+    }
+
     private var queuedPrompts: [QueuedPromptPayload] {
         slots.queuedPrompts ?? []
     }
@@ -44,7 +48,7 @@ struct ComposerView: View {
         let includeSkills = session.appModel.codexMergeSkills
 
         return slots.commands.filter { cmd in
-            if cmd.commandType == "skill" && !includeSkills {
+            if cmd.commandType == .skill && !includeSkills {
                 return false
             }
             if query.isEmpty {
@@ -57,14 +61,8 @@ struct ComposerView: View {
 
     private var atMentionQuery: String? {
         guard let atIdx = draftText.lastIndex(of: "@") else { return nil }
-
-        if atIdx > draftText.startIndex {
-            let prev = draftText[draftText.index(before: atIdx)]
-            if !prev.isWhitespace && !prev.isNewline {
-                return nil
-            }
-        }
-
+        let prefix = String(draftText[..<atIdx])
+        guard isInlineSigilBoundary(text: prefix) else { return nil }
         let token = String(draftText[draftText.index(after: atIdx)...])
 
         if token.contains(" ") || token.contains("\n") {
@@ -75,13 +73,24 @@ struct ComposerView: View {
     }
 
     private var modelConfigOption: ChatConfigOptionPayload? {
-        slots.configOptions.first { $0.isModelOption && $0.type != "boolean" }
+        if let modelId = derived.modelOptionId,
+           let matched = slots.configOptions.first(where: { $0.id == modelId && $0.type != .boolean }) {
+            return matched
+        }
+        return slots.configOptions.first { $0.isModelOption && $0.type != .boolean }
     }
 
     private var thoughtLevelConfigOption: ChatConfigOptionPayload? {
         let modelId = modelConfigOption?.id
+
+        if let effortId = derived.effortOptionId,
+           effortId != modelId,
+           let matched = slots.configOptions.first(where: { $0.id == effortId && $0.type != .boolean }) {
+            return matched
+        }
+
         return slots.configOptions.first { opt in
-            opt.id != modelId && opt.isThoughtLevelOption && opt.type != "boolean"
+            opt.id != modelId && opt.isThoughtLevelOption && opt.type != .boolean
         }
     }
 
@@ -149,7 +158,7 @@ struct ComposerView: View {
                             .font(.caption.weight(.semibold))
 
                         if let paused = slots.queuePausedReason {
-                            Text("· \(paused.capitalized)")
+                            Text("· \(paused.rawValue.capitalized)")
                                 .font(.caption2)
                                 .foregroundStyle(Theme.attention)
                         }
@@ -283,7 +292,7 @@ struct ComposerView: View {
                                 .font(Theme.mono(13, weight: .semibold))
                                 .foregroundStyle(Theme.accent)
 
-                            if cmd.commandType == "skill" {
+                            if cmd.commandType == .skill {
                                 Text("skill")
                                     .font(.caption2)
                                     .foregroundStyle(Theme.secondary)
@@ -321,9 +330,9 @@ struct ComposerView: View {
                         insertFileReference(file)
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: file.referenceType == "directory" ? "folder.fill" : "doc.text")
+                            Image(systemName: file.referenceType == .directory ? "folder.fill" : "doc.text")
                                 .font(.caption)
-                                .foregroundStyle(file.referenceType == "directory" ? Theme.directory : Theme.secondary)
+                                .foregroundStyle(file.referenceType == .directory ? Theme.directory : Theme.secondary)
 
                             Text(file.relativePath)
                                 .font(Theme.mono(12))
@@ -383,7 +392,7 @@ struct ComposerView: View {
 
                 ForEach(references) { ref in
                     HStack(spacing: 4) {
-                        Image(systemName: ref.referenceType == "directory" ? "folder" : "doc")
+                        Image(systemName: ref.referenceType == .directory ? "folder" : "doc")
                             .font(.caption2)
                         Text(ref.relativePath)
                             .font(.caption2.weight(.medium))
@@ -407,7 +416,7 @@ struct ComposerView: View {
 
     private var inputField: some View {
         TextField(
-            slots.isWorking ? tr("Queue or steer message...") : tr("Ask NiuMaDev... (/ commands, @ files)"),
+            derived.isWorking ? tr("Queue or steer message...") : tr("Ask NiuMaDev... (/ commands, @ files)"),
             text: $draftText,
             axis: .vertical
         )
@@ -452,7 +461,7 @@ struct ComposerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 6) {
-                if slots.isWorking {
+                if derived.canCancel {
                     Button {
                         session.cancelTurn()
                     } label: {
@@ -615,7 +624,7 @@ struct ComposerView: View {
 
     @ViewBuilder
     private func configOptionControl(_ opt: ChatConfigOptionPayload) -> some View {
-        if opt.type == "boolean" {
+        if opt.type == .boolean {
             let enabled = opt.currentValue == "true"
 
             Button {
@@ -663,7 +672,7 @@ struct ComposerView: View {
 
     @ViewBuilder
     private var sendActionButton: some View {
-        if slots.isWorking && canSend {
+        if derived.isWorking && canSend {
             Menu {
                 Button {
                     send(intent: .queue)

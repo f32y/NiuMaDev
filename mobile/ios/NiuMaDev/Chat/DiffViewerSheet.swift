@@ -207,30 +207,30 @@ struct DiffViewerSheet: View {
         return raw
     }
 
-    private func prefixSymbol(_ kind: String) -> String {
+    private func prefixSymbol(_ kind: DiffLineType) -> String {
         switch kind {
-        case "added": "+"
-        case "deleted": "-"
-        case "gap": "⋯"
-        default: " "
+        case .added: "+"
+        case .deleted: "-"
+        case .gap: "⋯"
+        case .context, .unknown: " "
         }
     }
 
-    private func lineBackground(_ kind: String) -> Color {
+    private func lineBackground(_ kind: DiffLineType) -> Color {
         switch kind {
-        case "added": Theme.diffAddedBg
-        case "deleted": Theme.diffDeletedBg
-        case "gap": Theme.fill
-        default: Color.clear
+        case .added: Theme.diffAddedBg
+        case .deleted: Theme.diffDeletedBg
+        case .gap: Theme.fill
+        case .context, .unknown: Color.clear
         }
     }
 
-    private func lineTextColor(_ kind: String) -> Color {
+    private func lineTextColor(_ kind: DiffLineType) -> Color {
         switch kind {
-        case "added": Theme.diffAddedText
-        case "deleted": Theme.diffDeletedText
-        case "gap": Theme.secondary
-        default: Theme.ink
+        case .added: Theme.diffAddedText
+        case .deleted: Theme.diffDeletedText
+        case .gap: Theme.secondary
+        case .context, .unknown: Theme.ink
         }
     }
 }

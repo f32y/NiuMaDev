@@ -1,25 +1,34 @@
 import { create } from "zustand";
 import { type Locale, detectDefaultLocale } from "../i18n";
 import {
-  ALL_REMOTE_PUSH_KINDS,
   type BackgroundTaskOutputSnapshot,
+  type BackgroundTaskSyncEffect,
   type BlobRef,
+  type CachedHostCatalog,
+  type CatalogSyncEffect,
   type ChatRenderPayload,
+  type ChatSyncEffect,
   type ConversationOutline,
   type FileReference,
-  type NetworkPreference,
-  type PairedHostRecord,
   type ProviderQuotaSnapshot,
   REMOTE_PROTOCOL_MAJOR,
   type RemoteChatSummary,
   type RemoteEvent,
   type RemoteFeedEntry,
   type RemoteHostInfo,
-  type RemoteProviderSummary,
   type RemotePushType,
-  type RemoteWorkspaceSummary,
+  type SubagentRenderPayload,
   type SubagentSummary,
+  type SubagentSyncEffect,
+  type SyncPageConfig,
+  type SyncRpcError,
   type ToolDiff,
+} from "../protocol/generated";
+import {
+  ALL_REMOTE_PUSH_KINDS,
+  type NetworkPreference,
+  type PairedHostRecord,
+  getRelayUrls,
 } from "../protocol/types";
 import { deleteHostPushKey, getOrCreateHostPushKeyB64 } from "../storage/pushVault";
 import {
@@ -36,7 +45,9 @@ import {
 import { remoteManager } from "../transport/manager";
 import { type HostConnectionState, logDiagnostic } from "../transport/types";
 import {
+  PushRegistrationTracker,
   buildWebPushRelayEndpoint,
+  computeWebPushFingerprint,
   ensureBrowserPushSubscriptionForRelay,
   getExistingPushSubscription,
   isWebPushSupported,
@@ -50,19 +61,14 @@ import {
   WasmHostCatalogSyncEngine,
   WasmSubagentSyncEngine,
   ensureWasmReady,
+  parsePairingUri,
   sealPushPayloadJson,
 } from "../wasm/loader";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type MainTab = "feed" | "hosts" | "settings";
 
-export interface HostCache {
-  workspaces: RemoteWorkspaceSummary[];
-  providers: RemoteProviderSummary[];
-  providerQuotas: ProviderQuotaSnapshot[];
-  chats: RemoteChatSummary[];
-  feed: RemoteFeedEntry[];
-}
+export type HostCache = CachedHostCatalog;
 
 export interface CrossHostFeedEntry extends RemoteFeedEntry {
   hostId: string;
@@ -263,61 +269,13 @@ interface AppStoreState {
 type StoreSet = (fn: (s: AppStoreState) => Partial<AppStoreState>) => void;
 type StoreGet = () => AppStoreState;
 
-const WEB_PAGE_SIZE = 80;
+const WEB_SYNC_PAGE_CONFIG: SyncPageConfig = {
+  initialPageSize: 80,
+  olderPageSize: 80,
+};
 const IDLE_HIDDEN_DETACH_MS = 5 * 60 * 1_000;
 
-interface SyncRpcErrorDto {
-  message: string;
-  channelClosed?: boolean;
-}
-
-type SyncRpcResultDto<T> =
-  | { status: "ok"; data: T }
-  | { status: "err"; error: SyncRpcErrorDto };
-
-type ChatSyncEffectDto =
-  | { kind: "read_chat_cache"; epoch: number; hostId: string; chatId: string }
-  | {
-      kind: "write_chat_cache";
-      hostId: string;
-      chatId: string;
-      snapshot: Record<string, unknown>;
-      debounced: boolean;
-    }
-  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
-  | { kind: "send_fire_and_forget"; hostId: string; command: Record<string, unknown> }
-  | { kind: "emit_render_state"; immediate: boolean }
-  | { kind: "retry_connection"; hostId: string }
-  | { kind: "request_host_refresh"; hostId: string }
-  | { kind: "notify_error"; message: string }
-  | { kind: "prompt_submit_aborted"; message: string };
-
-type SubagentSyncEffectDto =
-  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
-  | { kind: "send_fire_and_forget"; hostId: string; command: Record<string, unknown> }
-  | { kind: "emit_render_state" }
-  | { kind: "notify_error"; message: string };
-
-type BgTaskSyncEffectDto =
-  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
-  | { kind: "send_fire_and_forget"; hostId: string; command: Record<string, unknown> }
-  | { kind: "emit_render_state" };
-
-type CatalogSyncEffectDto =
-  | { kind: "read_host_cache"; hostId: string }
-  | { kind: "write_host_cache"; hostId: string; snapshot: HostCache }
-  | { kind: "evict_host_cache"; hostId: string }
-  | { kind: "evict_chat_cache"; hostId: string; chatId: string }
-  | { kind: "schedule_host_ready_fallback"; hostId: string; generation: number; delayMs: number }
-  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
-  | { kind: "retry_connection"; hostId: string }
-  | {
-      kind: "emit_catalog_changed";
-      hostId: string | null;
-      hostsChanged: boolean;
-      hostDataChanged: boolean;
-      feedChanged: boolean;
-    };
+type SyncRpcResult<T> = { status: "ok"; data: T } | { status: "err"; error: SyncRpcError };
 
 let chatSyncEngine: WasmChatSyncEngine | null = null;
 let subagentSyncEngine: WasmSubagentSyncEngine | null = null;
@@ -327,15 +285,36 @@ let catalogSyncEngine: WasmHostCatalogSyncEngine | null = null;
 let activeSubagentTarget: { hostId: string; chatId: string } | null = null;
 let activeBgTaskTarget: { hostId: string; chatId: string; taskId: string } | null = null;
 
+const pushRegistrationTracker = new PushRegistrationTracker();
+const pushRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearPushRetryTimer(hostId: string): void {
+  const timer = pushRetryTimers.get(hostId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pushRetryTimers.delete(hostId);
+  }
+}
+
+function clearAllPushRetryTimers(): void {
+  for (const timer of pushRetryTimers.values()) {
+    clearTimeout(timer);
+  }
+  pushRetryTimers.clear();
+}
+
 function getChatSync(): WasmChatSyncEngine {
   if (!chatSyncEngine) {
-    chatSyncEngine = new WasmChatSyncEngine(WEB_PAGE_SIZE, WEB_PAGE_SIZE);
+    chatSyncEngine = new WasmChatSyncEngine(
+      WEB_SYNC_PAGE_CONFIG.initialPageSize,
+      WEB_SYNC_PAGE_CONFIG.olderPageSize,
+    );
   }
   return chatSyncEngine;
 }
 
-function stepChatSync(input: Record<string, unknown>): ChatSyncEffectDto[] {
-  return JSON.parse(getChatSync().stepJson(JSON.stringify(input))) as ChatSyncEffectDto[];
+function stepChatSync(input: Record<string, unknown>): ChatSyncEffect[] {
+  return JSON.parse(getChatSync().stepJson(JSON.stringify(input))) as ChatSyncEffect[];
 }
 
 function readChatRenderState(): {
@@ -362,12 +341,15 @@ function resetChatSync(): void {
 
 function getSubagentSync(): WasmSubagentSyncEngine {
   if (!subagentSyncEngine) {
-    subagentSyncEngine = new WasmSubagentSyncEngine(WEB_PAGE_SIZE, WEB_PAGE_SIZE);
+    subagentSyncEngine = new WasmSubagentSyncEngine(
+      WEB_SYNC_PAGE_CONFIG.initialPageSize,
+      WEB_SYNC_PAGE_CONFIG.olderPageSize,
+    );
   }
   return subagentSyncEngine;
 }
 
-function stepSubagentSync(input: Record<string, unknown>): SubagentSyncEffectDto[] {
+function stepSubagentSync(input: Record<string, unknown>): SubagentSyncEffect[] {
   if (input.kind === "open") {
     activeSubagentTarget = {
       hostId: String(input.hostId),
@@ -376,22 +358,13 @@ function stepSubagentSync(input: Record<string, unknown>): SubagentSyncEffectDto
   } else if (input.kind === "close") {
     activeSubagentTarget = null;
   }
-  return JSON.parse(getSubagentSync().stepJson(JSON.stringify(input))) as SubagentSyncEffectDto[];
+  return JSON.parse(getSubagentSync().stepJson(JSON.stringify(input))) as SubagentSyncEffect[];
 }
 
 function readSubagentDrawerState(): SubagentDrawerState | null {
   if (!subagentSyncEngine || !activeSubagentTarget) return null;
   const raw = subagentSyncEngine.renderPayloadJson();
-  const parsed = JSON.parse(raw) as {
-    subagentId: string;
-    summary: SubagentSummary | null;
-    revision: number;
-    totalItems: number;
-    rows: unknown[];
-    hasOlder: boolean;
-    isLoading: boolean;
-    errorMessage?: string | null;
-  };
+  const parsed = JSON.parse(raw) as SubagentRenderPayload;
   const hasReplica =
     parsed.revision > 0 ||
     parsed.rows.length > 0 ||
@@ -422,7 +395,7 @@ function getBgTaskSync(): WasmBackgroundTaskSyncEngine {
   return bgTaskSyncEngine;
 }
 
-function stepBgTaskSync(input: Record<string, unknown>): BgTaskSyncEffectDto[] {
+function stepBgTaskSync(input: Record<string, unknown>): BackgroundTaskSyncEffect[] {
   if (input.kind === "open") {
     activeBgTaskTarget = {
       hostId: String(input.hostId),
@@ -432,7 +405,7 @@ function stepBgTaskSync(input: Record<string, unknown>): BgTaskSyncEffectDto[] {
   } else if (input.kind === "close") {
     activeBgTaskTarget = null;
   }
-  return JSON.parse(getBgTaskSync().stepJson(JSON.stringify(input))) as BgTaskSyncEffectDto[];
+  return JSON.parse(getBgTaskSync().stepJson(JSON.stringify(input))) as BackgroundTaskSyncEffect[];
 }
 
 function readBgTaskDrawerState(): BgTaskDrawerState | null {
@@ -462,8 +435,8 @@ function getCatalogSync(): WasmHostCatalogSyncEngine {
   return catalogSyncEngine;
 }
 
-function stepCatalogSync(input: Record<string, unknown>): CatalogSyncEffectDto[] {
-  return JSON.parse(getCatalogSync().stepJson(JSON.stringify(input))) as CatalogSyncEffectDto[];
+function stepCatalogSync(input: Record<string, unknown>): CatalogSyncEffect[] {
+  return JSON.parse(getCatalogSync().stepJson(JSON.stringify(input))) as CatalogSyncEffect[];
 }
 
 function readCatalogHostData(hostId: string): HostCache | null {
@@ -576,7 +549,7 @@ async function evictCachedHostSnapshots(hostId: string): Promise<void> {
 
 function buildPersistableHostInfo(
   hostId: string,
-  cache: HostCache,
+  cache: CachedHostCatalog,
   state: AppStoreState,
 ): RemoteHostInfo {
   const rec = state.hosts.find((h) => h.hostId === hostId);
@@ -589,7 +562,7 @@ function buildPersistableHostInfo(
     lanAddresses: rec?.lanAddresses ?? [],
     workspaces: cache.workspaces,
     providers: cache.providers,
-    providerQuotas: cache.providerQuotas,
+    providerQuotas: cache.providerQuotas ?? [],
     chats: cache.chats,
   };
 }
@@ -612,7 +585,7 @@ function flushChatRenderState(set: StoreSet, immediate: boolean): void {
 }
 
 async function executeChatEffects(
-  effects: ChatSyncEffectDto[],
+  effects: ChatSyncEffect[],
   set: StoreSet,
   get: StoreGet,
   throwOnPromptAbort = false,
@@ -634,7 +607,7 @@ async function executeChatEffects(
                 snapshotObj = null;
               }
             }
-            let next: ChatSyncEffectDto[];
+            let next: ChatSyncEffect[];
             try {
               next = stepChatSync({
                 kind: "cache_loaded",
@@ -657,8 +630,7 @@ async function executeChatEffects(
 
       case "write_chat_cache": {
         const snapJson = JSON.stringify(eff.snapshot);
-        const cursor = eff.snapshot.cursor as { revision?: number } | undefined;
-        const revision = Number(cursor?.revision ?? 0);
+        const revision = Number(eff.snapshot.cursor?.revision ?? 0);
         void saveCachedChatSnapshot(eff.hostId, eff.chatId, snapJson, revision);
         break;
       }
@@ -697,7 +669,7 @@ async function executeChatEffects(
       }
 
       case "send_rpc": {
-        const op = String(eff.command.op ?? "");
+        const op = eff.command.op;
         const client = remoteManager.getClient(eff.hostId);
 
         if (op === "prompt_submit") {
@@ -711,7 +683,7 @@ async function executeChatEffects(
         }
 
         const runRpc = async (): Promise<void> => {
-          let result: SyncRpcResultDto<unknown>;
+          let result: SyncRpcResult<unknown>;
           try {
             if (!client) throw new Error("Host is offline");
             const data = await client.request(eff.command);
@@ -745,7 +717,7 @@ async function executeChatEffects(
               ? { status: "ok", data: null }
               : result;
 
-          let next: ChatSyncEffectDto[];
+          let next: ChatSyncEffect[];
           try {
             next = stepChatSync({
               kind: responseKind,
@@ -780,7 +752,7 @@ async function executeChatEffects(
 }
 
 async function executeSubagentEffects(
-  effects: SubagentSyncEffectDto[],
+  effects: SubagentSyncEffect[],
   set: StoreSet,
   get: StoreGet,
 ): Promise<void> {
@@ -802,12 +774,12 @@ async function executeSubagentEffects(
         break;
       }
       case "send_rpc": {
-        const op = String(eff.command.op ?? "");
+        const op = eff.command.op;
         const client = remoteManager.getClient(eff.hostId);
 
         pending.push(
           (async () => {
-            let result: SyncRpcResultDto<unknown>;
+            let result: SyncRpcResult<unknown>;
             try {
               if (!client) throw new Error("Host offline");
               const data = await client.request(eff.command);
@@ -830,7 +802,7 @@ async function executeSubagentEffects(
                   : null;
             if (!responseKind) return;
 
-            let next: SubagentSyncEffectDto[];
+            let next: SubagentSyncEffect[];
             try {
               next = stepSubagentSync({
                 kind: responseKind,
@@ -864,7 +836,7 @@ async function executeSubagentEffects(
 }
 
 async function executeBgTaskEffects(
-  effects: BgTaskSyncEffectDto[],
+  effects: BackgroundTaskSyncEffect[],
   set: StoreSet,
 ): Promise<void> {
   const pending: Promise<void>[] = [];
@@ -884,7 +856,7 @@ async function executeBgTaskEffects(
         const client = remoteManager.getClient(eff.hostId);
         pending.push(
           (async () => {
-            let result: SyncRpcResultDto<unknown>;
+            let result: SyncRpcResult<unknown>;
             try {
               if (!client) throw new Error("Host offline");
               const data = await client.request(eff.command);
@@ -899,7 +871,7 @@ async function executeBgTaskEffects(
               };
             }
 
-            let next: BgTaskSyncEffectDto[];
+            let next: BackgroundTaskSyncEffect[];
             try {
               next = stepBgTaskSync({
                 kind: "attach_response",
@@ -933,7 +905,7 @@ async function executeBgTaskEffects(
 }
 
 async function executeCatalogEffects(
-  effects: CatalogSyncEffectDto[],
+  effects: CatalogSyncEffect[],
   set: StoreSet,
   get: StoreGet,
 ): Promise<void> {
@@ -945,7 +917,7 @@ async function executeCatalogEffects(
         pending.push(
           (async () => {
             const cached = await loadCachedHostData(eff.hostId);
-            const mapped: HostCache | null = cached
+            const mapped: CachedHostCatalog | null = cached
               ? {
                   workspaces: cached.info.workspaces,
                   providers: cached.info.providers,
@@ -955,7 +927,7 @@ async function executeCatalogEffects(
                 }
               : null;
 
-            let next: CatalogSyncEffectDto[];
+            let next: CatalogSyncEffect[];
             try {
               next = stepCatalogSync({
                 kind: "cache_loaded",
@@ -1041,12 +1013,12 @@ async function executeCatalogEffects(
       }
 
       case "send_rpc": {
-        const op = String(eff.command.op ?? "");
+        const op = eff.command.op;
         const client = remoteManager.getClient(eff.hostId);
 
         pending.push(
           (async () => {
-            let result: SyncRpcResultDto<unknown>;
+            let result: SyncRpcResult<unknown>;
             try {
               if (!client || client.getState().status !== "online") {
                 throw new Error("Host is not connected");
@@ -1081,7 +1053,7 @@ async function executeCatalogEffects(
                   : null;
             if (!responseKind) return;
 
-            let next: CatalogSyncEffectDto[];
+            let next: CatalogSyncEffect[];
             try {
               next = stepCatalogSync({
                 kind: responseKind,
@@ -1166,9 +1138,16 @@ function applyThemeAttr(theme: ThemeMode): void {
 function extractHashPairingUri(): string | null {
   const hash = window.location.hash;
 
-  if (!hash || !hash.startsWith("#pair=")) return null;
+  if (!hash) return null;
 
-  const fullUrl = window.location.href;
+  const fullUrl = window.location.href || hash;
+
+  try {
+    parsePairingUri(fullUrl);
+  } catch {
+    return null;
+  }
+
   // Scrub PSK and relay key from address bar & history immediately.
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
 
@@ -1259,6 +1238,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     applyThemeAttr(get().theme);
 
+    await ensureWasmReady();
+
     const hashPair = extractHashPairingUri();
     const hashChat = extractHashDeepLinkChat();
     const lna = await queryLocalNetworkPermission();
@@ -1277,8 +1258,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           });
           void executeCatalogEffects(catalogEffects, set, get);
 
-          if (nextState.status === "online" && get().webPushEnabled && !get().guestMode) {
-            void get().syncWebPushForHost(hostId);
+          if (nextState.status === "online") {
+            if (
+              !get().guestMode &&
+              (get().webPushEnabled ||
+                Boolean(pushRegistrationTracker.getHostState(hostId)?.lastRegisteredFingerprint))
+            ) {
+              void get().syncWebPushForHost(hostId);
+            }
+          } else {
+            clearPushRetryTimer(hostId);
+            pushRegistrationTracker.onHostOffline(hostId);
           }
 
           const sel = get().selectedChat;
@@ -1415,6 +1405,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setGuestMode: async (enabled) => {
     remoteManager.shutdownAll();
     clearAllHostFallbackTimers();
+    clearAllPushRetryTimers();
+    pushRegistrationTracker.resetAll();
     cancelActiveChatRaf();
     resetChatSync();
     resetSubagentSync();
@@ -1487,6 +1479,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
 
+      await ensureWasmReady();
       const { subscription: sub } = await ensureBrowserPushSubscriptionForRelay(relayHost.relay);
       const tokenJson = serializePushSubscription(sub);
       const kinds = get().webPushKinds;
@@ -1501,6 +1494,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         const client = remoteManager.getClient(host.hostId);
         if (!client || client.getState().status !== "online") continue;
+
+        const relayUrls = getRelayUrls(host.relay);
+        const fingerprint = computeWebPushFingerprint(tokenJson, kinds, "production", relayUrls);
+        const plan = pushRegistrationTracker.planHost(host.hostId, fingerprint, true, Date.now());
+
+        if (plan.action === "no_op") {
+          registeredCount += 1;
+          continue;
+        }
+
+        if (plan.action !== "register") continue;
+
+        pushRegistrationTracker.markInFlight(host.hostId, plan);
 
         try {
           const { relayUrl: pushRelayUrl } = await resolveWebPushRelay(host.relay);
@@ -1517,6 +1523,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             },
           });
 
+          clearPushRetryTimer(host.hostId);
+          pushRegistrationTracker.recordSuccess(host.hostId, plan);
           registeredCount += 1;
           logDiagnostic(
             "info",
@@ -1524,6 +1532,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`,
           );
         } catch (err) {
+          const retryDelayMs = pushRegistrationTracker.recordFailure(host.hostId, plan, Date.now());
+          if (retryDelayMs !== null) {
+            clearPushRetryTimer(host.hostId);
+            const timer = setTimeout(() => {
+              pushRetryTimers.delete(host.hostId);
+              void get().syncWebPushForHost(host.hostId);
+            }, retryDelayMs);
+            pushRetryTimers.set(host.hostId, timer);
+          }
           logDiagnostic("warn", "webpush", `push_register failed for ${host.hostId}: ${String(err)}`);
         }
       }
@@ -1546,6 +1563,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ webPushBusy: true });
 
     try {
+      clearAllPushRetryTimers();
+
       for (const host of get().hosts) {
         const client = remoteManager.getClient(host.hostId);
         if (client && client.getState().status === "online") {
@@ -1553,6 +1572,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       }
 
+      pushRegistrationTracker.resetAll();
       await unsubscribeBrowserPush();
       localStorage.setItem("nmd:webpush", "0");
       set({ webPushEnabled: false });
@@ -1660,35 +1680,100 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   syncWebPushForHost: async (hostId) => {
-    if (!get().webPushEnabled || get().guestMode) return;
-
-    const host = get().hosts.find((h) => h.hostId === hostId);
-    if (!host?.relay?.url) return;
+    if (get().guestMode) return;
 
     const client = remoteManager.getClient(hostId);
-    if (!client || client.getState().status !== "online") return;
+    const isOnline = Boolean(client && client.getState().status === "online");
+    if (!isOnline || !client) return;
+
+    await ensureWasmReady();
+
+    const host = get().hosts.find((h) => h.hostId === hostId);
+
+    if (!get().webPushEnabled) {
+      const plan = pushRegistrationTracker.planHost(hostId, undefined, true, Date.now());
+      if (plan.action !== "unregister") return;
+
+      pushRegistrationTracker.markInFlight(hostId, plan);
+      try {
+        await client.request({ op: "push_unregister" });
+        clearPushRetryTimer(hostId);
+        pushRegistrationTracker.recordSuccess(hostId, plan);
+      } catch (err) {
+        const retryDelayMs = pushRegistrationTracker.recordFailure(hostId, plan, Date.now());
+        if (retryDelayMs !== null) {
+          clearPushRetryTimer(hostId);
+          const timer = setTimeout(() => {
+            pushRetryTimers.delete(hostId);
+            void get().syncWebPushForHost(hostId);
+          }, retryDelayMs);
+          pushRetryTimers.set(hostId, timer);
+        }
+        logDiagnostic("warn", "webpush", `Failed unregistering Web Push on ${hostId}: ${String(err)}`);
+      }
+      return;
+    }
+
+    if (!host?.relay?.url) return;
+
+    const kinds = get().webPushKinds;
+    const relayUrls = getRelayUrls(host.relay);
 
     try {
+      const existingSub = await getExistingPushSubscription();
+      if (existingSub) {
+        const existingToken = serializePushSubscription(existingSub);
+        const existingFp = computeWebPushFingerprint(existingToken, kinds, "production", relayUrls);
+        const prePlan = pushRegistrationTracker.planHost(hostId, existingFp, true, Date.now());
+        if (prePlan.action === "no_op") {
+          return;
+        }
+      }
+
       const { subscription: sub, relayUrl: pushRelayUrl } =
         await ensureBrowserPushSubscriptionForRelay(host.relay);
-      const keyBase64 = await getOrCreateHostPushKeyB64(hostId);
+      const tokenJson = serializePushSubscription(sub);
+      const fingerprint = computeWebPushFingerprint(tokenJson, kinds, "production", relayUrls);
+      const plan = pushRegistrationTracker.planHost(hostId, fingerprint, true, Date.now());
 
-      await client.request({
-        op: "push_register",
-        registration: {
-          endpoint: buildWebPushRelayEndpoint(pushRelayUrl),
-          token: serializePushSubscription(sub),
-          environment: "production",
-          keyBase64,
-          pushTypes: get().webPushKinds,
-        },
-      });
+      if (plan.action !== "register") return;
 
-      logDiagnostic(
-        "info",
-        "webpush",
-        `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`,
-      );
+      pushRegistrationTracker.markInFlight(hostId, plan);
+
+      try {
+        const keyBase64 = await getOrCreateHostPushKeyB64(hostId);
+
+        await client.request({
+          op: "push_register",
+          registration: {
+            endpoint: buildWebPushRelayEndpoint(pushRelayUrl),
+            token: tokenJson,
+            environment: "production",
+            keyBase64,
+            pushTypes: kinds,
+          },
+        });
+
+        clearPushRetryTimer(hostId);
+        pushRegistrationTracker.recordSuccess(hostId, plan);
+
+        logDiagnostic(
+          "info",
+          "webpush",
+          `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`,
+        );
+      } catch (rpcErr) {
+        const retryDelayMs = pushRegistrationTracker.recordFailure(hostId, plan, Date.now());
+        if (retryDelayMs !== null) {
+          clearPushRetryTimer(hostId);
+          const timer = setTimeout(() => {
+            pushRetryTimers.delete(hostId);
+            void get().syncWebPushForHost(hostId);
+          }, retryDelayMs);
+          pushRetryTimers.set(hostId, timer);
+        }
+        throw rpcErr;
+      }
     } catch (err) {
       logDiagnostic("warn", "webpush", `Failed syncing Web Push on ${hostId}: ${String(err)}`);
     }
@@ -1730,6 +1815,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   forgetHost: async (hostId) => {
+    clearPushRetryTimer(hostId);
+    pushRegistrationTracker.removeHost(hostId);
     const client = remoteManager.getClient(hostId);
     if (client && client.getState().status === "online") {
       await client.request({ op: "push_unregister" }).catch(() => undefined);

@@ -1,5 +1,6 @@
-import CryptoKit
 import Foundation
+
+import NiuMaDevCore
 
 typealias NotificationPushType = RemotePushType
 
@@ -8,7 +9,7 @@ extension RemotePushType {
         switch self {
         case .approvalNeeded, .questionAsked, .artifactReviewNeeded:
             true
-        case .turnFinished, .turnFailed:
+        case .turnFinished, .turnFailed, .unknown:
             false
         }
     }
@@ -30,7 +31,7 @@ struct PushNotificationPayload: Equatable {
     static func resolve(from userInfo: [AnyHashable: Any]) -> PushNotificationPayload? {
         let injectedHost = (userInfo["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let injectedChatId = (userInfo["chatId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let injectedKind = (userInfo["pushType"] as? String).flatMap(NotificationPushType.init(rawValue:))
+        let injectedKind = parseKnownPushType(userInfo["pushType"] as? String)
 
         if let host = injectedHost, !host.isEmpty,
            let chatId = injectedChatId, !chatId.isEmpty {
@@ -41,7 +42,7 @@ struct PushNotificationPayload: Equatable {
             } else if let sealedHost = userInfo["h"] as? String,
                       let sealed = userInfo["s"] as? String,
                       let opened = SealedPushMessage.open(sealed, host: sealedHost) {
-                resolvedKind = NotificationPushType(rawValue: opened.pushType)
+                resolvedKind = knownPushType(opened.pushType)
             } else {
                 resolvedKind = nil
             }
@@ -60,8 +61,24 @@ struct PushNotificationPayload: Equatable {
         return PushNotificationPayload(
             hostId: host,
             chatId: opened.chatId,
-            kind: NotificationPushType(rawValue: opened.pushType)
+            kind: knownPushType(opened.pushType)
         )
+    }
+
+    private static func parseKnownPushType(_ raw: String?) -> NotificationPushType? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+
+        return knownPushType(NotificationPushType(rawValue: trimmed))
+    }
+
+    private static func knownPushType(_ kind: NotificationPushType) -> NotificationPushType? {
+        if case .unknown = kind {
+            return nil
+        }
+
+        return kind
     }
 }
 
@@ -78,28 +95,17 @@ struct ChatNotificationDirective: Equatable {
 }
 
 private enum SealedPushMessage {
-    private static let maxSealedPushBytes = 3072
-    private static let payloadVersion: UInt8 = 3
-
     static func open(_ sealed: String, host: String) -> RemotePushPayload? {
-        let trimmed = sealed.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard trimmed.utf8.count <= maxSealedPushBytes,
-              let data = Data(base64Encoded: trimmed),
-              let key = PushKeys.rawKey(for: host),
-              let box = try? ChaChaPoly.SealedBox(combined: data),
-              let plaintext = try? ChaChaPoly.open(
-                  box,
-                  using: SymmetricKey(data: key),
-                  authenticating: Data(host.utf8)
-              ),
-              let message = try? JSONDecoder().decode(RemotePushPayload.self, from: plaintext),
-              message.v == payloadVersion,
-              message.host == host
+        guard let key = PushKeys.rawKey(for: host),
+              let plaintextJson = try? decryptPushPayloadJson(
+                  sealedB64: sealed,
+                  keyBytes: key,
+                  hostId: host
+              )
         else {
             return nil
         }
 
-        return message
+        return decodeJsonOrLog(RemotePushPayload.self, from: plaintextJson, context: "pushPayload")
     }
 }

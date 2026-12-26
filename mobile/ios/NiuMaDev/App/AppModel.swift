@@ -37,10 +37,14 @@ final class AppModel {
 
     var pushAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     private(set) var apnsTokenHex: String?
+    private static let maxPushAutoRetries: UInt32 = 4
     private var syncedPushHosts: [String: String] = [:]
-    private var inFlightPushHosts: [String: String] = [:]
+    private var unregisteredPushHosts: Set<String> = []
+    private var inFlightPushHosts: [String: PushRegistrationPlan] = [:]
+    private var failedPushPlans: [String: PushRegistrationPlan] = [:]
     private var pushRetryTasks: [String: Task<Void, Never>] = [:]
-    private var pushRetryAttempts: [String: Int] = [:]
+    private var pushRetryAttempts: [String: UInt32] = [:]
+    private var pushNextRetryAtMs: [String: UInt64] = [:]
 
     var appearance: AppAppearance {
         didSet {
@@ -204,7 +208,7 @@ final class AppModel {
     }
 
     var attentionCount: Int {
-        feedEntries.filter { $0.bucket == "needs_you" }.count
+        feedEntries.filter { $0.bucket == .needsYou }.count
     }
 
     func host(for hostId: String) -> PairedHostRecordView? {
@@ -290,12 +294,6 @@ final class AppModel {
         let route = ChatRoute(hostId: hostId, chatId: chatId)
         selectedRoute = route
         clearDeliveredNotifications(for: route)
-
-        if let core, host(for: hostId)?.status.isOnline == true {
-            Task.detached {
-                try? core.markChatRead(hostId: hostId, chatId: chatId)
-            }
-        }
     }
 
     func handleNotificationTap(_ payload: PushNotificationPayload) {
@@ -449,10 +447,7 @@ final class AppModel {
             try core.forgetHost(hostId: hostId)
         }.value
         PushKeys.remove(for: hostId)
-        syncedPushHosts.removeValue(forKey: hostId)
-        inFlightPushHosts.removeValue(forKey: hostId)
-        pushRetryTasks.removeValue(forKey: hostId)?.cancel()
-        pushRetryAttempts.removeValue(forKey: hostId)
+        clearPushHostState(for: hostId)
 
         if selectedRoute?.hostId == hostId {
             selectedRoute = nil
@@ -633,8 +628,11 @@ final class AppModel {
 
         if tokenChanged {
             syncedPushHosts.removeAll()
+            unregisteredPushHosts.removeAll()
             inFlightPushHosts.removeAll()
+            failedPushPlans.removeAll()
             pushRetryAttempts.removeAll()
+            pushNextRetryAtMs.removeAll()
 
             for task in pushRetryTasks.values {
                 task.cancel()
@@ -661,125 +659,200 @@ final class AppModel {
         guard let core, let token = apnsTokenHex, !token.isEmpty else { return }
         let kinds = enabledPushKinds()
         let environment = Self.resolvePushEnvironment()
+        let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
         let onlineHostIds = Set(hosts.filter { $0.status.isOnline }.map(\.hostId))
 
         // Clear cached sync state for offline hosts so reconnecting always re-syncs
         // (self-healing if the desktop host cleared an expired registration).
-        for hostId in Array(syncedPushHosts.keys) where !onlineHostIds.contains(hostId) {
-            syncedPushHosts.removeValue(forKey: hostId)
-        }
+        let trackedHostIds = Set(syncedPushHosts.keys)
+            .union(unregisteredPushHosts)
+            .union(inFlightPushHosts.keys)
+            .union(failedPushPlans.keys)
+            .union(pushRetryTasks.keys)
+            .union(pushRetryAttempts.keys)
+            .union(pushNextRetryAtMs.keys)
 
-        for hostId in Array(inFlightPushHosts.keys) where !onlineHostIds.contains(hostId) {
-            inFlightPushHosts.removeValue(forKey: hostId)
-        }
-
-        for hostId in Array(pushRetryTasks.keys) where !onlineHostIds.contains(hostId) {
-            pushRetryTasks.removeValue(forKey: hostId)?.cancel()
-            pushRetryAttempts.removeValue(forKey: hostId)
+        for hostId in trackedHostIds where !onlineHostIds.contains(hostId) {
+            clearPushHostState(for: hostId)
         }
 
         for host in hosts where host.status.isOnline {
             let hostId = host.hostId
-            let candidates = candidateRelayUrls(for: host)
+            let candidates = candidatePushRelayUrls(
+                relayUrl: host.relayUrl,
+                fallbackUrls: host.relayFallbackUrls
+            )
             let configuredEndpoint = configuredPushEndpoint()
             guard configuredEndpoint != nil || !candidates.isEmpty else { continue }
-            let candidateKey = configuredEndpoint ?? candidates.joined(separator: ",")
-            let envKey = environment == .sandbox ? "sandbox" : "production"
-            let fingerprint = "\(candidateKey)|\(envKey)|\(token)|\(kinds.count)|\(pushTurnFinished)\(pushTurnFailed)\(pushApprovalNeeded)\(pushQuestionAsked)\(pushArtifactReviewNeeded)"
 
-            if syncedPushHosts[hostId] == fingerprint || inFlightPushHosts[hostId] == fingerprint {
-                continue
-            }
+            let relayUrls = configuredEndpoint.map { [$0] } ?? candidates
 
-            pushRetryTasks.removeValue(forKey: hostId)?.cancel()
-
-            if kinds.isEmpty {
-                inFlightPushHosts[hostId] = fingerprint
-
-                Task.detached { [weak self] in
-                    let succeeded: Bool
-
-                    do {
-                        try core.unregisterPush(hostId: hostId)
-                        succeeded = true
-                    } catch {
-                        succeeded = false
-                    }
-
-                    await MainActor.run {
-                        self?.finishPushSync(hostId: hostId, fingerprint: fingerprint, succeeded: succeeded)
-                    }
-                }
-
-                continue
-            }
-
-            guard let keyBase64 = PushKeys.key(for: hostId) else { continue }
-            inFlightPushHosts[hostId] = fingerprint
-
-            Task.detached { [weak self] in
-                guard let endpoint = await Self.resolvePushEndpoint(
-                    configuredEndpoint: configuredEndpoint,
-                    relayUrls: candidates
-                ) else {
-                    await MainActor.run {
-                        self?.finishPushSync(hostId: hostId, fingerprint: fingerprint, succeeded: false)
-                    }
-                    return
-                }
-
-                let registration = PushRegistrationRecord(
-                    endpoint: endpoint,
+            let desiredFingerprint: String? = kinds.isEmpty
+                ? nil
+                : computePushFingerprint(
                     token: token,
+                    kinds: kinds,
                     environment: environment,
-                    keyBase64: keyBase64,
-                    pushTypes: kinds
+                    relayUrls: relayUrls
                 )
 
-                let succeeded: Bool
+            let lastRegistered: String? = syncedPushHosts[hostId]
+                ?? (PushKeys.rawKey(for: hostId) != nil && !unregisteredPushHosts.contains(hostId) ? "stored" : nil)
 
-                do {
-                    try core.registerPush(hostId: hostId, registration: registration)
-                    succeeded = true
-                } catch {
-                    succeeded = false
+            let rawPlan = Self.evaluatePushPlan(
+                desiredFingerprint: desiredFingerprint,
+                lastRegisteredFingerprint: lastRegistered,
+                isOnline: host.status.isOnline,
+                nextRetryAtMs: nil,
+                nowMs: nowMs
+            )
+
+            guard rawPlan != .noOp, inFlightPushHosts[hostId] != rawPlan else {
+                continue
+            }
+
+            let plan: PushRegistrationPlan
+
+            if failedPushPlans[hostId] == rawPlan {
+                let attempt = pushRetryAttempts[hostId, default: 0]
+                guard attempt < Self.maxPushAutoRetries else { continue }
+
+                plan = Self.evaluatePushPlan(
+                    desiredFingerprint: desiredFingerprint,
+                    lastRegisteredFingerprint: lastRegistered,
+                    isOnline: host.status.isOnline,
+                    nextRetryAtMs: pushNextRetryAtMs[hostId],
+                    nowMs: nowMs
+                )
+            } else {
+                failedPushPlans.removeValue(forKey: hostId)
+                pushRetryAttempts.removeValue(forKey: hostId)
+                pushNextRetryAtMs.removeValue(forKey: hostId)
+                plan = rawPlan
+            }
+
+            switch plan {
+            case .noOp, .unknown:
+                continue
+            case .unregister:
+                pushRetryTasks.removeValue(forKey: hostId)?.cancel()
+                inFlightPushHosts[hostId] = plan
+
+                Task { @MainActor [weak self] in
+                    let succeeded = await Task.detached {
+                        (try? core.unregisterPush(hostId: hostId)) != nil
+                    }.value
+                    self?.finishPushSync(hostId: hostId, plan: plan, succeeded: succeeded)
                 }
+            case .register:
+                guard let keyBase64 = PushKeys.key(for: hostId) else { continue }
+                pushRetryTasks.removeValue(forKey: hostId)?.cancel()
+                inFlightPushHosts[hostId] = plan
 
-                await MainActor.run {
-                    self?.finishPushSync(hostId: hostId, fingerprint: fingerprint, succeeded: succeeded)
+                Task { @MainActor [weak self] in
+                    let succeeded = await Task.detached {
+                        guard let endpoint = await Self.resolvePushEndpoint(
+                            configuredEndpoint: configuredEndpoint,
+                            relayUrls: candidates
+                        ) else {
+                            return false
+                        }
+
+                        let registration = PushRegistrationRecord(
+                            endpoint: endpoint,
+                            token: token,
+                            environment: environment,
+                            keyBase64: keyBase64,
+                            pushTypes: kinds
+                        )
+
+                        return (try? core.registerPush(hostId: hostId, registration: registration)) != nil
+                    }.value
+                    self?.finishPushSync(hostId: hostId, plan: plan, succeeded: succeeded)
                 }
             }
         }
     }
 
-    private func finishPushSync(hostId: String, fingerprint: String, succeeded: Bool) {
-        guard inFlightPushHosts[hostId] == fingerprint else { return }
+    private func clearPushHostState(for hostId: String) {
+        syncedPushHosts.removeValue(forKey: hostId)
+        unregisteredPushHosts.remove(hostId)
+        inFlightPushHosts.removeValue(forKey: hostId)
+        failedPushPlans.removeValue(forKey: hostId)
+        pushRetryTasks.removeValue(forKey: hostId)?.cancel()
+        pushRetryAttempts.removeValue(forKey: hostId)
+        pushNextRetryAtMs.removeValue(forKey: hostId)
+    }
+
+    private func finishPushSync(hostId: String, plan: PushRegistrationPlan, succeeded: Bool) {
+        guard inFlightPushHosts[hostId] == plan else { return }
         inFlightPushHosts.removeValue(forKey: hostId)
 
         if succeeded {
-            syncedPushHosts[hostId] = fingerprint
+            failedPushPlans.removeValue(forKey: hostId)
             pushRetryAttempts.removeValue(forKey: hostId)
+            pushNextRetryAtMs.removeValue(forKey: hostId)
             pushRetryTasks.removeValue(forKey: hostId)?.cancel()
+
+            switch plan {
+            case .register(let fingerprint):
+                syncedPushHosts[hostId] = fingerprint
+                unregisteredPushHosts.remove(hostId)
+            case .unregister:
+                syncedPushHosts.removeValue(forKey: hostId)
+                unregisteredPushHosts.insert(hostId)
+            case .noOp, .unknown:
+                break
+            }
         } else {
-            syncedPushHosts.removeValue(forKey: hostId)
+            if case .register = plan {
+                syncedPushHosts.removeValue(forKey: hostId)
+            }
+            failedPushPlans[hostId] = plan
             schedulePushSyncRetry(for: hostId)
         }
     }
 
     private func schedulePushSyncRetry(for hostId: String) {
-        let maxAutoRetries = 4
         let attempt = pushRetryAttempts[hostId, default: 0]
-        guard attempt < maxAutoRetries else { return }
+        guard attempt < Self.maxPushAutoRetries else { return }
+        let delayMs = pushRetryDelayMs(attempt: attempt)
         pushRetryAttempts[hostId] = attempt + 1
+        let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+        pushNextRetryAtMs[hostId] = nowMs + delayMs
         pushRetryTasks[hostId]?.cancel()
-        let delaySeconds = UInt64(3 << attempt) // 3s, 6s, 12s, 24s
 
         pushRetryTasks[hostId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delaySeconds))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
             self.pushRetryTasks.removeValue(forKey: hostId)
+            self.pushNextRetryAtMs.removeValue(forKey: hostId)
             self.syncPushRegistrations()
         }
+    }
+
+    private static func evaluatePushPlan(
+        desiredFingerprint: String?,
+        lastRegisteredFingerprint: String?,
+        isOnline: Bool,
+        nextRetryAtMs: UInt64?,
+        nowMs: UInt64
+    ) -> PushRegistrationPlan {
+        guard let rawJson = try? planPushRegistrationJson(
+            desiredFingerprint: desiredFingerprint,
+            lastRegisteredFingerprint: lastRegisteredFingerprint,
+            isOnline: isOnline,
+            nextRetryAtMs: nextRetryAtMs,
+            nowMs: nowMs
+        ) else {
+            return .noOp
+        }
+
+        return decodeJsonOrLog(
+            PushRegistrationPlan.self,
+            from: rawJson,
+            context: "pushRegistrationPlan"
+        ) ?? .noOp
     }
 
     private static func resolvePushEnvironment() -> PushEnvironment {
@@ -811,23 +884,6 @@ final class AppModel {
         }
         let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         return (!trimmed.isEmpty && trimmed.hasPrefix("https://")) ? trimmed : nil
-    }
-
-    private func candidateRelayUrls(for host: PairedHostRecordView) -> [String] {
-        var urls: [String] = []
-
-        if let primary = host.relayUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !primary.isEmpty {
-            urls.append(primary)
-        }
-
-        for fallback in host.relayFallbackUrls {
-            let trimmed = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !urls.contains(trimmed) {
-                urls.append(trimmed)
-            }
-        }
-
-        return urls
     }
 
     private static func buildPushUrl(from relayUrl: String, path: String) -> URL? {
@@ -898,7 +954,9 @@ final class AppModel {
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
         let bridge = CoreObserverBridge(model: self)
         self.observerBridge = bridge
-        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        let platform = UIDevice.current.userInterfaceIdiom == .pad
+            ? RemoteDevicePlatform.ipados.rawValue
+            : RemoteDevicePlatform.ios.rawValue
         let deviceName = UIDevice.current.name
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
 

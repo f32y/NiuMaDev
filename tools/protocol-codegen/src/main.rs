@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
 
+use nmd_html_render::HTML_RENDER_DOCUMENT_CSP;
 use nmd_protocol::chat::{
-    BackgroundTaskOutputDelta, BackgroundTaskOutputSnapshot, ConversationOutline, ViewSlots,
+    BackgroundTaskOutputDelta, BackgroundTaskOutputSnapshot, ConversationOutline,
+    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, ViewSlots,
 };
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote_core::grouper::GroupedRow;
@@ -18,15 +20,43 @@ use nmd_remote_core::protocol::{
     RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemotePushPayload,
     RemotePushRegistration,
 };
+use nmd_remote_core::push_coordinator::{
+    HostPushRegistrationState, PushRegistrationPlan, PushRegistrationPlanInput,
+};
 use nmd_remote_core::render_payload::{
-    ChatRenderPayload, DiffResultPayload, SubagentRenderPayload,
+    ChatRenderPayload, DerivedChatSlots, DiffResultPayload, SubagentRenderPayload,
+};
+use nmd_remote_core::sync::{
+    BackgroundTaskSyncEffect, CachedHostCatalog, CatalogSyncEffect, ChatSyncEffect,
+    ClientConnectionState, DialFailureKind, DialRetryDecision, SubagentSyncEffect, SyncPageConfig,
+    SyncRpcError,
+};
+use nmd_remote_core::transport_policy::{
+    DialErrorKind, PairedHostEndpoints, TransportConstants, WS_CLOSE_DEVICE_REVOKED,
+    WS_CLOSE_HOST_OFFLINE, WS_CLOSE_KEEPALIVE_TIMEOUT, WS_CLOSE_PAIRING_FAILED,
+    WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH, WsCloseClassification, WsCloseKind,
 };
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::Value;
 
+use crate::schema::ProtocolConstants;
+
 const TS_OUTPUT_REL: &str = "web/src/protocol/generated.ts";
 const SWIFT_OUTPUT_REL: &str = "mobile/ios/NiuMaDev/Generated/ProtocolModels.swift";
+
+const PROTOCOL_CONSTANTS: ProtocolConstants<'static> = ProtocolConstants {
+    remote_protocol_major: REMOTE_PROTOCOL_MAJOR,
+    ws_close_version_mismatch: WS_CLOSE_VERSION_MISMATCH,
+    ws_close_pairing_failed: WS_CLOSE_PAIRING_FAILED,
+    ws_close_device_revoked: WS_CLOSE_DEVICE_REVOKED,
+    ws_close_host_offline: WS_CLOSE_HOST_OFFLINE,
+    ws_close_keepalive_timeout: WS_CLOSE_KEEPALIVE_TIMEOUT,
+    ws_close_relay_quota: WS_CLOSE_RELAY_QUOTA,
+    mcp_allow_session_option_id: MCP_ALLOW_SESSION_OPTION_ID,
+    mcp_allow_always_option_id: MCP_ALLOW_ALWAYS_OPTION_ID,
+    html_render_document_csp: HTML_RENDER_DOCUMENT_CSP,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -36,6 +66,28 @@ enum Mode {
 
 fn register<T: JsonSchema + ?Sized>(generator: &mut SchemaGenerator) {
     let _ = generator.subschema_for::<T>();
+}
+
+fn register_shared_sync_and_transport(generator: &mut SchemaGenerator) {
+    register::<DerivedChatSlots>(generator);
+    register::<TransportConstants>(generator);
+    register::<WsCloseKind>(generator);
+    register::<DialErrorKind>(generator);
+    register::<WsCloseClassification>(generator);
+    register::<PairedHostEndpoints>(generator);
+    register::<PushRegistrationPlan>(generator);
+    register::<PushRegistrationPlanInput>(generator);
+    register::<HostPushRegistrationState>(generator);
+    register::<ClientConnectionState>(generator);
+    register::<DialFailureKind>(generator);
+    register::<DialRetryDecision>(generator);
+    register::<SyncRpcError>(generator);
+    register::<SyncPageConfig>(generator);
+    register::<CachedHostCatalog>(generator);
+    register::<ChatSyncEffect>(generator);
+    register::<SubagentSyncEffect>(generator);
+    register::<BackgroundTaskSyncEffect>(generator);
+    register::<CatalogSyncEffect>(generator);
 }
 
 fn collect_ts_definitions() -> BTreeMap<String, Value> {
@@ -66,6 +118,7 @@ fn collect_ts_definitions() -> BTreeMap<String, Value> {
     register::<RemoteControlMessage>(&mut generator);
     register::<RemotePushPayload>(&mut generator);
     register::<RemotePushRegistration>(&mut generator);
+    register_shared_sync_and_transport(&mut generator);
 
     generator.take_definitions(false).into_iter().collect()
 }
@@ -86,6 +139,7 @@ fn collect_swift_definitions() -> BTreeMap<String, Value> {
     register::<RemoteFeedEntry>(&mut generator);
     register::<RemoteFeedBlocker>(&mut generator);
     register::<RemotePushPayload>(&mut generator);
+    register_shared_sync_and_transport(&mut generator);
 
     generator.take_definitions(false).into_iter().collect()
 }
@@ -190,8 +244,8 @@ fn main() -> ExitCode {
     let ts_defs = collect_ts_definitions();
     let swift_defs = collect_swift_definitions();
 
-    let ts_output = ts::emit_typescript(&ts_defs, REMOTE_PROTOCOL_MAJOR);
-    let swift_output = swift::emit_swift(&swift_defs);
+    let ts_output = ts::emit_typescript(&ts_defs, PROTOCOL_CONSTANTS);
+    let swift_output = swift::emit_swift(&swift_defs, PROTOCOL_CONSTANTS);
 
     let targets = [
         (root.join(TS_OUTPUT_REL), ts_output),
@@ -224,9 +278,10 @@ mod tests {
 
     use super::*;
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive(Serialize, Deserialize, Default, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     enum SampleStatus {
+        #[default]
         Pending,
         InProgress,
         /// Documented variant exercises `oneOf` + `const` schema output.
@@ -237,6 +292,7 @@ mod tests {
     #[serde(rename_all = "camelCase")]
     struct SampleItem {
         id: String,
+        #[serde(default)]
         status: SampleStatus,
         #[serde(default)]
         enabled: bool,
@@ -257,12 +313,12 @@ mod tests {
 
     #[test]
     fn schema_collection_and_emission_are_deterministic() {
-        let ts_a = ts::emit_typescript(&collect_ts_definitions(), REMOTE_PROTOCOL_MAJOR);
-        let ts_b = ts::emit_typescript(&collect_ts_definitions(), REMOTE_PROTOCOL_MAJOR);
+        let ts_a = ts::emit_typescript(&collect_ts_definitions(), PROTOCOL_CONSTANTS);
+        let ts_b = ts::emit_typescript(&collect_ts_definitions(), PROTOCOL_CONSTANTS);
         assert_eq!(ts_a, ts_b);
 
-        let swift_a = swift::emit_swift(&collect_swift_definitions());
-        let swift_b = swift::emit_swift(&collect_swift_definitions());
+        let swift_a = swift::emit_swift(&collect_swift_definitions(), PROTOCOL_CONSTANTS);
+        let swift_b = swift::emit_swift(&collect_swift_definitions(), PROTOCOL_CONSTANTS);
         assert_eq!(swift_a, swift_b);
     }
 
@@ -274,8 +330,11 @@ mod tests {
         register::<SampleRow>(&mut generator);
         let defs: BTreeMap<String, Value> = generator.take_definitions(false).into_iter().collect();
 
-        let ts_code = ts::emit_typescript(&defs, 3);
+        let ts_code = ts::emit_typescript(&defs, PROTOCOL_CONSTANTS);
 
+        assert!(ts_code.contains("export const WS_CLOSE_DEVICE_REVOKED = 4403;"));
+        assert!(ts_code.contains("export const MCP_ALLOW_SESSION_OPTION_ID ="));
+        assert!(ts_code.contains("export const HTML_RENDER_DOCUMENT_CSP ="));
         assert!(
             ts_code
                 .contains("export type SampleStatus = \"pending\" | \"in_progress\" | \"done\";")
@@ -289,15 +348,25 @@ mod tests {
         assert!(ts_code.contains("| { kind: \"entry\"; item: SampleItem }"));
         assert!(ts_code.contains("| { kind: \"divider\"; id: string; turn: number };"));
 
-        let swift_code = swift::emit_swift(&defs);
+        let swift_code = swift::emit_swift(&defs, PROTOCOL_CONSTANTS);
 
+        assert!(swift_code.contains("enum ProtocolConstants {"));
+        assert!(swift_code.contains("static let wsCloseDeviceRevoked: UInt16 = 4403"));
+        assert!(swift_code.contains("static let mcpAllowAlwaysOptionId ="));
         assert!(
             swift_code
-                .contains("enum SampleStatus: String, CaseIterable, Codable, Hashable, Sendable {")
+                .contains("enum SampleStatus: RawRepresentable, Codable, Hashable, Sendable {")
         );
-        assert!(swift_code.contains("case inProgress = \"in_progress\""));
+        assert!(swift_code.contains("    case inProgress"));
+        assert!(swift_code.contains("    case unknown(String)"));
+        assert!(swift_code.contains("case \"in_progress\": self = .inProgress"));
+        assert!(swift_code.contains("default: self = .unknown(rawValue)"));
+        assert!(swift_code.contains("case .unknown(let value): value"));
         assert!(swift_code.contains("struct SampleItem: Codable, Hashable, Sendable {"));
-        assert!(swift_code.contains("let status: String"));
+        assert!(swift_code.contains("let status: SampleStatus"));
+        assert!(swift_code.contains(
+            "try container.decodeIfPresent(SampleStatus.self, forKey: .status) ?? .pending"
+        ));
         assert!(swift_code.contains("let note: String?"));
         assert!(swift_code.contains("let nullableCount: UInt32?"));
         assert!(

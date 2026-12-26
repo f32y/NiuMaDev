@@ -1,9 +1,12 @@
 import { Bell, Copy, Download, Loader2, Shield, Smartphone, Trash2, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type Locale, t } from "../i18n";
-import type { NetworkPreference } from "../protocol/types";
+import {
+  ALL_REMOTE_PUSH_KINDS,
+  type NetworkPreference,
+  type RemotePushType,
+} from "../protocol/types";
 import { type ThemeMode, useAppStore } from "../state/appStore";
-import { ALL_REMOTE_PUSH_KINDS, type RemotePushType } from "../storage/pushCrypto";
 import { isWebTransportSupported } from "../transport/lanWebTransport";
 import {
   clearDiagnosticEntries,

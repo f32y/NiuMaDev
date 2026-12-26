@@ -160,7 +160,7 @@ struct PairedHostRecordView: Decodable, Identifiable, Hashable {
     let hostId: String
     let formattedHostId: String
     let hostName: String
-    let platform: String
+    let platform: RemoteDevicePlatform
     let appVersion: String
     let lanAddresses: [String]
     let relayUrl: String?
@@ -192,7 +192,7 @@ struct FeedEntryRecord: Decodable, Identifiable, Hashable {
     let hostName: String
     let workspaceName: String
     let providerName: String
-    let bucket: String
+    let bucket: ChatFeedBucket
     let chat: FeedChatSummary
     let blocker: FeedBlocker?
 }

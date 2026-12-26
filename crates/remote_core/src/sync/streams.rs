@@ -4,6 +4,8 @@ use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, ChatSnapshot, SubagentSummary, SubagentViewSnapshot,
 };
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{RemoteCommand, RemoteEvent};
@@ -18,6 +20,7 @@ use crate::sync::{
 
 /// Active host, chat, and subagent tracked by [`SubagentSyncEngine`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveSubagentTarget {
     pub host_id: DeviceId,
@@ -27,6 +30,7 @@ pub struct ActiveSubagentTarget {
 
 /// Inputs driving [`SubagentSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SubagentSyncInput {
     #[serde(rename_all = "camelCase")]
@@ -61,6 +65,7 @@ pub enum SubagentSyncInput {
 
 /// Effects emitted by [`SubagentSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SubagentSyncEffect {
     #[serde(rename_all = "camelCase")]
@@ -527,6 +532,7 @@ impl SubagentSyncEngine {
 
 /// Active host, chat, and background task tracked by [`BackgroundTaskSyncEngine`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveBackgroundTaskTarget {
     pub host_id: DeviceId,
@@ -536,6 +542,7 @@ pub struct ActiveBackgroundTaskTarget {
 
 /// Inputs driving [`BackgroundTaskSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackgroundTaskSyncInput {
     #[serde(rename_all = "camelCase")]
@@ -565,6 +572,7 @@ pub enum BackgroundTaskSyncInput {
 
 /// Effects emitted by [`BackgroundTaskSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackgroundTaskSyncEffect {
     #[serde(rename_all = "camelCase")]

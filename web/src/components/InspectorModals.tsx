@@ -1,13 +1,10 @@
 import { Copy, Loader2, Square, X } from "lucide-react";
 import { useMemo } from "react";
 import { t } from "../i18n";
-import {
-  type DiffResultPayload,
-  type WebGroupedRow,
-  sanitizeToolDiffForCompute,
-} from "../protocol/types";
+import { HTML_RENDER_DOCUMENT_CSP } from "../protocol/generated";
+import type { DiffResultPayload, WebGroupedRow } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
-import { computeToolDiffJson, wrapHtmlRenderDocument } from "../wasm/loader";
+import { computeToolDiffJson, isWasmReady, wrapHtmlRenderDocument } from "../wasm/loader";
 import { TranscriptRow } from "./TranscriptRow";
 
 export function InspectorModals() {
@@ -30,8 +27,7 @@ export function InspectorModals() {
   const computedDiff = useMemo<DiffResultPayload | null>(() => {
     if (!diffModal) return null;
     try {
-      const sanitized = sanitizeToolDiffForCompute(diffModal.diff);
-      return JSON.parse(computeToolDiffJson(JSON.stringify(sanitized))) as DiffResultPayload;
+      return JSON.parse(computeToolDiffJson(JSON.stringify(diffModal.diff))) as DiffResultPayload;
     } catch {
       return null;
     }
@@ -49,7 +45,11 @@ export function InspectorModals() {
 
   const wrappedHtmlPreview = useMemo<string>(() => {
     if (!htmlPreview?.html) return "";
-    return wrapHtmlRenderDocument(htmlPreview.html);
+    if (isWasmReady()) {
+      return wrapHtmlRenderDocument(htmlPreview.html);
+    }
+    const metaCsp = HTML_RENDER_DOCUMENT_CSP.replace(/^sandbox\s+[^;]+;\s*/i, "");
+    return `<meta http-equiv="Content-Security-Policy" content="${metaCsp}">${htmlPreview.html}`;
   }, [htmlPreview?.html]);
 
   return (

@@ -2,9 +2,20 @@ import { Camera, Link2, ShieldAlert, Smartphone, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { useAppStore } from "../state/appStore";
+import { ensureWasmReady, isWasmReady, parsePairingUri } from "../wasm/loader";
 import { isIosNonStandalone } from "./pwaEnv";
 
 type JsQrFn = typeof import("jsqr").default;
+
+export function isValidPairingUri(raw: string): boolean {
+  if (!raw.trim() || !isWasmReady()) return false;
+  try {
+    parsePairingUri(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function PairingModal() {
   const open = useAppStore((s) => s.pairingModalOpen);
@@ -74,7 +85,8 @@ export function PairingModal() {
     }
 
     try {
-      const [{ default: jsQrFn }, stream] = await Promise.all([
+      const [, { default: jsQrFn }, stream] = await Promise.all([
+        ensureWasmReady(),
         import("jsqr"),
         navigator.mediaDevices.getUserMedia({
           video: { facingMode: "environment" },
@@ -115,7 +127,7 @@ export function PairingModal() {
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const code = decodeQr(imageData.data, imageData.width, imageData.height);
 
-        if (code?.data && (code.data.startsWith("nmd://") || code.data.includes("#pair="))) {
+        if (code?.data && isValidPairingUri(code.data)) {
           stopScanner();
           setUriInput(code.data);
           void submitPair(code.data);

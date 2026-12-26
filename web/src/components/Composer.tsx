@@ -4,16 +4,43 @@ import { t } from "../i18n";
 import type { BlobRef, FileReference } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { remoteManager } from "../transport/manager";
+import { isInlineSigilBoundary, isWasmReady } from "../wasm/loader";
+
+export interface InlineMentionMatch {
+  atIndex: number;
+  query: string;
+}
+
+export function extractTrailingAtMention(text: string): InlineMentionMatch | null {
+  if (!isWasmReady()) return null;
+
+  const atIndex = text.lastIndexOf("@");
+  if (atIndex < 0) return null;
+
+  const query = text.slice(atIndex + 1);
+  if (query.length === 0 || query.length > 64 || /\s/.test(query)) {
+    return null;
+  }
+
+  const prefix = text.slice(0, atIndex);
+  if (!isInlineSigilBoundary(prefix)) {
+    return null;
+  }
+
+  return { atIndex, query };
+}
 
 export function Composer({
   hostId,
   workspaceId,
   isWorking,
+  canCancel = isWorking,
   supportsImages,
 }: {
   hostId: string;
   workspaceId?: string;
   isWorking: boolean;
+  canCancel?: boolean;
   supportsImages: boolean;
 }) {
   const locale = useAppStore((s) => s.locale);
@@ -32,14 +59,14 @@ export function Composer({
 
   // @-mention workspace file search
   useEffect(() => {
-    const match = text.match(/(?:^|\s)@([^\s@]{1,64})$/);
+    const match = extractTrailingAtMention(text);
 
     if (!match || !workspaceId) {
       setFileResults([]);
       return;
     }
 
-    const query = match[1];
+    const { query } = match;
     const timer = setTimeout(() => {
       const client = remoteManager.getClient(hostId);
       if (!client || client.getState().status !== "online") return;
@@ -116,7 +143,11 @@ export function Composer({
         ? prev
         : [...prev, ref],
     );
-    setText((prev) => prev.replace(/(?:^|\s)@([^\s@]{1,64})$/, " ").trimStart());
+    setText((prev) => {
+      const match = extractTrailingAtMention(prev);
+      if (!match) return prev;
+      return prev.slice(0, match.atIndex);
+    });
     setFileResults([]);
   }
 
@@ -266,7 +297,7 @@ export function Composer({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {isWorking && (
+            {canCancel && (
               <button
                 type="button"
                 onClick={() => void cancelTurn()}

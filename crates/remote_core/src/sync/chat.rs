@@ -2,6 +2,8 @@
 
 use nmd_base::id::{ChatId, DeviceId};
 use nmd_protocol::chat::{BlobRef, ChatPhase, ChatSnapshot, FileReference};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent};
@@ -16,6 +18,7 @@ use crate::sync::{
 
 /// Active host and chat selection tracked by [`ChatSyncEngine`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveChatTarget {
     pub host_id: DeviceId,
@@ -24,6 +27,7 @@ pub struct ActiveChatTarget {
 
 /// Inputs driving [`ChatSyncEngine::step`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatSyncInput {
     #[serde(rename_all = "camelCase")]
@@ -87,6 +91,7 @@ pub enum ChatSyncInput {
 
 /// Effects emitted by [`ChatSyncEngine::step`] for native or browser I/O adapters to execute.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatSyncEffect {
     #[serde(rename_all = "camelCase")]

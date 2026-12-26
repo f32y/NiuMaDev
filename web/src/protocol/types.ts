@@ -8,7 +8,6 @@ import type {
   RemoteFeedEntry,
   RemotePushType,
   RemoteRelayHint,
-  ToolDiff,
   WorkStep,
 } from "./generated";
 
@@ -191,27 +190,4 @@ export function mergeQuestionAnswers(
   }
 
   return merged;
-}
-
-export function sanitizeToolDiffForCompute(diff: ToolDiff): ToolDiff {
-  if (!diff.precomputed) return diff;
-
-  const rawHash = diff.precomputed.contentHash as string | number;
-
-  if (typeof rawHash === "string" && /^\d+$/.test(rawHash)) {
-    return diff;
-  }
-
-  const safeHash =
-    typeof rawHash === "number" && Number.isFinite(rawHash) && rawHash >= 0
-      ? Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(rawHash))
-      : 0;
-
-  return {
-    ...diff,
-    precomputed: {
-      ...diff.precomputed,
-      contentHash: String(safeHash),
-    },
-  };
 }

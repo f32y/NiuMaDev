@@ -1,9 +1,14 @@
-import type { RemoteRelayHint } from "../protocol/types";
+import {
+  type RemoteRelayHint,
+  WS_CLOSE_HOST_OFFLINE,
+  WS_CLOSE_RELAY_QUOTA,
+} from "../protocol/generated";
 import { WebSocketByteTransport } from "./lanWebSocket";
 import {
   type ByteTransport,
   TransportDialError,
-  WS_CLOSE_HOST_OFFLINE,
+  classifyWsClose,
+  getTransportConstants,
   logDiagnostic,
 } from "./types";
 import {
@@ -11,8 +16,6 @@ import {
   getCachedRelayTicket,
   putCachedRelayTicket,
 } from "./vaultSync";
-
-const RELAY_OPEN_TIMEOUT_MS = 15_000;
 
 export function normalizeRelayOrigins(rawUrl: string): { httpOrigin: string; wsOrigin: string } {
   const parsed = new URL(rawUrl.trim());
@@ -61,7 +64,7 @@ export async function fetchRelayTicket(
   }
 
   if (resp.status === 429) {
-    throw new TransportDialError("transport", "Relay rate limited (429)");
+    throw new TransportDialError("relay_quota_exceeded", "Relay rate limited (429)");
   }
 
   if (!resp.ok) {
@@ -165,9 +168,10 @@ async function connectRelayWithTicket(
       }
     }, timeoutMs);
 
+    const { relayOpenTimeoutMs } = getTransportConstants();
     const openTimer = setTimeout(() => {
       finish(new TransportDialError("host_offline", "Desktop host did not accept relay socket"));
-    }, timeoutMs + RELAY_OPEN_TIMEOUT_MS);
+    }, timeoutMs + relayOpenTimeoutMs);
 
     signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -194,11 +198,14 @@ async function connectRelayWithTicket(
     };
 
     ws.onclose = (ev: CloseEvent) => {
-      if (ev.code === WS_CLOSE_HOST_OFFLINE) {
-        finish(new TransportDialError("host_offline", "Host offline on relay"));
-      } else {
-        finish(new TransportDialError("transport", `Relay closed (${ev.code})`));
-      }
+      const classified = classifyWsClose(ev.code, ev.reason, false);
+      const message =
+        ev.code === WS_CLOSE_HOST_OFFLINE
+          ? "Host offline on relay"
+          : ev.code === WS_CLOSE_RELAY_QUOTA
+            ? "Relay quota exceeded"
+            : `Relay closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`;
+      finish(new TransportDialError(classified.dialErrorKind, message));
     };
   });
 

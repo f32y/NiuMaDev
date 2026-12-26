@@ -1,5 +1,7 @@
 import Foundation
 
+import NiuMaDevCore
+
 // Compatibility aliases and SwiftUI helpers layered over `Generated/ProtocolModels.swift`.
 
 typealias MobileGroupedRow = GroupedRow
@@ -100,6 +102,18 @@ typealias OutlineEntryPayload = OutlineEntry
 
 typealias ConversationOutlinePayload = ConversationOutline
 
+extension DerivedChatSlots {
+    static let empty = DerivedChatSlots(
+        isWorking: false,
+        needsAttention: false,
+        hasActivePlan: false,
+        defaultRewindScope: nil,
+        modelOptionId: nil,
+        effortOptionId: nil,
+        canCancel: false
+    )
+}
+
 extension ChatRenderPayload {
     static let empty = ChatRenderPayload(
         chatId: "",
@@ -112,6 +126,7 @@ extension ChatRenderPayload {
         isLoading: true,
         errorMessage: nil,
         slots: .empty,
+        derived: .empty,
         rows: []
     )
 }
@@ -209,8 +224,33 @@ extension SubagentSummary: Identifiable {
 
 extension SubagentItem: Identifiable {}
 
-func isBackgroundTaskActiveStatus(_ status: String) -> Bool {
-    status == "pending" || status == "running" || status == "stopping"
+extension SubagentStatus {
+    var isActive: Bool {
+        switch self {
+        case .pending, .running: true
+        case .idle, .completed, .failed, .stopped, .unknown: false
+        }
+    }
+}
+
+extension BackgroundTaskStatus {
+    var isActive: Bool {
+        switch self {
+        case .pending, .running, .stopping: true
+        case .completed, .failed, .stopped, .unknown: false
+        }
+    }
+}
+
+extension RewindScope {
+    var coreScope: NiuMaDevCore.RewindScope? {
+        switch self {
+        case .conversationOnly: .conversationOnly
+        case .filesOnly: .filesOnly
+        case .conversationAndFiles: .conversationAndFiles
+        case .unknown: nil
+        }
+    }
 }
 
 extension BackgroundTaskItem: Identifiable {}
@@ -227,14 +267,14 @@ extension ConfigSelectOption: Identifiable {
 
 extension ChatConfigOption: Identifiable {
     var isModelOption: Bool {
-        if optionCategory.lowercased() == "model" {
+        if optionCategory == .model {
             return true
         }
         return category?.lowercased() == "model" || id.lowercased() == "model"
     }
 
     var isThoughtLevelOption: Bool {
-        if optionCategory.lowercased() == "thought_level" {
+        if optionCategory == .thoughtLevel {
             return true
         }
         if category?.lowercased() == "thought_level" {
@@ -253,11 +293,11 @@ extension ChatConfigOption: Identifiable {
 }
 
 extension SlashCommand: Identifiable {
-    var id: String { "\(commandType):\(name)" }
+    var id: String { "\(commandType.rawValue):\(name)" }
 }
 
 extension PlanStep: Identifiable {
-    var id: String { "\(status)-\(content)" }
+    var id: String { "\(status.rawValue)-\(content)" }
 }
 
 extension PermissionOption: Identifiable {
@@ -276,7 +316,7 @@ extension QuestionPrompt: Identifiable {
     var id: String { questionRequestId }
 
     var blocksTurn: Bool {
-        deliveryMode != "async" && source != "async_message"
+        deliveryMode != .async && source != .asyncMessage
     }
 }
 
@@ -303,28 +343,29 @@ extension RewindCapabilities {
 
 extension ViewSlots {
     var isWorking: Bool {
-        phase == "starting"
-            || phase == "replaying"
-            || phase == "prompting"
-            || phase == "awaiting_permission"
-            || phase == "cancelling"
+        switch phase {
+        case .starting, .replaying, .prompting, .awaitingPermission, .cancelling:
+            true
+        case .idle, .ready, .authRequired, .error, .closed, .unknown:
+            false
+        }
     }
 
     var needsAttention: Bool {
-        phase == "awaiting_permission"
+        phase == .awaitingPermission
             || !pendingPermissions.isEmpty
             || (pendingQuestions?.contains { $0.blocksTurn } ?? false)
             || !(pendingUrlElicitations?.isEmpty ?? true)
             || (latestPlanArtifact?.requestFeedback == true
-                && latestPlanArtifact?.status == "awaiting_review")
+                && latestPlanArtifact?.status == .awaitingReview)
     }
 
     var hasActivePlan: Bool {
-        plan.contains { $0.status != "completed" }
+        plan.contains { $0.status != .completed }
     }
 
     static let empty = ViewSlots(
-        phase: "idle",
+        phase: .idle,
         title: "",
         configOptions: [],
         commands: [],

@@ -20,7 +20,6 @@ import {
   isChatPhaseWorking,
   isChatSummaryWorking,
   mergeQuestionAnswers,
-  sanitizeToolDiffForCompute,
 } from "./types";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -131,21 +130,6 @@ describe("cross-platform golden JSON fixtures", () => {
 
       const roundTripped = JSON.parse(JSON.stringify(diff)) as ToolDiff;
       expect(roundTripped.precomputed?.contentHash).toBe("18446744073709551615");
-      expect(sanitizeToolDiffForCompute(roundTripped).precomputed?.contentHash).toBe(
-        "18446744073709551615",
-      );
-
-      // Legacy numeric hashes from older hosts are sanitized safely without overflow.
-      const legacyNumericDiff = {
-        ...roundTripped,
-        precomputed: {
-          ...roundTripped.precomputed!,
-          contentHash: 1.8446744073709552e19 as unknown as string,
-        },
-      };
-      expect(sanitizeToolDiffForCompute(legacyNumericDiff).precomputed?.contentHash).toBe(
-        String(Number.MAX_SAFE_INTEGER),
-      );
     }
 
     // HtmlRenderRef includes numeric height.

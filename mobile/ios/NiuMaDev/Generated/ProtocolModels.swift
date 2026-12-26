@@ -2,16 +2,85 @@
 
 import Foundation
 
+enum ProtocolConstants {
+    static let remoteProtocolMajor: UInt32 = 3
+    static let wsCloseVersionMismatch: UInt16 = 4400
+    static let wsClosePairingFailed: UInt16 = 4401
+    static let wsCloseDeviceRevoked: UInt16 = 4403
+    static let wsCloseHostOffline: UInt16 = 4404
+    static let wsCloseKeepaliveTimeout: UInt16 = 4408
+    static let wsCloseRelayQuota: UInt16 = 4429
+    static let mcpAllowSessionOptionId = "__nmd_mcp_allow_session"
+    static let mcpAllowAlwaysOptionId = "__nmd_mcp_allow_always"
+    static let htmlRenderDocumentCsp = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com; font-src data: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com https://fonts.gstatic.com; img-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; media-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'"
+}
+
+enum AnyJsonValue: Codable, Hashable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([AnyJsonValue])
+    case object([String: AnyJsonValue])
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+
+        if container.decodeNil() {
+            self = .null
+        } else if let boolValue = try? container.decode(Bool.self) {
+            self = .bool(boolValue)
+        } else if let intValue = try? container.decode(Int64.self) {
+            self = .int(intValue)
+        } else if let doubleValue = try? container.decode(Double.self) {
+            self = .double(doubleValue)
+        } else if let stringValue = try? container.decode(String.self) {
+            self = .string(stringValue)
+        } else if let arrayValue = try? container.decode([AnyJsonValue].self) {
+            self = .array(arrayValue)
+        } else if let objectValue = try? container.decode([String: AnyJsonValue].self) {
+            self = .object(objectValue)
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported JSON value"
+            )
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+
+        switch self {
+        case .null:
+            try container.encodeNil()
+        case .bool(let value):
+            try container.encode(value)
+        case .int(let value):
+            try container.encode(value)
+        case .double(let value):
+            try container.encode(value)
+        case .string(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
+        }
+    }
+}
+
 struct ArtifactItem: Codable, Hashable, Sendable {
     let id: String
     let turn: UInt32
     let artifactId: String
-    let artifactType: String
+    let artifactType: ArtifactType
     let title: String
     let summary: String?
     let path: String?
     let requestFeedback: Bool
-    let status: String
+    let status: ArtifactStatus
     let createdAtMs: UInt64
 
     private enum CodingKeys: String, CodingKey {
@@ -31,12 +100,12 @@ struct ArtifactItem: Codable, Hashable, Sendable {
         id: String,
         turn: UInt32,
         artifactId: String,
-        artifactType: String,
+        artifactType: ArtifactType,
         title: String,
         summary: String? = nil,
         path: String? = nil,
         requestFeedback: Bool,
-        status: String,
+        status: ArtifactStatus,
         createdAtMs: UInt64
     ) {
         self.id = id
@@ -57,27 +126,119 @@ struct ArtifactItem: Codable, Hashable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         turn = try container.decode(UInt32.self, forKey: .turn)
         artifactId = try container.decode(String.self, forKey: .artifactId)
-        artifactType = try container.decodeIfPresent(String.self, forKey: .artifactType) ?? "plan"
+        artifactType = try container.decodeIfPresent(ArtifactType.self, forKey: .artifactType) ?? .plan
         title = try container.decode(String.self, forKey: .title)
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         path = try container.decodeIfPresent(String.self, forKey: .path)
         requestFeedback = try container.decodeIfPresent(Bool.self, forKey: .requestFeedback) ?? false
-        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "draft"
+        status = try container.decodeIfPresent(ArtifactStatus.self, forKey: .status) ?? .draft
         createdAtMs = try container.decode(UInt64.self, forKey: .createdAtMs)
     }
 }
 
-enum ArtifactStatus: String, CaseIterable, Codable, Hashable, Sendable {
-    case draft = "draft"
-    case awaitingReview = "awaiting_review"
-    case approved = "approved"
-    case dismissed = "dismissed"
+enum ArtifactReviewAction: RawRepresentable, Codable, Hashable, Sendable {
+    case approve
+    case dismiss
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "approve": self = .approve
+        case "dismiss": self = .dismiss
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .approve: "approve"
+        case .dismiss: "dismiss"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ArtifactType: String, CaseIterable, Codable, Hashable, Sendable {
-    case plan = "plan"
-    case document = "document"
-    case other = "other"
+enum ArtifactStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case draft
+    case awaitingReview
+    case approved
+    case dismissed
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "draft": self = .draft
+        case "awaiting_review": self = .awaitingReview
+        case "approved": self = .approved
+        case "dismissed": self = .dismissed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .draft: "draft"
+        case .awaitingReview: "awaiting_review"
+        case .approved: "approved"
+        case .dismissed: "dismissed"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum ArtifactType: RawRepresentable, Codable, Hashable, Sendable {
+    case plan
+    case document
+    case other
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "plan": self = .plan
+        case "document": self = .document
+        case "other": self = .other
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .plan: "plan"
+        case .document: "document"
+        case .other: "other"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct AssistantMessageItem: Codable, Hashable, Sendable {
@@ -99,11 +260,11 @@ struct BackgroundTask: Codable, Hashable, Sendable {
     let taskId: String
     let groupId: String
     let turn: UInt32
-    let taskType: String
+    let taskType: BackgroundTaskType
     let label: String
     let command: String?
     let cwd: String?
-    let status: String
+    let status: BackgroundTaskStatus
     let startedAtMs: UInt64
     let settledAtMs: UInt64?
     let durationMs: UInt64?
@@ -132,11 +293,11 @@ struct BackgroundTaskItem: Codable, Hashable, Sendable {
     let turn: UInt32
     let taskId: String
     let groupId: String
-    let taskType: String
+    let taskType: BackgroundTaskType
     let label: String
     let command: String?
     let cwd: String?
-    let status: String
+    let status: BackgroundTaskStatus
     let startedAtMs: UInt64
     let settledAtMs: UInt64?
     let durationMs: UInt64?
@@ -154,15 +315,44 @@ struct BackgroundTaskItem: Codable, Hashable, Sendable {
     let createdAtMs: UInt64
 }
 
-enum BackgroundTaskOutputChannel: String, CaseIterable, Codable, Hashable, Sendable {
-    case stdout = "stdout"
-    case stderr = "stderr"
-    case log = "log"
+enum BackgroundTaskOutputChannel: RawRepresentable, Codable, Hashable, Sendable {
+    case stdout
+    case stderr
+    case log
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "stdout": self = .stdout
+        case "stderr": self = .stderr
+        case "log": self = .log
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .stdout: "stdout"
+        case .stderr: "stderr"
+        case .log: "log"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct BackgroundTaskOutputChunk: Codable, Hashable, Sendable {
     let text: String
-    let channel: String?
+    let channel: BackgroundTaskOutputChannel?
     let atMs: UInt64?
     let gapBefore: Bool?
 }
@@ -184,21 +374,140 @@ struct BackgroundTaskResourceLink: Codable, Hashable, Sendable {
     let description: String?
 }
 
-enum BackgroundTaskStatus: String, CaseIterable, Codable, Hashable, Sendable {
-    case pending = "pending"
-    case running = "running"
-    case stopping = "stopping"
-    case completed = "completed"
-    case failed = "failed"
-    case stopped = "stopped"
-    case unknown = "unknown"
+enum BackgroundTaskStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case running
+    case stopping
+    case completed
+    case failed
+    case stopped
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "stopping": self = .stopping
+        case "completed": self = .completed
+        case "failed": self = .failed
+        case "stopped": self = .stopped
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .stopping: "stopping"
+        case .completed: "completed"
+        case .failed: "failed"
+        case .stopped: "stopped"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum BackgroundTaskType: String, CaseIterable, Codable, Hashable, Sendable {
-    case command = "command"
-    case workflow = "workflow"
-    case monitor = "monitor"
-    case unknown = "unknown"
+enum BackgroundTaskSyncEffect: Codable, Hashable, Sendable {
+    case sendRpc(reqId: UInt64, hostId: String, command: RemoteCommand)
+    case sendFireAndForget(hostId: String, command: RemoteCommand)
+    case emitRenderState
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case reqId
+        case hostId
+        case command
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+
+        switch kind {
+        case "send_rpc":
+            self = .sendRpc(
+                reqId: try container.decode(UInt64.self, forKey: .reqId),
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "send_fire_and_forget":
+            self = .sendFireAndForget(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "emit_render_state":
+            self = .emitRenderState
+        default:
+            self = .unknown(kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .sendRpc(let reqId, let hostId, let command):
+            try container.encode("send_rpc", forKey: .kind)
+            try container.encode(reqId, forKey: .reqId)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .sendFireAndForget(let hostId, let command):
+            try container.encode("send_fire_and_forget", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .emitRenderState:
+            try container.encode("emit_render_state", forKey: .kind)
+        case .unknown(let kind):
+            try container.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+enum BackgroundTaskType: RawRepresentable, Codable, Hashable, Sendable {
+    case command
+    case workflow
+    case monitor
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "command": self = .command
+        case "workflow": self = .workflow
+        case "monitor": self = .monitor
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .command: "command"
+        case .workflow: "workflow"
+        case .monitor: "monitor"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct BlobRef: Codable, Hashable, Sendable {
@@ -207,13 +516,140 @@ struct BlobRef: Codable, Hashable, Sendable {
     let byteLength: UInt64
 }
 
+struct CachedHostCatalog: Codable, Hashable, Sendable {
+    let workspaces: [RemoteWorkspaceSummary]
+    let providers: [RemoteProviderSummary]
+    let providerQuotas: [ProviderQuotaSnapshot]?
+    let chats: [RemoteChatSummary]
+    let feed: [RemoteFeedEntry]
+}
+
+enum CatalogSyncEffect: Codable, Hashable, Sendable {
+    case readHostCache(hostId: String)
+    case writeHostCache(hostId: String, snapshot: CachedHostCatalog)
+    case evictHostCache(hostId: String)
+    case evictChatCache(hostId: String, chatId: String)
+    case scheduleHostReadyFallback(hostId: String, generation: UInt64, delayMs: UInt64)
+    case sendRpc(reqId: UInt64, hostId: String, command: RemoteCommand)
+    case retryConnection(hostId: String)
+    case emitCatalogChanged(hostId: String?, hostsChanged: Bool, hostDataChanged: Bool, feedChanged: Bool)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case hostId
+        case snapshot
+        case chatId
+        case generation
+        case delayMs
+        case reqId
+        case command
+        case hostsChanged
+        case hostDataChanged
+        case feedChanged
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+
+        switch kind {
+        case "read_host_cache":
+            self = .readHostCache(
+                hostId: try container.decode(String.self, forKey: .hostId)
+            )
+        case "write_host_cache":
+            self = .writeHostCache(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                snapshot: try container.decode(CachedHostCatalog.self, forKey: .snapshot)
+            )
+        case "evict_host_cache":
+            self = .evictHostCache(
+                hostId: try container.decode(String.self, forKey: .hostId)
+            )
+        case "evict_chat_cache":
+            self = .evictChatCache(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "schedule_host_ready_fallback":
+            self = .scheduleHostReadyFallback(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                generation: try container.decode(UInt64.self, forKey: .generation),
+                delayMs: try container.decode(UInt64.self, forKey: .delayMs)
+            )
+        case "send_rpc":
+            self = .sendRpc(
+                reqId: try container.decode(UInt64.self, forKey: .reqId),
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "retry_connection":
+            self = .retryConnection(
+                hostId: try container.decode(String.self, forKey: .hostId)
+            )
+        case "emit_catalog_changed":
+            self = .emitCatalogChanged(
+                hostId: try container.decodeIfPresent(String.self, forKey: .hostId),
+                hostsChanged: try container.decode(Bool.self, forKey: .hostsChanged),
+                hostDataChanged: try container.decode(Bool.self, forKey: .hostDataChanged),
+                feedChanged: try container.decode(Bool.self, forKey: .feedChanged)
+            )
+        default:
+            self = .unknown(kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .readHostCache(let hostId):
+            try container.encode("read_host_cache", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+        case .writeHostCache(let hostId, let snapshot):
+            try container.encode("write_host_cache", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(snapshot, forKey: .snapshot)
+        case .evictHostCache(let hostId):
+            try container.encode("evict_host_cache", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+        case .evictChatCache(let hostId, let chatId):
+            try container.encode("evict_chat_cache", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(chatId, forKey: .chatId)
+        case .scheduleHostReadyFallback(let hostId, let generation, let delayMs):
+            try container.encode("schedule_host_ready_fallback", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(generation, forKey: .generation)
+            try container.encode(delayMs, forKey: .delayMs)
+        case .sendRpc(let reqId, let hostId, let command):
+            try container.encode("send_rpc", forKey: .kind)
+            try container.encode(reqId, forKey: .reqId)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .retryConnection(let hostId):
+            try container.encode("retry_connection", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+        case .emitCatalogChanged(let hostId, let hostsChanged, let hostDataChanged, let feedChanged):
+            try container.encode("emit_catalog_changed", forKey: .kind)
+            try container.encodeIfPresent(hostId, forKey: .hostId)
+            try container.encode(hostsChanged, forKey: .hostsChanged)
+            try container.encode(hostDataChanged, forKey: .hostDataChanged)
+            try container.encode(feedChanged, forKey: .feedChanged)
+        case .unknown(let kind):
+            try container.encode(kind, forKey: .kind)
+        }
+    }
+}
+
 struct ChatConfigOption: Codable, Hashable, Sendable {
     let id: String
     let name: String
-    let optionCategory: String
+    let optionCategory: ChatConfigOptionCategory
     let category: String?
     let description: String?
-    let type: String
+    let type: ChatConfigOptionType
     let currentValue: String
     let options: [ConfigSelectOption]
 
@@ -231,10 +667,10 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
     init(
         id: String,
         name: String,
-        optionCategory: String,
+        optionCategory: ChatConfigOptionCategory,
         category: String? = nil,
         description: String? = nil,
-        type: String,
+        type: ChatConfigOptionType,
         currentValue: String,
         options: [ConfigSelectOption]
     ) {
@@ -253,51 +689,212 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
 
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        optionCategory = try container.decodeIfPresent(String.self, forKey: .optionCategory) ?? "other"
+        optionCategory = try container.decodeIfPresent(ChatConfigOptionCategory.self, forKey: .optionCategory) ?? .other
         category = try container.decodeIfPresent(String.self, forKey: .category)
         description = try container.decodeIfPresent(String.self, forKey: .description)
-        type = try container.decode(String.self, forKey: .type)
+        type = try container.decode(ChatConfigOptionType.self, forKey: .type)
         currentValue = try container.decode(String.self, forKey: .currentValue)
         options = try container.decodeIfPresent([ConfigSelectOption].self, forKey: .options) ?? []
     }
 }
 
-enum ChatConfigOptionCategory: String, CaseIterable, Codable, Hashable, Sendable {
-    case mode = "mode"
-    case model = "model"
-    case thoughtLevel = "thought_level"
-    case other = "other"
+enum ChatConfigOptionCategory: RawRepresentable, Codable, Hashable, Sendable {
+    case mode
+    case model
+    case thoughtLevel
+    case other
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "mode": self = .mode
+        case "model": self = .model
+        case "thought_level": self = .thoughtLevel
+        case "other": self = .other
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .mode: "mode"
+        case .model: "model"
+        case .thoughtLevel: "thought_level"
+        case .other: "other"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ChatConfigOptionType: String, CaseIterable, Codable, Hashable, Sendable {
-    case select = "select"
-    case boolean = "boolean"
+enum ChatConfigOptionType: RawRepresentable, Codable, Hashable, Sendable {
+    case select
+    case boolean
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "select": self = .select
+        case "boolean": self = .boolean
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .select: "select"
+        case .boolean: "boolean"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ChatFeedBucket: String, CaseIterable, Codable, Hashable, Sendable {
-    case needsYou = "needs_you"
-    case working = "working"
-    case unread = "unread"
-    case earlier = "earlier"
+enum ChatFeedBucket: RawRepresentable, Codable, Hashable, Sendable {
+    case needsYou
+    case working
+    case unread
+    case earlier
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "needs_you": self = .needsYou
+        case "working": self = .working
+        case "unread": self = .unread
+        case "earlier": self = .earlier
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .needsYou: "needs_you"
+        case .working: "working"
+        case .unread: "unread"
+        case .earlier: "earlier"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ChatLifecycle: String, CaseIterable, Codable, Hashable, Sendable {
-    case `open` = "open"
-    case closed = "closed"
-    case archived = "archived"
+enum ChatLifecycle: RawRepresentable, Codable, Hashable, Sendable {
+    case `open`
+    case closed
+    case archived
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "open": self = .`open`
+        case "closed": self = .closed
+        case "archived": self = .archived
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .`open`: "open"
+        case .closed: "closed"
+        case .archived: "archived"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ChatPhase: String, CaseIterable, Codable, Hashable, Sendable {
-    case idle = "idle"
-    case starting = "starting"
-    case replaying = "replaying"
-    case ready = "ready"
-    case prompting = "prompting"
-    case awaitingPermission = "awaiting_permission"
-    case cancelling = "cancelling"
-    case authRequired = "auth_required"
-    case error = "error"
-    case closed = "closed"
+enum ChatPhase: RawRepresentable, Codable, Hashable, Sendable {
+    case idle
+    case starting
+    case replaying
+    case ready
+    case prompting
+    case awaitingPermission
+    case cancelling
+    case authRequired
+    case error
+    case closed
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "idle": self = .idle
+        case "starting": self = .starting
+        case "replaying": self = .replaying
+        case "ready": self = .ready
+        case "prompting": self = .prompting
+        case "awaiting_permission": self = .awaitingPermission
+        case "cancelling": self = .cancelling
+        case "auth_required": self = .authRequired
+        case "error": self = .error
+        case "closed": self = .closed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .idle: "idle"
+        case .starting: "starting"
+        case .replaying: "replaying"
+        case .ready: "ready"
+        case .prompting: "prompting"
+        case .awaitingPermission: "awaiting_permission"
+        case .cancelling: "cancelling"
+        case .authRequired: "auth_required"
+        case .error: "error"
+        case .closed: "closed"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct ChatRenderPayload: Codable, Hashable, Sendable {
@@ -311,6 +908,7 @@ struct ChatRenderPayload: Codable, Hashable, Sendable {
     let isLoading: Bool
     let errorMessage: String?
     let slots: ViewSlots
+    let derived: DerivedChatSlots
     let rows: [GroupedRow]
 }
 
@@ -359,6 +957,137 @@ struct ChatSessionStats: Codable, Hashable, Sendable {
     }
 }
 
+struct ChatSnapshot: Codable, Hashable, Sendable {
+    let sessionId: String
+    let cursor: ViewCursor
+    let items: [TranscriptItem]
+    let slots: ViewSlots
+}
+
+enum ChatSyncEffect: Codable, Hashable, Sendable {
+    case readChatCache(epoch: UInt64, hostId: String, chatId: String)
+    case writeChatCache(hostId: String, chatId: String, snapshot: ChatSnapshot, debounced: Bool)
+    case sendRpc(reqId: UInt64, hostId: String, command: RemoteCommand)
+    case sendFireAndForget(hostId: String, command: RemoteCommand)
+    case emitRenderState(immediate: Bool)
+    case retryConnection(hostId: String)
+    case requestHostRefresh(hostId: String)
+    case notifyError(message: String)
+    case promptSubmitAborted(message: String)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case epoch
+        case hostId
+        case chatId
+        case snapshot
+        case debounced
+        case reqId
+        case command
+        case immediate
+        case message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+
+        switch kind {
+        case "read_chat_cache":
+            self = .readChatCache(
+                epoch: try container.decode(UInt64.self, forKey: .epoch),
+                hostId: try container.decode(String.self, forKey: .hostId),
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "write_chat_cache":
+            self = .writeChatCache(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                chatId: try container.decode(String.self, forKey: .chatId),
+                snapshot: try container.decode(ChatSnapshot.self, forKey: .snapshot),
+                debounced: try container.decode(Bool.self, forKey: .debounced)
+            )
+        case "send_rpc":
+            self = .sendRpc(
+                reqId: try container.decode(UInt64.self, forKey: .reqId),
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "send_fire_and_forget":
+            self = .sendFireAndForget(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "emit_render_state":
+            self = .emitRenderState(
+                immediate: try container.decode(Bool.self, forKey: .immediate)
+            )
+        case "retry_connection":
+            self = .retryConnection(
+                hostId: try container.decode(String.self, forKey: .hostId)
+            )
+        case "request_host_refresh":
+            self = .requestHostRefresh(
+                hostId: try container.decode(String.self, forKey: .hostId)
+            )
+        case "notify_error":
+            self = .notifyError(
+                message: try container.decode(String.self, forKey: .message)
+            )
+        case "prompt_submit_aborted":
+            self = .promptSubmitAborted(
+                message: try container.decode(String.self, forKey: .message)
+            )
+        default:
+            self = .unknown(kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .readChatCache(let epoch, let hostId, let chatId):
+            try container.encode("read_chat_cache", forKey: .kind)
+            try container.encode(epoch, forKey: .epoch)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(chatId, forKey: .chatId)
+        case .writeChatCache(let hostId, let chatId, let snapshot, let debounced):
+            try container.encode("write_chat_cache", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(snapshot, forKey: .snapshot)
+            try container.encode(debounced, forKey: .debounced)
+        case .sendRpc(let reqId, let hostId, let command):
+            try container.encode("send_rpc", forKey: .kind)
+            try container.encode(reqId, forKey: .reqId)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .sendFireAndForget(let hostId, let command):
+            try container.encode("send_fire_and_forget", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .emitRenderState(let immediate):
+            try container.encode("emit_render_state", forKey: .kind)
+            try container.encode(immediate, forKey: .immediate)
+        case .retryConnection(let hostId):
+            try container.encode("retry_connection", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+        case .requestHostRefresh(let hostId):
+            try container.encode("request_host_refresh", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+        case .notifyError(let message):
+            try container.encode("notify_error", forKey: .kind)
+            try container.encode(message, forKey: .message)
+        case .promptSubmitAborted(let message):
+            try container.encode("prompt_submit_aborted", forKey: .kind)
+            try container.encode(message, forKey: .message)
+        case .unknown(let kind):
+            try container.encode(kind, forKey: .kind)
+        }
+    }
+}
+
 struct ChatTurnMetrics: Codable, Hashable, Sendable {
     let turn: UInt32
     let ttftMs: UInt64?
@@ -375,9 +1104,115 @@ struct ChatTurnMetrics: Codable, Hashable, Sendable {
     let updatedAtMs: UInt64
 }
 
-enum ChatType: String, CaseIterable, Codable, Hashable, Sendable {
-    case main = "main"
-    case side = "side"
+enum ChatType: RawRepresentable, Codable, Hashable, Sendable {
+    case main
+    case side
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "main": self = .main
+        case "side": self = .side
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .main: "main"
+        case .side: "side"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum ClientConnectionState: Codable, Hashable, Sendable {
+    case disconnected
+    case connecting
+    case reconnecting
+    case online(path: RemoteConnectionPath)
+    case offline
+    case refused
+    case versionMismatch(hostMajor: UInt8)
+    case unreachable(message: String)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case path
+        case hostMajor
+        case message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let status = try container.decode(String.self, forKey: .status)
+
+        switch status {
+        case "disconnected":
+            self = .disconnected
+        case "connecting":
+            self = .connecting
+        case "reconnecting":
+            self = .reconnecting
+        case "online":
+            self = .online(
+                path: try container.decode(RemoteConnectionPath.self, forKey: .path)
+            )
+        case "offline":
+            self = .offline
+        case "refused":
+            self = .refused
+        case "version_mismatch":
+            self = .versionMismatch(
+                hostMajor: try container.decode(UInt8.self, forKey: .hostMajor)
+            )
+        case "unreachable":
+            self = .unreachable(
+                message: try container.decode(String.self, forKey: .message)
+            )
+        default:
+            self = .unknown(status)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .disconnected:
+            try container.encode("disconnected", forKey: .status)
+        case .connecting:
+            try container.encode("connecting", forKey: .status)
+        case .reconnecting:
+            try container.encode("reconnecting", forKey: .status)
+        case .online(let path):
+            try container.encode("online", forKey: .status)
+            try container.encode(path, forKey: .path)
+        case .offline:
+            try container.encode("offline", forKey: .status)
+        case .refused:
+            try container.encode("refused", forKey: .status)
+        case .versionMismatch(let hostMajor):
+            try container.encode("version_mismatch", forKey: .status)
+            try container.encode(hostMajor, forKey: .hostMajor)
+        case .unreachable(let message):
+            try container.encode("unreachable", forKey: .status)
+            try container.encode(message, forKey: .message)
+        case .unknown(let status):
+            try container.encode(status, forKey: .status)
+        }
+    }
 }
 
 struct ConfigSelectOption: Codable, Hashable, Sendable {
@@ -438,9 +1273,36 @@ struct ContextUsage: Codable, Hashable, Sendable {
     let cumulative: ScopedTokenUsage?
 }
 
-enum ContextUsageScope: String, CaseIterable, Codable, Hashable, Sendable {
-    case thread = "thread"
-    case lastTurn = "lastTurn"
+enum ContextUsageScope: RawRepresentable, Codable, Hashable, Sendable {
+    case thread
+    case lastTurn
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "thread": self = .thread
+        case "lastTurn": self = .lastTurn
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .thread: "thread"
+        case .lastTurn: "lastTurn"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct ConversationOutline: Codable, Hashable, Sendable {
@@ -449,18 +1311,224 @@ struct ConversationOutline: Codable, Hashable, Sendable {
     let entries: [OutlineEntry]
 }
 
+struct DerivedChatSlots: Codable, Hashable, Sendable {
+    let isWorking: Bool
+    let needsAttention: Bool
+    let hasActivePlan: Bool
+    let defaultRewindScope: RewindScope?
+    let modelOptionId: String?
+    let effortOptionId: String?
+    let canCancel: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case isWorking
+        case needsAttention
+        case hasActivePlan
+        case defaultRewindScope
+        case modelOptionId
+        case effortOptionId
+        case canCancel
+    }
+
+    init(
+        isWorking: Bool,
+        needsAttention: Bool,
+        hasActivePlan: Bool,
+        defaultRewindScope: RewindScope? = nil,
+        modelOptionId: String? = nil,
+        effortOptionId: String? = nil,
+        canCancel: Bool
+    ) {
+        self.isWorking = isWorking
+        self.needsAttention = needsAttention
+        self.hasActivePlan = hasActivePlan
+        self.defaultRewindScope = defaultRewindScope
+        self.modelOptionId = modelOptionId
+        self.effortOptionId = effortOptionId
+        self.canCancel = canCancel
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        isWorking = try container.decodeIfPresent(Bool.self, forKey: .isWorking) ?? false
+        needsAttention = try container.decodeIfPresent(Bool.self, forKey: .needsAttention) ?? false
+        hasActivePlan = try container.decodeIfPresent(Bool.self, forKey: .hasActivePlan) ?? false
+        defaultRewindScope = try container.decodeIfPresent(RewindScope.self, forKey: .defaultRewindScope)
+        modelOptionId = try container.decodeIfPresent(String.self, forKey: .modelOptionId)
+        effortOptionId = try container.decodeIfPresent(String.self, forKey: .effortOptionId)
+        canCancel = try container.decodeIfPresent(Bool.self, forKey: .canCancel) ?? false
+    }
+}
+
+enum DialErrorKind: RawRepresentable, Codable, Hashable, Sendable {
+    case versionMismatch
+    case deviceRevoked
+    case auth
+    case closedAfterPreface
+    case hostOffline
+    case relayQuotaExceeded
+    case config
+    case timeout
+    case lnaBlocked
+    case mixedContent
+    case transport
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "version_mismatch": self = .versionMismatch
+        case "device_revoked": self = .deviceRevoked
+        case "auth": self = .auth
+        case "closed_after_preface": self = .closedAfterPreface
+        case "host_offline": self = .hostOffline
+        case "relay_quota_exceeded": self = .relayQuotaExceeded
+        case "config": self = .config
+        case "timeout": self = .timeout
+        case "lna_blocked": self = .lnaBlocked
+        case "mixed_content": self = .mixedContent
+        case "transport": self = .transport
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .versionMismatch: "version_mismatch"
+        case .deviceRevoked: "device_revoked"
+        case .auth: "auth"
+        case .closedAfterPreface: "closed_after_preface"
+        case .hostOffline: "host_offline"
+        case .relayQuotaExceeded: "relay_quota_exceeded"
+        case .config: "config"
+        case .timeout: "timeout"
+        case .lnaBlocked: "lna_blocked"
+        case .mixedContent: "mixed_content"
+        case .transport: "transport"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum DialFailureKind: Codable, Hashable, Sendable {
+    case deviceRevoked
+    case versionMismatch(hostMajor: UInt8)
+    case closedAfterPreface
+    case hostOffline
+    case unreachable(message: String)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case hostMajor
+        case message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+
+        switch kind {
+        case "device_revoked":
+            self = .deviceRevoked
+        case "version_mismatch":
+            self = .versionMismatch(
+                hostMajor: try container.decode(UInt8.self, forKey: .hostMajor)
+            )
+        case "closed_after_preface":
+            self = .closedAfterPreface
+        case "host_offline":
+            self = .hostOffline
+        case "unreachable":
+            self = .unreachable(
+                message: try container.decode(String.self, forKey: .message)
+            )
+        default:
+            self = .unknown(kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .deviceRevoked:
+            try container.encode("device_revoked", forKey: .kind)
+        case .versionMismatch(let hostMajor):
+            try container.encode("version_mismatch", forKey: .kind)
+            try container.encode(hostMajor, forKey: .hostMajor)
+        case .closedAfterPreface:
+            try container.encode("closed_after_preface", forKey: .kind)
+        case .hostOffline:
+            try container.encode("host_offline", forKey: .kind)
+        case .unreachable(let message):
+            try container.encode("unreachable", forKey: .kind)
+            try container.encode(message, forKey: .message)
+        case .unknown(let kind):
+            try container.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+struct DialRetryDecision: Codable, Hashable, Sendable {
+    let nextState: ClientConnectionState?
+    let retryAfterMs: UInt64?
+    let consecutivePrefaceDrops: UInt32
+}
+
 struct DiffLine: Codable, Hashable, Sendable {
-    let lineType: String
+    let lineType: DiffLineType
     let oldLine: UInt32?
     let newLine: UInt32?
     let text: String
 }
 
-enum DiffLineType: String, CaseIterable, Codable, Hashable, Sendable {
-    case context = "context"
-    case added = "added"
-    case deleted = "deleted"
-    case gap = "gap"
+enum DiffLineType: RawRepresentable, Codable, Hashable, Sendable {
+    case context
+    case added
+    case deleted
+    case gap
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "context": self = .context
+        case "added": self = .added
+        case "deleted": self = .deleted
+        case "gap": self = .gap
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .context: "context"
+        case .added: "added"
+        case .deleted: "deleted"
+        case .gap: "gap"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct DiffResultPayload: Codable, Hashable, Sendable {
@@ -470,7 +1538,7 @@ struct DiffResultPayload: Codable, Hashable, Sendable {
 
 struct FileDiffSummary: Codable, Hashable, Sendable {
     let path: String
-    let changeType: String
+    let changeType: ToolDiffChangeType
     let added: UInt32
     let deleted: UInt32
     let truncated: Bool
@@ -480,12 +1548,39 @@ struct FileDiffSummary: Codable, Hashable, Sendable {
 struct FileReference: Codable, Hashable, Sendable {
     let relativePath: String
     let absolutePath: String
-    let referenceType: String
+    let referenceType: FileReferenceType
 }
 
-enum FileReferenceType: String, CaseIterable, Codable, Hashable, Sendable {
-    case file = "file"
-    case directory = "directory"
+enum FileReferenceType: RawRepresentable, Codable, Hashable, Sendable {
+    case file
+    case directory
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "file": self = .file
+        case "directory": self = .directory
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .file: "file"
+        case .directory: "directory"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 enum GroupedRow: Codable, Hashable, Sendable {
@@ -602,6 +1697,51 @@ enum GroupedRow: Codable, Hashable, Sendable {
     }
 }
 
+struct HostPushRegistrationState: Codable, Hashable, Sendable {
+    let lastRegisteredFingerprint: String?
+    let inFlight: PushRegistrationPlan?
+    let failedPlan: PushRegistrationPlan?
+    let retryAttempt: UInt32
+    let nextRetryAtMs: UInt64?
+    let retriesExhausted: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case lastRegisteredFingerprint
+        case inFlight
+        case failedPlan
+        case retryAttempt
+        case nextRetryAtMs
+        case retriesExhausted
+    }
+
+    init(
+        lastRegisteredFingerprint: String? = nil,
+        inFlight: PushRegistrationPlan? = nil,
+        failedPlan: PushRegistrationPlan? = nil,
+        retryAttempt: UInt32,
+        nextRetryAtMs: UInt64? = nil,
+        retriesExhausted: Bool
+    ) {
+        self.lastRegisteredFingerprint = lastRegisteredFingerprint
+        self.inFlight = inFlight
+        self.failedPlan = failedPlan
+        self.retryAttempt = retryAttempt
+        self.nextRetryAtMs = nextRetryAtMs
+        self.retriesExhausted = retriesExhausted
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        lastRegisteredFingerprint = try container.decodeIfPresent(String.self, forKey: .lastRegisteredFingerprint)
+        inFlight = try container.decodeIfPresent(PushRegistrationPlan.self, forKey: .inFlight)
+        failedPlan = try container.decodeIfPresent(PushRegistrationPlan.self, forKey: .failedPlan)
+        retryAttempt = try container.decodeIfPresent(UInt32.self, forKey: .retryAttempt) ?? 0
+        nextRetryAtMs = try container.decodeIfPresent(UInt64.self, forKey: .nextRetryAtMs)
+        retriesExhausted = try container.decodeIfPresent(Bool.self, forKey: .retriesExhausted) ?? false
+    }
+}
+
 struct HtmlRenderRef: Codable, Hashable, Sendable {
     let renderId: String
     let title: String
@@ -617,21 +1757,77 @@ struct McpPermissionTarget: Codable, Hashable, Sendable {
 struct NoticeItem: Codable, Hashable, Sendable {
     let id: String
     let turn: UInt32
-    let level: String
-    let noticeType: String?
+    let level: NoticeLevel
+    let noticeType: NoticeType?
     let message: String
     let createdAtMs: UInt64
 }
 
-enum NoticeLevel: String, CaseIterable, Codable, Hashable, Sendable {
-    case info = "info"
-    case warning = "warning"
-    case error = "error"
+enum NoticeLevel: RawRepresentable, Codable, Hashable, Sendable {
+    case info
+    case warning
+    case error
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "info": self = .info
+        case "warning": self = .warning
+        case "error": self = .error
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .info: "info"
+        case .warning: "warning"
+        case .error: "error"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum NoticeType: String, CaseIterable, Codable, Hashable, Sendable {
-    case general = "general"
-    case contextCompacted = "context_compacted"
+enum NoticeType: RawRepresentable, Codable, Hashable, Sendable {
+    case general
+    case contextCompacted
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "general": self = .general
+        case "context_compacted": self = .contextCompacted
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .general: "general"
+        case .contextCompacted: "context_compacted"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct OutlineEntry: Codable, Hashable, Sendable {
@@ -643,26 +1839,93 @@ struct OutlineEntry: Codable, Hashable, Sendable {
     let createdAtMs: UInt64
 }
 
+struct PairedHostEndpoints: Codable, Hashable, Sendable {
+    let lanAddresses: [String]
+    let lanWtCertHashes: [String]?
+    let lanWssUrls: [String]?
+    let relay: RemoteRelayHint?
+
+    private enum CodingKeys: String, CodingKey {
+        case lanAddresses
+        case lanWtCertHashes
+        case lanWssUrls
+        case relay
+    }
+
+    init(
+        lanAddresses: [String],
+        lanWtCertHashes: [String]? = nil,
+        lanWssUrls: [String]? = nil,
+        relay: RemoteRelayHint? = nil
+    ) {
+        self.lanAddresses = lanAddresses
+        self.lanWtCertHashes = lanWtCertHashes
+        self.lanWssUrls = lanWssUrls
+        self.relay = relay
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lanAddresses = try container.decodeIfPresent([String].self, forKey: .lanAddresses) ?? []
+        lanWtCertHashes = try container.decodeIfPresent([String].self, forKey: .lanWtCertHashes)
+        lanWssUrls = try container.decodeIfPresent([String].self, forKey: .lanWssUrls)
+        relay = try container.decodeIfPresent(RemoteRelayHint.self, forKey: .relay)
+    }
+}
+
 struct PermissionOption: Codable, Hashable, Sendable {
     let optionId: String
     let name: String
-    let optionType: String
+    let optionType: PermissionOptionType
     let warning: String?
 }
 
-enum PermissionOptionType: String, CaseIterable, Codable, Hashable, Sendable {
-    case allowOnce = "allow_once"
-    case allowAlways = "allow_always"
-    case rejectOnce = "reject_once"
-    case rejectAlways = "reject_always"
-    case other = "other"
+enum PermissionOptionType: RawRepresentable, Codable, Hashable, Sendable {
+    case allowOnce
+    case allowAlways
+    case rejectOnce
+    case rejectAlways
+    case other
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "allow_once": self = .allowOnce
+        case "allow_always": self = .allowAlways
+        case "reject_once": self = .rejectOnce
+        case "reject_always": self = .rejectAlways
+        case "other": self = .other
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .allowOnce: "allow_once"
+        case .allowAlways: "allow_always"
+        case .rejectOnce: "reject_once"
+        case .rejectAlways: "reject_always"
+        case .other: "other"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct PermissionPrompt: Codable, Hashable, Sendable {
     let permissionRequestId: String
     let toolCallId: String
     let title: String
-    let toolType: String
+    let toolType: ToolCallType
     let isQuestion: Bool
     let rawInputPreview: String?
     let options: [PermissionOption]
@@ -687,7 +1950,7 @@ struct PermissionPrompt: Codable, Hashable, Sendable {
         permissionRequestId: String,
         toolCallId: String,
         title: String,
-        toolType: String,
+        toolType: ToolCallType,
         isQuestion: Bool,
         rawInputPreview: String? = nil,
         options: [PermissionOption],
@@ -713,7 +1976,7 @@ struct PermissionPrompt: Codable, Hashable, Sendable {
         permissionRequestId = try container.decode(String.self, forKey: .permissionRequestId)
         toolCallId = try container.decode(String.self, forKey: .toolCallId)
         title = try container.decode(String.self, forKey: .title)
-        toolType = try container.decode(String.self, forKey: .toolType)
+        toolType = try container.decode(ToolCallType.self, forKey: .toolType)
         isQuestion = try container.decode(Bool.self, forKey: .isQuestion)
         rawInputPreview = try container.decodeIfPresent(String.self, forKey: .rawInputPreview)
         options = try container.decodeIfPresent([PermissionOption].self, forKey: .options) ?? []
@@ -725,20 +1988,78 @@ struct PermissionPrompt: Codable, Hashable, Sendable {
 
 struct PlanStep: Codable, Hashable, Sendable {
     let content: String
-    let status: String
-    let priority: String?
+    let status: PlanStepStatus
+    let priority: PlanStepPriority?
 }
 
-enum PlanStepPriority: String, CaseIterable, Codable, Hashable, Sendable {
-    case low = "low"
-    case medium = "medium"
-    case high = "high"
+enum PlanStepPriority: RawRepresentable, Codable, Hashable, Sendable {
+    case low
+    case medium
+    case high
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "low": self = .low
+        case "medium": self = .medium
+        case "high": self = .high
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .low: "low"
+        case .medium: "medium"
+        case .high: "high"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum PlanStepStatus: String, CaseIterable, Codable, Hashable, Sendable {
-    case pending = "pending"
-    case inProgress = "in_progress"
-    case completed = "completed"
+enum PlanStepStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case inProgress
+    case completed
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "in_progress": self = .inProgress
+        case "completed": self = .completed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .inProgress: "in_progress"
+        case .completed: "completed"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct PrecomputedToolDiff: Codable, Hashable, Sendable {
@@ -781,18 +2102,53 @@ struct PrecomputedToolDiff: Codable, Hashable, Sendable {
     }
 }
 
+enum PromptSubmitIntent: RawRepresentable, Codable, Hashable, Sendable {
+    case auto
+    case queue
+    case steer
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "auto": self = .auto
+        case "queue": self = .queue
+        case "steer": self = .steer
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .auto: "auto"
+        case .queue: "queue"
+        case .steer: "steer"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct ProviderQuotaSnapshot: Codable, Hashable, Sendable {
     let providerId: String
-    let providerType: String
-    let status: String
-    let source: String?
+    let providerType: ProviderType
+    let status: ProviderQuotaStatus
+    let source: ProviderQuotaSource?
     let planType: String?
     let email: String?
     let windows: [QuotaWindow]
     let extraUsage: QuotaExtraUsage?
     let checkedAtMs: UInt64
     let updatedAtMs: UInt64?
-    let unavailableReason: String?
+    let unavailableReason: ProviderQuotaUnavailableReason?
     let error: String?
     let retryAtMs: UInt64?
 
@@ -814,16 +2170,16 @@ struct ProviderQuotaSnapshot: Codable, Hashable, Sendable {
 
     init(
         providerId: String,
-        providerType: String,
-        status: String,
-        source: String? = nil,
+        providerType: ProviderType,
+        status: ProviderQuotaStatus,
+        source: ProviderQuotaSource? = nil,
         planType: String? = nil,
         email: String? = nil,
         windows: [QuotaWindow],
         extraUsage: QuotaExtraUsage? = nil,
         checkedAtMs: UInt64,
         updatedAtMs: UInt64? = nil,
-        unavailableReason: String? = nil,
+        unavailableReason: ProviderQuotaUnavailableReason? = nil,
         error: String? = nil,
         retryAtMs: UInt64? = nil
     ) {
@@ -846,60 +2202,277 @@ struct ProviderQuotaSnapshot: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
         providerId = try container.decode(String.self, forKey: .providerId)
-        providerType = try container.decode(String.self, forKey: .providerType)
-        status = try container.decode(String.self, forKey: .status)
-        source = try container.decodeIfPresent(String.self, forKey: .source)
+        providerType = try container.decode(ProviderType.self, forKey: .providerType)
+        status = try container.decode(ProviderQuotaStatus.self, forKey: .status)
+        source = try container.decodeIfPresent(ProviderQuotaSource.self, forKey: .source)
         planType = try container.decodeIfPresent(String.self, forKey: .planType)
         email = try container.decodeIfPresent(String.self, forKey: .email)
         windows = try container.decodeIfPresent([QuotaWindow].self, forKey: .windows) ?? []
         extraUsage = try container.decodeIfPresent(QuotaExtraUsage.self, forKey: .extraUsage)
         checkedAtMs = try container.decode(UInt64.self, forKey: .checkedAtMs)
         updatedAtMs = try container.decodeIfPresent(UInt64.self, forKey: .updatedAtMs)
-        unavailableReason = try container.decodeIfPresent(String.self, forKey: .unavailableReason)
+        unavailableReason = try container.decodeIfPresent(ProviderQuotaUnavailableReason.self, forKey: .unavailableReason)
         error = try container.decodeIfPresent(String.self, forKey: .error)
         retryAtMs = try container.decodeIfPresent(UInt64.self, forKey: .retryAtMs)
     }
 }
 
-enum ProviderQuotaSource: String, CaseIterable, Codable, Hashable, Sendable {
-    case sdk = "sdk"
-    case rpc = "rpc"
-    case cli = "cli"
-    case live = "live"
+enum ProviderQuotaSource: RawRepresentable, Codable, Hashable, Sendable {
+    case sdk
+    case rpc
+    case cli
+    case live
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "sdk": self = .sdk
+        case "rpc": self = .rpc
+        case "cli": self = .cli
+        case "live": self = .live
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .sdk: "sdk"
+        case .rpc: "rpc"
+        case .cli: "cli"
+        case .live: "live"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ProviderQuotaStatus: String, CaseIterable, Codable, Hashable, Sendable {
-    case idle = "idle"
-    case fetching = "fetching"
-    case ok = "ok"
-    case unavailable = "unavailable"
-    case error = "error"
+enum ProviderQuotaStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case idle
+    case fetching
+    case ok
+    case unavailable
+    case error
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "idle": self = .idle
+        case "fetching": self = .fetching
+        case "ok": self = .ok
+        case "unavailable": self = .unavailable
+        case "error": self = .error
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .idle: "idle"
+        case .fetching: "fetching"
+        case .ok: "ok"
+        case .unavailable: "unavailable"
+        case .error: "error"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ProviderQuotaUnavailableReason: String, CaseIterable, Codable, Hashable, Sendable {
-    case unsupported = "unsupported"
-    case notSignedIn = "not_signed_in"
-    case apiKey = "api_key"
-    case notInstalled = "not_installed"
-    case disabled = "disabled"
-    case probeFailed = "probe_failed"
+enum ProviderQuotaUnavailableReason: RawRepresentable, Codable, Hashable, Sendable {
+    case unsupported
+    case notSignedIn
+    case apiKey
+    case notInstalled
+    case disabled
+    case probeFailed
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "unsupported": self = .unsupported
+        case "not_signed_in": self = .notSignedIn
+        case "api_key": self = .apiKey
+        case "not_installed": self = .notInstalled
+        case "disabled": self = .disabled
+        case "probe_failed": self = .probeFailed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .unsupported: "unsupported"
+        case .notSignedIn: "not_signed_in"
+        case .apiKey: "api_key"
+        case .notInstalled: "not_installed"
+        case .disabled: "disabled"
+        case .probeFailed: "probe_failed"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ProviderType: String, CaseIterable, Codable, Hashable, Sendable {
-    case antigravity = "antigravity"
-    case claude = "claude"
-    case codex = "codex"
-    case dsh = "dsh"
-    case acp = "acp"
+enum ProviderType: RawRepresentable, Codable, Hashable, Sendable {
+    case antigravity
+    case claude
+    case codex
+    case dsh
+    case acp
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "antigravity": self = .antigravity
+        case "claude": self = .claude
+        case "codex": self = .codex
+        case "dsh": self = .dsh
+        case "acp": self = .acp
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .antigravity: "antigravity"
+        case .claude: "claude"
+        case .codex: "codex"
+        case .dsh: "dsh"
+        case .acp: "acp"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum PushRegistrationPlan: Codable, Hashable, Sendable {
+    case register(fingerprint: String)
+    case unregister
+    case noOp
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case action
+        case fingerprint
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let action = try container.decode(String.self, forKey: .action)
+
+        switch action {
+        case "register":
+            self = .register(
+                fingerprint: try container.decode(String.self, forKey: .fingerprint)
+            )
+        case "unregister":
+            self = .unregister
+        case "no_op":
+            self = .noOp
+        default:
+            self = .unknown(action)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .register(let fingerprint):
+            try container.encode("register", forKey: .action)
+            try container.encode(fingerprint, forKey: .fingerprint)
+        case .unregister:
+            try container.encode("unregister", forKey: .action)
+        case .noOp:
+            try container.encode("no_op", forKey: .action)
+        case .unknown(let action):
+            try container.encode(action, forKey: .action)
+        }
+    }
+}
+
+struct PushRegistrationPlanInput: Codable, Hashable, Sendable {
+    let desiredFingerprint: String?
+    let lastRegisteredFingerprint: String?
+    let isOnline: Bool
+    let nextRetryAtMs: UInt64?
+    let nowMs: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case desiredFingerprint
+        case lastRegisteredFingerprint
+        case isOnline
+        case nextRetryAtMs
+        case nowMs
+    }
+
+    init(
+        desiredFingerprint: String? = nil,
+        lastRegisteredFingerprint: String? = nil,
+        isOnline: Bool,
+        nextRetryAtMs: UInt64? = nil,
+        nowMs: UInt64
+    ) {
+        self.desiredFingerprint = desiredFingerprint
+        self.lastRegisteredFingerprint = lastRegisteredFingerprint
+        self.isOnline = isOnline
+        self.nextRetryAtMs = nextRetryAtMs
+        self.nowMs = nowMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        desiredFingerprint = try container.decodeIfPresent(String.self, forKey: .desiredFingerprint)
+        lastRegisteredFingerprint = try container.decodeIfPresent(String.self, forKey: .lastRegisteredFingerprint)
+        isOnline = try container.decode(Bool.self, forKey: .isOnline)
+        nextRetryAtMs = try container.decodeIfPresent(UInt64.self, forKey: .nextRetryAtMs)
+        nowMs = try container.decodeIfPresent(UInt64.self, forKey: .nowMs) ?? 0
+    }
 }
 
 struct QuestionAnswerItem: Codable, Hashable, Sendable {
     let id: String
     let turn: UInt32
-    let requestType: String
+    let requestType: QuestionAnswerRequestType
     let title: String?
     let entries: [QuestionAnswerReceiptEntry]
-    let outcome: String
+    let outcome: QuestionAnswerOutcome
     let url: String?
     let displayHost: String?
     let elicitationId: String?
@@ -923,10 +2496,10 @@ struct QuestionAnswerItem: Codable, Hashable, Sendable {
     init(
         id: String,
         turn: UInt32,
-        requestType: String,
+        requestType: QuestionAnswerRequestType,
         title: String? = nil,
         entries: [QuestionAnswerReceiptEntry],
-        outcome: String,
+        outcome: QuestionAnswerOutcome,
         url: String? = nil,
         displayHost: String? = nil,
         elicitationId: String? = nil,
@@ -951,10 +2524,10 @@ struct QuestionAnswerItem: Codable, Hashable, Sendable {
 
         id = try container.decode(String.self, forKey: .id)
         turn = try container.decode(UInt32.self, forKey: .turn)
-        requestType = try container.decode(String.self, forKey: .requestType)
+        requestType = try container.decode(QuestionAnswerRequestType.self, forKey: .requestType)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         entries = try container.decodeIfPresent([QuestionAnswerReceiptEntry].self, forKey: .entries) ?? []
-        outcome = try container.decode(String.self, forKey: .outcome)
+        outcome = try container.decode(QuestionAnswerOutcome.self, forKey: .outcome)
         url = try container.decodeIfPresent(String.self, forKey: .url)
         displayHost = try container.decodeIfPresent(String.self, forKey: .displayHost)
         elicitationId = try container.decodeIfPresent(String.self, forKey: .elicitationId)
@@ -963,11 +2536,42 @@ struct QuestionAnswerItem: Codable, Hashable, Sendable {
     }
 }
 
-enum QuestionAnswerOutcome: String, CaseIterable, Codable, Hashable, Sendable {
-    case answered = "answered"
-    case accepted = "accepted"
-    case declined = "declined"
-    case cancelled = "cancelled"
+enum QuestionAnswerOutcome: RawRepresentable, Codable, Hashable, Sendable {
+    case answered
+    case accepted
+    case declined
+    case cancelled
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "answered": self = .answered
+        case "accepted": self = .accepted
+        case "declined": self = .declined
+        case "cancelled": self = .cancelled
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .answered: "answered"
+        case .accepted: "accepted"
+        case .declined: "declined"
+        case .cancelled: "cancelled"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct QuestionAnswerReceiptEntry: Codable, Hashable, Sendable {
@@ -976,16 +2580,43 @@ struct QuestionAnswerReceiptEntry: Codable, Hashable, Sendable {
     let skipped: Bool?
 }
 
-enum QuestionAnswerRequestType: String, CaseIterable, Codable, Hashable, Sendable {
-    case form = "form"
-    case url = "url"
+enum QuestionAnswerRequestType: RawRepresentable, Codable, Hashable, Sendable {
+    case form
+    case url
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "form": self = .form
+        case "url": self = .url
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .form: "form"
+        case .url: "url"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct QuestionField: Codable, Hashable, Sendable {
     let id: String
     let header: String?
     let prompt: String
-    let inputType: String
+    let inputType: QuestionFieldType
     let options: [QuestionOption]
     let required: Bool
     let allowOther: Bool
@@ -1016,7 +2647,7 @@ struct QuestionField: Codable, Hashable, Sendable {
         id: String,
         header: String? = nil,
         prompt: String,
-        inputType: String,
+        inputType: QuestionFieldType,
         options: [QuestionOption],
         required: Bool,
         allowOther: Bool,
@@ -1048,7 +2679,7 @@ struct QuestionField: Codable, Hashable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         header = try container.decodeIfPresent(String.self, forKey: .header)
         prompt = try container.decode(String.self, forKey: .prompt)
-        inputType = try container.decode(String.self, forKey: .inputType)
+        inputType = try container.decode(QuestionFieldType.self, forKey: .inputType)
         options = try container.decodeIfPresent([QuestionOption].self, forKey: .options) ?? []
         required = try container.decode(Bool.self, forKey: .required)
         allowOther = try container.decode(Bool.self, forKey: .allowOther)
@@ -1061,13 +2692,48 @@ struct QuestionField: Codable, Hashable, Sendable {
     }
 }
 
-enum QuestionFieldType: String, CaseIterable, Codable, Hashable, Sendable {
-    case singleSelect = "single_select"
-    case multiSelect = "multi_select"
-    case text = "text"
-    case number = "number"
-    case integer = "integer"
-    case boolean = "boolean"
+enum QuestionFieldType: RawRepresentable, Codable, Hashable, Sendable {
+    case singleSelect
+    case multiSelect
+    case text
+    case number
+    case integer
+    case boolean
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "single_select": self = .singleSelect
+        case "multi_select": self = .multiSelect
+        case "text": self = .text
+        case "number": self = .number
+        case "integer": self = .integer
+        case "boolean": self = .boolean
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .singleSelect: "single_select"
+        case .multiSelect: "multi_select"
+        case .text: "text"
+        case .number: "number"
+        case .integer: "integer"
+        case .boolean: "boolean"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct QuestionOption: Codable, Hashable, Sendable {
@@ -1079,8 +2745,8 @@ struct QuestionOption: Codable, Hashable, Sendable {
 
 struct QuestionPrompt: Codable, Hashable, Sendable {
     let questionRequestId: String
-    let source: String
-    let deliveryMode: String
+    let source: QuestionPromptSource
+    let deliveryMode: QuestionPromptDeliveryMode
     let sourceMessageId: String?
     let toolCallId: String?
     let message: String?
@@ -1102,8 +2768,8 @@ struct QuestionPrompt: Codable, Hashable, Sendable {
 
     init(
         questionRequestId: String,
-        source: String,
-        deliveryMode: String,
+        source: QuestionPromptSource,
+        deliveryMode: QuestionPromptDeliveryMode,
         sourceMessageId: String? = nil,
         toolCallId: String? = nil,
         message: String? = nil,
@@ -1126,8 +2792,8 @@ struct QuestionPrompt: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
         questionRequestId = try container.decode(String.self, forKey: .questionRequestId)
-        source = try container.decode(String.self, forKey: .source)
-        deliveryMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode) ?? "blocking"
+        source = try container.decode(QuestionPromptSource.self, forKey: .source)
+        deliveryMode = try container.decodeIfPresent(QuestionPromptDeliveryMode.self, forKey: .deliveryMode) ?? .blocking
         sourceMessageId = try container.decodeIfPresent(String.self, forKey: .sourceMessageId)
         toolCallId = try container.decodeIfPresent(String.self, forKey: .toolCallId)
         message = try container.decodeIfPresent(String.self, forKey: .message)
@@ -1137,21 +2803,106 @@ struct QuestionPrompt: Codable, Hashable, Sendable {
     }
 }
 
-enum QuestionPromptDeliveryMode: String, CaseIterable, Codable, Hashable, Sendable {
-    case blocking = "blocking"
-    case optional = "optional"
-    case async = "async"
+enum QuestionPromptDeliveryMode: RawRepresentable, Codable, Hashable, Sendable {
+    case blocking
+    case optional
+    case async
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "blocking": self = .blocking
+        case "optional": self = .optional
+        case "async": self = .async
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .blocking: "blocking"
+        case .optional: "optional"
+        case .async: "async"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum QuestionPromptSource: String, CaseIterable, Codable, Hashable, Sendable {
-    case elicitationForm = "elicitation_form"
-    case asyncMessage = "async_message"
+enum QuestionPromptSource: RawRepresentable, Codable, Hashable, Sendable {
+    case elicitationForm
+    case asyncMessage
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "elicitation_form": self = .elicitationForm
+        case "async_message": self = .asyncMessage
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .elicitationForm: "elicitation_form"
+        case .asyncMessage: "async_message"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum QueuePauseReason: String, CaseIterable, Codable, Hashable, Sendable {
-    case cancelled = "cancelled"
-    case error = "error"
-    case manual = "manual"
+enum QueuePauseReason: RawRepresentable, Codable, Hashable, Sendable {
+    case cancelled
+    case error
+    case manual
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "cancelled": self = .cancelled
+        case "error": self = .error
+        case "manual": self = .manual
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .cancelled: "cancelled"
+        case .error: "error"
+        case .manual: "manual"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct QueuedPromptItem: Codable, Hashable, Sendable {
@@ -1273,7 +3024,7 @@ enum QuotaExtraUsage: Codable, Hashable, Sendable {
 
 struct QuotaWindow: Codable, Hashable, Sendable {
     let id: String
-    let windowType: String
+    let windowType: QuotaWindowType
     let label: String
     let group: String?
     let groupDescription: String?
@@ -1282,11 +3033,42 @@ struct QuotaWindow: Codable, Hashable, Sendable {
     let windowDurationMins: UInt32?
 }
 
-enum QuotaWindowType: String, CaseIterable, Codable, Hashable, Sendable {
-    case session = "session"
-    case weekly = "weekly"
-    case monthly = "monthly"
-    case other = "other"
+enum QuotaWindowType: RawRepresentable, Codable, Hashable, Sendable {
+    case session
+    case weekly
+    case monthly
+    case other
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "session": self = .session
+        case "weekly": self = .weekly
+        case "monthly": self = .monthly
+        case "other": self = .other
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .session: "session"
+        case .weekly: "weekly"
+        case .monthly: "monthly"
+        case .other: "other"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct RemoteChatSummary: Codable, Hashable, Sendable {
@@ -1295,10 +3077,10 @@ struct RemoteChatSummary: Codable, Hashable, Sendable {
     let providerId: String
     let title: String
     let customTitle: String?
-    let lifecycle: String
-    let chatType: String
+    let lifecycle: ChatLifecycle
+    let chatType: ChatType
     let parentChatId: String?
-    let phase: String
+    let phase: ChatPhase
     let isHibernated: Bool
     let hasPendingPermission: Bool
     let hasPendingQuestion: Bool
@@ -1315,14 +3097,669 @@ struct RemoteChatSummary: Codable, Hashable, Sendable {
     let updatedAtMs: UInt64
 }
 
-enum RemoteDevicePlatform: String, CaseIterable, Codable, Hashable, Sendable {
-    case ios = "ios"
-    case ipados = "ipados"
-    case macos = "macos"
-    case windows = "windows"
-    case linux = "linux"
-    case web = "web"
-    case other = "other"
+enum RemoteCommand: Codable, Hashable, Sendable {
+    case ping
+    case hostInfo
+    case hostRename(name: String)
+    case workspaceList
+    case workspaceSearchFiles(workspaceId: String, query: String, limit: UInt32?)
+    case providerList
+    case providerGetQuotas
+    case providerRefreshQuota(providerId: String?, force: Bool)
+    case feedSnapshot
+    case chatList(workspaceId: String?)
+    case chatCreate(workspaceId: String, providerId: String, title: String?)
+    case chatLoad(chatId: String)
+    case chatGetCachedView(chatId: String, pageSize: UInt32?)
+    case chatAttach(chatId: String, sinceRevision: UInt64?, pageSize: UInt32?)
+    case chatLoadPage(chatId: String, beforeIndex: UInt32, pageSize: UInt32?)
+    case chatDetach(chatId: String)
+    case chatOutline(chatId: String)
+    case chatRename(chatId: String, title: String)
+    case chatHibernate(chatId: String)
+    case chatClose(chatId: String)
+    case chatArchive(chatId: String)
+    case chatUnarchive(chatId: String)
+    case chatDelete(chatId: String)
+    case chatFork(chatId: String, targetTurn: UInt32?)
+    case chatRewind(chatId: String, targetTurn: UInt32, scope: RewindScope)
+    case chatMarkRead(chatId: String)
+    case promptSubmit(chatId: String, text: String, attachments: [BlobRef], references: [FileReference], intent: PromptSubmitIntent)
+    case turnCancel(chatId: String)
+    case queueSteer(chatId: String, itemId: String)
+    case queueRemove(chatId: String, itemId: String)
+    case queueUpdate(chatId: String, itemId: String, text: String)
+    case queueReorder(chatId: String, itemId: String, targetIndex: UInt32)
+    case queueSetEditing(chatId: String, itemId: String?)
+    case queuePause(chatId: String)
+    case queueResume(chatId: String)
+    case queueClear(chatId: String)
+    case configSet(chatId: String, configId: String, value: String)
+    case modeSet(chatId: String, modeId: String)
+    case draftSet(chatId: String, text: String, attachments: [BlobRef], references: [FileReference])
+    case permissionRespond(chatId: String, requestId: String, optionId: String?)
+    case questionRespond(chatId: String, requestId: String, answers: [String: AnyJsonValue]?)
+    case urlElicitationRespond(chatId: String, requestId: String, action: UrlElicitationAction)
+    case artifactReview(chatId: String, artifactId: String, action: ArtifactReviewAction)
+    case subagentAttach(chatId: String, subagentId: String, pageSize: UInt32?)
+    case subagentLoadPage(chatId: String, subagentId: String, beforeIndex: UInt32, pageSize: UInt32?)
+    case subagentDetach(chatId: String, subagentId: String)
+    case subagentStop(chatId: String, subagentId: String)
+    case backgroundTaskAttach(chatId: String, taskId: String)
+    case backgroundTaskDetach(chatId: String, taskId: String)
+    case backgroundTaskStop(chatId: String, taskId: String)
+    case blobPutInit(mediaType: String, byteLength: UInt64, sha256: String)
+    case blobGet(blobId: String)
+    case htmlRenderGet(renderId: String)
+    case pushRegister(registration: RemotePushRegistration)
+    case pushUnregister
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case op
+        case name
+        case workspaceId
+        case query
+        case limit
+        case providerId
+        case force
+        case title
+        case chatId
+        case pageSize
+        case sinceRevision
+        case beforeIndex
+        case targetTurn
+        case scope
+        case text
+        case attachments
+        case references
+        case intent
+        case itemId
+        case targetIndex
+        case configId
+        case value
+        case modeId
+        case requestId
+        case optionId
+        case answers
+        case action
+        case artifactId
+        case subagentId
+        case taskId
+        case mediaType
+        case byteLength
+        case sha256
+        case blobId
+        case renderId
+        case registration
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let op = try container.decode(String.self, forKey: .op)
+
+        switch op {
+        case "ping":
+            self = .ping
+        case "host_info":
+            self = .hostInfo
+        case "host_rename":
+            self = .hostRename(
+                name: try container.decode(String.self, forKey: .name)
+            )
+        case "workspace_list":
+            self = .workspaceList
+        case "workspace_search_files":
+            self = .workspaceSearchFiles(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                query: try container.decode(String.self, forKey: .query),
+                limit: try container.decodeIfPresent(UInt32.self, forKey: .limit)
+            )
+        case "provider_list":
+            self = .providerList
+        case "provider_get_quotas":
+            self = .providerGetQuotas
+        case "provider_refresh_quota":
+            self = .providerRefreshQuota(
+                providerId: try container.decodeIfPresent(String.self, forKey: .providerId),
+                force: try container.decodeIfPresent(Bool.self, forKey: .force) ?? false
+            )
+        case "feed_snapshot":
+            self = .feedSnapshot
+        case "chat_list":
+            self = .chatList(
+                workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId)
+            )
+        case "chat_create":
+            self = .chatCreate(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                providerId: try container.decode(String.self, forKey: .providerId),
+                title: try container.decodeIfPresent(String.self, forKey: .title)
+            )
+        case "chat_load":
+            self = .chatLoad(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_get_cached_view":
+            self = .chatGetCachedView(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
+            )
+        case "chat_attach":
+            self = .chatAttach(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                sinceRevision: try container.decodeIfPresent(UInt64.self, forKey: .sinceRevision),
+                pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
+            )
+        case "chat_load_page":
+            self = .chatLoadPage(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                beforeIndex: try container.decode(UInt32.self, forKey: .beforeIndex),
+                pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
+            )
+        case "chat_detach":
+            self = .chatDetach(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_outline":
+            self = .chatOutline(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_rename":
+            self = .chatRename(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                title: try container.decode(String.self, forKey: .title)
+            )
+        case "chat_hibernate":
+            self = .chatHibernate(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_close":
+            self = .chatClose(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_archive":
+            self = .chatArchive(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_unarchive":
+            self = .chatUnarchive(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_delete":
+            self = .chatDelete(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chat_fork":
+            self = .chatFork(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                targetTurn: try container.decodeIfPresent(UInt32.self, forKey: .targetTurn)
+            )
+        case "chat_rewind":
+            self = .chatRewind(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                targetTurn: try container.decode(UInt32.self, forKey: .targetTurn),
+                scope: try container.decode(RewindScope.self, forKey: .scope)
+            )
+        case "chat_mark_read":
+            self = .chatMarkRead(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "prompt_submit":
+            self = .promptSubmit(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                text: try container.decode(String.self, forKey: .text),
+                attachments: try container.decodeIfPresent([BlobRef].self, forKey: .attachments) ?? [],
+                references: try container.decodeIfPresent([FileReference].self, forKey: .references) ?? [],
+                intent: try container.decodeIfPresent(PromptSubmitIntent.self, forKey: .intent) ?? .auto
+            )
+        case "turn_cancel":
+            self = .turnCancel(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "queue_steer":
+            self = .queueSteer(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemId: try container.decode(String.self, forKey: .itemId)
+            )
+        case "queue_remove":
+            self = .queueRemove(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemId: try container.decode(String.self, forKey: .itemId)
+            )
+        case "queue_update":
+            self = .queueUpdate(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemId: try container.decode(String.self, forKey: .itemId),
+                text: try container.decode(String.self, forKey: .text)
+            )
+        case "queue_reorder":
+            self = .queueReorder(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemId: try container.decode(String.self, forKey: .itemId),
+                targetIndex: try container.decode(UInt32.self, forKey: .targetIndex)
+            )
+        case "queue_set_editing":
+            self = .queueSetEditing(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemId: try container.decodeIfPresent(String.self, forKey: .itemId)
+            )
+        case "queue_pause":
+            self = .queuePause(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "queue_resume":
+            self = .queueResume(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "queue_clear":
+            self = .queueClear(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "config_set":
+            self = .configSet(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                configId: try container.decode(String.self, forKey: .configId),
+                value: try container.decode(String.self, forKey: .value)
+            )
+        case "mode_set":
+            self = .modeSet(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                modeId: try container.decode(String.self, forKey: .modeId)
+            )
+        case "draft_set":
+            self = .draftSet(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                text: try container.decode(String.self, forKey: .text),
+                attachments: try container.decodeIfPresent([BlobRef].self, forKey: .attachments) ?? [],
+                references: try container.decodeIfPresent([FileReference].self, forKey: .references) ?? []
+            )
+        case "permission_respond":
+            self = .permissionRespond(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                requestId: try container.decode(String.self, forKey: .requestId),
+                optionId: try container.decodeIfPresent(String.self, forKey: .optionId)
+            )
+        case "question_respond":
+            self = .questionRespond(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                requestId: try container.decode(String.self, forKey: .requestId),
+                answers: try container.decodeIfPresent([String: AnyJsonValue].self, forKey: .answers)
+            )
+        case "url_elicitation_respond":
+            self = .urlElicitationRespond(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                requestId: try container.decode(String.self, forKey: .requestId),
+                action: try container.decode(UrlElicitationAction.self, forKey: .action)
+            )
+        case "artifact_review":
+            self = .artifactReview(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                artifactId: try container.decode(String.self, forKey: .artifactId),
+                action: try container.decode(ArtifactReviewAction.self, forKey: .action)
+            )
+        case "subagent_attach":
+            self = .subagentAttach(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                subagentId: try container.decode(String.self, forKey: .subagentId),
+                pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
+            )
+        case "subagent_load_page":
+            self = .subagentLoadPage(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                subagentId: try container.decode(String.self, forKey: .subagentId),
+                beforeIndex: try container.decode(UInt32.self, forKey: .beforeIndex),
+                pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
+            )
+        case "subagent_detach":
+            self = .subagentDetach(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                subagentId: try container.decode(String.self, forKey: .subagentId)
+            )
+        case "subagent_stop":
+            self = .subagentStop(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                subagentId: try container.decode(String.self, forKey: .subagentId)
+            )
+        case "background_task_attach":
+            self = .backgroundTaskAttach(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                taskId: try container.decode(String.self, forKey: .taskId)
+            )
+        case "background_task_detach":
+            self = .backgroundTaskDetach(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                taskId: try container.decode(String.self, forKey: .taskId)
+            )
+        case "background_task_stop":
+            self = .backgroundTaskStop(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                taskId: try container.decode(String.self, forKey: .taskId)
+            )
+        case "blob_put_init":
+            self = .blobPutInit(
+                mediaType: try container.decode(String.self, forKey: .mediaType),
+                byteLength: try container.decode(UInt64.self, forKey: .byteLength),
+                sha256: try container.decode(String.self, forKey: .sha256)
+            )
+        case "blob_get":
+            self = .blobGet(
+                blobId: try container.decode(String.self, forKey: .blobId)
+            )
+        case "html_render_get":
+            self = .htmlRenderGet(
+                renderId: try container.decode(String.self, forKey: .renderId)
+            )
+        case "push_register":
+            self = .pushRegister(
+                registration: try container.decode(RemotePushRegistration.self, forKey: .registration)
+            )
+        case "push_unregister":
+            self = .pushUnregister
+        default:
+            self = .unknown(op)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .ping:
+            try container.encode("ping", forKey: .op)
+        case .hostInfo:
+            try container.encode("host_info", forKey: .op)
+        case .hostRename(let name):
+            try container.encode("host_rename", forKey: .op)
+            try container.encode(name, forKey: .name)
+        case .workspaceList:
+            try container.encode("workspace_list", forKey: .op)
+        case .workspaceSearchFiles(let workspaceId, let query, let limit):
+            try container.encode("workspace_search_files", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(query, forKey: .query)
+            try container.encodeIfPresent(limit, forKey: .limit)
+        case .providerList:
+            try container.encode("provider_list", forKey: .op)
+        case .providerGetQuotas:
+            try container.encode("provider_get_quotas", forKey: .op)
+        case .providerRefreshQuota(let providerId, let force):
+            try container.encode("provider_refresh_quota", forKey: .op)
+            try container.encodeIfPresent(providerId, forKey: .providerId)
+            try container.encode(force, forKey: .force)
+        case .feedSnapshot:
+            try container.encode("feed_snapshot", forKey: .op)
+        case .chatList(let workspaceId):
+            try container.encode("chat_list", forKey: .op)
+            try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
+        case .chatCreate(let workspaceId, let providerId, let title):
+            try container.encode("chat_create", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(providerId, forKey: .providerId)
+            try container.encodeIfPresent(title, forKey: .title)
+        case .chatLoad(let chatId):
+            try container.encode("chat_load", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatGetCachedView(let chatId, let pageSize):
+            try container.encode("chat_get_cached_view", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .chatAttach(let chatId, let sinceRevision, let pageSize):
+            try container.encode("chat_attach", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encodeIfPresent(sinceRevision, forKey: .sinceRevision)
+            try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .chatLoadPage(let chatId, let beforeIndex, let pageSize):
+            try container.encode("chat_load_page", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(beforeIndex, forKey: .beforeIndex)
+            try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .chatDetach(let chatId):
+            try container.encode("chat_detach", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatOutline(let chatId):
+            try container.encode("chat_outline", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatRename(let chatId, let title):
+            try container.encode("chat_rename", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(title, forKey: .title)
+        case .chatHibernate(let chatId):
+            try container.encode("chat_hibernate", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatClose(let chatId):
+            try container.encode("chat_close", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatArchive(let chatId):
+            try container.encode("chat_archive", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatUnarchive(let chatId):
+            try container.encode("chat_unarchive", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatDelete(let chatId):
+            try container.encode("chat_delete", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatFork(let chatId, let targetTurn):
+            try container.encode("chat_fork", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encodeIfPresent(targetTurn, forKey: .targetTurn)
+        case .chatRewind(let chatId, let targetTurn, let scope):
+            try container.encode("chat_rewind", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(targetTurn, forKey: .targetTurn)
+            try container.encode(scope, forKey: .scope)
+        case .chatMarkRead(let chatId):
+            try container.encode("chat_mark_read", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .promptSubmit(let chatId, let text, let attachments, let references, let intent):
+            try container.encode("prompt_submit", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(text, forKey: .text)
+            try container.encode(attachments, forKey: .attachments)
+            try container.encode(references, forKey: .references)
+            try container.encode(intent, forKey: .intent)
+        case .turnCancel(let chatId):
+            try container.encode("turn_cancel", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .queueSteer(let chatId, let itemId):
+            try container.encode("queue_steer", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(itemId, forKey: .itemId)
+        case .queueRemove(let chatId, let itemId):
+            try container.encode("queue_remove", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(itemId, forKey: .itemId)
+        case .queueUpdate(let chatId, let itemId, let text):
+            try container.encode("queue_update", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(itemId, forKey: .itemId)
+            try container.encode(text, forKey: .text)
+        case .queueReorder(let chatId, let itemId, let targetIndex):
+            try container.encode("queue_reorder", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(itemId, forKey: .itemId)
+            try container.encode(targetIndex, forKey: .targetIndex)
+        case .queueSetEditing(let chatId, let itemId):
+            try container.encode("queue_set_editing", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encodeIfPresent(itemId, forKey: .itemId)
+        case .queuePause(let chatId):
+            try container.encode("queue_pause", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .queueResume(let chatId):
+            try container.encode("queue_resume", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .queueClear(let chatId):
+            try container.encode("queue_clear", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .configSet(let chatId, let configId, let value):
+            try container.encode("config_set", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(configId, forKey: .configId)
+            try container.encode(value, forKey: .value)
+        case .modeSet(let chatId, let modeId):
+            try container.encode("mode_set", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(modeId, forKey: .modeId)
+        case .draftSet(let chatId, let text, let attachments, let references):
+            try container.encode("draft_set", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(text, forKey: .text)
+            try container.encode(attachments, forKey: .attachments)
+            try container.encode(references, forKey: .references)
+        case .permissionRespond(let chatId, let requestId, let optionId):
+            try container.encode("permission_respond", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(requestId, forKey: .requestId)
+            try container.encodeIfPresent(optionId, forKey: .optionId)
+        case .questionRespond(let chatId, let requestId, let answers):
+            try container.encode("question_respond", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(requestId, forKey: .requestId)
+            try container.encodeIfPresent(answers, forKey: .answers)
+        case .urlElicitationRespond(let chatId, let requestId, let action):
+            try container.encode("url_elicitation_respond", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(requestId, forKey: .requestId)
+            try container.encode(action, forKey: .action)
+        case .artifactReview(let chatId, let artifactId, let action):
+            try container.encode("artifact_review", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(artifactId, forKey: .artifactId)
+            try container.encode(action, forKey: .action)
+        case .subagentAttach(let chatId, let subagentId, let pageSize):
+            try container.encode("subagent_attach", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(subagentId, forKey: .subagentId)
+            try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .subagentLoadPage(let chatId, let subagentId, let beforeIndex, let pageSize):
+            try container.encode("subagent_load_page", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(subagentId, forKey: .subagentId)
+            try container.encode(beforeIndex, forKey: .beforeIndex)
+            try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .subagentDetach(let chatId, let subagentId):
+            try container.encode("subagent_detach", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(subagentId, forKey: .subagentId)
+        case .subagentStop(let chatId, let subagentId):
+            try container.encode("subagent_stop", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(subagentId, forKey: .subagentId)
+        case .backgroundTaskAttach(let chatId, let taskId):
+            try container.encode("background_task_attach", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(taskId, forKey: .taskId)
+        case .backgroundTaskDetach(let chatId, let taskId):
+            try container.encode("background_task_detach", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(taskId, forKey: .taskId)
+        case .backgroundTaskStop(let chatId, let taskId):
+            try container.encode("background_task_stop", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(taskId, forKey: .taskId)
+        case .blobPutInit(let mediaType, let byteLength, let sha256):
+            try container.encode("blob_put_init", forKey: .op)
+            try container.encode(mediaType, forKey: .mediaType)
+            try container.encode(byteLength, forKey: .byteLength)
+            try container.encode(sha256, forKey: .sha256)
+        case .blobGet(let blobId):
+            try container.encode("blob_get", forKey: .op)
+            try container.encode(blobId, forKey: .blobId)
+        case .htmlRenderGet(let renderId):
+            try container.encode("html_render_get", forKey: .op)
+            try container.encode(renderId, forKey: .renderId)
+        case .pushRegister(let registration):
+            try container.encode("push_register", forKey: .op)
+            try container.encode(registration, forKey: .registration)
+        case .pushUnregister:
+            try container.encode("push_unregister", forKey: .op)
+        case .unknown(let op):
+            try container.encode(op, forKey: .op)
+        }
+    }
+}
+
+enum RemoteConnectionPath: RawRepresentable, Codable, Hashable, Sendable {
+    case lan
+    case relay
+    case offline
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "lan": self = .lan
+        case "relay": self = .relay
+        case "offline": self = .offline
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .lan: "lan"
+        case .relay: "relay"
+        case .offline: "offline"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum RemoteDevicePlatform: RawRepresentable, Codable, Hashable, Sendable {
+    case ios
+    case ipados
+    case macos
+    case windows
+    case linux
+    case web
+    case other
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "ios": self = .ios
+        case "ipados": self = .ipados
+        case "macos": self = .macos
+        case "windows": self = .windows
+        case "linux": self = .linux
+        case "web": self = .web
+        case "other": self = .other
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .ios: "ios"
+        case .ipados: "ipados"
+        case .macos: "macos"
+        case .windows: "windows"
+        case .linux: "linux"
+        case .web: "web"
+        case .other: "other"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 enum RemoteFeedBlocker: Codable, Hashable, Sendable {
@@ -1409,14 +3846,14 @@ struct RemoteFeedEntry: Codable, Hashable, Sendable {
     let chat: RemoteChatSummary
     let workspaceName: String
     let providerName: String
-    let bucket: String
+    let bucket: ChatFeedBucket
     let blocker: RemoteFeedBlocker?
 }
 
 struct RemoteHostInfo: Codable, Hashable, Sendable {
     let hostId: String
     let hostName: String
-    let platform: String
+    let platform: RemoteDevicePlatform
     let appVersion: String
     let protocolVersion: UInt32
     let lanAddresses: [String]
@@ -1428,29 +3865,108 @@ struct RemoteHostInfo: Codable, Hashable, Sendable {
 
 struct RemoteProviderSummary: Codable, Hashable, Sendable {
     let id: String
-    let providerType: String
+    let providerType: ProviderType
     let name: String
     let icon: String?
     let accentColor: String?
     let enabled: Bool
 }
 
+enum RemotePushEnvironment: RawRepresentable, Codable, Hashable, Sendable {
+    case sandbox
+    case production
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "sandbox": self = .sandbox
+        case "production": self = .production
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .sandbox: "sandbox"
+        case .production: "production"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct RemotePushPayload: Codable, Hashable, Sendable {
     let v: UInt8
     let host: String
     let chatId: String
-    let pushType: String
+    let pushType: RemotePushType
     let title: String
     let body: String
     let at: UInt64
 }
 
-enum RemotePushType: String, CaseIterable, Codable, Hashable, Sendable {
-    case turnFinished = "turn_finished"
-    case turnFailed = "turn_failed"
-    case approvalNeeded = "approval_needed"
-    case questionAsked = "question_asked"
-    case artifactReviewNeeded = "artifact_review_needed"
+struct RemotePushRegistration: Codable, Hashable, Sendable {
+    let endpoint: String
+    let token: String
+    let environment: RemotePushEnvironment
+    let keyBase64: String
+    let pushTypes: [RemotePushType]
+}
+
+enum RemotePushType: RawRepresentable, Codable, Hashable, Sendable {
+    case turnFinished
+    case turnFailed
+    case approvalNeeded
+    case questionAsked
+    case artifactReviewNeeded
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "turn_finished": self = .turnFinished
+        case "turn_failed": self = .turnFailed
+        case "approval_needed": self = .approvalNeeded
+        case "question_asked": self = .questionAsked
+        case "artifact_review_needed": self = .artifactReviewNeeded
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .turnFinished: "turn_finished"
+        case .turnFailed: "turn_failed"
+        case .approvalNeeded: "approval_needed"
+        case .questionAsked: "question_asked"
+        case .artifactReviewNeeded: "artifact_review_needed"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct RemoteRelayHint: Codable, Hashable, Sendable {
+    let url: String
+    let accessKey: String
+    let fallbackUrls: [String]?
 }
 
 struct RemoteWorkspaceSummary: Codable, Hashable, Sendable {
@@ -1484,15 +4000,50 @@ struct RewindCapabilities: Codable, Hashable, Sendable {
     }
 }
 
+enum RewindScope: RawRepresentable, Codable, Hashable, Sendable {
+    case conversationOnly
+    case filesOnly
+    case conversationAndFiles
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "conversation_only": self = .conversationOnly
+        case "files_only": self = .filesOnly
+        case "conversation_and_files": self = .conversationAndFiles
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .conversationOnly: "conversation_only"
+        case .filesOnly: "files_only"
+        case .conversationAndFiles: "conversation_and_files"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct ScopedTokenUsage: Codable, Hashable, Sendable {
-    let scope: String
+    let scope: ContextUsageScope
     let breakdown: TokenUsageBreakdown
 }
 
 struct SlashCommand: Codable, Hashable, Sendable {
     let name: String
     let description: String
-    let commandType: String
+    let commandType: SlashCommandType
     let argumentHint: String?
     let path: String?
 
@@ -1507,7 +4058,7 @@ struct SlashCommand: Codable, Hashable, Sendable {
     init(
         name: String,
         description: String,
-        commandType: String,
+        commandType: SlashCommandType,
         argumentHint: String? = nil,
         path: String? = nil
     ) {
@@ -1522,21 +4073,77 @@ struct SlashCommand: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = try container.decode(String.self, forKey: .name)
         description = try container.decode(String.self, forKey: .description)
-        commandType = try container.decodeIfPresent(String.self, forKey: .commandType) ?? "command"
+        commandType = try container.decodeIfPresent(SlashCommandType.self, forKey: .commandType) ?? .command
         argumentHint = try container.decodeIfPresent(String.self, forKey: .argumentHint)
         path = try container.decodeIfPresent(String.self, forKey: .path)
     }
 }
 
-enum SlashCommandType: String, CaseIterable, Codable, Hashable, Sendable {
-    case command = "command"
-    case skill = "skill"
+enum SlashCommandType: RawRepresentable, Codable, Hashable, Sendable {
+    case command
+    case skill
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "command": self = .command
+        case "skill": self = .skill
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .command: "command"
+        case .skill: "skill"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum SteeringMode: String, CaseIterable, Codable, Hashable, Sendable {
-    case promptInject = "prompt_inject"
-    case `extension` = "extension"
-    case cancelRestart = "cancel_restart"
+enum SteeringMode: RawRepresentable, Codable, Hashable, Sendable {
+    case promptInject
+    case `extension`
+    case cancelRestart
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "prompt_inject": self = .promptInject
+        case "extension": self = .`extension`
+        case "cancel_restart": self = .cancelRestart
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .promptInject: "prompt_inject"
+        case .`extension`: "extension"
+        case .cancelRestart: "cancel_restart"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct SubagentGroupRow: Codable, Hashable, Sendable {
@@ -1554,7 +4161,7 @@ struct SubagentItem: Codable, Hashable, Sendable {
     let agentType: String?
     let model: String?
     let effort: String?
-    let status: String
+    let status: SubagentStatus
     let startedAtMs: UInt64
     let settledAtMs: UInt64?
     let tokens: UInt64?
@@ -1599,7 +4206,7 @@ struct SubagentItem: Codable, Hashable, Sendable {
         agentType: String? = nil,
         model: String? = nil,
         effort: String? = nil,
-        status: String,
+        status: SubagentStatus,
         startedAtMs: UInt64,
         settledAtMs: UInt64? = nil,
         tokens: UInt64? = nil,
@@ -1645,7 +4252,7 @@ struct SubagentItem: Codable, Hashable, Sendable {
         agentType = try container.decodeIfPresent(String.self, forKey: .agentType)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
-        status = try container.decode(String.self, forKey: .status)
+        status = try container.decode(SubagentStatus.self, forKey: .status)
         startedAtMs = try container.decode(UInt64.self, forKey: .startedAtMs)
         settledAtMs = try container.decodeIfPresent(UInt64.self, forKey: .settledAtMs)
         tokens = try container.decodeIfPresent(UInt64.self, forKey: .tokens)
@@ -1678,14 +4285,48 @@ struct SubagentRenderPayload: Codable, Hashable, Sendable {
     let rows: [GroupedRow]
 }
 
-enum SubagentStatus: String, CaseIterable, Codable, Hashable, Sendable {
-    case pending = "pending"
-    case running = "running"
-    case idle = "idle"
-    case completed = "completed"
-    case failed = "failed"
-    case stopped = "stopped"
-    case unknown = "unknown"
+enum SubagentStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case running
+    case idle
+    case completed
+    case failed
+    case stopped
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "idle": self = .idle
+        case "completed": self = .completed
+        case "failed": self = .failed
+        case "stopped": self = .stopped
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .idle: "idle"
+        case .completed: "completed"
+        case .failed: "failed"
+        case .stopped: "stopped"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct SubagentSummary: Codable, Hashable, Sendable {
@@ -1696,7 +4337,7 @@ struct SubagentSummary: Codable, Hashable, Sendable {
     let agentType: String?
     let model: String?
     let effort: String?
-    let status: String
+    let status: SubagentStatus
     let startedAtMs: UInt64
     let settledAtMs: UInt64?
     let tokens: UInt64?
@@ -1737,7 +4378,7 @@ struct SubagentSummary: Codable, Hashable, Sendable {
         agentType: String? = nil,
         model: String? = nil,
         effort: String? = nil,
-        status: String,
+        status: SubagentStatus,
         startedAtMs: UInt64,
         settledAtMs: UInt64? = nil,
         tokens: UInt64? = nil,
@@ -1779,7 +4420,7 @@ struct SubagentSummary: Codable, Hashable, Sendable {
         agentType = try container.decodeIfPresent(String.self, forKey: .agentType)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
-        status = try container.decode(String.self, forKey: .status)
+        status = try container.decode(SubagentStatus.self, forKey: .status)
         startedAtMs = try container.decode(UInt64.self, forKey: .startedAtMs)
         settledAtMs = try container.decodeIfPresent(UInt64.self, forKey: .settledAtMs)
         tokens = try container.decodeIfPresent(UInt64.self, forKey: .tokens)
@@ -1790,6 +4431,98 @@ struct SubagentSummary: Codable, Hashable, Sendable {
         isBackground = try container.decodeIfPresent(Bool.self, forKey: .isBackground) ?? false
         canStop = try container.decodeIfPresent(Bool.self, forKey: .canStop) ?? false
         hasTranscript = try container.decodeIfPresent(Bool.self, forKey: .hasTranscript) ?? true
+    }
+}
+
+enum SubagentSyncEffect: Codable, Hashable, Sendable {
+    case sendRpc(reqId: UInt64, hostId: String, command: RemoteCommand)
+    case sendFireAndForget(hostId: String, command: RemoteCommand)
+    case emitRenderState
+    case notifyError(message: String)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case reqId
+        case hostId
+        case command
+        case message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+
+        switch kind {
+        case "send_rpc":
+            self = .sendRpc(
+                reqId: try container.decode(UInt64.self, forKey: .reqId),
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "send_fire_and_forget":
+            self = .sendFireAndForget(
+                hostId: try container.decode(String.self, forKey: .hostId),
+                command: try container.decode(RemoteCommand.self, forKey: .command)
+            )
+        case "emit_render_state":
+            self = .emitRenderState
+        case "notify_error":
+            self = .notifyError(
+                message: try container.decode(String.self, forKey: .message)
+            )
+        default:
+            self = .unknown(kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .sendRpc(let reqId, let hostId, let command):
+            try container.encode("send_rpc", forKey: .kind)
+            try container.encode(reqId, forKey: .reqId)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .sendFireAndForget(let hostId, let command):
+            try container.encode("send_fire_and_forget", forKey: .kind)
+            try container.encode(hostId, forKey: .hostId)
+            try container.encode(command, forKey: .command)
+        case .emitRenderState:
+            try container.encode("emit_render_state", forKey: .kind)
+        case .notifyError(let message):
+            try container.encode("notify_error", forKey: .kind)
+            try container.encode(message, forKey: .message)
+        case .unknown(let kind):
+            try container.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+struct SyncPageConfig: Codable, Hashable, Sendable {
+    let initialPageSize: UInt32
+    let olderPageSize: UInt32
+}
+
+struct SyncRpcError: Codable, Hashable, Sendable {
+    let message: String
+    let channelClosed: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case channelClosed
+    }
+
+    init(message: String, channelClosed: Bool) {
+        self.message = message
+        self.channelClosed = channelClosed
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        message = try container.decode(String.self, forKey: .message)
+        channelClosed = try container.decodeIfPresent(Bool.self, forKey: .channelClosed) ?? false
     }
 }
 
@@ -1816,8 +4549,8 @@ struct ToolCallItem: Codable, Hashable, Sendable {
     let toolCallId: String
     let name: String
     let title: String
-    let toolType: String
-    let status: String
+    let toolType: ToolCallType
+    let status: ToolCallStatus
     let locations: [ToolLocation]
     let diffs: [ToolDiff]?
     let images: [BlobRef]?
@@ -1851,8 +4584,8 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         toolCallId: String,
         name: String,
         title: String,
-        toolType: String,
-        status: String,
+        toolType: ToolCallType,
+        status: ToolCallStatus,
         locations: [ToolLocation],
         diffs: [ToolDiff]? = nil,
         images: [BlobRef]? = nil,
@@ -1887,8 +4620,8 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         toolCallId = try container.decode(String.self, forKey: .toolCallId)
         name = try container.decode(String.self, forKey: .name)
         title = try container.decode(String.self, forKey: .title)
-        toolType = try container.decode(String.self, forKey: .toolType)
-        status = try container.decode(String.self, forKey: .status)
+        toolType = try container.decode(ToolCallType.self, forKey: .toolType)
+        status = try container.decode(ToolCallStatus.self, forKey: .status)
         locations = try container.decodeIfPresent([ToolLocation].self, forKey: .locations) ?? []
         diffs = try container.decodeIfPresent([ToolDiff].self, forKey: .diffs)
         images = try container.decodeIfPresent([BlobRef].self, forKey: .images)
@@ -1900,32 +4633,108 @@ struct ToolCallItem: Codable, Hashable, Sendable {
     }
 }
 
-enum ToolCallStatus: String, CaseIterable, Codable, Hashable, Sendable {
-    case pending = "pending"
-    case inProgress = "in_progress"
-    case completed = "completed"
-    case failed = "failed"
-    case cancelled = "cancelled"
+enum ToolCallStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case inProgress
+    case completed
+    case failed
+    case cancelled
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "in_progress": self = .inProgress
+        case "completed": self = .completed
+        case "failed": self = .failed
+        case "cancelled": self = .cancelled
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .inProgress: "in_progress"
+        case .completed: "completed"
+        case .failed: "failed"
+        case .cancelled: "cancelled"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-enum ToolCallType: String, CaseIterable, Codable, Hashable, Sendable {
-    case read = "read"
-    case edit = "edit"
-    case delete = "delete"
-    case move = "move"
-    case search = "search"
-    case execute = "execute"
-    case think = "think"
-    case fetch = "fetch"
-    case switchMode = "switch_mode"
-    case other = "other"
+enum ToolCallType: RawRepresentable, Codable, Hashable, Sendable {
+    case read
+    case edit
+    case delete
+    case move
+    case search
+    case execute
+    case think
+    case fetch
+    case switchMode
+    case other
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "read": self = .read
+        case "edit": self = .edit
+        case "delete": self = .delete
+        case "move": self = .move
+        case "search": self = .search
+        case "execute": self = .execute
+        case "think": self = .think
+        case "fetch": self = .fetch
+        case "switch_mode": self = .switchMode
+        case "other": self = .other
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .read: "read"
+        case .edit: "edit"
+        case .delete: "delete"
+        case .move: "move"
+        case .search: "search"
+        case .execute: "execute"
+        case .think: "think"
+        case .fetch: "fetch"
+        case .switchMode: "switch_mode"
+        case .other: "other"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct ToolDiff: Codable, Hashable, Sendable {
     let path: String
     let oldText: String?
     let newText: String
-    let changeType: String?
+    let changeType: ToolDiffChangeType?
     let truncated: Bool?
     let precomputed: PrecomputedToolDiff?
 
@@ -1942,7 +4751,7 @@ struct ToolDiff: Codable, Hashable, Sendable {
         path: String,
         oldText: String? = nil,
         newText: String,
-        changeType: String? = nil,
+        changeType: ToolDiffChangeType? = nil,
         truncated: Bool? = nil,
         precomputed: PrecomputedToolDiff? = nil
     ) {
@@ -1960,16 +4769,45 @@ struct ToolDiff: Codable, Hashable, Sendable {
         path = try container.decode(String.self, forKey: .path)
         oldText = try container.decodeIfPresent(String.self, forKey: .oldText)
         newText = try container.decodeIfPresent(String.self, forKey: .newText) ?? ""
-        changeType = try container.decodeIfPresent(String.self, forKey: .changeType)
+        changeType = try container.decodeIfPresent(ToolDiffChangeType.self, forKey: .changeType)
         truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         precomputed = try container.decodeIfPresent(PrecomputedToolDiff.self, forKey: .precomputed)
     }
 }
 
-enum ToolDiffChangeType: String, CaseIterable, Codable, Hashable, Sendable {
-    case added = "added"
-    case edited = "edited"
-    case deleted = "deleted"
+enum ToolDiffChangeType: RawRepresentable, Codable, Hashable, Sendable {
+    case added
+    case edited
+    case deleted
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "added": self = .added
+        case "edited": self = .edited
+        case "deleted": self = .deleted
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .added: "added"
+        case .edited: "edited"
+        case .deleted: "deleted"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct ToolDiffHunk: Codable, Hashable, Sendable {
@@ -1986,6 +4824,117 @@ struct ToolLocation: Codable, Hashable, Sendable {
     let line: UInt32?
 }
 
+enum TranscriptItem: Codable, Hashable, Sendable {
+    case userMessage(UserMessageItem)
+    case assistantMessage(AssistantMessageItem)
+    case thought(ThoughtItem)
+    case toolCall(ToolCallItem)
+    case questionAnswer(QuestionAnswerItem)
+    case notice(NoticeItem)
+    case turnStatus(TurnStatusItem)
+    case subagent(SubagentItem)
+    case backgroundTask(BackgroundTaskItem)
+    case artifact(ArtifactItem)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+
+        switch kind {
+        case "user_message":
+            self = .userMessage(try UserMessageItem(from: decoder))
+        case "assistant_message":
+            self = .assistantMessage(try AssistantMessageItem(from: decoder))
+        case "thought":
+            self = .thought(try ThoughtItem(from: decoder))
+        case "tool_call":
+            self = .toolCall(try ToolCallItem(from: decoder))
+        case "question_answer":
+            self = .questionAnswer(try QuestionAnswerItem(from: decoder))
+        case "notice":
+            self = .notice(try NoticeItem(from: decoder))
+        case "turn_status":
+            self = .turnStatus(try TurnStatusItem(from: decoder))
+        case "subagent":
+            self = .subagent(try SubagentItem(from: decoder))
+        case "background_task":
+            self = .backgroundTask(try BackgroundTaskItem(from: decoder))
+        case "artifact":
+            self = .artifact(try ArtifactItem(from: decoder))
+        default:
+            self = .unknown(kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .userMessage(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("user_message", forKey: .kind)
+        case .assistantMessage(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("assistant_message", forKey: .kind)
+        case .thought(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("thought", forKey: .kind)
+        case .toolCall(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("tool_call", forKey: .kind)
+        case .questionAnswer(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("question_answer", forKey: .kind)
+        case .notice(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("notice", forKey: .kind)
+        case .turnStatus(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("turn_status", forKey: .kind)
+        case .subagent(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("subagent", forKey: .kind)
+        case .backgroundTask(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("background_task", forKey: .kind)
+        case .artifact(let payload):
+            try payload.encode(to: encoder)
+            try container.encode("artifact", forKey: .kind)
+        case .unknown(let kind):
+            try container.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+struct TransportConstants: Codable, Hashable, Sendable {
+    let wsCloseVersionMismatch: UInt16
+    let wsClosePairingFailed: UInt16
+    let wsCloseDeviceRevoked: UInt16
+    let wsCloseHostOffline: UInt16
+    let wsCloseKeepaliveTimeout: UInt16
+    let wsCloseRelayQuota: UInt16
+    let lanHeadStartMs: UInt64
+    let relayTicketPrefetchMs: UInt64
+    let relayStaggerDelayMs: UInt64
+    let lanDialTimeoutMs: UInt64
+    let relayDialTimeoutMs: UInt64
+    let relayOpenTimeoutMs: UInt64
+    let webDialTimeoutMs: UInt64
+    let handshakeTimeoutMs: UInt64
+    let rpcTimeoutMs: UInt64
+    let keepaliveIdleMs: UInt64
+    let keepalivePongTimeoutMs: UInt64
+    let wakeupPingTimeoutMs: UInt64
+    let earlyBinaryBufferCap: UInt32
+    let relayToLanUpgradeIntervalMs: UInt64
+    let maxWtMessageBytes: UInt32
+}
+
 struct TurnDiffRollup: Codable, Hashable, Sendable {
     let id: String
     let turn: UInt32
@@ -1995,21 +4944,85 @@ struct TurnDiffRollup: Codable, Hashable, Sendable {
     let partial: Bool
 }
 
-enum TurnOutcome: String, CaseIterable, Codable, Hashable, Sendable {
-    case completed = "completed"
-    case cancelled = "cancelled"
-    case error = "error"
+enum TurnOutcome: RawRepresentable, Codable, Hashable, Sendable {
+    case completed
+    case cancelled
+    case error
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "completed": self = .completed
+        case "cancelled": self = .cancelled
+        case "error": self = .error
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .completed: "completed"
+        case .cancelled: "cancelled"
+        case .error: "error"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct TurnStatusItem: Codable, Hashable, Sendable {
     let id: String
     let turn: UInt32
-    let status: String
+    let status: TurnOutcome
     let startedAtMs: UInt64
     let endedAtMs: UInt64
     let durationMs: UInt64
     let plan: [PlanStep]?
     let createdAtMs: UInt64
+}
+
+enum UrlElicitationAction: RawRepresentable, Codable, Hashable, Sendable {
+    case accept
+    case decline
+    case cancel
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "accept": self = .accept
+        case "decline": self = .decline
+        case "cancel": self = .cancel
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .accept: "accept"
+        case .decline: "decline"
+        case .cancel: "cancel"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct UrlPrompt: Codable, Hashable, Sendable {
@@ -2068,8 +5081,15 @@ struct UserMessageItem: Codable, Hashable, Sendable {
     }
 }
 
+struct ViewCursor: Codable, Hashable, Sendable {
+    let revision: UInt64
+    let startIndex: Int
+    let endIndex: Int
+    let totalItems: Int
+}
+
 struct ViewSlots: Codable, Hashable, Sendable {
-    let phase: String
+    let phase: ChatPhase
     let title: String
     let configOptions: [ChatConfigOption]
     let commands: [SlashCommand]
@@ -2084,8 +5104,8 @@ struct ViewSlots: Codable, Hashable, Sendable {
     let lastError: String?
     let supportsImages: Bool?
     let queuedPrompts: [QueuedPromptItem]?
-    let queuePausedReason: String?
-    let steeringMode: String?
+    let queuePausedReason: QueuePauseReason?
+    let steeringMode: SteeringMode?
     let activeTurnStartedAtMs: UInt64?
     let lastModelActivityAtMs: UInt64?
     let subagents: [SubagentSummary]?
@@ -2122,7 +5142,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
     }
 
     init(
-        phase: String,
+        phase: ChatPhase,
         title: String,
         configOptions: [ChatConfigOption],
         commands: [SlashCommand],
@@ -2137,8 +5157,8 @@ struct ViewSlots: Codable, Hashable, Sendable {
         lastError: String? = nil,
         supportsImages: Bool? = nil,
         queuedPrompts: [QueuedPromptItem]? = nil,
-        queuePausedReason: String? = nil,
-        steeringMode: String? = nil,
+        queuePausedReason: QueuePauseReason? = nil,
+        steeringMode: SteeringMode? = nil,
         activeTurnStartedAtMs: UInt64? = nil,
         lastModelActivityAtMs: UInt64? = nil,
         subagents: [SubagentSummary]? = nil,
@@ -2176,7 +5196,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        phase = try container.decode(String.self, forKey: .phase)
+        phase = try container.decode(ChatPhase.self, forKey: .phase)
         title = try container.decode(String.self, forKey: .title)
         configOptions = try container.decodeIfPresent([ChatConfigOption].self, forKey: .configOptions) ?? []
         commands = try container.decodeIfPresent([SlashCommand].self, forKey: .commands) ?? []
@@ -2191,8 +5211,8 @@ struct ViewSlots: Codable, Hashable, Sendable {
         lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
         supportsImages = try container.decodeIfPresent(Bool.self, forKey: .supportsImages)
         queuedPrompts = try container.decodeIfPresent([QueuedPromptItem].self, forKey: .queuedPrompts)
-        queuePausedReason = try container.decodeIfPresent(String.self, forKey: .queuePausedReason)
-        steeringMode = try container.decodeIfPresent(String.self, forKey: .steeringMode)
+        queuePausedReason = try container.decodeIfPresent(QueuePauseReason.self, forKey: .queuePausedReason)
+        steeringMode = try container.decodeIfPresent(SteeringMode.self, forKey: .steeringMode)
         activeTurnStartedAtMs = try container.decodeIfPresent(UInt64.self, forKey: .activeTurnStartedAtMs)
         lastModelActivityAtMs = try container.decodeIfPresent(UInt64.self, forKey: .lastModelActivityAtMs)
         subagents = try container.decodeIfPresent([SubagentSummary].self, forKey: .subagents)
@@ -2211,6 +5231,7 @@ struct WorkGroupRow: Codable, Hashable, Sendable {
     let completedCount: Int
     let failedCount: Int
     let activePreview: String?
+    let semanticSummary: String?
 }
 
 enum WorkStep: Codable, Hashable, Sendable {
@@ -2253,5 +5274,62 @@ enum WorkStep: Codable, Hashable, Sendable {
             try container.encode(kind, forKey: .kind)
             try container.encode(id, forKey: .id)
         }
+    }
+}
+
+struct WsCloseClassification: Codable, Hashable, Sendable {
+    let wsCloseKind: WsCloseKind
+    let isTerminal: Bool
+    let retryFailureKind: DialFailureKind
+    let dialErrorKind: DialErrorKind
+}
+
+enum WsCloseKind: RawRepresentable, Codable, Hashable, Sendable {
+    case normal
+    case versionMismatch
+    case pairingFailed
+    case deviceRevoked
+    case hostOffline
+    case keepaliveTimeout
+    case relayQuotaExceeded
+    case transport
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "normal": self = .normal
+        case "version_mismatch": self = .versionMismatch
+        case "pairing_failed": self = .pairingFailed
+        case "device_revoked": self = .deviceRevoked
+        case "host_offline": self = .hostOffline
+        case "keepalive_timeout": self = .keepaliveTimeout
+        case "relay_quota_exceeded": self = .relayQuotaExceeded
+        case "transport": self = .transport
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .normal: "normal"
+        case .versionMismatch: "version_mismatch"
+        case .pairingFailed: "pairing_failed"
+        case .deviceRevoked: "device_revoked"
+        case .hostOffline: "host_offline"
+        case .keepaliveTimeout: "keepalive_timeout"
+        case .relayQuotaExceeded: "relay_quota_exceeded"
+        case .transport: "transport"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }

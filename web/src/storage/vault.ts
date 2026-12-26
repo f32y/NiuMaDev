@@ -1,5 +1,11 @@
-import type { PairedHostRecord, RemoteHostHello } from "../protocol/types";
-import { WasmDeviceKey, ensureWasmReady } from "../wasm/loader";
+import type { PairedHostEndpoints, RemoteHostHello } from "../protocol/generated";
+import type { PairedHostRecord } from "../protocol/types";
+import {
+  WasmDeviceKey,
+  allocateMonotonicHelloMs,
+  ensureWasmReady,
+  mergeHostHelloEndpointsJson,
+} from "../wasm/loader";
 
 const DB_NAME = "nmd_remote_v3";
 const DB_VERSION = 1;
@@ -306,14 +312,15 @@ export class WebVault {
    * never fail desktop anti-replay checks (`client_hello.hello_ms <= paired.last_hello_ms`).
    */
   async allocateHelloMs(hostId: string, nowMs = Date.now()): Promise<number> {
+    await ensureWasmReady();
     const hosts = await this.listHosts();
     const idx = hosts.findIndex((h) => h.hostId === hostId);
 
     if (idx < 0) {
-      return Math.max(1, Math.floor(nowMs));
+      return allocateMonotonicHelloMs(0, nowMs);
     }
 
-    const next = Math.max(Math.floor(nowMs), hosts[idx].lastSentHelloMs + 1);
+    const next = allocateMonotonicHelloMs(hosts[idx].lastSentHelloMs, nowMs);
     hosts[idx] = { ...hosts[idx], lastSentHelloMs: next };
 
     await this.saveHosts(hosts);
@@ -326,11 +333,19 @@ export class WebVault {
     hello: RemoteHostHello,
     connectedAtMs = Date.now(),
   ): Promise<PairedHostRecord | undefined> {
+    await ensureWasmReady();
+
     return this.updateHost(hostId, (existing) => {
-      const hasEndpoints =
-        hello.lanAddresses.length > 0 ||
-        (hello.lanWssUrls?.length ?? 0) > 0 ||
-        Boolean(hello.relay);
+      const currentEndpoints: PairedHostEndpoints = {
+        lanAddresses: existing.lanAddresses,
+        lanWtCertHashes: existing.lanWtCertHashes,
+        lanWssUrls: existing.lanWssUrls,
+        relay: existing.relay,
+      };
+
+      const merged = JSON.parse(
+        mergeHostHelloEndpointsJson(JSON.stringify(currentEndpoints), JSON.stringify(hello)),
+      ) as PairedHostEndpoints;
 
       return {
         ...existing,
@@ -338,16 +353,10 @@ export class WebVault {
         platform: hello.platform,
         appVersion: hello.appVersion,
         lastConnectedAtMs: connectedAtMs,
-        lanAddresses: hasEndpoints ? hello.lanAddresses : existing.lanAddresses,
-        lanWtCertHashes:
-          hello.lanWtCertHashes && hello.lanWtCertHashes.length > 0
-            ? hello.lanWtCertHashes
-            : existing.lanWtCertHashes,
-        lanWssUrls:
-          hello.lanWssUrls && hello.lanWssUrls.length > 0
-            ? hello.lanWssUrls
-            : existing.lanWssUrls,
-        relay: hasEndpoints ? hello.relay : existing.relay,
+        lanAddresses: merged.lanAddresses ?? [],
+        lanWtCertHashes: merged.lanWtCertHashes ?? [],
+        lanWssUrls: merged.lanWssUrls ?? [],
+        relay: merged.relay,
       };
     });
   }
@@ -363,21 +372,26 @@ export function buildHostRecordFromPairing(
   nowMs: number,
   helloMs: number,
 ): PairedHostRecord {
+  const fallbackEndpoints: PairedHostEndpoints = {
+    lanAddresses: [],
+    lanWtCertHashes: fallbackWtHashes,
+    lanWssUrls: fallbackWssUrls,
+  };
+  const merged = JSON.parse(
+    mergeHostHelloEndpointsJson(JSON.stringify(fallbackEndpoints), JSON.stringify(hello)),
+  ) as PairedHostEndpoints;
+
   return {
     hostId: hello.hostId,
     hostPublicKeyB64,
     hostName: hello.hostName,
     platform: hello.platform,
     appVersion: hello.appVersion,
-    lanAddresses: hello.lanAddresses,
-    lanWtCertHashes:
-      hello.lanWtCertHashes && hello.lanWtCertHashes.length > 0
-        ? hello.lanWtCertHashes
-        : fallbackWtHashes,
-    lanWssUrls:
-      hello.lanWssUrls && hello.lanWssUrls.length > 0 ? hello.lanWssUrls : fallbackWssUrls,
+    lanAddresses: merged.lanAddresses ?? [],
+    lanWtCertHashes: merged.lanWtCertHashes ?? [],
+    lanWssUrls: merged.lanWssUrls ?? [],
     manualLanAddresses: [],
-    relay: hello.relay,
+    relay: merged.relay,
     pairedAtMs: nowMs,
     lastConnectedAtMs: nowMs,
     lastSentHelloMs: helloMs,

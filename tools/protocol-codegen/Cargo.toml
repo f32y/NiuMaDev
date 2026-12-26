@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+nmd_html_render.workspace = true
 nmd_protocol = { workspace = true, features = ["schemars"] }
 nmd_remote_core = { workspace = true, features = ["schemars"] }
 schemars.workspace = true

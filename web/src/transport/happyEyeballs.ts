@@ -10,19 +10,19 @@ import {
   WasmDeviceKey,
   WasmHandshake,
   WasmTransport,
+  dialErrorPriority,
   ensureWasmReady,
   orderRelayUrlsJson,
 } from "../wasm/loader";
 import { WebSocketByteTransport } from "./lanWebSocket";
 import { WebTransportLanTransport, isWebTransportSupported } from "./lanWebTransport";
 import { dialRelayTransport, fetchRelayTicket } from "./relayWebSocket";
-import { type ByteTransport, TransportDialError, logDiagnostic } from "./types";
-
-const LAN_HEAD_START_MS = 300;
-const RELAY_TICKET_PREFETCH_MS = 150;
-const RELAY_STAGGER_MS = 250;
-const DIAL_TIMEOUT_MS = 10_000;
-const HANDSHAKE_TIMEOUT_MS = 10_000;
+import {
+  type ByteTransport,
+  TransportDialError,
+  getTransportConstants,
+  logDiagnostic,
+} from "./types";
 
 export type LocalNetworkPermissionState = "granted" | "prompt" | "denied" | "unsupported";
 
@@ -94,6 +94,7 @@ async function runNoiseHandshake(
 ): Promise<HandshakeOutcome> {
   await ensureWasmReady();
 
+  const { handshakeTimeoutMs } = getTransportConstants();
   const startedAt = performance.now();
   const hs = pskB64
     ? WasmHandshake.newPairing(deviceKey, hostPublicKeyB64, pskB64)
@@ -103,7 +104,7 @@ async function runNoiseHandshake(
     const offer = hs.prefaceOffer();
     await transport.sendBinary(offer);
 
-    const answer = await transport.recvBinary(HANDSHAKE_TIMEOUT_MS);
+    const answer = await transport.recvBinary(handshakeTimeoutMs);
     let msg1: Uint8Array;
 
     try {
@@ -124,9 +125,15 @@ async function runNoiseHandshake(
     let msg2: Uint8Array;
 
     try {
-      msg2 = await transport.recvBinary(HANDSHAKE_TIMEOUT_MS);
+      msg2 = await transport.recvBinary(handshakeTimeoutMs);
     } catch (err) {
-      if (err instanceof TransportDialError && err.code === "device_revoked") {
+      if (
+        err instanceof TransportDialError &&
+        (err.code === "device_revoked" ||
+          err.code === "version_mismatch" ||
+          err.code === "auth" ||
+          err.code === "relay_quota_exceeded")
+      ) {
         throw err;
       }
 
@@ -155,33 +162,11 @@ async function runNoiseHandshake(
   }
 }
 
-function errorPriority(err: TransportDialError): number {
-  switch (err.code) {
-    case "version_mismatch":
-      return 8;
-    case "device_revoked":
-      return 7;
-    case "closed_after_preface":
-      return 6;
-    case "host_offline":
-      return 5;
-    case "config":
-      return 4;
-    case "timeout":
-      return 3;
-    case "lna_blocked":
-    case "mixed_content":
-      return 2;
-    default:
-      return 1;
-  }
-}
-
-function pickHigherPriorityError(
+export function pickHigherPriorityError(
   current: TransportDialError | null,
   candidate: TransportDialError,
 ): TransportDialError {
-  if (!current || errorPriority(candidate) > errorPriority(current)) {
+  if (!current || dialErrorPriority(candidate.code) > dialErrorPriority(current.code)) {
     return candidate;
   }
 
@@ -198,6 +183,7 @@ function pickHigherPriorityError(
 export async function raceDialAndHandshake(options: RaceDialOptions): Promise<HandshakeOutcome> {
   await ensureWasmReady();
 
+  const transportConstants = getTransportConstants();
   const uniqueLanAddrs = [...new Set(options.lanAddresses.map((s) => s.trim()).filter(Boolean))];
   const uniqueWssUrls = [...new Set(options.lanWssUrls.map((s) => s.trim()).filter(Boolean))];
 
@@ -241,7 +227,11 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
       // Tier 3: Custom LAN WSS (works across all browsers & UDP-blocked networks)
       for (const wssUrl of uniqueWssUrls) {
         lanFactories.push(() =>
-          WebSocketByteTransport.dialLanWss(wssUrl, DIAL_TIMEOUT_MS, raceController.signal),
+          WebSocketByteTransport.dialLanWss(
+            wssUrl,
+            transportConstants.lanDialTimeoutMs,
+            raceController.signal,
+          ),
         );
       }
 
@@ -252,7 +242,7 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
             WebTransportLanTransport.dial(
               addr,
               options.lanWtCertHashes,
-              DIAL_TIMEOUT_MS,
+              transportConstants.lanDialTimeoutMs,
               raceController.signal,
             ),
           );
@@ -262,7 +252,11 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
       // Tier 2: Direct LAN ws:// (Chromium Local Network Access + loopback; silently skips on Firefox/Safari)
       for (const addr of uniqueLanAddrs) {
         lanFactories.push(() =>
-          WebSocketByteTransport.dialLanWs(addr, DIAL_TIMEOUT_MS, raceController.signal),
+          WebSocketByteTransport.dialLanWs(
+            addr,
+            transportConstants.lanDialTimeoutMs,
+            raceController.signal,
+          ),
         );
       }
     }
@@ -384,7 +378,13 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
         };
 
         launchCandidate(
-          () => dialRelayTransport(options.hostId, hint, DIAL_TIMEOUT_MS, raceController.signal),
+          () =>
+            dialRelayTransport(
+              options.hostId,
+              hint,
+              transportConstants.relayDialTimeoutMs,
+              raceController.signal,
+            ),
           relayUrl,
         );
 
@@ -392,7 +392,7 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
           staggerTimer = setTimeout(() => {
             staggerTimer = undefined;
             launchNextRelay();
-          }, RELAY_STAGGER_MS);
+          }, transportConstants.relayStaggerDelayMs);
         }
       };
 
@@ -417,13 +417,13 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
               () => undefined,
             );
           }
-        }, RELAY_TICKET_PREFETCH_MS);
+        }, transportConstants.relayTicketPrefetchMs);
 
         relayTimer = setTimeout(() => {
           if (nextRelayIdx === 0) {
             launchNextRelay();
           }
-        }, LAN_HEAD_START_MS);
+        }, transportConstants.lanHeadStartMs);
       }
     });
   });

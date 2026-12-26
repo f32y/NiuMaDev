@@ -4,6 +4,20 @@ use serde_json::{Map, Value};
 
 pub(crate) const DEFS_PREFIX: &str = "#/$defs/";
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProtocolConstants<'a> {
+    pub(crate) remote_protocol_major: u32,
+    pub(crate) ws_close_version_mismatch: u16,
+    pub(crate) ws_close_pairing_failed: u16,
+    pub(crate) ws_close_device_revoked: u16,
+    pub(crate) ws_close_host_offline: u16,
+    pub(crate) ws_close_keepalive_timeout: u16,
+    pub(crate) ws_close_relay_quota: u16,
+    pub(crate) mcp_allow_session_option_id: &'a str,
+    pub(crate) mcp_allow_always_option_id: &'a str,
+    pub(crate) html_render_document_csp: &'a str,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TaggedUnion {
     pub(crate) tag_key: String,
@@ -272,8 +286,17 @@ pub(crate) fn snake_to_camel(input: &str) -> String {
     out
 }
 
-pub(crate) fn collect_string_enum_names(defs: &BTreeMap<String, Value>) -> BTreeSet<String> {
+pub(crate) fn collect_string_enum_variants(
+    defs: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Vec<String>> {
     defs.iter()
-        .filter_map(|(name, schema)| extract_string_enum(schema).map(|_| name.clone()))
+        .filter_map(|(name, schema)| {
+            extract_string_enum(schema).map(|variants| {
+                (
+                    name.clone(),
+                    variants.into_iter().map(str::to_owned).collect(),
+                )
+            })
+        })
         .collect()
 }

@@ -50,6 +50,22 @@ final class ChatSessionModel {
         return summary?.displayTitle ?? tr("Session")
     }
 
+    var isWorking: Bool {
+        state.derived.isWorking
+    }
+
+    var needsAttention: Bool {
+        state.derived.needsAttention
+    }
+
+    var hasActivePlan: Bool {
+        state.derived.hasActivePlan
+    }
+
+    var canCancel: Bool {
+        state.derived.canCancel
+    }
+
     func attach() {
         guard handle == nil, let core = appModel.core else { return }
         appModel.activeChatRoute = route
@@ -319,7 +335,7 @@ final class ChatSessionModel {
         return ChatRoute(hostId: route.hostId, chatId: created.chatId)
     }
 
-    func rewind(targetTurn: UInt32, scope: RewindScope) async throws -> String? {
+    func rewind(targetTurn: UInt32, scope: NiuMaDevCore.RewindScope) async throws -> String? {
         guard let handle else {
             throw MobileError.NotConnected(message: tr("Session is not attached."))
         }

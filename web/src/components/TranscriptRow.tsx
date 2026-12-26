@@ -22,6 +22,7 @@ import { t } from "../i18n";
 import {
   type ToolCallItem,
   type WebGroupedRow,
+  type WorkGroupRow,
   isBackgroundTaskActive,
 } from "../protocol/types";
 import { sanitizeExternalHttpUrl } from "../protocol/urlSafety";
@@ -135,6 +136,25 @@ function ToolCallCard({ hostId, item }: { hostId: string; item: ToolCallItem }) 
   );
 }
 
+export function formatWorkGroupTitle(row: WorkGroupRow): string {
+  if (row.isStreaming) {
+    const preview = row.activePreview?.trim();
+    if (preview) return preview;
+
+    const summary = row.semanticSummary?.trim();
+    if (summary) return summary;
+
+    return "Working...";
+  }
+
+  const summary = row.semanticSummary?.trim();
+  if (summary) {
+    return row.failedCount > 0 ? `${summary} (${row.failedCount} failed)` : summary;
+  }
+
+  return `${row.steps.length} steps (${row.completedCount} done${row.failedCount > 0 ? `, ${row.failedCount} failed` : ""})`;
+}
+
 export function TranscriptRow({
   hostId,
   chatId,
@@ -243,10 +263,7 @@ export function TranscriptRow({
               ) : (
                 <Brain className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-secondary)" }} />
               )}
-              <span className="font-medium truncate">
-                {row.activePreview ||
-                  `${row.steps.length} steps (${row.completedCount} done${row.failedCount > 0 ? `, ${row.failedCount} failed` : ""})`}
-              </span>
+              <span className="font-medium truncate">{formatWorkGroupTitle(row)}</span>
             </div>
             {groupOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
           </button>

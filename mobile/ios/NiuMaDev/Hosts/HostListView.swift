@@ -19,7 +19,7 @@ struct HostListView: View {
     }
 
     private var attentionEntries: [FeedEntryRecord] {
-        model.feedEntries.filter { $0.bucket == "needs_you" }
+        model.feedEntries.filter { $0.bucket == .needsYou }
     }
 
     var body: some View {
@@ -343,7 +343,8 @@ private struct HostSectionView: View {
                     let wsChats = chats
                         .filter {
                             $0.workspaceId == workspace.id
-                                && ($0.lifecycle == "open" || (model.showArchivedChats && $0.isArchived))
+                                && (ChatLifecycle(rawValue: $0.lifecycle) == .open
+                                    || (model.showArchivedChats && $0.isArchived))
                         }
                         .sorted { $0.updatedAtMs > $1.updatedAtMs }
 

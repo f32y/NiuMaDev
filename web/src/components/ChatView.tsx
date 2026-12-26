@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { displayChatTitle, isChatPhaseWorking } from "../protocol/types";
+import { displayChatTitle } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { Composer } from "./Composer";
 import { ConnectionBadge } from "./ConnectionBadge";
@@ -76,12 +76,16 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
     (c) => c.chatId === selectedChat.chatId,
   );
   const slots = chatRender?.slots;
+  const derived = chatRender?.derived;
   const title = slots?.title || (summary ? displayChatTitle(summary) : selectedChat.chatId);
 
-  const isWorking = isChatPhaseWorking(slots?.phase);
-
-  const activePlanSteps = (slots?.plan ?? []).filter((p) => p.status !== "completed");
-  const showPlan = (slots?.plan.length ?? 0) > 0 && activePlanSteps.length > 0;
+  const isWorking = derived?.isWorking ?? false;
+  const needsAttention = derived?.needsAttention ?? false;
+  const showPlan = derived?.hasActivePlan ?? false;
+  const defaultRewindScope = derived?.defaultRewindScope;
+  const modelOptionId = derived?.modelOptionId;
+  const effortOptionId = derived?.effortOptionId;
+  const canCancel = derived?.canCancel ?? false;
 
   return (
     <div
@@ -105,7 +109,15 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
             </button>
           )}
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold truncate">{title}</div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              {needsAttention && (
+                <span
+                  className="h-2 w-2 rounded-full shrink-0"
+                  style={{ background: "var(--nmd-attention)" }}
+                />
+              )}
+              <div className="text-sm font-semibold truncate">{title}</div>
+            </div>
             <div className="flex items-center gap-2 mt-0.5">
               <span className="text-[11px] truncate" style={{ color: "var(--nmd-secondary)" }}>
                 {host?.hostName ?? selectedChat.hostId}
@@ -117,6 +129,13 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
 
         <div className="flex items-center gap-1.5 shrink-0">
           {slots?.configOptions.map((opt) => {
+            const optionRole =
+              opt.id === modelOptionId
+                ? "model"
+                : opt.id === effortOptionId
+                  ? "effort"
+                  : undefined;
+
             if (opt.type === "boolean") {
               const enabled = opt.currentValue === "true";
 
@@ -124,6 +143,7 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
                 <button
                   key={opt.id}
                   type="button"
+                  data-option-role={optionRole}
                   onClick={() => void setConfigOption(opt.id, enabled ? "false" : "true")}
                   aria-pressed={enabled}
                   className="hidden sm:inline-flex items-center rounded-lg px-2 py-1 text-xs font-medium border cursor-pointer"
@@ -144,6 +164,7 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
             return (
               <select
                 key={opt.id}
+                data-option-role={optionRole}
                 value={opt.currentValue}
                 onChange={(e) => void setConfigOption(opt.id, e.target.value)}
                 className="hidden sm:block max-w-36 rounded-lg px-2 py-1 text-xs border"
@@ -214,7 +235,7 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
                   <GitFork className="h-3.5 w-3.5" />
                   {t(locale, "forkChat")}
                 </button>
-                {slots?.rewindCapabilities?.conversation && (
+                {defaultRewindScope && (
                   <button
                     type="button"
                     onClick={() => {
@@ -224,9 +245,7 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
                       if (Number.isInteger(turn) && turn >= 1) {
                         void chatLifecycleAction("chat_rewind", {
                           targetTurn: turn,
-                          scope: slots.rewindCapabilities?.files
-                            ? "conversation_and_files"
-                            : "conversation_only",
+                          scope: defaultRewindScope,
                         });
                       }
                     }}
@@ -463,6 +482,7 @@ export function ChatView({ onBackMobile }: { onBackMobile?: () => void }) {
         hostId={selectedChat.hostId}
         workspaceId={summary?.workspaceId}
         isWorking={isWorking}
+        canCancel={canCancel}
         supportsImages={slots?.supportsImages !== false}
       />
     </div>

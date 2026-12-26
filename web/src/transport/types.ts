@@ -1,39 +1,55 @@
-import type { RemoteConnectionPath, TransportType } from "../protocol/types";
+import {
+  type ClientConnectionState,
+  type DialErrorKind,
+  type RemoteConnectionPath,
+  type TransportConstants,
+  WS_CLOSE_DEVICE_REVOKED,
+  WS_CLOSE_HOST_OFFLINE,
+  WS_CLOSE_KEEPALIVE_TIMEOUT,
+  WS_CLOSE_PAIRING_FAILED,
+  WS_CLOSE_RELAY_QUOTA,
+  WS_CLOSE_VERSION_MISMATCH,
+  type WsCloseClassification,
+} from "../protocol/generated";
+import type { TransportType } from "../protocol/types";
+import { classifyWsCloseCodeJson, transportConstantsJson } from "../wasm/loader";
 
-export const WS_CLOSE_VERSION_MISMATCH = 4400;
-export const WS_CLOSE_PAIRING_FAILED = 4401;
-export const WS_CLOSE_DEVICE_REVOKED = 4403;
-export const WS_CLOSE_HOST_OFFLINE = 4404;
-export const WS_CLOSE_KEEPALIVE_TIMEOUT = 4408;
+export {
+  WS_CLOSE_DEVICE_REVOKED,
+  WS_CLOSE_HOST_OFFLINE,
+  WS_CLOSE_KEEPALIVE_TIMEOUT,
+  WS_CLOSE_PAIRING_FAILED,
+  WS_CLOSE_RELAY_QUOTA,
+  WS_CLOSE_VERSION_MISMATCH,
+};
+
+let cachedTransportConstants: TransportConstants | null = null;
+
+export function getTransportConstants(): TransportConstants {
+  if (!cachedTransportConstants) {
+    cachedTransportConstants = JSON.parse(transportConstantsJson()) as TransportConstants;
+  }
+
+  return cachedTransportConstants;
+}
 
 export type TransportCloseReason =
   | { kind: "normal" }
+  | { kind: "pairing_failed"; message: string }
   | { kind: "device_revoked" }
   | { kind: "host_offline" }
   | { kind: "version_mismatch"; hostMajor?: number }
   | { kind: "keepalive_timeout" }
+  | { kind: "relay_quota_exceeded" }
   | { kind: "closed_after_preface" }
   | { kind: "protocol_error"; message: string }
   | { kind: "transport"; message: string };
 
 export class TransportDialError extends Error {
-  readonly code:
-    | "version_mismatch"
-    | "device_revoked"
-    | "closed_after_preface"
-    | "host_offline"
-    | "timeout"
-    | "lna_blocked"
-    | "mixed_content"
-    | "config"
-    | "transport";
+  readonly code: DialErrorKind;
   readonly hostMajor?: number;
 
-  constructor(
-    code: TransportDialError["code"],
-    message: string,
-    hostMajor?: number,
-  ) {
+  constructor(code: DialErrorKind, message: string, hostMajor?: number) {
     super(message);
     this.code = code;
     this.hostMajor = hostMajor;
@@ -41,20 +57,14 @@ export class TransportDialError extends Error {
 }
 
 export type HostConnectionState =
-  | { status: "disconnected" }
-  | { status: "connecting" }
-  | { status: "reconnecting" }
+  | Exclude<ClientConnectionState, { status: "online" }>
   | {
       status: "online";
       path: RemoteConnectionPath;
       transport: TransportType;
       endpoint: string;
       rttMs?: number;
-    }
-  | { status: "offline" }
-  | { status: "refused" }
-  | { status: "version_mismatch"; hostMajor: number }
-  | { status: "unreachable"; message: string };
+    };
 
 /**
  * Uniform binary-message transport abstraction implemented by:
@@ -128,28 +138,73 @@ export function subscribeDiagnostics(listener: () => void): () => void {
   return () => diagListeners.delete(listener);
 }
 
+export function classifyWsClose(
+  code: number,
+  reason = "",
+  afterPreface = false,
+): WsCloseClassification {
+  return JSON.parse(
+    classifyWsCloseCodeJson(code, reason, afterPreface),
+  ) as WsCloseClassification;
+}
+
 export function classifyWsCloseCode(
   code: number,
   reason: string,
   afterPreface: boolean,
 ): TransportCloseReason {
-  switch (code) {
-    case 1000:
-    case 1001:
-      return { kind: "normal" };
-    case WS_CLOSE_DEVICE_REVOKED:
-      return { kind: "device_revoked" };
-    case WS_CLOSE_HOST_OFFLINE:
-      return { kind: "host_offline" };
-    case WS_CLOSE_VERSION_MISMATCH:
+  const classified = classifyWsClose(code, reason, afterPreface);
+
+  switch (classified.wsCloseKind) {
+    case "normal":
+      return afterPreface ? { kind: "closed_after_preface" } : { kind: "normal" };
+    case "version_mismatch":
       return { kind: "version_mismatch" };
-    case WS_CLOSE_KEEPALIVE_TIMEOUT:
+    case "pairing_failed":
+      return {
+        kind: "pairing_failed",
+        message: reason.trim() || "pairing failed",
+      };
+    case "device_revoked":
+      return { kind: "device_revoked" };
+    case "host_offline":
+      return { kind: "host_offline" };
+    case "keepalive_timeout":
       return { kind: "keepalive_timeout" };
-    default:
-      if (afterPreface) {
+    case "relay_quota_exceeded":
+      return { kind: "relay_quota_exceeded" };
+    case "transport":
+      if (classified.dialErrorKind === "closed_after_preface") {
         return { kind: "closed_after_preface" };
       }
 
-      return { kind: "transport", message: `ws close ${code}${reason ? `: ${reason}` : ""}` };
+      return {
+        kind: "transport",
+        message:
+          classified.retryFailureKind.kind === "unreachable"
+            ? classified.retryFailureKind.message
+            : `ws close ${code}${reason ? `: ${reason}` : ""}`,
+      };
+  }
+}
+
+export function closeReasonToDialErrorKind(reason: TransportCloseReason): DialErrorKind {
+  switch (reason.kind) {
+    case "version_mismatch":
+      return "version_mismatch";
+    case "device_revoked":
+      return "device_revoked";
+    case "pairing_failed":
+      return "auth";
+    case "closed_after_preface":
+      return "closed_after_preface";
+    case "host_offline":
+      return "host_offline";
+    case "relay_quota_exceeded":
+      return "relay_quota_exceeded";
+    case "keepalive_timeout":
+      return "timeout";
+    default:
+      return "transport";
   }
 }

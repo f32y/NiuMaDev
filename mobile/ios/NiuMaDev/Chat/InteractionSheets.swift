@@ -29,7 +29,8 @@ func isSafeExternalHttpURL(_ url: URL) -> Bool {
 }
 
 private func isClientMcpApprovalOptionId(_ optionId: String) -> Bool {
-    optionId == "__nmd_mcp_allow_session" || optionId == "__nmd_mcp_allow_always"
+    optionId == ProtocolConstants.mcpAllowSessionOptionId
+        || optionId == ProtocolConstants.mcpAllowAlwaysOptionId
 }
 
 private func parseQuestionBooleanString(_ raw: String) -> Bool? {
@@ -94,8 +95,8 @@ struct ApprovalSheet: View {
                     GlassContainer(spacing: 10) {
                         VStack(spacing: 10) {
                             ForEach(prompt.options) { option in
-                                let isAllow = option.optionType == "allow_once" || option.optionType == "allow_always"
-                                let isReject = option.optionType == "reject_once" || option.optionType == "reject_always"
+                                let isAllow = option.optionType == .allowOnce || option.optionType == .allowAlways
+                                let isReject = option.optionType == .rejectOnce || option.optionType == .rejectAlways
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     Button {
@@ -257,11 +258,11 @@ struct QuestionSheet: View {
             }
 
             switch field.inputType {
-            case "single_select":
+            case .singleSelect:
                 singleSelectControl(field)
-            case "multi_select":
+            case .multiSelect:
                 multiSelectControl(field)
-            case "boolean":
+            case .boolean:
                 Toggle(
                     tr("Yes"),
                     isOn: Binding(
@@ -269,7 +270,7 @@ struct QuestionSheet: View {
                         set: { boolValues[field.id] = $0 }
                     )
                 )
-            case "number", "integer":
+            case .number, .integer:
                 TextField(
                     field.defaultValue ?? tr("Enter a number"),
                     text: Binding(
@@ -277,10 +278,10 @@ struct QuestionSheet: View {
                         set: { textValues[field.id] = $0 }
                     )
                 )
-                .keyboardType(field.inputType == "integer" ? .numberPad : .decimalPad)
+                .keyboardType(field.inputType == .integer ? .numberPad : .decimalPad)
                 .padding(10)
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
-            default:
+            case .text, .unknown:
                 TextField(
                     field.defaultValue ?? tr("Type your answer..."),
                     text: Binding(
@@ -510,12 +511,12 @@ struct QuestionSheet: View {
             guard let def = field.defaultValue else { continue }
 
             switch field.inputType {
-            case "single_select":
+            case .singleSelect:
                 let trimmed = def.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     singleValues[field.id] = trimmed
                 }
-            case "multi_select":
+            case .multiSelect:
                 let items = def
                     .split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -524,11 +525,11 @@ struct QuestionSheet: View {
                 if !items.isEmpty {
                     multiValues[field.id] = Set(items)
                 }
-            case "boolean":
+            case .boolean:
                 if let parsed = parseQuestionBooleanString(def) {
                     boolValues[field.id] = parsed
                 }
-            default:
+            case .text, .number, .integer, .unknown:
                 textValues[field.id] = def
             }
         }
@@ -536,7 +537,7 @@ struct QuestionSheet: View {
 
     private func validateField(_ field: QuestionFieldPayload) -> String? {
         switch field.inputType {
-        case "single_select":
+        case .singleSelect:
             let choice = singleValues[field.id] ?? ""
 
             if choice == otherSentinel {
@@ -557,7 +558,7 @@ struct QuestionSheet: View {
             }
 
             return nil
-        case "multi_select":
+        case .multiSelect:
             let selectedCount = field.options.filter { multiValues[field.id]?.contains($0.id) == true }.count
             let otherOn = multiOtherEnabled[field.id] == true
                 || !(otherTextValues[field.id] ?? "").isEmpty
@@ -577,15 +578,15 @@ struct QuestionSheet: View {
             }
 
             return nil
-        case "boolean":
+        case .boolean:
             return nil
-        case "integer":
+        case .integer:
             let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.isEmpty {
                 return field.required ? tr("Please enter a valid integer for: %@", field.prompt) : nil
             }
             return Int64(raw) == nil ? tr("Please enter a valid integer for: %@", field.prompt) : nil
-        case "number":
+        case .number:
             let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             if raw.isEmpty {
@@ -596,7 +597,7 @@ struct QuestionSheet: View {
             }
 
             return nil
-        default:
+        case .text, .unknown:
             let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             if raw.isEmpty {
@@ -620,7 +621,7 @@ struct QuestionSheet: View {
             }
 
             switch field.inputType {
-            case "single_select":
+            case .singleSelect:
                 let choice = singleValues[field.id] ?? ""
 
                 if choice == otherSentinel {
@@ -632,7 +633,7 @@ struct QuestionSheet: View {
                 } else if !choice.isEmpty {
                     result[field.id] = choice
                 }
-            case "multi_select":
+            case .multiSelect:
                 var chosen = field.options.map(\.id).filter { multiValues[field.id]?.contains($0) == true }
                 let otherOn = multiOtherEnabled[field.id] == true
                     || !(otherTextValues[field.id] ?? "").isEmpty
@@ -653,19 +654,19 @@ struct QuestionSheet: View {
                 if !chosen.isEmpty || (field.required && !separateOtherWritten) {
                     result[field.id] = chosen
                 }
-            case "boolean":
+            case .boolean:
                 result[field.id] = boolValues[field.id] ?? false
-            case "integer":
+            case .integer:
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if let intVal = Int64(raw) {
                     result[field.id] = intVal
                 }
-            case "number":
+            case .number:
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if let dblVal = Double(raw), dblVal.isFinite {
                     result[field.id] = dblVal
                 }
-            default:
+            case .text, .unknown:
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !raw.isEmpty || field.required {
                     result[field.id] = raw

@@ -279,10 +279,15 @@ const bundles: Record<Locale, typeof en> = {
 };
 
 export function detectDefaultLocale(): Locale {
-  const saved = localStorage.getItem("nmd:locale");
-  if (saved === "en" || saved === "zh-CN") return saved;
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("nmd:locale") : null;
+    if (saved === "en" || saved === "zh-CN") return saved;
+  } catch {
+    // Ignore storage access errors in non-browser or restricted environments.
+  }
 
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  const lang = typeof navigator !== "undefined" ? navigator.language ?? "" : "";
+  return lang.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
 }
 
 export function t(locale: Locale, key: MessageKey): string {

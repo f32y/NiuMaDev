@@ -129,7 +129,7 @@ private struct UserMessageRow: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(refs) { ref in
-                                Label(ref.relativePath, systemImage: ref.referenceType == "directory" ? "folder" : "doc")
+                                Label(ref.relativePath, systemImage: ref.referenceType == .directory ? "folder" : "doc")
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(Theme.accent)
                                     .padding(.horizontal, 8)
@@ -286,122 +286,31 @@ private struct WorkGroupCard: View {
     }
 
     private var headerTitle: String {
+        let summary = group.semanticSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+
         if group.isStreaming {
             if let preview = group.activePreview?.trimmingCharacters(in: .whitespacesAndNewlines),
                !preview.isEmpty {
                 return preview
             }
+            if let summary, !summary.isEmpty {
+                return summary
+            }
+
             return tr("Working...")
         }
 
-        let summary = semanticSummary
+        let baseSummary: String = if let summary, !summary.isEmpty {
+            summary
+        } else {
+            tr("Completed %d steps", group.steps.count)
+        }
 
         if group.failedCount > 0 {
-            return summary + tr(" (%d failed)", group.failedCount)
+            return baseSummary + tr(" (%d failed)", group.failedCount)
         }
 
-        return summary
-    }
-
-    private var semanticSummary: String {
-        var editedFiles = 0
-        var analyzedFiles = 0
-        var commands = 0
-        var searches = 0
-        var fetches = 0
-        var otherTools = 0
-        var thoughts = 0
-
-        for step in group.steps {
-            switch step {
-            case .thought:
-                thoughts += 1
-            case .toolCall(let tool):
-                if let diffs = tool.diffs, !diffs.isEmpty {
-                    editedFiles += diffs.count
-                } else {
-                    switch tool.effectiveKind {
-                    case .edit, .delete, .move:
-                        editedFiles += max(1, tool.locations.count)
-                    case .read:
-                        analyzedFiles += max(1, tool.locations.count)
-                    case .execute:
-                        commands += 1
-                    case .search:
-                        searches += 1
-                    case .fetch:
-                        fetches += 1
-                    case .other:
-                        otherTools += 1
-                    }
-                }
-            case .unknown:
-                break
-            }
-        }
-
-        var parts: [String] = []
-
-        if analyzedFiles > 0 {
-            parts.append(
-                analyzedFiles == 1
-                    ? tr("Analyzed 1 file")
-                    : tr("Analyzed %d files", analyzedFiles)
-            )
-        }
-
-        if editedFiles > 0 {
-            parts.append(
-                editedFiles == 1
-                    ? tr("Edited 1 file")
-                    : tr("Edited %d files", editedFiles)
-            )
-        }
-
-        if commands > 0 {
-            parts.append(
-                commands == 1
-                    ? tr("Ran 1 command")
-                    : tr("Ran %d commands", commands)
-            )
-        }
-
-        if searches > 0 {
-            parts.append(
-                searches == 1
-                    ? tr("Searched 1 time")
-                    : tr("Searched %d times", searches)
-            )
-        }
-
-        if fetches > 0 {
-            parts.append(
-                fetches == 1
-                    ? tr("Fetched 1 resource")
-                    : tr("Fetched %d resources", fetches)
-            )
-        }
-
-        if otherTools > 0 {
-            parts.append(
-                otherTools == 1
-                    ? tr("1 tool step")
-                    : tr("%d tool steps", otherTools)
-            )
-        }
-
-        if parts.isEmpty {
-            if thoughts == 1 {
-                return tr("Thought process")
-            }
-            if thoughts > 1 {
-                return tr("%d reasoning notes", thoughts)
-            }
-
-            return tr("Completed %d steps", group.steps.count)
-        }
-
-        return parts.joined(separator: tr("summary.separator"))
+        return baseSummary
     }
 }
 
@@ -502,11 +411,11 @@ private struct ToolCallCard: View {
     }
 
     private var inputLabel: String {
-        tool.toolType == "execute" ? tr("Command") : tr("Input")
+        tool.toolType == .execute ? tr("Command") : tr("Input")
     }
 
     private var isRunning: Bool {
-        tool.status == "pending" || tool.status == "in_progress"
+        tool.status == .pending || tool.status == .inProgress
     }
 
     private var presentation: ToolDisplayPresentation {
@@ -848,11 +757,11 @@ private struct QuestionAnswerReceiptRow: View {
 
     private var outcomeLabel: String {
         switch receipt.outcome {
-        case "answered": tr("Answered")
-        case "accepted": tr("Accepted")
-        case "declined": tr("Declined")
-        case "cancelled": tr("Cancelled")
-        default: receipt.outcome.capitalized
+        case .answered: tr("Answered")
+        case .accepted: tr("Accepted")
+        case .declined: tr("Declined")
+        case .cancelled: tr("Cancelled")
+        case .unknown(let value): value.capitalized
         }
     }
 }
@@ -881,13 +790,13 @@ private struct NoticeRowCard: View {
     let notice: NoticePayload
 
     var body: some View {
-        if notice.noticeType == "context_compacted" {
+        if notice.noticeType == .contextCompacted {
             TranscriptDividerRow(label: tr("Context compacted"))
         } else {
             let accentColor: Color = switch notice.level {
-            case "error": Theme.danger
-            case "warning": Theme.attention
-            default: Theme.rule
+            case .error: Theme.danger
+            case .warning: Theme.attention
+            case .info, .unknown: Theme.rule
             }
 
             HStack(alignment: .top, spacing: 8) {
@@ -898,7 +807,7 @@ private struct NoticeRowCard: View {
 
                 Text(notice.message)
                     .font(.caption)
-                    .foregroundStyle(notice.level == "error" ? Theme.danger : Theme.secondary)
+                    .foregroundStyle(notice.level == .error ? Theme.danger : Theme.secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -916,12 +825,12 @@ private struct TurnStatusRow: View {
                 SettledPlanCard(steps: plan)
             }
 
-            if status.status == "cancelled" {
+            if status.status == .cancelled {
                 TranscriptDividerRow(label: tr("Interrupted"))
             } else {
-                Text("\(status.status.capitalized) · \(RelativeTime.duration(ms: status.durationMs))")
+                Text("\(status.status.rawValue.capitalized) · \(RelativeTime.duration(ms: status.durationMs))")
                     .font(.caption2)
-                    .foregroundStyle(status.status == "completed" ? Theme.tertiary : Theme.danger)
+                    .foregroundStyle(status.status == .completed ? Theme.tertiary : Theme.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 2)
             }
@@ -934,7 +843,7 @@ private struct SettledPlanCard: View {
     @State private var expanded = false
 
     private var completedCount: Int {
-        steps.filter { $0.status == "completed" }.count
+        steps.filter { $0.status == .completed }.count
     }
 
     var body: some View {
@@ -966,15 +875,15 @@ private struct SettledPlanCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(steps) { step in
                         HStack(alignment: .top, spacing: 7) {
-                            Text(step.status == "completed" ? "✓" : "○")
+                            Text(step.status == .completed ? "✓" : "○")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(step.status == "completed" ? Theme.secondary : Theme.tertiary)
+                                .foregroundStyle(step.status == .completed ? Theme.secondary : Theme.tertiary)
                                 .padding(.top, 1)
 
                             Text(step.content)
                                 .font(.caption)
-                                .foregroundStyle(step.status == "completed" ? Theme.secondary : Theme.ink)
-                                .strikethrough(step.status == "completed")
+                                .foregroundStyle(step.status == .completed ? Theme.secondary : Theme.ink)
+                                .strikethrough(step.status == .completed)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -1015,7 +924,7 @@ private struct SubagentGroupCard: View {
                             onSelect(sub)
                         } label: {
                             HStack(spacing: 8) {
-                                if sub.status == "running" || sub.status == "pending" {
+                                if sub.status.isActive {
                                     ProgressView()
                                         .controlSize(.mini)
                                         .tint(Theme.accent)
@@ -1024,7 +933,7 @@ private struct SubagentGroupCard: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(sub.label)
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(sub.status == "failed" ? Theme.danger : Theme.ink2)
+                                        .foregroundStyle(sub.status == .failed ? Theme.danger : Theme.ink2)
                                         .lineLimit(1)
 
                                     if let op = sub.currentOperation {
@@ -1087,7 +996,7 @@ private struct BackgroundTaskGroupCard: View {
                             onSelect(task)
                         } label: {
                             HStack(spacing: 8) {
-                                if isBackgroundTaskActiveStatus(task.status) {
+                                if task.status.isActive {
                                     ProgressView()
                                         .controlSize(.mini)
                                         .tint(Theme.accent)
@@ -1161,7 +1070,7 @@ private struct ArtifactCard: View {
             }
             .buttonStyle(.plain)
 
-            if artifact.status == "awaiting_review" {
+            if artifact.status == .awaitingReview {
                 GlassContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         Button(tr("Approve")) {
@@ -1180,40 +1089,32 @@ private struct ArtifactCard: View {
         .background(Theme.card.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(artifact.status == "awaiting_review" ? Theme.attention : Theme.rule.opacity(0.85), lineWidth: artifact.status == "awaiting_review" ? 1 : 0.5)
+                .stroke(
+                    artifact.status == .awaitingReview ? Theme.attention : Theme.rule.opacity(0.85),
+                    lineWidth: artifact.status == .awaitingReview ? 1 : 0.5
+                )
         )
     }
 
     private var statusChip: some View {
         let color: Color = switch artifact.status {
-        case "awaiting_review": Theme.attention
-        case "approved": Theme.secondary
-        case "dismissed": Theme.tertiary
-        default: Theme.secondary
+        case .awaitingReview: Theme.attention
+        case .approved: Theme.secondary
+        case .dismissed: Theme.tertiary
+        case .draft, .unknown: Theme.secondary
         }
 
         let label: String = switch artifact.status {
-        case "awaiting_review": tr("Review")
-        case "approved": tr("Approved")
-        case "dismissed": tr("Dismissed")
-        default: tr("Draft")
+        case .awaitingReview: tr("Review")
+        case .approved: tr("Approved")
+        case .dismissed: tr("Dismissed")
+        case .draft, .unknown: tr("Draft")
         }
 
         return Text(label)
             .font(.caption2.weight(.medium))
             .foregroundStyle(color)
     }
-}
-
-private enum EffectiveToolType {
-    case read
-    case edit
-    case delete
-    case move
-    case execute
-    case search
-    case fetch
-    case other
 }
 
 private struct ToolDisplayPresentation {
@@ -1223,232 +1124,101 @@ private struct ToolDisplayPresentation {
 }
 
 private extension ToolCallPayload {
-    var effectiveKind: EffectiveToolType {
-        switch toolType.lowercased() {
-        case "read":
-            return .read
-        case "edit":
-            return .edit
-        case "delete":
-            return .delete
-        case "move":
-            return .move
-        case "execute":
-            return .execute
-        case "search":
-            return .search
-        case "fetch":
-            return .fetch
-        default:
-            break
-        }
-
-        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "run_command", "bash", "shell", "shell_command", "exec_command", "pwsh", "execute", "exec":
-            return .execute
-        case "read_file", "view_file", "open_file", "cat", "read":
-            return .read
-        case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "write_to_file":
-            return .edit
-        case "delete_file", "remove_file":
-            return .delete
-        case "move_file", "rename_file":
-            return .move
-        case "grep_search", "find_by_name", "search_web", "grep", "glob", "ripgrep", "find", "search":
-            return .search
-        case "read_url_content", "fetch", "web_fetch", "http_get":
-            return .fetch
-        default:
-            return .other
-        }
-    }
-
     var displayPresentation: ToolDisplayPresentation {
-        let meaningfulTitle = Self.meaningfulTitle(title: title)
-        let inputSummary = Self.extractInputSummary(inputText)
-        let firstLoc = locations.first
-        let locName: String? = firstLoc.map {
-            let base = Self.shortDisplayPath($0.path)
-            return locations.count > 1 ? "\(base) (+\(locations.count - 1))" : base
-        }
-        let lineHint = locations.count == 1 ? firstLoc?.line.map { "#L\($0)" } : nil
-
         if let diffs, let firstDiff = diffs.first {
-            let change = firstDiff.changeType?.lowercased()
-
-            let verb: String = switch change {
-            case "added": tr("Created")
-            case "deleted": tr("Deleted")
+            let verb: String = switch firstDiff.changeType {
+            case .added: tr("Created")
+            case .deleted: tr("Deleted")
             default: tr("Edited")
             }
 
-            let baseName = Self.shortDisplayPath(firstDiff.path)
+            let baseName = Self.lastPathComponent(of: firstDiff.path)
             let target = diffs.count > 1 ? "\(baseName) (+\(diffs.count - 1))" : baseName
             return ToolDisplayPresentation(verb: verb, target: target, lineHint: nil)
         }
 
-        switch effectiveKind {
+        let firstLoc = locations.first
+        let locName: String? = firstLoc.map {
+            let base = Self.lastPathComponent(of: $0.path)
+            return locations.count > 1 ? "\(base) (+\(locations.count - 1))" : base
+        }
+        let lineHint = locations.count == 1 ? firstLoc?.line.map { "#L\($0)" } : nil
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleCandidate = trimmedTitle.isEmpty ? nil : trimmedTitle
+        let cleanedName = name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: " ")
+
+        switch toolType {
         case .read:
-            let cleanedTitle = meaningfulTitle.map {
-                Self.cleanPathTarget(
-                    $0,
-                    stripPrefixes: ["Read ", "Reading ", "View ", "Viewing ", "Open ", "Analyze ", "Analyzed "]
-                )
-            }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Analyzed"), target: target, lineHint: lineHint)
+            return ToolDisplayPresentation(
+                verb: tr("Analyzed"),
+                target: locName ?? titleCandidate ?? tr("tool.fallback.file"),
+                lineHint: lineHint
+            )
         case .execute:
-            let target = meaningfulTitle ?? inputSummary ?? tr("command")
-            return ToolDisplayPresentation(verb: tr("Ran"), target: target, lineHint: nil)
+            return ToolDisplayPresentation(
+                verb: tr("Ran"),
+                target: titleCandidate ?? tr("command"),
+                lineHint: nil
+            )
         case .edit:
-            let cleanedTitle = meaningfulTitle.map {
-                Self.cleanPathTarget(
-                    $0,
-                    stripPrefixes: ["Edit ", "Edited ", "Editing ", "Write ", "Writing ", "Update ", "Modify "]
-                )
-            }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Edited"), target: target, lineHint: lineHint)
+            return ToolDisplayPresentation(
+                verb: tr("Edited"),
+                target: locName ?? titleCandidate ?? tr("tool.fallback.file"),
+                lineHint: lineHint
+            )
         case .delete:
-            let cleanedTitle = meaningfulTitle.map {
-                Self.cleanPathTarget($0, stripPrefixes: ["Delete ", "Deleted ", "Remove ", "Removed "])
-            }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Deleted"), target: target, lineHint: nil)
+            return ToolDisplayPresentation(
+                verb: tr("Deleted"),
+                target: locName ?? titleCandidate ?? tr("tool.fallback.file"),
+                lineHint: nil
+            )
         case .move:
-            let cleanedTitle = meaningfulTitle.map {
-                Self.cleanPathTarget($0, stripPrefixes: ["Move ", "Moved ", "Rename ", "Renamed "])
-            }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Moved"), target: target, lineHint: nil)
+            return ToolDisplayPresentation(
+                verb: tr("Moved"),
+                target: locName ?? titleCandidate ?? tr("tool.fallback.file"),
+                lineHint: nil
+            )
         case .search:
-            let target = meaningfulTitle ?? inputSummary ?? locName ?? tr("workspace")
-            return ToolDisplayPresentation(verb: tr("Searched"), target: target, lineHint: nil)
+            return ToolDisplayPresentation(
+                verb: tr("Searched"),
+                target: titleCandidate ?? locName ?? tr("workspace"),
+                lineHint: nil
+            )
         case .fetch:
-            let target = meaningfulTitle ?? inputSummary ?? tr("resource")
-            return ToolDisplayPresentation(verb: tr("Fetched"), target: target, lineHint: nil)
-        case .other:
-            let fallbackName = name
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "_", with: " ")
-            let target = meaningfulTitle ?? inputSummary ?? locName ?? (fallbackName.isEmpty ? tr("tool") : fallbackName)
-            return ToolDisplayPresentation(verb: tr("Called"), target: target, lineHint: lineHint)
+            return ToolDisplayPresentation(
+                verb: tr("Fetched"),
+                target: titleCandidate ?? tr("resource"),
+                lineHint: nil
+            )
+        case .think:
+            return ToolDisplayPresentation(
+                verb: tr("Thought"),
+                target: titleCandidate ?? tr("Thought process"),
+                lineHint: nil
+            )
+        case .switchMode:
+            return ToolDisplayPresentation(
+                verb: tr("Called"),
+                target: titleCandidate ?? (cleanedName.isEmpty ? tr("tool") : cleanedName),
+                lineHint: nil
+            )
+        case .other, .unknown:
+            let fallback = cleanedName.isEmpty ? tr("tool") : cleanedName
+            return ToolDisplayPresentation(
+                verb: tr("Called"),
+                target: titleCandidate ?? locName ?? fallback,
+                lineHint: lineHint
+            )
         }
     }
 
-    private static func meaningfulTitle(title: String) -> String? {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let lower = trimmed.lowercased()
-
-        let genericNames: Set<String> = [
-            "tool call",
-            "run_command", "run command", "exec_command", "shell_command",
-            "execute", "bash", "shell", "pwsh", "exec",
-            "read_file", "view_file", "open_file", "cat", "read",
-            "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "write_to_file", "edit", "write",
-            "grep_search", "find_by_name", "search_web", "grep", "glob", "search",
-            "read_url_content", "web_fetch", "fetch",
-            "update_focus", "update_steps",
-        ]
-
-        if genericNames.contains(lower) {
-            return nil
-        }
-
-        let compact = trimmed
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        return compact.isEmpty ? nil : truncate(compact, maxChars: 110)
-    }
-
-    private static func cleanPathTarget(_ text: String, stripPrefixes: [String]) -> String {
-        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        for prefix in stripPrefixes {
-            if cleaned.lowercased().hasPrefix(prefix.lowercased()) {
-                let remainder = String(cleaned.dropFirst(prefix.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !remainder.isEmpty {
-                    cleaned = remainder
-                    break
-                }
-            }
-        }
-
-        if !cleaned.contains(" "), cleaned.contains("/") || cleaned.contains("\\") {
-            return shortDisplayPath(cleaned)
-        }
-
-        return cleaned
-    }
-
-    private static func extractInputSummary(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-
-        if let data = trimmed.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let keys = [
-                "toolSummary", "focus",
-                "CommandLine", "command", "cmd",
-                "query", "Query", "pattern", "Pattern",
-                "url", "Url", "uri", "URI",
-                "Path", "path", "AbsolutePath", "file_path", "filePath", "filepath",
-                "TargetFile", "target_file", "DirectoryPath", "SearchPath", "filename",
-            ]
-
-            let pathKeys: Set<String> = [
-                "Path", "path", "AbsolutePath", "file_path", "filePath", "filepath",
-                "TargetFile", "target_file", "DirectoryPath", "SearchPath", "filename",
-            ]
-
-            for key in keys {
-                if let value = obj[key] as? String {
-                    let compact = value
-                        .components(separatedBy: .whitespacesAndNewlines)
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " ")
-
-                    if !compact.isEmpty {
-                        let display = pathKeys.contains(key) ? shortDisplayPath(compact) : compact
-                        return truncate(display, maxChars: 100)
-                    }
-                }
-            }
-        }
-
-        guard let firstLine = trimmed
-            .components(separatedBy: .newlines)
-            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else {
-            return nil
-        }
-
-        let compact = firstLine
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        return compact.isEmpty ? nil : truncate(compact, maxChars: 100)
-    }
-
-    private static func shortDisplayPath(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        let components = trimmed
+    private static func lastPathComponent(of path: String) -> String {
+        let normalized = path
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\\", with: "/")
-            .split(separator: "/")
-            .map(String.init)
-        return components.last ?? trimmed
-    }
-
-    private static func truncate(_ text: String, maxChars: Int) -> String {
-        if text.count <= maxChars {
-            return text
-        }
-        return String(text.prefix(max(1, maxChars - 1))) + "…"
+        guard !normalized.isEmpty else { return "" }
+        return (normalized as NSString).lastPathComponent
     }
 }

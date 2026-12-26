@@ -9,22 +9,31 @@ import init, {
   WasmHostCatalogSyncEngine,
   WasmSubagentSyncEngine,
   WasmTransport,
+  allocateMonotonicHelloMs,
   buildQuestionAnswersJson,
+  classifyWsCloseCodeJson,
+  computePushFingerprintJson,
   computeToolDiffJson,
   decodeBase64Url32,
   decryptPushPayloadJson,
+  dialErrorPriority,
   formatDeviceId,
   htmlRenderDocumentCsp,
   initSync as rawInitSync,
   isClientMcpApprovalOptionId,
+  isInlineSigilBoundary,
+  mergeHostHelloEndpointsJson,
+  normalizeProviderLogoKey,
   openSealedPushJson,
   orderRelayUrlsJson,
   parsePairingUri,
+  planPushRegistrationJson,
   questionFormDefaultsJson,
   questionOtherOptionSentinel,
   sanitizeExternalHttpUrl,
   sealPushPayloadJson,
   sha256Hex,
+  transportConstantsJson,
   validateQuestionAnswersJson,
   wrapHtmlRenderDocument,
 } from "./nmd_web_core.js";
@@ -37,6 +46,10 @@ export function isWasmReady(): boolean {
 }
 
 export function ensureWasmReady(): Promise<void> {
+  if (wasmReady) {
+    return Promise.resolve();
+  }
+
   if (!initPromise) {
     initPromise = init().then(() => {
       wasmReady = true;
@@ -63,21 +76,30 @@ export {
   WasmHostCatalogSyncEngine,
   WasmSubagentSyncEngine,
   WasmTransport,
+  allocateMonotonicHelloMs,
   buildQuestionAnswersJson,
+  classifyWsCloseCodeJson,
+  computePushFingerprintJson,
   computeToolDiffJson,
   decodeBase64Url32,
   decryptPushPayloadJson,
+  dialErrorPriority,
   formatDeviceId,
   htmlRenderDocumentCsp,
   isClientMcpApprovalOptionId,
+  isInlineSigilBoundary,
+  mergeHostHelloEndpointsJson,
+  normalizeProviderLogoKey,
   openSealedPushJson,
   orderRelayUrlsJson,
   parsePairingUri,
+  planPushRegistrationJson,
   questionFormDefaultsJson,
   questionOtherOptionSentinel,
   sanitizeExternalHttpUrl,
   sealPushPayloadJson,
   sha256Hex,
+  transportConstantsJson,
   validateQuestionAnswersJson,
   wrapHtmlRenderDocument,
 };

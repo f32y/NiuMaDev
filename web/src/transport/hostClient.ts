@@ -1,13 +1,16 @@
-import type {
-  BlobRef,
-  NetworkPreference,
-  PairedHostRecord,
-  RemoteBinaryTransferMeta,
-  RemoteBlobPutResult,
-  RemoteCommand,
-  RemoteControlMessage,
-  RemoteEvent,
-} from "../protocol/types";
+import {
+  type BlobRef,
+  type ClientConnectionState,
+  type DialFailureKind,
+  type DialRetryDecision,
+  type RemoteBinaryTransferMeta,
+  type RemoteBlobPutResult,
+  type RemoteCommand,
+  type RemoteControlMessage,
+  type RemoteEvent,
+  WS_CLOSE_KEEPALIVE_TIMEOUT,
+} from "../protocol/generated";
+import type { NetworkPreference, PairedHostRecord } from "../protocol/types";
 import { getCachedBlob, putCachedBlob } from "../storage/snapshotCache";
 import { webVault } from "../storage/vault";
 import {
@@ -23,26 +26,12 @@ import {
   type HostConnectionState,
   type TransportCloseReason,
   TransportDialError,
+  getTransportConstants,
   logDiagnostic,
 } from "./types";
 
-const KEEPALIVE_IDLE_MS = 25_000;
-const KEEPALIVE_PONG_TIMEOUT_MS = 5_000;
-const WAKEUP_PING_TIMEOUT_MS = 2_000;
-const RPC_TIMEOUT_MS = 20_000;
-const LAN_UPGRADE_INTERVAL_MS = 120_000;
-
-type DialFailureKind =
-  | { kind: "device_revoked" }
-  | { kind: "version_mismatch"; hostMajor: number }
-  | { kind: "closed_after_preface" }
-  | { kind: "host_offline" }
-  | { kind: "unreachable"; message: string };
-
-interface DialRetryDecision {
-  nextState: HostConnectionState | null;
-  retryAfterMs: number | null;
-  consecutivePrefaceDrops: number;
+function toHostConnectionState(state: ClientConnectionState | null): HostConnectionState | null {
+  return state && state.status !== "online" ? state : null;
 }
 
 export interface HostClientCallbacks {
@@ -149,17 +138,18 @@ export class WebHostClient {
       const idle = Date.now() - session.lastActivityAt;
 
       if (idle > 10_000 && session.pingSentAt === null) {
+        const { wakeupPingTimeoutMs } = getTransportConstants();
         this.sendPing(session);
         setTimeout(() => {
           if (
             this.active === session &&
             session.pingSentAt !== null &&
-            Date.now() - session.pingSentAt >= WAKEUP_PING_TIMEOUT_MS
+            Date.now() - session.pingSentAt >= wakeupPingTimeoutMs
           ) {
             logDiagnostic("warn", "client", `Wakeup ping timed out for ${this.hostId}; reconnecting`);
             this.teardownActive({ kind: "keepalive_timeout" });
           }
-        }, WAKEUP_PING_TIMEOUT_MS + 50);
+        }, wakeupPingTimeoutMs + 50);
       }
     }
   }
@@ -244,13 +234,14 @@ export class WebHostClient {
     this.deviceKey.free();
   }
 
-  async request<T = unknown>(command: Record<string, unknown>): Promise<T> {
+  async request<T = unknown>(command: RemoteCommand | Record<string, unknown>): Promise<T> {
     const session = this.active;
 
     if (!session) {
       throw new Error("Host is not connected");
     }
 
+    const { rpcTimeoutMs } = getTransportConstants();
     const id = `web-${this.nextReqSeq++}`;
     const message: RemoteControlMessage = {
       kind: "request",
@@ -262,7 +253,7 @@ export class WebHostClient {
       const timer = setTimeout(() => {
         this.pendingRpcs.delete(id);
         reject(new Error("Request timed out"));
-      }, RPC_TIMEOUT_MS);
+      }, rpcTimeoutMs);
 
       this.pendingRpcs.set(id, {
         resolve: resolve as (data: unknown) => void,
@@ -344,7 +335,7 @@ export class WebHostClient {
   }
 
   private async downloadBinary(
-    command: Record<string, unknown>,
+    command: RemoteCommand | Record<string, unknown>,
   ): Promise<{ bytes: Uint8Array; meta: RemoteBinaryTransferMeta }> {
     const meta = await this.request<RemoteBinaryTransferMeta>(command);
     const early = this.earlyBinaries.get(meta.transferId);
@@ -355,11 +346,12 @@ export class WebHostClient {
       return { bytes: early, meta };
     }
 
+    const { rpcTimeoutMs } = getTransportConstants();
     const bytes = await new Promise<Uint8Array>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingBinaries.delete(meta.transferId);
         reject(new Error("Binary transfer timed out"));
-      }, RPC_TIMEOUT_MS);
+      }, rpcTimeoutMs);
 
       this.pendingBinaries.set(meta.transferId, { resolve, reject, timer });
     });
@@ -445,9 +437,10 @@ export class WebHostClient {
                 : { kind: "unreachable", message: dialErr.message };
 
       const decision = this.recordDialFailure(failure);
+      const nextHostState = toHostConnectionState(decision.nextState);
 
-      if (decision.nextState) {
-        this.setState(decision.nextState);
+      if (nextHostState) {
+        this.setState(nextHostState);
       }
 
       if (decision.retryAfterMs !== null) {
@@ -475,9 +468,10 @@ export class WebHostClient {
     };
 
     if (outcome.transport.path === "relay") {
+      const { relayToLanUpgradeIntervalMs } = getTransportConstants();
       session.lanUpgradeTimer = setInterval(() => {
         void this.tryLanUpgrade();
-      }, LAN_UPGRADE_INTERVAL_MS);
+      }, relayToLanUpgradeIntervalMs);
     }
 
     this.active = session;
@@ -563,18 +557,19 @@ export class WebHostClient {
   private tickKeepalive(session: ActiveSession): void {
     if (this.active !== session) return;
 
+    const { keepaliveIdleMs, keepalivePongTimeoutMs } = getTransportConstants();
     const now = Date.now();
 
     if (session.pingSentAt !== null) {
-      if (now - session.pingSentAt >= KEEPALIVE_PONG_TIMEOUT_MS) {
-        session.transport.close(4408, "keepalive timeout");
+      if (now - session.pingSentAt >= keepalivePongTimeoutMs) {
+        session.transport.close(WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout");
         this.teardownActive({ kind: "keepalive_timeout" });
       }
 
       return;
     }
 
-    if (now - session.lastActivityAt >= KEEPALIVE_IDLE_MS) {
+    if (now - session.lastActivityAt >= keepaliveIdleMs) {
       this.sendPing(session);
     }
   }
@@ -657,7 +652,7 @@ export class WebHostClient {
         clearTimeout(waiter.timer);
         this.pendingBinaries.delete(decoded.transferId);
         waiter.resolve(decoded.bytes);
-      } else if (this.earlyBinaries.size < 16) {
+      } else if (this.earlyBinaries.size < getTransportConstants().earlyBinaryBufferCap) {
         this.earlyBinaries.set(decoded.transferId, decoded.bytes);
       }
 
@@ -717,7 +712,7 @@ export class WebHostClient {
 
     if (reason.kind === "device_revoked") {
       const decision = this.recordDialFailure({ kind: "device_revoked" });
-      this.setState(decision.nextState ?? { status: "refused" });
+      this.setState(toHostConnectionState(decision.nextState) ?? { status: "refused" });
       return;
     }
 
@@ -727,23 +722,32 @@ export class WebHostClient {
         hostMajor: reason.hostMajor ?? 0,
       });
       this.setState(
-        decision.nextState ?? { status: "version_mismatch", hostMajor: reason.hostMajor ?? 0 },
+        toHostConnectionState(decision.nextState) ?? {
+          status: "version_mismatch",
+          hostMajor: reason.hostMajor ?? 0,
+        },
       );
       return;
     }
 
     if (reason.kind === "host_offline") {
       const decision = this.recordDialFailure({ kind: "host_offline" });
-      this.setState(decision.nextState ?? { status: "offline" });
+      this.setState(toHostConnectionState(decision.nextState) ?? { status: "offline" });
       if (decision.retryAfterMs !== null) {
         this.scheduleReconnectAfter(decision.retryAfterMs);
       }
       return;
     }
 
+    const message =
+      reason.kind === "relay_quota_exceeded"
+        ? "relay quota exceeded"
+        : "message" in reason
+          ? reason.message
+          : reason.kind;
     const decision = this.recordDialFailure({
       kind: "unreachable",
-      message: reason.kind,
+      message,
     });
     this.setState({ status: "reconnecting" });
     if (decision.retryAfterMs !== null) {
@@ -753,7 +757,8 @@ export class WebHostClient {
 
   private dialState(): HostConnectionState {
     if (!this.retryPolicy) return { status: "connecting" };
-    return JSON.parse(this.retryPolicy.dialStateJson()) as HostConnectionState;
+    const parsed = JSON.parse(this.retryPolicy.dialStateJson()) as ClientConnectionState;
+    return toHostConnectionState(parsed) ?? { status: "connecting" };
   }
 
   private recordDialFailure(failure: DialFailureKind): DialRetryDecision {

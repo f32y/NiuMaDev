@@ -108,6 +108,35 @@ pub fn candidate_push_relay_urls(relay: Option<&RemoteRelayHint>) -> Vec<String>
         .unwrap_or_default()
 }
 
+/// Serializable input passed to [`plan_push_registration`] from JSON bridges.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PushRegistrationPlanInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_registered_fingerprint: Option<String>,
+    pub is_online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at_ms: Option<u64>,
+    #[serde(default)]
+    pub now_ms: u64,
+}
+
+impl PushRegistrationPlanInput {
+    /// Evaluates this input with [`plan_push_registration`].
+    pub fn evaluate(&self) -> PushRegistrationPlan {
+        plan_push_registration(
+            self.desired_fingerprint.as_deref(),
+            self.last_registered_fingerprint.as_deref(),
+            self.is_online,
+            self.next_retry_at_ms,
+            self.now_ms,
+        )
+    }
+}
+
 /// Action required to reconcile a host's push registration state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -491,6 +520,21 @@ mod tests {
         assert_eq!(
             PushRegistrationPlan::decide(None, None, true, None, 5_000),
             PushRegistrationPlan::NoOp
+        );
+
+        let input = PushRegistrationPlanInput {
+            desired_fingerprint: Some("fp3".to_string()),
+            last_registered_fingerprint: Some("fp1".to_string()),
+            is_online: true,
+            next_retry_at_ms: Some(4_000),
+            now_ms: 5_000,
+        };
+
+        assert_eq!(
+            input.evaluate(),
+            PushRegistrationPlan::Register {
+                fingerprint: "fp3".to_string(),
+            }
         );
     }
 

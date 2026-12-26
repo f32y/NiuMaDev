@@ -47,18 +47,22 @@ struct ChatSessionView: View {
         session.state.slots
     }
 
+    private var derived: DerivedChatSlots {
+        session.state.derived
+    }
+
     var body: some View {
         transcriptArea
             .background(Theme.transcriptBackground)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if session.state.isHibernatedPreview
-                    || slots.hasActivePlan
+                    || derived.hasActivePlan
                     || (session.bannerError ?? session.state.errorMessage ?? slots.lastError) != nil {
                     VStack(spacing: 8) {
                         if session.state.isHibernatedPreview {
                             hibernatedBanner
                         }
-                        if slots.hasActivePlan {
+                        if derived.hasActivePlan {
                             dockedPlanBar
                         }
                         if let err = session.bannerError ?? session.state.errorMessage ?? slots.lastError {
@@ -355,9 +359,9 @@ struct ChatSessionView: View {
     }
 
     private var dockedPlanBar: some View {
-        let completed = slots.plan.filter { $0.status == "completed" }.count
-        let activeStep = slots.plan.first { $0.status == "in_progress" }
-            ?? slots.plan.first { $0.status != "completed" }
+        let completed = slots.plan.filter { $0.status == .completed }.count
+        let activeStep = slots.plan.first { $0.status == .inProgress }
+            ?? slots.plan.first { $0.status != .completed }
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -366,7 +370,7 @@ struct ChatSessionView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if slots.isWorking {
+                    if derived.isWorking {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(Theme.accent)
@@ -419,8 +423,8 @@ struct ChatSessionView: View {
 
                             Text(step.content)
                                 .font(.caption)
-                                .foregroundStyle(step.status == "completed" ? Theme.secondary : Theme.ink)
-                                .strikethrough(step.status == "completed")
+                                .foregroundStyle(step.status == .completed ? Theme.secondary : Theme.ink)
+                                .strikethrough(step.status == .completed)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -765,19 +769,19 @@ struct ChatSessionView: View {
         .padding(.horizontal, 12)
     }
 
-    private func planIcon(_ status: String) -> String {
+    private func planIcon(_ status: PlanStepStatus) -> String {
         switch status {
-        case "completed": "checkmark.circle.fill"
-        case "in_progress": "circle.inset.filled"
-        default: "circle"
+        case .completed: "checkmark.circle.fill"
+        case .inProgress: "circle.inset.filled"
+        case .pending, .unknown: "circle"
         }
     }
 
-    private func planColor(_ status: String) -> Color {
+    private func planColor(_ status: PlanStepStatus) -> Color {
         switch status {
-        case "completed": Theme.online
-        case "in_progress": Theme.accent
-        default: Theme.tertiary
+        case .completed: Theme.online
+        case .inProgress: Theme.accent
+        case .pending, .unknown: Theme.tertiary
         }
     }
 
@@ -789,12 +793,12 @@ struct ChatSessionView: View {
     }
 
     private var awaitingReviewArtifact: ArtifactItemPayload? {
-        if let plan = slots.latestPlanArtifact, plan.status == "awaiting_review" {
+        if let plan = slots.latestPlanArtifact, plan.status == .awaitingReview {
             return plan
         }
 
         for row in session.state.rows.reversed() {
-            if case .artifact(let item) = row, item.status == "awaiting_review" {
+            if case .artifact(let item) = row, item.status == .awaitingReview {
                 return item
             }
         }
@@ -912,7 +916,7 @@ struct ChatSessionView: View {
             }
 
             return nil
-        case .turnFinished, .turnFailed:
+        case .turnFinished, .turnFailed, .unknown:
             return nil
         }
     }

@@ -284,8 +284,6 @@ mirror_uniffi_record!(
 );
 
 mirror_uniffi_record!(
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
     pub struct ChatSummaryRecord::from_summary(summary: &RemoteChatSummary, host_id: &str) {
         host_id: String => expr(host_id.to_string()),
         chat_id: String => str,
@@ -318,13 +316,25 @@ mirror_uniffi_record!(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct FeedChatSummaryPayload<'a> {
+    #[serde(flatten)]
+    pub summary: &'a RemoteChatSummary,
+    pub host_id: &'a str,
+    pub display_title: &'a str,
+    pub is_archived: bool,
+    pub is_working: bool,
+    pub needs_attention: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FeedEntryPayload<'a> {
     pub host_id: &'a str,
     pub host_name: &'a str,
     pub workspace_name: &'a str,
     pub provider_name: &'a str,
     pub bucket: RemoteFeedBucket,
-    pub chat: ChatSummaryRecord,
+    pub chat: FeedChatSummaryPayload<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocker: Option<&'a RemoteFeedBlocker>,
 }
@@ -341,7 +351,14 @@ impl<'a> FeedEntryPayload<'a> {
             workspace_name: &entry.workspace_name,
             provider_name: &entry.provider_name,
             bucket: entry.bucket,
-            chat: ChatSummaryRecord::from_summary(&entry.chat, host_id),
+            chat: FeedChatSummaryPayload {
+                summary: &entry.chat,
+                host_id,
+                display_title: entry.chat.display_title(),
+                is_archived: entry.chat.lifecycle == ChatLifecycle::Archived,
+                is_working: entry.chat.is_working(),
+                needs_attention: entry.chat.needs_attention(),
+            },
             blocker: entry.blocker.as_ref(),
         }
     }
@@ -451,5 +468,38 @@ mod tests {
         assert_eq!(auth.phase, "auth_required");
         assert!(!auth.is_working);
         assert!(!auth.needs_attention);
+    }
+
+    #[test]
+    fn feed_entry_payload_serializes_remote_feed_entry_and_derived_chat_fields() {
+        use nmd_remote_core::protocol::{RemoteFeedBucket, RemoteFeedEntry};
+        use serde_json::Value;
+
+        use super::FeedEntryPayload;
+
+        let entry = RemoteFeedEntry {
+            chat: sample_summary(ChatPhase::AwaitingPermission),
+            workspace_name: "Repo".to_string(),
+            provider_name: "Claude".to_string(),
+            bucket: RemoteFeedBucket::NeedsYou,
+            blocker: None,
+        };
+
+        let val: Value =
+            serde_json::to_value(FeedEntryPayload::from_entry("host-1", "Studio", &entry)).unwrap();
+
+        assert_eq!(val["hostId"], "host-1");
+        assert_eq!(val["hostName"], "Studio");
+        assert_eq!(val["bucket"], "needs_you");
+        assert_eq!(val["chat"]["chatId"], "chat-1");
+        assert_eq!(val["chat"]["chatType"], "main");
+        assert_eq!(val["chat"]["lifecycle"], "open");
+        assert_eq!(val["chat"]["phase"], "awaiting_permission");
+        assert_eq!(val["chat"]["displayTitle"], "Test");
+        assert_eq!(val["chat"]["isWorking"], true);
+        assert_eq!(val["chat"]["needsAttention"], true);
+
+        let decoded: RemoteFeedEntry = serde_json::from_value(val).unwrap();
+        assert_eq!(decoded, entry);
     }
 }

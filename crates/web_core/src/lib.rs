@@ -9,13 +9,15 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use nmd_base::id::{ChatId, DeviceId, SubagentId};
 use nmd_base::url::sanitize_external_http_url;
+use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_chat_core::question_form::{OTHER_OPTION_SENTINEL, QuestionFormState};
 use nmd_html_render::{HTML_RENDER_DOCUMENT_CSP, inject_csp_meta_into_html};
 use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, QuestionField, is_client_mcp_approval_option_id,
 };
 use nmd_remote_core::protocol::{
-    RemoteClientHello, RemoteFeedEntry, RemotePushPayload, RemoteRelayHint,
+    RemoteClientHello, RemoteFeedEntry, RemoteHostHello, RemotePushEnvironment, RemotePushPayload,
+    RemotePushType, RemoteRelayHint,
 };
 use nmd_remote_core::sync::{
     BackgroundTaskSyncEngine, BackgroundTaskSyncInput, CatalogSyncInput, ChatSyncEngine,
@@ -23,13 +25,16 @@ use nmd_remote_core::sync::{
     SubagentSyncEngine, SubagentSyncInput, SyncPageConfig, ordered_relay_urls,
 };
 use nmd_remote_core::{
-    ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeviceKey,
-    EncryptedFrameCodec, FrameType, PagePrependRequest, PairingUri, PatchApplyOutcome,
-    PrependOutcome, TranscriptStreamKey, compute_diff_payload_json, decode_public_key_b64,
-    encode_public_key_b64, format_grouped_device_id, open_push_payload, render_chat_payload_json,
-    render_subagent_rows_json, seal_push_payload,
+    ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeviceKey, DialErrorKind,
+    EncryptedFrameCodec, FrameType, PagePrependRequest, PairedHostEndpoints, PairingUri,
+    PatchApplyOutcome, PrependOutcome, PushRegistrationPlanInput, TranscriptStreamKey,
+    TransportConstants, allocate_monotonic_hello_ms, classify_ws_close, compute_diff_payload_json,
+    compute_push_registration_fingerprint, decode_public_key_b64, dial_error_priority,
+    encode_public_key_b64, format_grouped_device_id, merge_host_hello_endpoints,
+    normalize_provider_logo_key, open_push_payload, render_chat_payload_json, seal_push_payload,
 };
-use serde::Serialize;
+use serde::de::value::{Error as DeValueError, StrDeserializer};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -666,11 +671,6 @@ impl WasmChatReplica {
             error_message.as_deref(),
         )
     }
-
-    #[wasm_bindgen(js_name = renderSubagentRowsJson)]
-    pub fn render_subagent_rows_json(&self) -> String {
-        render_subagent_rows_json(&self.replica)
-    }
 }
 
 fn step_chat_sync_inner(engine: &mut ChatSyncEngine, input_json: &str) -> Result<String, String> {
@@ -979,6 +979,134 @@ pub fn order_relay_urls_json(
     preferred_url: Option<String>,
 ) -> Result<String, JsValue> {
     order_relay_urls_inner(relay_json, preferred_url.as_deref()).map_err(js_err)
+}
+
+/// Serializes canonical v3 remote transport close codes, timeouts, and buffer caps as JSON.
+#[wasm_bindgen(js_name = transportConstantsJson)]
+pub fn transport_constants_json() -> String {
+    serde_json::to_string(&TransportConstants::default()).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Classifies a WebSocket close code into `wsCloseKind`, `isTerminal`, `retryFailureKind`,
+/// and `dialErrorKind`.
+#[wasm_bindgen(js_name = classifyWsCloseCodeJson)]
+pub fn classify_ws_close_code_json(
+    code: u16,
+    reason: Option<String>,
+    after_preface: Option<bool>,
+) -> String {
+    let classification = classify_ws_close(
+        code,
+        reason.as_deref().unwrap_or(""),
+        after_preface.unwrap_or(false),
+    );
+    serde_json::to_string(&classification).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Returns the ranking priority for a snake_case `DialErrorKind` string (`0` when unrecognized).
+#[wasm_bindgen(js_name = dialErrorPriority)]
+pub fn dial_error_priority_wasm(kind: &str) -> u8 {
+    let deserializer = StrDeserializer::<DeValueError>::new(kind);
+
+    match DialErrorKind::deserialize(deserializer) {
+        Ok(parsed) => dial_error_priority(parsed),
+        Err(_) => 0,
+    }
+}
+
+fn merge_host_hello_endpoints_inner(
+    current_json: &str,
+    hello_json: &str,
+) -> Result<String, String> {
+    let current: PairedHostEndpoints = serde_json::from_str(current_json)
+        .map_err(|err| format!("invalid PairedHostEndpoints JSON: {err}"))?;
+    let hello: RemoteHostHello = serde_json::from_str(hello_json)
+        .map_err(|err| format!("invalid RemoteHostHello JSON: {err}"))?;
+    let merged = merge_host_hello_endpoints(&current, &hello);
+    serde_json::to_string(&merged).map_err(|err| err.to_string())
+}
+
+/// Merges endpoints reported by `RemoteHostHello` into current `PairedHostEndpoints` JSON.
+#[wasm_bindgen(js_name = mergeHostHelloEndpointsJson)]
+pub fn merge_host_hello_endpoints_json(
+    current_json: &str,
+    hello_json: &str,
+) -> Result<String, JsValue> {
+    merge_host_hello_endpoints_inner(current_json, hello_json).map_err(js_err)
+}
+
+fn non_negative_u64(value: f64) -> u64 {
+    if value.is_finite() && value >= 0.0 {
+        value as u64
+    } else {
+        0
+    }
+}
+
+/// Allocates a strictly increasing `hello_ms` value floored at `1`.
+#[wasm_bindgen(js_name = allocateMonotonicHelloMs)]
+pub fn allocate_monotonic_hello_ms_wasm(prev_ms: f64, now_ms: f64) -> f64 {
+    allocate_monotonic_hello_ms(non_negative_u64(prev_ms), non_negative_u64(now_ms)) as f64
+}
+
+fn compute_push_fingerprint_inner(
+    token: &str,
+    kinds_json: &str,
+    environment: &str,
+    relay_urls_json: &str,
+) -> Result<String, String> {
+    let kinds: Vec<RemotePushType> = serde_json::from_str(kinds_json)
+        .map_err(|err| format!("invalid RemotePushType[] JSON: {err}"))?;
+    let env = RemotePushEnvironment::parse(environment.trim())
+        .ok_or_else(|| format!("invalid RemotePushEnvironment: {environment}"))?;
+    let relay_urls: Vec<String> = serde_json::from_str(relay_urls_json)
+        .map_err(|err| format!("invalid relay URLs JSON: {err}"))?;
+
+    Ok(compute_push_registration_fingerprint(
+        token,
+        &kinds,
+        env,
+        &relay_urls,
+    ))
+}
+
+/// Computes a deterministic SHA-256 hex push registration fingerprint shared with mobile clients.
+#[wasm_bindgen(js_name = computePushFingerprintJson)]
+pub fn compute_push_fingerprint_json(
+    token: &str,
+    kinds_json: &str,
+    environment: &str,
+    relay_urls_json: &str,
+) -> Result<String, JsValue> {
+    compute_push_fingerprint_inner(token, kinds_json, environment, relay_urls_json).map_err(js_err)
+}
+
+fn plan_push_registration_inner(input_json: &str) -> Result<String, String> {
+    let input: PushRegistrationPlanInput = serde_json::from_str(input_json)
+        .map_err(|err| format!("invalid PushRegistrationPlanInput JSON: {err}"))?;
+    let plan = input.evaluate();
+    serde_json::to_string(&plan).map_err(|err| err.to_string())
+}
+
+/// Evaluates a `PushRegistrationPlanInput` JSON payload into a `PushRegistrationPlan` JSON result.
+#[wasm_bindgen(js_name = planPushRegistrationJson)]
+pub fn plan_push_registration_json(input_json: &str) -> Result<String, JsValue> {
+    plan_push_registration_inner(input_json).map_err(js_err)
+}
+
+/// Returns whether `text` ends at a valid leading boundary before an inline `@` or `$` token
+/// (treating an empty prefix as a valid start-of-input boundary).
+#[wasm_bindgen(js_name = isInlineSigilBoundary)]
+pub fn is_inline_sigil_boundary_wasm(text: &str) -> bool {
+    text.chars()
+        .next_back()
+        .is_none_or(is_inline_sigil_boundary)
+}
+
+/// Resolves a canonical provider logo key from a provider type, icon hint, or display name.
+#[wasm_bindgen(js_name = normalizeProviderLogoKey)]
+pub fn normalize_provider_logo_key_wasm(raw: &str) -> Option<String> {
+    normalize_provider_logo_key(raw).map(str::to_string)
 }
 
 #[cfg(test)]
@@ -1316,5 +1444,90 @@ mod tests {
             "__nmd_mcp_allow_session"
         ));
         assert!(!is_client_mcp_approval_option_id_wasm("allow_once"));
+    }
+
+    #[test]
+    fn wasm_transport_policy_push_planner_and_composer_helpers_roundtrip() {
+        let constants: Value = serde_json::from_str(&transport_constants_json()).unwrap();
+        assert_eq!(constants["wsCloseDeviceRevoked"], 4403);
+        assert_eq!(constants["keepaliveIdleMs"], 25_000);
+        assert_eq!(constants["relayToLanUpgradeIntervalMs"], 120_000);
+
+        let revoked: Value =
+            serde_json::from_str(&classify_ws_close_code_json(4403, None, None)).unwrap();
+        assert_eq!(revoked["wsCloseKind"], "device_revoked");
+        assert_eq!(revoked["isTerminal"], true);
+        assert_eq!(revoked["retryFailureKind"]["kind"], "device_revoked");
+        assert_eq!(revoked["dialErrorKind"], "device_revoked");
+
+        let dropped: Value =
+            serde_json::from_str(&classify_ws_close_code_json(1006, None, Some(true))).unwrap();
+        assert_eq!(dropped["wsCloseKind"], "transport");
+        assert_eq!(dropped["isTerminal"], false);
+        assert_eq!(dropped["retryFailureKind"]["kind"], "closed_after_preface");
+        assert_eq!(dropped["dialErrorKind"], "closed_after_preface");
+
+        assert!(
+            dial_error_priority_wasm("version_mismatch")
+                > dial_error_priority_wasm("device_revoked")
+        );
+        assert!(dial_error_priority_wasm("host_offline") > dial_error_priority_wasm("transport"));
+        assert_eq!(dial_error_priority_wasm("unknown_kind"), 0);
+
+        let merged: Value = serde_json::from_str(
+            &merge_host_hello_endpoints_inner(
+                r#"{"lanAddresses":["192.168.1.5:47470"],"lanWtCertHashes":["hash-old"],"lanWssUrls":[],"relay":null}"#,
+                r#"{"hostId":"0123456789abcdef","hostName":"Studio","platform":"macos","appVersion":"3.0.0","protocolVersion":3,"lanAddresses":[],"lanWtCertHashes":[],"lanWssUrls":[],"relay":null}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged["lanAddresses"][0], "192.168.1.5:47470");
+        assert_eq!(merged["lanWtCertHashes"][0], "hash-old");
+
+        assert_eq!(allocate_monotonic_hello_ms_wasm(0.0, 0.0), 1.0);
+        assert_eq!(allocate_monotonic_hello_ms_wasm(500.0, 100.0), 501.0);
+        assert_eq!(allocate_monotonic_hello_ms_wasm(500.0, 900.0), 900.0);
+
+        let fp_a = compute_push_fingerprint_inner(
+            "token-1",
+            r#"["question_asked","turn_finished"]"#,
+            "production",
+            r#"["https://relay-a.example","https://relay-b.example"]"#,
+        )
+        .unwrap();
+
+        let fp_b = compute_push_fingerprint_inner(
+            " token-1 ",
+            r#"["turn_finished","question_asked","turn_finished"]"#,
+            "production",
+            r#"[" https://relay-a.example ","https://relay-b.example","https://relay-a.example"]"#,
+        )
+        .unwrap();
+
+        assert_eq!(fp_a.len(), 64);
+        assert_eq!(fp_a, fp_b);
+
+        let plan: Value = serde_json::from_str(
+            &plan_push_registration_inner(&format!(
+                r#"{{"desiredFingerprint":"{fp_a}","lastRegisteredFingerprint":null,"isOnline":true,"nextRetryAtMs":null,"nowMs":1000}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plan["action"], "register");
+        assert_eq!(plan["fingerprint"], fp_a);
+
+        assert!(is_inline_sigil_boundary_wasm(""));
+        assert!(is_inline_sigil_boundary_wasm("hello "));
+        assert!(is_inline_sigil_boundary_wasm("open("));
+        assert!(is_inline_sigil_boundary_wasm("中文（"));
+        assert!(!is_inline_sigil_boundary_wasm("user"));
+
+        assert_eq!(
+            normalize_provider_logo_key_wasm("claude-code").as_deref(),
+            Some("claudecode")
+        );
+        assert_eq!(normalize_provider_logo_key_wasm("unknown"), None);
     }
 }

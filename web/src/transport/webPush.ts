@@ -1,6 +1,188 @@
-import { type RemoteRelayHint, getRelayUrls } from "../protocol/types";
+import type {
+  HostPushRegistrationState,
+  PushRegistrationPlan,
+  PushRegistrationPlanInput,
+  RemotePushEnvironment,
+  RemotePushType,
+  RemoteRelayHint,
+} from "../protocol/generated";
+import { getRelayUrls } from "../protocol/types";
+import { computePushFingerprintJson, planPushRegistrationJson } from "../wasm/loader";
 import { normalizeRelayOrigins } from "./relayWebSocket";
 import { logDiagnostic } from "./types";
+
+const PUSH_RETRY_BASE_DELAY_MS = 3_000;
+const PUSH_RETRY_MAX_DELAY_MS = 60_000;
+const PUSH_MAX_AUTO_RETRIES = 4;
+
+export function pushRetryDelayMs(attempt: number): number {
+  if (attempt >= 5) return PUSH_RETRY_MAX_DELAY_MS;
+  const delay = PUSH_RETRY_BASE_DELAY_MS * (1 << Math.max(0, Math.trunc(attempt)));
+  return Math.min(PUSH_RETRY_MAX_DELAY_MS, delay);
+}
+
+export function computeWebPushFingerprint(
+  token: string,
+  kinds: RemotePushType[],
+  environment: RemotePushEnvironment,
+  relayUrls: string[],
+): string {
+  return computePushFingerprintJson(
+    token,
+    JSON.stringify(kinds),
+    environment,
+    JSON.stringify(relayUrls),
+  );
+}
+
+export function planWebPushRegistration(input: PushRegistrationPlanInput): PushRegistrationPlan {
+  return JSON.parse(planPushRegistrationJson(JSON.stringify(input))) as PushRegistrationPlan;
+}
+
+function pushPlansEqual(
+  a: PushRegistrationPlan | undefined,
+  b: PushRegistrationPlan | undefined,
+): boolean {
+  if (!a || !b || a.action !== b.action) return false;
+  if (a.action === "register" && b.action === "register") {
+    return a.fingerprint === b.fingerprint;
+  }
+  return true;
+}
+
+/**
+ * Per-host Web Push registration planner tracking fingerprint deduplication,
+ * in-flight requests, and exponential retry backoff aligned with Rust/iOS.
+ */
+export class PushRegistrationTracker {
+  private hosts = new Map<string, HostPushRegistrationState>();
+
+  getHostState(hostId: string): HostPushRegistrationState | undefined {
+    return this.hosts.get(hostId);
+  }
+
+  planHost(
+    hostId: string,
+    desiredFingerprint: string | undefined,
+    isOnline: boolean,
+    nowMs = Date.now(),
+  ): PushRegistrationPlan {
+    if (!isOnline) {
+      return { action: "no_op" };
+    }
+
+    const state = this.hosts.get(hostId);
+    const lastRegisteredFingerprint = state?.lastRegisteredFingerprint;
+    const rawPlan = planWebPushRegistration({
+      desiredFingerprint,
+      lastRegisteredFingerprint,
+      isOnline: true,
+      nowMs,
+    });
+
+    if (rawPlan.action === "no_op") {
+      return rawPlan;
+    }
+
+    if (!state) {
+      return rawPlan;
+    }
+
+    if (pushPlansEqual(state.inFlight, rawPlan)) {
+      return { action: "no_op" };
+    }
+
+    if (pushPlansEqual(state.failedPlan, rawPlan)) {
+      if (state.retriesExhausted) {
+        return { action: "no_op" };
+      }
+
+      return planWebPushRegistration({
+        desiredFingerprint,
+        lastRegisteredFingerprint,
+        isOnline: true,
+        nextRetryAtMs: state.nextRetryAtMs,
+        nowMs,
+      });
+    }
+
+    return rawPlan;
+  }
+
+  markInFlight(hostId: string, plan: PushRegistrationPlan): void {
+    if (plan.action === "no_op") return;
+
+    const existing = this.hosts.get(hostId) ?? {
+      retryAttempt: 0,
+      retriesExhausted: false,
+    };
+
+    if (!pushPlansEqual(existing.failedPlan, plan)) {
+      existing.failedPlan = undefined;
+      existing.retryAttempt = 0;
+      existing.nextRetryAtMs = undefined;
+      existing.retriesExhausted = false;
+    }
+
+    existing.inFlight = plan;
+    this.hosts.set(hostId, existing);
+  }
+
+  recordSuccess(hostId: string, plan: PushRegistrationPlan): boolean {
+    const existing = this.hosts.get(hostId);
+    if (!existing || !pushPlansEqual(existing.inFlight, plan)) {
+      return false;
+    }
+
+    existing.inFlight = undefined;
+    existing.failedPlan = undefined;
+    existing.retryAttempt = 0;
+    existing.nextRetryAtMs = undefined;
+    existing.retriesExhausted = false;
+
+    if (plan.action === "register") {
+      existing.lastRegisteredFingerprint = plan.fingerprint;
+    } else if (plan.action === "unregister") {
+      existing.lastRegisteredFingerprint = undefined;
+    }
+
+    return true;
+  }
+
+  recordFailure(hostId: string, plan: PushRegistrationPlan, nowMs = Date.now()): number | null {
+    const existing = this.hosts.get(hostId);
+    if (!existing || !pushPlansEqual(existing.inFlight, plan)) {
+      return null;
+    }
+
+    existing.inFlight = undefined;
+    existing.failedPlan = plan;
+
+    if (existing.retryAttempt < PUSH_MAX_AUTO_RETRIES) {
+      const delayMs = pushRetryDelayMs(existing.retryAttempt);
+      existing.retryAttempt += 1;
+      existing.nextRetryAtMs = nowMs + delayMs;
+      existing.retriesExhausted = false;
+      return delayMs;
+    }
+
+    existing.nextRetryAtMs = undefined;
+    existing.retriesExhausted = true;
+    return null;
+  }
+
+  onHostOffline(hostId: string): void {
+    this.hosts.delete(hostId);
+  }
+
+  removeHost(hostId: string): void {
+    this.hosts.delete(hostId);
+  }
+
+  resetAll(): void {
+    this.hosts.clear();
+  }
+}
 
 export function isWebPushSupported(): boolean {
   return (

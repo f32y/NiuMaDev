@@ -15,11 +15,17 @@ use nmd_remote::{
 };
 use nmd_remote_core::protocol::{
     RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry, RemoteHostInfo,
+    RemotePushType, RemoteRelayHint,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
 };
-use nmd_remote_core::{DeviceKey, format_grouped_device_id, open_push_payload};
+use nmd_remote_core::{
+    DeviceKey, candidate_push_relay_urls as core_candidate_push_relay_urls,
+    compute_push_registration_fingerprint, format_grouped_device_id,
+    normalize_provider_logo_key as core_normalize_provider_logo_key, open_push_payload,
+    plan_push_registration, push_retry_delay_ms as core_push_retry_delay_ms,
+};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::runtime::{Builder as TokioBuilder, Handle as TokioHandle, Runtime as TokioRuntime};
@@ -35,8 +41,8 @@ use crate::diagnostics::init_mobile_logging;
 use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
     AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver,
-    FeedEntryPayload, NetworkMode, PairedHostPayload, ProviderRecord, PushRegistrationRecord,
-    StateObserver, WorkspaceRecord,
+    FeedEntryPayload, NetworkMode, PairedHostPayload, ProviderRecord, PushEnvironment,
+    PushRegistrationRecord, PushType, StateObserver, WorkspaceRecord,
 };
 
 const EVENT_BUS_CAP: usize = 256;
@@ -1049,6 +1055,75 @@ pub fn decrypt_push_payload_json(
     encode_json(&payload)
 }
 
+/// Computes a deterministic SHA-256 hex push registration fingerprint shared with web clients.
+#[uniffi::export]
+pub fn compute_push_fingerprint(
+    token: String,
+    kinds: Vec<PushType>,
+    environment: PushEnvironment,
+    relay_urls: Vec<String>,
+) -> String {
+    let remote_kinds: Vec<RemotePushType> = kinds.into_iter().map(Into::into).collect();
+    compute_push_registration_fingerprint(&token, &remote_kinds, environment.into(), &relay_urls)
+}
+
+/// Evaluates whether a host needs push registration, unregistration, or no action,
+/// returning JSON matching generated `PushRegistrationPlan`.
+#[uniffi::export]
+pub fn plan_push_registration_json(
+    desired_fingerprint: Option<String>,
+    last_registered_fingerprint: Option<String>,
+    is_online: bool,
+    next_retry_at_ms: Option<u64>,
+    now_ms: u64,
+) -> Result<String, MobileError> {
+    let plan = plan_push_registration(
+        desired_fingerprint.as_deref(),
+        last_registered_fingerprint.as_deref(),
+        is_online,
+        next_retry_at_ms,
+        now_ms,
+    );
+
+    encode_json(&plan)
+}
+
+/// Returns the exponential push registration retry delay in milliseconds for zero-based `attempt`.
+#[uniffi::export]
+pub fn push_retry_delay_ms(attempt: u32) -> u64 {
+    core_push_retry_delay_ms(attempt)
+}
+
+/// Returns unique non-empty relay URLs in preference order for push endpoint discovery.
+#[uniffi::export]
+pub fn candidate_push_relay_urls(
+    relay_url: Option<String>,
+    fallback_urls: Vec<String>,
+) -> Vec<String> {
+    let hint = RemoteRelayHint {
+        url: relay_url.unwrap_or_default(),
+        access_key: String::new(),
+        fallback_urls,
+    };
+
+    core_candidate_push_relay_urls(Some(&hint))
+}
+
+/// Returns whether `text` ends at a valid leading boundary before an inline `@` or `$` token
+/// (treating an empty prefix as a valid start-of-input boundary).
+#[uniffi::export]
+pub fn is_inline_sigil_boundary(text: String) -> bool {
+    text.chars()
+        .next_back()
+        .is_none_or(nmd_chat_core::is_inline_sigil_boundary)
+}
+
+/// Resolves a canonical provider logo key from a provider type, icon hint, or display name.
+#[uniffi::export]
+pub fn normalize_provider_logo_key(raw: String) -> Option<String> {
+    core_normalize_provider_logo_key(&raw).map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
@@ -1200,5 +1275,63 @@ mod tests {
         let after_drop_count = hosts_changed.load(Ordering::SeqCst);
         callback(host_id);
         assert_eq!(hosts_changed.load(Ordering::SeqCst), after_drop_count);
+    }
+
+    #[test]
+    fn exported_push_composer_and_provider_logo_helpers_work() {
+        let relays = candidate_push_relay_urls(
+            Some(" https://primary.example ".to_string()),
+            vec![
+                "https://fallback.example".to_string(),
+                "https://primary.example".to_string(),
+                "".to_string(),
+            ],
+        );
+
+        assert_eq!(
+            relays,
+            vec!["https://primary.example", "https://fallback.example"]
+        );
+
+        let fp_a = compute_push_fingerprint(
+            "apns-token".to_string(),
+            vec![PushType::QuestionAsked, PushType::TurnFinished],
+            PushEnvironment::Production,
+            relays.clone(),
+        );
+
+        let fp_b = compute_push_fingerprint(
+            " apns-token ".to_string(),
+            vec![PushType::TurnFinished, PushType::QuestionAsked],
+            PushEnvironment::Production,
+            relays,
+        );
+
+        assert_eq!(fp_a.len(), 64);
+        assert_eq!(fp_a, fp_b);
+
+        let plan_json =
+            plan_push_registration_json(Some(fp_a.clone()), None, true, None, 1_000).unwrap();
+        let plan_val: Value = serde_json::from_str(&plan_json).unwrap();
+        assert_eq!(plan_val["action"], "register");
+        assert_eq!(plan_val["fingerprint"], fp_a);
+
+        assert_eq!(push_retry_delay_ms(0), 3_000);
+        assert_eq!(push_retry_delay_ms(3), 24_000);
+
+        assert!(is_inline_sigil_boundary(String::new()));
+        assert!(is_inline_sigil_boundary("hello ".to_string()));
+        assert!(is_inline_sigil_boundary("hello（".to_string()));
+        assert!(!is_inline_sigil_boundary("email".to_string()));
+
+        assert_eq!(
+            normalize_provider_logo_key("Claude Code".to_string()).as_deref(),
+            Some("claudecode")
+        );
+        assert_eq!(
+            normalize_provider_logo_key("agy".to_string()).as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(normalize_provider_logo_key("unknown".to_string()), None);
     }
 }

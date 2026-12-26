@@ -14,7 +14,6 @@ use nmd_protocol::chat::{
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use thiserror::Error;
 
 use crate::grouper::{
@@ -275,22 +274,6 @@ pub fn render_subagent_payload_json(
     };
 
     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
-}
-
-/// Projects a subagent [`ChatViewReplica`] into the web subagent window JSON object.
-pub fn render_subagent_rows_json(replica: &ChatViewReplica) -> String {
-    let rows = group_replica_rows(replica, None);
-    let snap = replica.snapshot();
-
-    serde_json::to_string(&json!({
-        "revision": snap.cursor.revision,
-        "startIndex": snap.cursor.start_index,
-        "endIndex": snap.cursor.end_index,
-        "totalItems": snap.cursor.total_items,
-        "hasOlder": replica.has_older_items(),
-        "rows": rows,
-    }))
-    .unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Computes render-ready unified diff lines and unified patch string from a serialized `ToolDiff`.

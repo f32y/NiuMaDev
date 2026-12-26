@@ -88,22 +88,21 @@ struct SubagentSheet: View {
     var body: some View {
         let summary = model.payload?.summary
         let status = summary?.status ?? subagent.status
-        let canStop = (summary?.canStop ?? subagent.canStop)
-            && (status == "running" || status == "pending")
+        let canStop = (summary?.canStop ?? subagent.canStop) && status.isActive
 
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         let statusColor: Color = switch status {
-                        case "pending", "running": Theme.attention
-                        case "completed": Theme.online
-                        case "failed": Theme.danger
-                        default: Theme.secondary
+                        case .pending, .running: Theme.attention
+                        case .completed: Theme.online
+                        case .failed: Theme.danger
+                        case .idle, .stopped, .unknown: Theme.secondary
                         }
 
                         StatusBadge(
-                            text: status.capitalized,
+                            text: status.rawValue.capitalized,
                             color: statusColor
                         )
 
@@ -291,15 +290,15 @@ struct BackgroundTaskSheet: View {
     var body: some View {
         let summary = model.snapshot?.summary
         let status = summary?.status ?? task.status
-        let isActive = isBackgroundTaskActiveStatus(status)
+        let isActive = status.isActive
         let canStop = (summary?.canStop ?? task.canStop ?? false)
-            && (status == "running" || status == "pending")
+            && (status == .running || status == .pending)
 
         let statusColor: Color = switch status {
-        case "pending", "running", "stopping": Theme.attention
-        case "completed": Theme.online
-        case "failed": Theme.danger
-        default: Theme.secondary
+        case .pending, .running, .stopping: Theme.attention
+        case .completed: Theme.online
+        case .failed: Theme.danger
+        case .stopped, .unknown: Theme.secondary
         }
 
         NavigationStack {
@@ -313,7 +312,7 @@ struct BackgroundTaskSheet: View {
                         }
 
                         StatusBadge(
-                            text: status.capitalized,
+                            text: status.rawValue.capitalized,
                             color: statusColor
                         )
 
@@ -370,7 +369,7 @@ struct BackgroundTaskSheet: View {
                                 Text(chunk.text)
                                     .font(Theme.mono(11.5))
                                     .foregroundStyle(
-                                        chunk.channel == "stderr" ? Theme.diffDeletedText : Theme.codeText
+                                        chunk.channel == .stderr ? Theme.diffDeletedText : Theme.codeText
                                     )
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -436,13 +435,13 @@ struct ArtifactSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Label(artifact.artifactType.capitalized, systemImage: "doc.richtext")
+                        Label(artifact.artifactType.rawValue.capitalized, systemImage: "doc.richtext")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.accent)
                         Spacer()
                         StatusBadge(
-                            text: artifact.status.replacingOccurrences(of: "_", with: " ").capitalized,
-                            color: artifact.status == "awaiting_review" ? Theme.attention : Theme.online
+                            text: artifact.status.rawValue.replacingOccurrences(of: "_", with: " ").capitalized,
+                            color: artifact.status == .awaitingReview ? Theme.attention : Theme.online
                         )
                     }
 
@@ -465,7 +464,7 @@ struct ArtifactSheet: View {
             }
             .background(Theme.canvas)
             .safeAreaInset(edge: .bottom) {
-                if artifact.status == "awaiting_review" {
+                if artifact.status == .awaitingReview {
                     GlassContainer(spacing: 10) {
                         HStack(spacing: 10) {
                             Button(tr("Dismiss")) {
@@ -583,7 +582,11 @@ private struct SandboxedHTMLWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    private static let canonicalMetaCsp = "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com; font-src data: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com https://fonts.gstatic.com; img-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; media-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'"
+    private static let canonicalMetaCsp: String = ProtocolConstants.htmlRenderDocumentCsp
+        .split(separator: ";")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty && !$0.lowercased().hasPrefix("sandbox") }
+        .joined(separator: "; ")
 
     private func injectSandboxCSP(into rawHtml: String) -> String {
         let cspMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Self.canonicalMetaCsp)\">"

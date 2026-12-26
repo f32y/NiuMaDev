@@ -1,5 +1,7 @@
 //! Pure reconnect backoff, preface-drop classification, LAN upgrade cadence, and relay URL ordering.
 
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::RemoteRelayHint;
@@ -52,6 +54,7 @@ pub fn ordered_relay_urls(relay: &RemoteRelayHint, preferred_url: Option<&str>) 
 
 /// Normalized dial failure fed into [`ConnectionRetryPolicy`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DialFailureKind {
     DeviceRevoked,
@@ -68,6 +71,7 @@ pub enum DialFailureKind {
 
 /// Output of [`ConnectionRetryPolicy::record_failure`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DialRetryDecision {
     pub next_state: Option<ClientConnectionState>,

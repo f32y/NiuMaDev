@@ -145,12 +145,12 @@ struct FeedView: View {
         }
     }
 
-    private var bucketGroups: [(key: String, title: String, entries: [FeedEntryRecord])] {
-        let order: [(String, String)] = [
-            ("needs_you", tr("Needs You")),
-            ("working", tr("Working")),
-            ("unread", tr("Unread")),
-            ("earlier", tr("Earlier")),
+    private var bucketGroups: [(key: ChatFeedBucket, title: String, entries: [FeedEntryRecord])] {
+        let order: [(ChatFeedBucket, String)] = [
+            (.needsYou, tr("Needs You")),
+            (.working, tr("Working")),
+            (.unread, tr("Unread")),
+            (.earlier, tr("Earlier")),
         ]
 
         return order.compactMap { key, title in
@@ -291,8 +291,8 @@ struct FeedEntryRow: View {
         if let blocker = entry.blocker {
             switch blocker {
             case .permission(let requestId, let toolName, let title, let options):
-                let allowOnce = options.first { $0.optionType == "allow_once" } ?? options.first
-                let rejectOnce = options.first { $0.optionType == "reject_once" }
+                let allowOnce = options.first { $0.optionType == .allowOnce } ?? options.first
+                let rejectOnce = options.first { $0.optionType == .rejectOnce }
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
