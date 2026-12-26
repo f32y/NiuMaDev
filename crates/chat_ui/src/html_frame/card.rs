@@ -10,7 +10,10 @@ use gpui::{
 use nmd_base::format::format_byte_size;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{HtmlRenderRef, clamp_html_render_height};
-use nmd_ui::{ActiveTheme, Icon, IconButton, IconName, Spinner, Theme, UiSize, tooltip_text};
+use nmd_ui::{
+    ActiveTheme, Icon, IconButton, IconName, Spinner, Theme, UiSize, h_between, h_flex, h_stack,
+    tooltip_text, v_stack,
+};
 
 use super::manager::{HtmlFramePhase, HtmlFrameSnapshot, HtmlFrameSource};
 
@@ -59,16 +62,11 @@ pub fn render_tool_html_render_card(
     let hover_bg = theme.bg_control_hover;
     let accent_soft = theme.accent_soft;
 
-    let mut header_left = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
+    let mut header_left = h_stack(8.0)
         .min_w_0()
         .flex_1()
         .child(
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .justify_center()
                 .size(px(22.0))
                 .rounded(px(6.0))
@@ -106,7 +104,7 @@ pub fn render_tool_html_render_card(
         );
     }
 
-    let mut header_actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+    let mut header_actions = h_stack(4.0).flex_shrink_0();
 
     if is_open {
         let is_ready = snapshot
@@ -257,10 +255,7 @@ pub fn render_tool_html_render_card(
         header_actions = header_actions.child(preview_btn);
     }
 
-    let mut header = div()
-        .flex()
-        .items_center()
-        .justify_between()
+    let mut header = h_between()
         .gap(px(10.0))
         .min_h(px(38.0))
         .px(px(12.0))
@@ -343,11 +338,8 @@ pub fn render_html_preview_body(
             let hover_bg = theme.bg_control_hover;
             let retry_id = SharedString::from(format!("{toggle_key}-retry"));
 
-            let mut retry_btn = div()
+            let mut retry_btn = h_stack(4.0)
                 .id(retry_id)
-                .flex()
-                .items_center()
-                .gap(px(4.0))
                 .h(px(24.0))
                 .px(px(8.0))
                 .rounded(px(6.0))
@@ -397,11 +389,8 @@ pub fn render_html_preview_body(
                 theme,
             )
         }
-        None | Some(HtmlFramePhase::Loading) => div()
-            .flex()
-            .items_center()
+        None | Some(HtmlFramePhase::Loading) => h_stack(8.0)
             .justify_center()
-            .gap(px(8.0))
             .w_full()
             .h(px(height_px.clamp(120.0, 260.0)))
             .bg(theme.bg_canvas)
@@ -444,10 +433,7 @@ fn render_html_notice_box(
                         .child(Icon::new(icon).size(px(15.0)).color(icon_color)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
+                    v_stack(4.0)
                         .min_w_0()
                         .flex_1()
                         .child(

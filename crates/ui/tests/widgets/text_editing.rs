@@ -6,7 +6,9 @@ use gpui::{
     ImageFormat, InteractiveElement, IntoElement, MouseButton, OperatingSystem, ParentElement,
     Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use nmd_ui::{SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView};
+use nmd_ui::{
+    SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView, h_flex, v_stack,
+};
 
 use super::common::{
     click_point, click_selector, clipboard_text, focus_entity, init_light_view, init_light_window,
@@ -105,7 +107,7 @@ struct InlineInputTestView {
 
 impl Render for InlineInputTestView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().items_center().w(px(360.0)).h(px(44.0)).child(
+        h_flex().w(px(360.0)).h(px(44.0)).child(
             div()
                 .debug_selector(|| "inline-input-slot".to_string())
                 .min_w_0()
@@ -180,10 +182,7 @@ struct InputContextMenuHost {
 
 impl Render for InputContextMenuHost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
+        v_stack(16.0)
             .p(px(24.0))
             .size_full()
             .child(

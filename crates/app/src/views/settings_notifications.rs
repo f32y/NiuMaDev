@@ -17,7 +17,7 @@ use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Selectable, SettingRow, TextInputEvent, TextInputView, UiSize,
-    UiTone,
+    UiTone, h_stack,
 };
 
 use super::ShellOverlayState;
@@ -519,10 +519,7 @@ impl Render for NotificationsSettingsPanel {
                 )
             };
 
-            let time_control = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            let time_control = h_stack(8.0)
                 .child(self.render_time_input_box(QuietTimeSlot::Start, cx))
                 .child(div().text_size(px(12.5)).text_color(fg_muted).child("–"))
                 .child(self.render_time_input_box(QuietTimeSlot::End, cx))
@@ -568,7 +565,7 @@ impl Render for NotificationsSettingsPanel {
                 tr!(cx, "settings.notify_mobile_push_quiet_hours_days_desc")
             };
 
-            let mut presets = div().flex().items_center().gap(px(6.0));
+            let mut presets = h_stack(6.0);
 
             for (id, label_key, mask) in [
                 (
@@ -603,7 +600,7 @@ impl Render for NotificationsSettingsPanel {
                 );
             }
 
-            let mut weekday_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
+            let mut weekday_pills = h_stack(6.0).flex_wrap();
 
             for (day_idx, btn_id, label_key) in WEEKDAY_KEYS {
                 let active = quiet_hours.has_weekday(day_idx);

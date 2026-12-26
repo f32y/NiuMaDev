@@ -6,6 +6,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::card::Card;
 use crate::icon::Icon;
+use crate::styled_ext::{h_between, h_flex, h_stack, v_flex};
 use crate::theme::ActiveTheme;
 
 /// Compact KPI summary card displaying a leading icon badge, monospace value, optional delta pill,
@@ -83,21 +84,15 @@ impl RenderOnce for MetricCard {
             (12.0, 34.0, 15.0, 10.0, 10.0)
         };
 
-        let mut value_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .min_w_0()
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .truncate()
-                    .child(self.value),
-            );
+        let mut value_row = h_between().gap(px(6.0)).min_w_0().child(
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary)
+                .truncate()
+                .child(self.value),
+        );
 
         if let Some((delta_text, direction)) = self.delta {
             let (bg, fg) = if direction > 0 {
@@ -129,10 +124,8 @@ impl RenderOnce for MetricCard {
             label_el = label_el.debug_selector(move || sel.to_string());
         }
 
-        let mut label_row = div()
-            .flex()
+        let mut label_row = h_flex()
             .flex_wrap()
-            .items_center()
             .gap_x(px(6.0))
             .gap_y(px(if self.compact { 2.0 } else { 3.0 }))
             .mt(px(2.0))
@@ -168,15 +161,10 @@ impl RenderOnce for MetricCard {
         }
 
         card.child(
-            div()
-                .flex()
+            h_stack(gap)
                 .flex_1()
-                .items_center()
-                .gap(px(gap))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    h_flex()
                         .justify_center()
                         .size(px(icon_box_size))
                         .flex_shrink_0()
@@ -191,9 +179,7 @@ impl RenderOnce for MetricCard {
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
                         .child(value_row)

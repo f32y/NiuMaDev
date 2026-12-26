@@ -3,6 +3,7 @@ use gpui::{
     Render, SharedString, Styled, Window, div, px,
 };
 
+use crate::styled_ext::{h_between, h_stack, v_stack};
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_surface;
 
@@ -80,10 +81,7 @@ impl Render for StructuredTooltipView {
         let muted = theme.fg_muted;
         let divider = theme.border_subtle;
 
-        let mut header = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut header = h_between()
             .gap(px(16.0))
             .pb(px(6.0))
             .border_b_1()
@@ -108,21 +106,15 @@ impl Render for StructuredTooltipView {
             );
         }
 
-        let mut rows_box = div().flex().flex_col().gap(px(4.0)).py(px(6.0));
+        let mut rows_box = v_stack(4.0).py(px(6.0));
 
         for row in &self.data.rows {
             rows_box = rows_box.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(16.0))
                     .text_size(px(11.0))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                        h_stack(6.0)
                             .text_color(muted)
                             .child(
                                 div()
@@ -153,13 +145,7 @@ impl Render for StructuredTooltipView {
             .child(rows_box);
 
         if !self.data.footer.is_empty() {
-            let mut footer = div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .pt(px(6.0))
-                .border_t_1()
-                .border_color(divider);
+            let mut footer = v_stack(3.0).pt(px(6.0)).border_t_1().border_color(divider);
 
             for item in &self.data.footer {
                 let weight = if item.emphasize {
@@ -169,10 +155,7 @@ impl Render for StructuredTooltipView {
                 };
 
                 footer = footer.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(16.0))
                         .text_size(px(11.0))
                         .child(div().text_color(muted).child(item.label.clone()))

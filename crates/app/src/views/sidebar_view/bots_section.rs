@@ -15,7 +15,8 @@ use nmd_i18n::tr;
 use nmd_protocol::bot::{BotCatalogSnapshot, BotRecordPatch, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, CollapsibleReveal, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
-    IconName, PopoverMenu, ToastTone, UiSize, UiTone, render_rotating_chevron, tooltip_text,
+    IconName, PopoverMenu, ToastTone, UiSize, UiTone, h_flex, h_stack, render_rotating_chevron,
+    tooltip_text, v_flex, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -353,9 +354,7 @@ impl SidebarBotsSection {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .justify_center()
                 .size(px(18.0))
                 .text_size(px(13.0))
@@ -512,12 +511,10 @@ impl SidebarBotsSection {
 
         if !chats.is_empty() {
             row = row.child(
-                div()
+                h_flex()
                     .id(SharedString::from(format!(
                         "sidebar-bot-expand-{bot_dom_id}"
                     )))
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .size(px(16.0))
                     .rounded(px(4.0))
@@ -580,16 +577,10 @@ impl SidebarBotsSection {
                 .child(menu),
         );
 
-        let mut block = div().flex().flex_col().w_full().child(row);
+        let mut block = v_flex().w_full().child(row);
 
         if is_expanded && !chats.is_empty() {
-            let mut chat_list = div()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .pl(px(22.0))
-                .pr(px(4.0))
-                .py(px(2.0));
+            let mut chat_list = v_stack(1.0).pl(px(22.0)).pr(px(4.0)).py(px(2.0));
 
             for chat_row in chats {
                 let chat_id = chat_row.chat_id.clone();
@@ -600,11 +591,8 @@ impl SidebarBotsSection {
                 let title = display_chat_title(&chat_row.title, cx);
 
                 chat_list = chat_list.child(
-                    div()
+                    h_stack(6.0)
                         .id(SharedString::from(format!("sidebar-bot-chat-{chat_dom}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
                         .h(px(24.0))
                         .px(px(8.0))
                         .rounded(px(6.0))
@@ -669,11 +657,8 @@ impl Render for SidebarBotsSection {
             .pl(px(4.0))
             .pr(px(2.0))
             .child(
-                div()
+                h_stack(4.0)
                     .id("sidebar-bots-toggle")
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -712,18 +697,15 @@ impl Render for SidebarBotsSection {
                     }),
             );
 
-        let mut list = div().flex().flex_col().gap(px(2.0)).w_full().pb(px(4.0));
+        let mut list = v_stack(2.0).w_full().pb(px(4.0));
 
         if bots.is_empty() {
             let overlays_empty = self.overlays.clone();
             let hover_bg = theme.bg_control;
 
             list = list.child(
-                div()
+                h_stack(6.0)
                     .id("sidebar-bots-empty-create")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .h(px(26.0))
                     .px(px(8.0))
                     .rounded(px(6.0))
@@ -752,15 +734,9 @@ impl Render for SidebarBotsSection {
             }
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .px(px(8.0))
-            .child(header)
-            .child(
-                CollapsibleReveal::new("sidebar-bots-reveal", self.section_open, list)
-                    .initial_open(true),
-            )
+        v_flex().w_full().px(px(8.0)).child(header).child(
+            CollapsibleReveal::new("sidebar-bots-reveal", self.section_open, list)
+                .initial_open(true),
+        )
     }
 }

@@ -14,7 +14,7 @@ use nmd_protocol::chat_recap::{
 use nmd_ui::{
     ActiveTheme, AnalyticsTableCard, Card, IconName, MetricCard, ProviderIcon, ProviderLogo,
     ProviderShareCard, RankedBarRow, RankedBreakdownCard, TableColumn, Theme,
-    analytics_card_header, mono_pill, mono_table_cell, tooltip_text,
+    analytics_card_header, h_stack, mono_pill, mono_table_cell, tooltip_text, v_flex, v_stack,
 };
 
 use super::helpers::tool_type_label;
@@ -59,7 +59,7 @@ pub(super) fn render_harness_breakdown(
         .iter()
         .map(|h| h.session_count)
         .fold(0, u64::saturating_add);
-    let mut list = div().flex().flex_col().gap(px(8.0));
+    let mut list = v_stack(8.0);
 
     for (idx, row) in harnesses.iter().enumerate() {
         let share = if total_prompts > 0 {
@@ -117,9 +117,7 @@ pub(super) fn render_harness_breakdown(
             .fill_height()
             .padding(14.0)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .w_full()
                     .child(analytics_card_header(
                         tr!(cx, "chat_recap.harnesses_title"),
@@ -177,10 +175,7 @@ pub(super) fn render_tool_breakdown_card(
 
         for tool in top_tools.iter().take(6) {
             pills = pills.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
+                h_stack(5.0)
                     .px(px(7.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
@@ -264,10 +259,7 @@ pub(super) fn render_workspace_breakdown_card(
             let cb = on_select.clone();
 
             let diff_right = (ws.diff_added_lines > 0 || ws.diff_deleted_lines > 0).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
+                h_stack(4.0)
                     .child(
                         div()
                             .text_color(theme.ok)
@@ -408,11 +400,8 @@ pub(super) fn render_top_sessions_card(
                 session.workspace_name.clone()
             };
 
-            let mut row = div()
+            let mut row = h_stack(8.0)
                 .id(("chat-recap-session-row", idx))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
                 .px(px(4.0))
                 .py(px(7.0))
                 .rounded(px(6.0))
@@ -424,9 +413,7 @@ pub(super) fn render_top_sessions_card(
                 })
                 .text_size(px(11.5))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
                         .child(

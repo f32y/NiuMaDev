@@ -12,7 +12,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, DotPulseSpinner, FileIcon, FileIconId, Icon, IconName,
-    ShimmerText, StreamFadeLookup, StreamFadeSpec, Theme, h_between, h_stack,
+    ShimmerText, StreamFadeLookup, StreamFadeSpec, Theme, h_between, h_flex, h_stack,
     render_rotating_chevron, v_flex, v_stack,
 };
 
@@ -1133,9 +1133,7 @@ fn append_io_section(
         .unwrap_or_else(|| fallback_fmt(raw_text));
     let copy_btn = render_io_copy_button(btn_id, raw_text.clone(), env);
 
-    let mut header = div()
-        .flex()
-        .items_center()
+    let mut header = h_flex()
         .min_h(px(26.0))
         .px(px(10.0))
         .py(px(3.0))

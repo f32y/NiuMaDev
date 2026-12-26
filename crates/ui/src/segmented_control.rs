@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::styled_ext::h_flex;
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
 
@@ -160,10 +161,8 @@ impl RenderOnce for SegmentedControl {
                 } else {
                     // Reserve the active MEDIUM advance width so toggling options never shifts layout.
                     item = item.child(
-                        div()
+                        h_flex()
                             .relative()
-                            .flex()
-                            .items_center()
                             .justify_center()
                             .child(
                                 div()

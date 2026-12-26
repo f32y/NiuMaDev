@@ -23,7 +23,7 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
     IconName, PopoverMenu, PromptCaretIndicator, RenderCounter, ResizableSplit, TextInputEvent,
-    TextInputView, ToastTone, UiSize, UiTone, tooltip_text,
+    TextInputView, ToastTone, UiSize, UiTone, h_between, h_stack, tooltip_text,
 };
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
@@ -631,10 +631,7 @@ impl Render for TopbarView {
             SpringPlayback::Completed
         };
 
-        let mut main_controls = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+        let mut main_controls = h_stack(4.0)
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -811,12 +808,9 @@ impl Render for TopbarView {
 
         root.child(left_spacer)
             .child(
-                div()
-                    .flex()
+                h_between()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .justify_between()
                     .gap(px(12.0))
                     .child(breadcrumb)
                     .child(main_controls),
@@ -829,12 +823,9 @@ impl TopbarView {
     fn render_breadcrumb(&self, slice: &TopbarSlice, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let mut container = div()
-            .flex()
+        let mut container = h_stack(8.0)
             .flex_1()
             .min_w_0()
-            .items_center()
-            .gap(px(8.0))
             .text_size(px(13.0))
             .line_height(px(18.0))
             .font_weight(FontWeight::NORMAL);
@@ -1644,10 +1635,7 @@ impl Render for TopbarRightCluster {
                 items
             });
 
-        let mut controls = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+        let mut controls = h_stack(4.0)
             .pl(px(8.0))
             .pr(right_padding)
             .flex_shrink_0()

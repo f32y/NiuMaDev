@@ -18,7 +18,8 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, FormField, IconName, ModalFooter, ProviderIcon, ProviderLogo,
-    Scrollbar, SecretInputField, TextInputEvent, TextInputView, Theme, UiSize,
+    Scrollbar, SecretInputField, TextInputEvent, TextInputView, Theme, UiSize, h_between, h_stack,
+    v_flex, v_stack,
 };
 use uuid::Uuid;
 
@@ -99,11 +100,8 @@ fn template_card(
     let hover_bg = theme.bg_control_hover;
     let subtitle = subtitle.filter(|s| !s.is_empty());
 
-    div()
+    h_stack(8.0)
         .id(id)
-        .flex()
-        .items_center()
-        .gap(px(8.0))
         .w(px(142.0))
         .px(px(10.0))
         .py(px(9.0))
@@ -116,9 +114,7 @@ fn template_card(
         .on_click(on_click)
         .child(ProviderIcon::new(logo).size(px(16.0)))
         .child(
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .min_w_0()
                 .child(
                     div()
@@ -144,10 +140,7 @@ fn template_card(
 }
 
 fn template_group(title: SharedString, grid: impl IntoElement, theme: &Theme) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
+    v_stack(8.0)
         .child(
             div()
                 .text_size(px(11.5))
@@ -517,10 +510,7 @@ impl ProvidersSettingsPanel {
                     ));
                 }
 
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
+                let body = v_stack(12.0)
                     .w_full()
                     .child(wizard.search_input.clone())
                     .child(
@@ -603,16 +593,10 @@ impl ProvidersSettingsPanel {
                     cx,
                 );
 
-                let mut fields =
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .w_full()
-                        .child(FormField::new(
-                            tr!(cx, "providers_page.display_name"),
-                            wizard.inputs.name.clone(),
-                        ));
+                let mut fields = v_stack(12.0).w_full().child(FormField::new(
+                    tr!(cx, "providers_page.display_name"),
+                    wizard.inputs.name.clone(),
+                ));
 
                 for field in runtime_fields {
                     fields = fields.child(FormField::new(field.label, field.control));
@@ -632,10 +616,7 @@ impl ProvidersSettingsPanel {
                 )
                 .body(fields)
                 .footer(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .w_full()
                         .child(
                             Button::new("wizard-back-btn", tr!(cx, "common.back"))

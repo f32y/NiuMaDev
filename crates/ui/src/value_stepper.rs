@@ -5,7 +5,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::button::IconButton;
-use crate::styled_ext::{Disableable, UiSize};
+use crate::styled_ext::{Disableable, UiSize, h_stack};
 use crate::theme::ActiveTheme;
 
 const DEFAULT_VALUE_WIDTH: Pixels = px(54.0);
@@ -127,7 +127,7 @@ impl RenderOnce for ValueStepper {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let base_id = self.id;
-        let mut row = div().flex().items_center().gap(px(6.0));
+        let mut row = h_stack(6.0);
 
         if self.show_reset
             && let Some(on_reset) = self.on_reset

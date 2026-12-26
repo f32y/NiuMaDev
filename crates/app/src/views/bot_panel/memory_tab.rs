@@ -8,7 +8,10 @@ use gpui::{
 use nmd_base::id::BotId;
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
-use nmd_ui::{ActiveTheme, Badge, Button, Disableable, IconName, TextAreaView, UiSize, UiTone};
+use nmd_ui::{
+    ActiveTheme, Badge, Button, Disableable, IconName, TextAreaView, UiSize, UiTone, h_between,
+    h_stack, v_stack,
+};
 
 use super::{bot_card, push_bot_mutation_toast, spawn_bot_mutation};
 use crate::app_runtime::now_ms;
@@ -244,10 +247,7 @@ impl BotMemoryTab {
 
         bot_card(6.0, cx)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -288,13 +288,10 @@ impl Render for BotMemoryTab {
         let current_ms = now_ms();
         let store_home = self.store.clone();
         let bot_id_home = self.bot_id.clone();
-        let mut container = div().flex().flex_col().gap(px(12.0)).w_full();
+        let mut container = v_stack(12.0).w_full();
 
         container = container.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(8.0))
                 .child(
                     Button::new("bot-memory-open-home", tr!(cx, "bot.open_home_folder"))
@@ -399,26 +396,17 @@ impl Render for BotMemoryTab {
                 };
 
                 history_box = history_box.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(6.0))
                         .py(px(4.0))
                         .border_t_1()
                         .border_color(theme.border_subtle)
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
+                            v_stack(2.0)
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
+                                    h_stack(6.0)
                                         .child(Badge::new(actor_label).tone(actor_tone))
                                         .child(
                                             div()

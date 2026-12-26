@@ -12,6 +12,7 @@ use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_TOAST;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::popover_surface_div;
+use crate::styled_ext::{h_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 pub const MAX_TOASTS: usize = 5;
@@ -224,19 +225,13 @@ impl RenderOnce for ToastViewport {
             let queue_for_close = self.queue.clone();
             let toast_id = entry.id;
 
-            let mut text_col = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(entry.title),
-                );
+            let mut text_col = v_stack(2.0).flex_1().min_w_0().child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_primary)
+                    .child(entry.title),
+            );
 
             if let Some(description) = entry.description {
                 text_col = text_col.child(
@@ -263,10 +258,8 @@ impl RenderOnce for ToastViewport {
                 )
                 .child(text_col)
                 .child(
-                    div()
+                    h_flex()
                         .id(("toast-dismiss", toast_id as usize))
-                        .flex()
-                        .items_center()
                         .justify_center()
                         .size(px(20.0))
                         .rounded_full()

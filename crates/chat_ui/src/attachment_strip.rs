@@ -9,7 +9,7 @@ use gpui::{
     Window, div, img, px,
 };
 use nmd_protocol::chat::{FileReference, FileReferenceType};
-use nmd_ui::{ActiveTheme, FileIcon, Icon, IconName, tooltip_text};
+use nmd_ui::{ActiveTheme, FileIcon, Icon, IconName, h_flex, tooltip_text};
 
 pub type AttachmentIndexFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -78,9 +78,7 @@ pub fn render_attachment_strip(
                         .object_fit(ObjectFit::Contain)
                         .into_any_element()
                 } else {
-                    div()
-                        .flex()
-                        .items_center()
+                    h_flex()
                         .justify_center()
                         .size_full()
                         .child(

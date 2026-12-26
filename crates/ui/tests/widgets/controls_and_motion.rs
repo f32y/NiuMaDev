@@ -8,8 +8,8 @@ use gpui::{
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Checkbox, CollapsibleReveal, FileIcon, FileIconId, Radio,
     SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, ToggleSwitch,
-    ValueStepper, clear_file_icon_cache, dismiss_active_select, has_active_select, is_select_open,
-    render_rotating_chevron,
+    ValueStepper, clear_file_icon_cache, dismiss_active_select, h_stack, has_active_select,
+    is_select_open, render_rotating_chevron, v_flex,
 };
 
 use super::common::{
@@ -346,11 +346,8 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
             let is_mounted = self.disclosure.is_mounted(&key);
             let initial_open = self.disclosure.initial_open(&key);
 
-            let mut root = div().flex().flex_col().w(px(360.0)).p(px(16.0)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+            let mut root = v_flex().w(px(360.0)).p(px(16.0)).child(
+                h_stack(6.0)
                     .h(px(28.0))
                     .child("Section")
                     .child(render_rotating_chevron(
@@ -538,7 +535,7 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
     impl Render for FileIconShowcase {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             self.render_count.set(self.render_count.get() + 1);
-            let mut row = div().flex().items_center().gap(px(6.0)).p(px(8.0));
+            let mut row = h_stack(6.0).p(px(8.0));
             for &icon in &self.icons {
                 row = row.child(FileIcon::new(icon).size(px(14.0)));
             }

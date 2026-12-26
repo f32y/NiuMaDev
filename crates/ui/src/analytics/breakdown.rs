@@ -11,6 +11,7 @@ use crate::assets::IconName;
 use crate::card::Card;
 use crate::icon::Icon;
 use crate::provider_assets::{ProviderIcon, ProviderLogo};
+use crate::styled_ext::{h_between, h_flex, h_stack, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -100,10 +101,7 @@ impl RankedBarRow {
         let theme = cx.theme();
 
         let label_el: AnyElement = if let Some(icon) = self.leading_icon {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
+            h_stack(5.0)
                 .min_w_0()
                 .child(Icon::new(icon).size(px(12.5)).color(theme.fg_muted))
                 .child(
@@ -156,10 +154,7 @@ impl RankedBarRow {
         let bar = proportion_track(self.ratio, self.bar_height, self.bar_color, theme);
 
         let meta_row = self.meta_left.map(|left| {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .justify_between()
+            let mut row = h_between()
                 .gap(px(8.0))
                 .text_size(px(10.5))
                 .text_color(theme.fg_muted);
@@ -192,11 +187,8 @@ impl RankedBarRow {
                 theme.bg_panel.opacity(0.45)
             };
 
-            let mut card = div()
+            let mut card = v_stack(4.0)
                 .id(id)
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
                 .p(px(7.0))
                 .rounded(px(8.0))
                 .border_1()
@@ -216,12 +208,7 @@ impl RankedBarRow {
 
             card.into_any_element()
         } else {
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(header)
-                .child(bar);
+            let mut row = v_stack(4.0).child(header).child(bar);
 
             if let Some(meta) = meta_row {
                 row = row.child(meta);
@@ -320,20 +307,14 @@ impl RenderOnce for RankedBreakdownCard {
                 .child(self.empty_label)
                 .into_any_element()
         } else {
-            let mut list = div().flex().flex_col().gap(self.row_gap);
+            let mut list = v_flex().gap(self.row_gap);
 
             for row in self.rows {
                 list = list.child(row.into_element(self.label_size, cx));
             }
 
             if let Some(footer) = self.footer {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(list)
-                    .child(footer)
-                    .into_any_element()
+                v_stack(10.0).child(list).child(footer).into_any_element()
             } else {
                 list.into_any_element()
             }
@@ -345,7 +326,7 @@ impl RenderOnce for RankedBreakdownCard {
             card = card.fill_height();
         }
 
-        card.child(div().flex().flex_col().w_full().child(header).child(body))
+        card.child(v_flex().w_full().child(header).child(body))
     }
 }
 
@@ -437,10 +418,7 @@ impl RenderOnce for ProviderShareCard {
             theme.bg_frame.opacity(0.55)
         };
 
-        let mut meta_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut meta_row = h_between()
             .gap(px(6.0))
             .mt(px(9.0))
             .text_size(px(10.5))
@@ -454,10 +432,8 @@ impl RenderOnce for ProviderShareCard {
             meta_row = meta_row.child(item);
         }
 
-        let mut card = div()
+        let mut card = v_flex()
             .id(self.id)
-            .flex()
-            .flex_col()
             .p(px(12.0))
             .rounded(px(10.0))
             .border_1()
@@ -466,21 +442,13 @@ impl RenderOnce for ProviderShareCard {
             .cursor_pointer()
             .hover(move |style| style.bg(hover_bg).border_color(hover_border))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0)
                             .min_w_0()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
+                                h_flex()
                                     .justify_center()
                                     .size(px(27.0))
                                     .flex_shrink_0()
@@ -495,9 +463,7 @@ impl RenderOnce for ProviderShareCard {
                                     ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
+                                v_flex()
                                     .min_w_0()
                                     .child(
                                         div()

@@ -9,7 +9,7 @@ use gpui::{
 };
 use nmd_ui::{
     AnimatedPresence, ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost,
-    OverlayLayer, OverlayMotion, ToastQueue, ToastTone, ToastViewport,
+    OverlayLayer, OverlayMotion, ToastQueue, ToastTone, ToastViewport, v_flex,
 };
 
 use super::common::{
@@ -92,10 +92,8 @@ impl Render for OverlayLayoutTestView {
 
         host = host.mount(OverlayLayer::Toast, ToastViewport::new(self.toasts.clone()));
 
-        div()
+        v_flex()
             .relative()
-            .flex()
-            .flex_col()
             .size_full()
             .child(div().flex_1().size_full().child(
                 div().id("underlying-target").size(px(120.0)).on_mouse_down(
@@ -186,10 +184,8 @@ impl Render for ModalTransitionTestView {
             );
         }
 
-        div()
+        v_flex()
             .relative()
-            .flex()
-            .flex_col()
             .size_full()
             .child(div().flex_1().size_full().child(
                 div().id("underlying-button").size(px(100.0)).on_mouse_down(

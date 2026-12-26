@@ -7,7 +7,7 @@ use gpui::{
     size,
 };
 
-use crate::styled_ext::Disableable;
+use crate::styled_ext::{Disableable, h_stack};
 use crate::theme::ActiveTheme;
 
 type ChangeHandler = Rc<dyn Fn(&f32, &mut Window, &mut App)>;
@@ -246,12 +246,7 @@ impl RenderOnce for Slider {
         .h(px(24.0))
         .flex_shrink_0();
 
-        let mut row = div()
-            .id(self.id)
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .flex_shrink_0();
+        let mut row = h_stack(10.0).id(self.id).flex_shrink_0();
 
         if self.disabled {
             row = row.opacity(0.45);

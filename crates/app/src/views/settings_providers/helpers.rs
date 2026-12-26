@@ -23,7 +23,7 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     Banner, Button, Disableable, Icon, IconName, PathInputField, Select, SelectAlign, SelectOption,
-    TextInputView, Theme, ToastTone, UiSize, UiTone,
+    TextInputView, Theme, ToastTone, UiSize, UiTone, h_between, v_stack,
 };
 
 use super::models_section::ResolvedModelRow;
@@ -331,10 +331,7 @@ pub(super) fn section_block(
         .child(title);
 
     let header: AnyElement = match header_actions {
-        Some(actions) => div()
-            .flex()
-            .items_center()
-            .justify_between()
+        Some(actions) => h_between()
             .gap(px(8.0))
             .w_full()
             .child(title_el)
@@ -343,10 +340,7 @@ pub(super) fn section_block(
         None => title_el.into_any_element(),
     };
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
+    v_stack(8.0)
         .w_full()
         .child(header)
         .child(body)

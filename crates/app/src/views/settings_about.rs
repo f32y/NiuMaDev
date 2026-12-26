@@ -7,7 +7,10 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
-use nmd_ui::{ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingRow, UiSize, UiTone};
+use nmd_ui::{
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingRow, UiSize, UiTone, h_between,
+    h_stack, v_stack,
+};
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
@@ -74,11 +77,8 @@ impl AboutSettingsPanel {
 
         let overlays_onboarding = self.overlays.clone();
 
-        let actions = div()
-            .flex()
-            .items_center()
+        let actions = h_stack(8.0)
             .flex_wrap()
-            .gap(px(8.0))
             .child(
                 Button::new("about-view-releases-btn", tr!(cx, "about.view_releases"))
                     .size(UiSize::Sm)
@@ -130,24 +130,15 @@ impl AboutSettingsPanel {
             .border_color(theme.border_subtle)
             .bg(theme.bg_control)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
+                h_stack(12.0)
                     .child(img(APP_ICON_ASSET_PATH).size(px(40.0)).flex_shrink_0())
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                        v_stack(4.0)
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
+                                h_stack(8.0)
                                     .flex_wrap()
-                                    .gap(px(8.0))
                                     .child(
                                         div()
                                             .text_size(px(16.0))
@@ -195,12 +186,7 @@ impl AboutSettingsPanel {
             row(SettingRow::new(tr!(cx, "updates.status_row"))
                 .description(status_description)
                 .control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(8.0))
+                    h_stack(8.0).flex_wrap().justify_end()
                         .child(Badge::new(status_badge_label).tone(status_badge_tone))
                         .child(status_actions),
                 ));
@@ -239,10 +225,7 @@ impl AboutSettingsPanel {
                         ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
+                        v_stack(8.0)
                             .flex_1()
                             .min_w_0()
                             .child(
@@ -259,19 +242,17 @@ impl AboutSettingsPanel {
                                     .text_color(theme.fg_secondary)
                                     .child(tr!(cx, "updates.not_writable_desc")),
                             )
-                            .child(div().flex().items_center().gap(px(8.0)).child(
-                                render_update_button(
-                                    UpdateButtonSpec {
-                                        id: "about-not-writable-manual-btn",
-                                        label: tr!(cx, "updates.download_manually"),
-                                        selector: Some("about-download-manually"),
-                                        icon: Some(IconName::ExternalLink),
-                                        style: UpdateButtonStyle::Primary,
-                                        action: UpdateAction::OpenUrl(manual_url),
-                                    },
-                                    &self.updater,
-                                ),
-                            )),
+                            .child(h_stack(8.0).child(render_update_button(
+                                UpdateButtonSpec {
+                                    id: "about-not-writable-manual-btn",
+                                    label: tr!(cx, "updates.download_manually"),
+                                    selector: Some("about-download-manually"),
+                                    icon: Some(IconName::ExternalLink),
+                                    style: UpdateButtonStyle::Primary,
+                                    action: UpdateAction::OpenUrl(manual_url),
+                                },
+                                &self.updater,
+                            ))),
                     ),
             );
         }
@@ -294,36 +275,26 @@ impl AboutSettingsPanel {
                 IconName::ChevronDown
             };
 
-            let mut notes_section = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(16.0))
-                .py(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "updates.release_notes")),
-                        )
-                        .child(
-                            Button::new("about-toggle-release-notes", toggle_label)
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .icon(toggle_icon)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.release_notes_expanded = !this.release_notes_expanded;
-                                    cx.notify();
-                                })),
-                        ),
-                );
+            let mut notes_section = v_stack(8.0).w_full().px(px(16.0)).py(px(10.0)).child(
+                h_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "updates.release_notes")),
+                    )
+                    .child(
+                        Button::new("about-toggle-release-notes", toggle_label)
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .icon(toggle_icon)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.release_notes_expanded = !this.release_notes_expanded;
+                                cx.notify();
+                            })),
+                    ),
+            );
 
             if expanded {
                 notes_section = notes_section.child(
@@ -370,12 +341,7 @@ impl AboutSettingsPanel {
         let btn = |spec: UpdateButtonSpec| render_update_button(spec, updater);
         let url = snapshot.release_page_url.clone();
 
-        let mut row = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .justify_end()
-            .gap(px(6.0));
+        let mut row = h_stack(6.0).flex_wrap().justify_end();
 
         if snapshot.is_sparkle {
             if !snapshot.state.enabled {

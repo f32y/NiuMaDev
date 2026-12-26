@@ -10,7 +10,7 @@ use gpui::{
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncStatus};
-use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize};
+use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize, h_stack, v_stack};
 
 /// Callback invoked when the user clicks Dismiss or Reload on the external sync banner.
 pub type ExternalSyncActionFn = Rc<dyn Fn(ChatId, &mut Window, &mut App)>;
@@ -67,10 +67,7 @@ pub fn render_external_sync_banner(
         .border_color(theme.border_subtle)
         .bg(theme.bg_control)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
+            h_stack(10.0)
                 .flex_1()
                 .min_w_0()
                 .child(
@@ -79,10 +76,7 @@ pub fn render_external_sync_banner(
                         .color(theme.warn),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
+                    v_stack(1.0)
                         .min_w_0()
                         .child(
                             div()
@@ -104,10 +98,7 @@ pub fn render_external_sync_banner(
                 ),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+            h_stack(6.0)
                 .flex_shrink_0()
                 .child(
                     div()

@@ -27,7 +27,7 @@ use nmd_storage::preferences::BusySubmitBehavior;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
     OVERLAY_PRIORITY_DIALOG, ScrollArea, SelectOption, SettingGroup, SettingRow, UiSize, UiTone,
-    dismiss_active_select, ensure_system_fonts_loaded,
+    dismiss_active_select, ensure_system_fonts_loaded, h_between, h_stack, v_flex, v_stack,
 };
 #[cfg(windows)]
 use nmd_ui::{Disableable, ToggleSwitch};
@@ -868,10 +868,7 @@ impl SettingsDialog {
                 ))
                 .row(
                     SettingRow::new(tr!(cx, "settings.storage_workspaces_chats")).control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                        h_stack(6.0)
                             .child(
                                 Badge::new(format!("{}", snapshot.db.workspace_count))
                                     .tone(UiTone::Neutral),
@@ -896,12 +893,9 @@ impl SettingsDialog {
                 ));
         }
 
-        let maintenance_bar = div()
-            .flex()
-            .items_center()
+        let maintenance_bar = h_stack(8.0)
             .justify_end()
             .flex_wrap()
-            .gap(px(8.0))
             .px(px(16.0))
             .py(px(10.0))
             .child(
@@ -963,19 +957,13 @@ impl SettingsDialog {
                 ));
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
+        v_stack(16.0)
             .child(memory_panel)
             .child(runtime_group)
             .child(storage_group)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_stack(8.0)
                     .justify_end()
-                    .gap(px(8.0))
                     .child(
                         Button::new("settings-refresh-rss", tr!(cx, "settings.refresh_rss"))
                             .size(UiSize::Md)
@@ -1043,7 +1031,7 @@ impl Render for SettingsDialog {
         let self_entity = cx.entity().clone();
 
         let shortcut_key = shortcut_display_label(ACTION_NAV_OPEN_SETTINGS, cx);
-        let mut nav_list = div().flex().flex_col().gap(px(2.0)).flex_1().px(px(10.0));
+        let mut nav_list = v_stack(2.0).flex_1().px(px(10.0));
 
         let build_nav_item = |section: SettingsSection, compact: bool, cx: &Context<Self>| {
             let active = self.section == section;
@@ -1111,10 +1099,7 @@ impl Render for SettingsDialog {
             theme.fg_muted
         };
 
-        let mut agent_children = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
+        let mut agent_children = v_stack(2.0)
             .ml(px(14.0))
             .pl(px(8.0))
             .border_l_1()
@@ -1125,10 +1110,7 @@ impl Render for SettingsDialog {
         }
 
         nav_list = nav_list.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
+            v_stack(2.0)
                 .pt(px(4.0))
                 .pb(px(2.0))
                 .child(
@@ -1159,10 +1141,7 @@ impl Render for SettingsDialog {
             nav_list = nav_list.child(build_nav_item(section, false, cx));
         }
 
-        let mut sidebar_footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut sidebar_footer = h_between()
             .px(px(14.0))
             .py(px(12.0))
             .border_t_1()
@@ -1178,9 +1157,7 @@ impl Render for SettingsDialog {
             sidebar_footer = sidebar_footer.child(Kbd::new(key_label));
         }
 
-        let sidebar = div()
-            .flex()
-            .flex_col()
+        let sidebar = v_flex()
             .w(px(200.0))
             .flex_shrink_0()
             .h_full()
@@ -1189,10 +1166,7 @@ impl Render for SettingsDialog {
             .border_r_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .px(px(16.0))
                     .pt(px(18.0))
                     .pb(px(14.0))
@@ -1212,19 +1186,14 @@ impl Render for SettingsDialog {
             .child(nav_list)
             .child(sidebar_footer);
 
-        let content = div()
-            .flex()
-            .flex_col()
+        let content = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .rounded_r(px(15.0))
             .bg(theme.bg_panel)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(12.0))
                     .px(px(24.0))
                     .py(px(14.0))

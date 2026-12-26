@@ -5,6 +5,7 @@ use gpui::{
 
 use super::analytics_card_header;
 use crate::card::Card;
+use crate::styled_ext::{h_between, h_stack, v_flex, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tooltip::tooltip_text;
 
@@ -79,19 +80,13 @@ fn render_legend_item(seg: &ProportionSegment, total: u64, theme: &Theme) -> imp
         0
     };
 
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
+    h_between()
         .flex_1()
         .min_w_0()
         .gap(px(6.0))
         .text_size(px(11.0))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
+            h_stack(5.0)
                 .min_w_0()
                 .text_color(theme.fg_muted)
                 .child(
@@ -172,7 +167,7 @@ impl RenderOnce for ProportionBarCard {
                 .into_any_element()
         };
 
-        let mut legend_rows = div().flex().flex_col().gap(px(6.0)).mt(px(12.0));
+        let mut legend_rows = v_stack(6.0).mt(px(12.0));
 
         match self.legend_layout {
             ProportionLegendLayout::SingleColumn => {
@@ -182,7 +177,7 @@ impl RenderOnce for ProportionBarCard {
             }
             ProportionLegendLayout::TwoColumn => {
                 for chunk in self.segments.chunks(2) {
-                    let mut row = div().flex().items_center().gap(px(12.0)).w_full();
+                    let mut row = h_stack(12.0).w_full();
 
                     for seg in chunk {
                         row = row.child(render_legend_item(seg, total, theme));
@@ -197,15 +192,10 @@ impl RenderOnce for ProportionBarCard {
             }
         }
 
-        let mut content = div().flex().flex_col().child(bar).child(legend_rows);
+        let mut content = v_flex().child(bar).child(legend_rows);
 
         if !self.footer_pills.is_empty() {
-            let mut footer = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .mt(px(10.0));
+            let mut footer = h_stack(6.0).flex_wrap().mt(px(10.0));
 
             for pill in self.footer_pills {
                 footer = footer.child(
@@ -231,9 +221,7 @@ impl RenderOnce for ProportionBarCard {
         }
 
         card.child(
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .flex_1()
                 .justify_between()
                 .w_full()

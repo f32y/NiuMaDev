@@ -20,7 +20,7 @@ use nmd_remote_core::protocol::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
-    TextInputView, UiSize, UiTone,
+    TextInputView, UiSize, UiTone, h_between, h_stack, v_stack,
 };
 use qrcode::{Color, QrCode};
 
@@ -395,10 +395,7 @@ impl RemoteSettingsPanel {
         cx: &Context<Self>,
     ) -> SettingRow {
         SettingRow::new(title).control(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .child(div().w(px(width_px)).child(input.clone()))
                 .child(
                     Button::new(btn_id, tr!(cx, "settings.remote_save"))
@@ -449,10 +446,7 @@ impl Render for RemoteSettingsPanel {
             toggle("remote-host-enabled", enabled, "settings.remote_enable", desc: "settings.remote_enable_desc");
             row(
                 SettingRow::new(tr!(cx, "settings.remote_host_id")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                    h_stack(8.0)
                         .child(Badge::new(grouped_host_id).tone(UiTone::Neutral))
                         .child(
                             Button::new("remote-copy-host-id", tr!(cx, "settings.remote_copy"))
@@ -494,11 +488,7 @@ impl Render for RemoteSettingsPanel {
             toggle("remote-lan-announce", lan_announce, "settings.remote_lan_announce", desc: "settings.remote_lan_announce_desc");
             row(
                 SettingRow::new(tr!(cx, "settings.remote_lan_addresses")).control(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
+                    h_stack(6.0).flex_wrap()
                         .child(lan_chips)
                         .when(status.lan_wt_active, |el| {
                             el.child(Badge::new(tr!(cx, "settings.remote_lan_wt_active")).tone(UiTone::Ok))
@@ -535,20 +525,14 @@ impl Render for RemoteSettingsPanel {
             .title(tr!(cx, "settings.remote_relay_group"))
             .row(
                 SettingRow::new(tr!(cx, "settings.remote_relay_url")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                    h_stack(8.0)
                         .child(Badge::new(relay_label).tone(relay_tone))
                         .child(div().w(px(260.0)).child(self.relay_url_input.clone())),
                 ),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.remote_relay_fallback_url")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                    h_stack(8.0)
                         .child(Badge::new(fallback_label).tone(fallback_tone))
                         .child(
                             div()
@@ -559,10 +543,7 @@ impl Render for RemoteSettingsPanel {
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.remote_relay_key")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                    h_stack(8.0)
                         .child(div().w(px(220.0)).child(self.relay_key_input.clone()))
                         .child(
                             Button::new(
@@ -653,20 +634,14 @@ impl Render for RemoteSettingsPanel {
             let uri_copy = uri.clone();
             let web_url_copy = web_url.clone();
 
-            div()
-                .flex()
-                .items_center()
+            h_stack(20.0)
                 .w_full()
                 .min_w_0()
-                .gap(px(20.0))
                 .px(px(16.0))
                 .py(px(16.0))
                 .child(render_qr_code(qr_matrix, px(188.0)))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
+                    v_stack(10.0)
                         .flex_1()
                         .min_w_0()
                         .child(
@@ -689,11 +664,8 @@ impl Render for RemoteSettingsPanel {
                                 .child(tr!(cx, "settings.remote_pair_desc")),
                         )
                         .child(
-                            div()
-                                .flex()
+                            h_stack(6.0)
                                 .flex_wrap()
-                                .items_center()
-                                .gap(px(6.0))
                                 .child(
                                     Button::new(
                                         "remote-qr-mode-app",
@@ -730,11 +702,8 @@ impl Render for RemoteSettingsPanel {
                                 }),
                         )
                         .child(
-                            div()
-                                .flex()
+                            h_stack(8.0)
                                 .flex_wrap()
-                                .items_center()
-                                .gap(px(8.0))
                                 .child(
                                     Button::new(
                                         "remote-copy-pair-link",
@@ -857,11 +826,8 @@ impl Render for RemoteSettingsPanel {
                     path_label
                 };
 
-                let mut badges = div()
-                    .flex()
-                    .items_center()
+                let mut badges = h_stack(6.0)
                     .flex_shrink_0()
-                    .gap(px(6.0))
                     .child(Badge::new(path_badge_text).tone(path_tone));
 
                 if device.push_enabled {
@@ -885,34 +851,25 @@ impl Render for RemoteSettingsPanel {
                 );
 
                 devices_group = devices_group.row(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .w_full()
                         .min_w_0()
                         .gap(px(12.0))
                         .px(px(16.0))
                         .py(px(10.0))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
+                            h_stack(10.0)
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(10.0))
                                 .child(
                                     Icon::new(IconName::Monitor)
                                         .size(px(16.0))
                                         .color(theme.fg_muted),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
+                                    v_stack(2.0)
                                         .flex_1()
                                         .min_w_0()
-                                        .gap(px(2.0))
                                         .child(
                                             div()
                                                 .text_size(px(13.0))
@@ -933,12 +890,9 @@ impl Render for RemoteSettingsPanel {
             }
         }
 
-        div()
-            .flex()
-            .flex_col()
+        v_stack(16.0)
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
             .child(host_group)
             .child(lan_group)
             .child(relay_group)

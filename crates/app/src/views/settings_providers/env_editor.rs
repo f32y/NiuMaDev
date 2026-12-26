@@ -13,7 +13,7 @@ use nmd_storage::provider::{ProviderEnvVar, is_valid_provider_env_name};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, Disableable, Icon, IconButton, IconName,
     ModalFooter, Select, SelectAlign, SelectOption, Selectable, TextAreaView, TextInputEvent,
-    TextInputView, UiSize, UiTone, dismiss_active_select,
+    TextInputView, UiSize, UiTone, dismiss_active_select, h_stack, v_flex, v_stack,
 };
 use uuid::Uuid;
 
@@ -667,19 +667,13 @@ impl ProvidersSettingsPanel {
     pub(super) fn render_global_env_detail(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
 
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
+        let header = v_stack(6.0)
             .w_full()
             .pb(px(14.0))
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .min_w_0()
                     .child(
                         Icon::new(IconName::KeyRound)
@@ -699,10 +693,7 @@ impl ProvidersSettingsPanel {
                     ),
             );
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
+        v_stack(16.0)
             .w_full()
             .child(header)
             .child(Banner::new(
@@ -748,10 +739,7 @@ impl ProvidersSettingsPanel {
             }
         }
 
-        let header_actions = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let header_actions = h_stack(6.0)
             .child(
                 Button::new(
                     format!("env-paste-btn-{target:?}"),
@@ -798,10 +786,7 @@ impl ProvidersSettingsPanel {
 
             let preset_add_debug = format!("env-preset-add-{target:?}");
 
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .child(
                     div()
                         .text_size(px(11.5))
@@ -888,9 +873,7 @@ impl ProvidersSettingsPanel {
                 )
                 .child(div().w(px(54.0)).flex_shrink_0());
 
-            let mut list_el = div()
-                .flex()
-                .flex_col()
+            let mut list_el = v_flex()
                 .w_full()
                 .rounded(px(10.0))
                 .border_1()
@@ -914,7 +897,7 @@ impl ProvidersSettingsPanel {
                     && active_global_names.contains(&name_text);
                 let has_typed_value = !row.value_input.read(cx).text().is_empty();
 
-                let mut meta_badges = div().flex().items_center().gap(px(6.0));
+                let mut meta_badges = h_stack(6.0);
                 let mut has_meta = false;
 
                 for (active, label, tone) in [
@@ -953,10 +936,7 @@ impl ProvidersSettingsPanel {
                 let dbg_type = format!("env-type-row-{index}");
                 let dbg_name = format!("env-name-row-{index}");
 
-                let mut controls_row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                let mut controls_row = h_stack(6.0)
                     .w_full()
                     .child(
                         div()
@@ -1087,13 +1067,7 @@ impl ProvidersSettingsPanel {
                     })),
                 );
 
-                let mut row_container = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .child(controls_row);
+                let mut row_container = v_stack(5.0).px(px(10.0)).py(px(8.0)).child(controls_row);
 
                 if has_meta {
                     row_container = row_container.child(div().pl(px(22.0)).child(meta_badges));
@@ -1111,10 +1085,7 @@ impl ProvidersSettingsPanel {
         section_block(
             tr!(cx, "providers_page.section_env"),
             Some(header_actions),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
+            v_stack(8.0)
                 .w_full()
                 .when_some(presets_row, |el, row| el.child(row))
                 .child(table),
@@ -1131,23 +1102,17 @@ impl ProvidersSettingsPanel {
         let total = dialog.parsed.len();
         let parse_pending = dialog.parsed_seq != dialog.parse_seq;
 
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .w_full()
-            .child(dialog.textarea.clone())
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(
-                        cx,
-                        "providers_page.paste_env_detected",
-                        count = total,
-                        secrets = dialog.secret_count
-                    )),
-            );
+        let body = v_stack(10.0).w_full().child(dialog.textarea.clone()).child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.fg_muted)
+                .child(tr!(
+                    cx,
+                    "providers_page.paste_env_detected",
+                    count = total,
+                    secrets = dialog.secret_count
+                )),
+        );
 
         self.submodal_dialog(
             "paste-dotenv-modal",

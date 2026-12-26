@@ -16,6 +16,7 @@ use gpui::{
 use rustc_hash::FxHashMap;
 
 use crate::assets::IconName;
+use crate::styled_ext::{h_stack, v_flex};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -549,9 +550,7 @@ impl Element for CollapsibleReveal {
         let mut child_element = if settled_open {
             inner
         } else {
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .w_full()
                 .flex_shrink_0()
                 .child(inner)
@@ -705,11 +704,8 @@ impl RenderOnce for Collapsible {
         let hover_fg = theme.fg_primary;
         let chevron_id = (self.id.clone(), "chevron");
 
-        let mut header = div()
+        let mut header = h_stack(5.0)
             .id(self.id)
-            .flex()
-            .items_center()
-            .gap(px(5.0))
             .py(px(4.0))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
@@ -728,7 +724,7 @@ impl RenderOnce for Collapsible {
             header = header.on_click(move |event, window, cx| handler(event, window, cx));
         }
 
-        let mut container = div().flex().flex_col().w_full().child(header);
+        let mut container = v_flex().w_full().child(header);
 
         if self.open
             && let Some(body) = self.body

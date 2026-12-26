@@ -6,7 +6,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::UiTone;
+use crate::styled_ext::{UiTone, h_flex, h_stack, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 /// Rounded inset main canvas panel seated inside the unified outer chrome frame.
@@ -43,9 +43,7 @@ impl RenderOnce for InsetCanvas {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        let mut canvas = div()
-            .flex()
-            .flex_col()
+        let mut canvas = v_flex()
             .flex_1()
             .size_full()
             .min_w_0()
@@ -136,10 +134,8 @@ impl RenderOnce for Card {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        let mut card = div()
+        let mut card = v_flex()
             .relative()
-            .flex()
-            .flex_col()
             .w_full()
             .p(px(self.padding))
             .rounded(px(12.0))
@@ -444,7 +440,7 @@ impl RenderOnce for Banner {
             UiTone::Danger => IconName::CircleAlert,
         });
 
-        let mut text_col = div().flex().flex_col().gap(px(2.0)).flex_1().min_w_0();
+        let mut text_col = v_stack(2.0).flex_1().min_w_0();
 
         if let Some(title) = self.title {
             text_col = text_col.child(
@@ -469,14 +465,7 @@ impl RenderOnce for Banner {
             (14.0, 10.0, 10.0, 15.0)
         };
 
-        let mut banner = div()
-            .flex()
-            .items_center()
-            .gap(px(gap))
-            .w_full()
-            .px(px(pad_x))
-            .py(px(pad_y))
-            .bg(bg);
+        let mut banner = h_stack(gap).w_full().px(px(pad_x)).py(px(pad_y)).bg(bg);
 
         if self.flat {
             banner = banner.border_b_1().border_color(fg.opacity(0.22));
@@ -560,10 +549,7 @@ impl RenderOnce for Divider {
                 .text_color(theme.fg_muted)
                 .child(label),
             DividerCenter::Pill { icon, label } => {
-                let mut pill = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
+                let mut pill = h_stack(5.0)
                     .flex_shrink_0()
                     .px(px(10.0))
                     .py(px(3.0))
@@ -588,10 +574,7 @@ impl RenderOnce for Divider {
             }
         };
 
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
+        let mut row = h_stack(10.0)
             .w_full()
             .child(div().flex_1().h(px(1.0)).bg(color))
             .child(center_el)
@@ -633,17 +616,12 @@ impl RenderOnce for EmptyState {
         let theme = cx.theme();
         let (icon_bg, icon_fg) = UiTone::Neutral.soft_colors(theme);
 
-        let mut column = div()
-            .flex()
-            .flex_col()
+        let mut column = v_stack(8.0)
             .items_center()
             .justify_center()
-            .gap(px(8.0))
             .p(px(24.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_center()
                     .size(px(36.0))
                     .rounded_full()

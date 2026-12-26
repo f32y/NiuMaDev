@@ -27,7 +27,8 @@ use nmd_ui::{
     Select, SelectAlign, SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner,
     StatusDot, SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView, Theme,
     ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiAssets, UiTone, dismiss_active_select,
-    primary_shortcut_label, tooltip_text, tooltip_with_shortcut,
+    h_between, h_stack, primary_shortcut_label, tooltip_text, tooltip_with_shortcut, v_flex,
+    v_stack,
 };
 
 const ACCENT_SWATCHES: &[(&str, &str)] = &[
@@ -231,10 +232,7 @@ impl GalleryView {
             let dot_hex = ACCENT_SWATCHES[index % ACCENT_SWATCHES.len()].0;
 
             provider_grid = provider_grid.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(8.0))
@@ -254,22 +252,11 @@ impl GalleryView {
             );
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(760.0))
-            .gap(px(20.0))
+        v_stack(20.0).w_full().max_w(px(760.0))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
+                v_stack(6.0)
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .gap(px(12.0))
                             .child(
                                 div()
@@ -279,10 +266,7 @@ impl GalleryView {
                                     .child(tr!(cx, "nav.gallery")),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
+                                h_stack(6.0)
                                     .child(Badge::new("55 Lucide").tone(UiTone::Neutral))
                                     .child(Badge::new("14 Providers").tone(UiTone::Accent))
                                     .child(Badge::new("IME + Overlays").tone(UiTone::Ok))
@@ -320,10 +304,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Text Inputs, Search & Multi-line IME", theme))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.0))
+                        v_stack(10.0)
                             .pt(px(12.0))
                             .child(
                                 div()
@@ -345,11 +326,7 @@ impl GalleryView {
                         theme,
                     ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0).flex_wrap()
                             .pt(px(12.0))
                             .child(
                                 Button::new("gallery-open-modal", "Open Modal")
@@ -380,11 +357,7 @@ impl GalleryView {
                                 let this_menu = cx.entity().clone();
 
                                 MenuTrigger::new(
-                                    div()
-                                        .id("gallery-context-menu-zone")
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
+                                    h_stack(6.0).id("gallery-context-menu-zone")
                                         .h(px(32.0))
                                         .px(px(12.0))
                                         .rounded_full()
@@ -424,10 +397,7 @@ impl GalleryView {
                             }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .pt(px(14.0))
                             .child(
                                 div()
@@ -453,11 +423,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Buttons & Actions", theme))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0).flex_wrap()
                             .pt(px(12.0))
                             .child(Button::new("btn-primary", "Continue").primary())
                             .child(Button::new("btn-secondary", "Change").secondary())
@@ -486,10 +452,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0)
                             .pt(px(12.0))
                             .child(
                                 IconButton::new("ib-ghost", IconName::Search)
@@ -523,17 +486,10 @@ impl GalleryView {
                         theme,
                     ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(14.0))
+                        h_stack(14.0).flex_wrap()
                             .pt(px(12.0))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
+                                h_stack(6.0)
                                     .child(
                                         DotPulseSpinner::new("gal-dots-12")
                                             .size(px(12.0))
@@ -554,10 +510,7 @@ impl GalleryView {
                                     ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
+                                h_stack(6.0)
                                     .child(
                                         PromptCaretIndicator::new("gal-caret")
                                             .size(px(16.0))
@@ -606,10 +559,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
+                        v_stack(8.0)
                             .pt(px(12.0))
                             .child(
                                 PlanArtifactCard::new(
@@ -718,11 +668,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Dropdowns, Segmented & Radio Controls", theme))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(14.0))
+                        h_stack(14.0).flex_wrap()
                             .pt(px(12.0))
                             .child(
                                 Select::auto(
@@ -789,11 +735,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(18.0))
+                        h_stack(18.0).flex_wrap()
                             .pt(px(14.0))
                             .child(
                                 Radio::new("gallery-radio-0", "Default approval", radio_idx == 0)
@@ -813,11 +755,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0).flex_wrap()
                             .pt(px(14.0))
                             .child(ColorSwatchPill::new("swatch-bg", "#FFFFFF"))
                             .child(ColorSwatchPill::new("swatch-fg", "#0A0A0C"))
@@ -829,11 +767,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Badges, Chips & Keycaps", theme))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0).flex_wrap()
                             .pt(px(12.0))
                             .child(Badge::new("Idle").tone(UiTone::Neutral))
                             .child(
@@ -870,10 +804,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Transcript, Progress & Banners", theme))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
+                        v_stack(12.0)
                             .pt(px(12.0))
                             .child(
                                 Collapsible::new(
@@ -886,10 +817,7 @@ impl GalleryView {
                                     cx.notify();
                                 }))
                                 .body(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
+                                    h_stack(8.0)
                                         .p(px(10.0))
                                         .rounded(px(8.0))
                                         .bg(theme.bg_control)
@@ -900,10 +828,7 @@ impl GalleryView {
                                 ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(16.0))
+                                h_stack(16.0)
                                     .child(div().flex_1().child(ProgressBar::new(0.62)))
                                     .child(ContextUsageRing::new(0.32))
                                     .child(ContextUsageRing::new(0.72))
@@ -964,10 +889,7 @@ impl GalleryView {
                                 ),
                         )
                         .footer(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
+                            h_stack(8.0)
                                 .child(Button::new("modal-cancel", "Close").secondary().on_click(
                                     move |_event, _window, cx| {
                                         entity_done.update(cx, |this, cx| {
@@ -1126,7 +1048,7 @@ impl Render for GalleryView {
                     ScrollArea::new("gallery-canvas-scroll", self.scroll_handle.clone())
                         .px(px(28.0))
                         .py(px(28.0))
-                        .child(div().flex().flex_col().items_center().w_full().child(inner)),
+                        .child(v_flex().items_center().w_full().child(inner)),
                 ),
             )
             .child(ToastViewport::new(self.toasts.clone()));

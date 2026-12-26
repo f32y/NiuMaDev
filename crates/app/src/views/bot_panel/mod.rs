@@ -19,7 +19,8 @@ use nmd_i18n::tr;
 use nmd_protocol::bot::{BotRecordPatch, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, SegmentOption,
-    SegmentedControl, TextInputView, ToastTone, UiSize, UiTone, tooltip_text,
+    SegmentedControl, TextInputView, ToastTone, UiSize, UiTone, h_between, h_flex, h_stack,
+    tooltip_text, v_flex, v_stack,
 };
 
 use self::automations_tab::BotAutomationsTab;
@@ -105,10 +106,7 @@ pub(super) fn spawn_bot_mutation<V, T, E, Fut>(
 pub(super) fn bot_card(gap_px: f32, cx: &App) -> Div {
     let theme = cx.theme();
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(gap_px))
+    v_stack(gap_px)
         .p(px(10.0))
         .rounded(px(8.0))
         .bg(theme.bg_panel)
@@ -119,10 +117,7 @@ pub(super) fn bot_card(gap_px: f32, cx: &App) -> Div {
 pub(super) fn bot_card_section(title: SharedString, cx: &App) -> Div {
     let theme = cx.theme();
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
+    v_stack(4.0)
         .mt(px(4.0))
         .pt(px(6.0))
         .border_t_1()
@@ -383,9 +378,7 @@ impl BotPanelView {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .justify_center()
                 .size(px(24.0))
                 .rounded(px(6.0))
@@ -394,9 +387,7 @@ impl BotPanelView {
                 .child(SharedString::from(emoji.to_string()))
                 .into_any_element()
         } else {
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .justify_center()
                 .size(px(24.0))
                 .rounded(px(6.0))
@@ -411,59 +402,41 @@ impl BotPanelView {
             Badge::new(tr!(cx, "bot.status_active")).tone(UiTone::Ok)
         };
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+        h_between()
             .gap(px(8.0))
             .px(px(12.0))
             .py(px(10.0))
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(avatar)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .truncate()
-                                            .child(SharedString::from(bot.name.clone())),
-                                    )
-                                    .child(status_badge),
-                            )
-                            .when_some(summary.specialty_preview.clone(), |el, preview| {
-                                el.child(
+                h_stack(8.0).flex_1().min_w_0().child(avatar).child(
+                    v_flex()
+                        .min_w_0()
+                        .child(
+                            h_stack(6.0)
+                                .child(
                                     div()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.fg_muted)
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.fg_primary)
                                         .truncate()
-                                        .child(SharedString::from(preview)),
+                                        .child(SharedString::from(bot.name.clone())),
                                 )
-                            }),
-                    ),
+                                .child(status_badge),
+                        )
+                        .when_some(summary.specialty_preview.clone(), |el, preview| {
+                            el.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.fg_muted)
+                                    .truncate()
+                                    .child(SharedString::from(preview)),
+                            )
+                        }),
+                ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
+                h_stack(4.0)
                     .flex_shrink_0()
                     .child(
                         IconButton::new(
@@ -516,9 +489,7 @@ impl BotPanelView {
 impl Render for BotPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(summary) = self.summary.clone() else {
-            return div()
-                .flex()
-                .items_center()
+            return h_flex()
                 .justify_center()
                 .size_full()
                 .p(px(16.0))
@@ -572,13 +543,11 @@ impl Render for BotPanelView {
 
         let header = self.render_header(&summary, cx);
 
-        div()
+        v_flex()
             .id(SharedString::from(format!(
                 "bot-panel-view-{}",
                 self.bot_id.as_str()
             )))
-            .flex()
-            .flex_col()
             .size_full()
             .bg(bg_canvas)
             .child(header)

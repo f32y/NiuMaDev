@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use crate::overlay_transition::TransformSurface;
-use crate::styled_ext::{Disableable, Selectable};
+use crate::styled_ext::{Disableable, Selectable, h_flex, h_stack, v_stack};
 use crate::theme::{ActiveTheme, blend_hsla};
 
 const RADIO_SPRING: SpringConfig = SpringConfig::new(660.0, 38.0, 1.0);
@@ -75,9 +75,7 @@ impl RenderOnce for Radio {
         let dot_color = theme.accent_fg;
         let spring_id = (self.id.clone(), "spring");
 
-        let circle = div()
-            .flex()
-            .items_center()
+        let circle = h_flex()
             .justify_center()
             .size(px(RADIO_SIZE_PX))
             .rounded_full()
@@ -115,7 +113,7 @@ impl RenderOnce for Radio {
                 },
             );
 
-        let mut text_col = div().flex().flex_col().gap(px(2.0)).child(
+        let mut text_col = v_stack(2.0).child(
             div()
                 .text_size(px(13.0))
                 .font_weight(if self.selected {
@@ -136,13 +134,7 @@ impl RenderOnce for Radio {
             );
         }
 
-        let mut row = div()
-            .id(self.id)
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(circle)
-            .child(text_col);
+        let mut row = h_stack(8.0).id(self.id).child(circle).child(text_col);
 
         if self.disabled {
             row = row.opacity(0.45);

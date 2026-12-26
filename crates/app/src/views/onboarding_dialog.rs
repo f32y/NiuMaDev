@@ -21,7 +21,8 @@ use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ProviderIcon, ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner,
-    ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    ToastTone, ToggleSwitch, UiSize, UiTone, h_between, h_flex, h_stack, tooltip_text, v_flex,
+    v_stack,
 };
 
 use super::ShellOverlayState;
@@ -709,9 +710,7 @@ impl OnboardingDialog {
                 theme.fg_muted
             };
 
-            let number_circle = div()
-                .flex()
-                .items_center()
+            let number_circle = h_flex()
                 .justify_center()
                 .size(px(20.0))
                 .rounded_full()
@@ -810,16 +809,10 @@ impl OnboardingDialog {
         let store_locale = self.store.clone();
         let store_theme = self.store.clone();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
+        v_stack(18.0)
             .pt(px(16.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.0))
+                h_stack(14.0)
                     .p(px(16.0))
                     .rounded(px(12.0))
                     .border_1()
@@ -827,10 +820,7 @@ impl OnboardingDialog {
                     .bg(theme.bg_control)
                     .child(img(APP_ICON_ASSET_PATH).size(px(44.0)).flex_shrink_0())
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                        v_stack(4.0)
                             .flex_1()
                             .min_w_0()
                             .child(
@@ -951,17 +941,11 @@ impl OnboardingDialog {
             .justify_between()
             .gap(px(12.0))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
+                v_stack(3.0)
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
+                        h_stack(8.0)
                             .child(
                                 div()
                                     .text_size(px(15.0))
@@ -1008,20 +992,12 @@ impl OnboardingDialog {
                 ),
         );
 
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .pt(px(14.0))
-            .child(header_bar);
+        let mut content = v_stack(14.0).pt(px(14.0)).child(header_bar);
 
         if self.scanning && self.rows.is_empty() {
             content = content.child(
-                div()
-                    .flex()
-                    .items_center()
+                h_stack(10.0)
                     .justify_center()
-                    .gap(px(10.0))
                     .py(px(40.0))
                     .rounded(px(12.0))
                     .border_1()
@@ -1049,15 +1025,9 @@ impl OnboardingDialog {
         }
 
         if !on_demand_rows.is_empty() {
-            let npx_section = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
+            let npx_section = v_stack(6.0)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .child(
                             div()
                                 .text_size(px(12.0))
@@ -1080,11 +1050,8 @@ impl OnboardingDialog {
             let expanded = self.not_detected_expanded;
             let hover_bg = theme.bg_control_hover;
 
-            let toggle_header = div()
+            let toggle_header = h_between()
                 .id("onboarding-not-detected-toggle")
-                .flex()
-                .items_center()
-                .justify_between()
                 .px(px(12.0))
                 .py(px(8.0))
                 .rounded(px(10.0))
@@ -1098,10 +1065,7 @@ impl OnboardingDialog {
                     cx.notify();
                 }))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                    h_stack(8.0)
                         .child(
                             Icon::new(if expanded {
                                 IconName::ChevronDown
@@ -1123,7 +1087,7 @@ impl OnboardingDialog {
                                 )),
                         ),
                 );
-            let mut collapsed_wrap = div().flex().flex_col().gap(px(6.0)).child(toggle_header);
+            let mut collapsed_wrap = v_stack(6.0).child(toggle_header);
 
             if expanded {
                 collapsed_wrap = collapsed_wrap
@@ -1146,9 +1110,7 @@ impl OnboardingDialog {
     fn render_harness_list(&self, rows: &[&HarnessRowState], cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
 
-        let mut list = div()
-            .flex()
-            .flex_col()
+        let mut list = v_flex()
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border_subtle)
@@ -1174,7 +1136,7 @@ impl OnboardingDialog {
         let logo = resolve_provider_logo(Some(row.ty), Some(&row.icon))
             .or_else(|| resolve_provider_logo(Some(row.ty), Some(&row.name)));
 
-        let mut title_line = div().flex().items_center().gap(px(6.0)).min_w_0().child(
+        let mut title_line = h_stack(6.0).min_w_0().child(
             div()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
@@ -1214,13 +1176,7 @@ impl OnboardingDialog {
             }
         }
 
-        let mut info_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .flex_1()
-            .min_w_0()
-            .child(title_line);
+        let mut info_col = v_stack(2.0).flex_1().min_w_0().child(title_line);
 
         if let Some(path) = &row.resolved_path {
             let full_path = SharedString::from(path.clone());
@@ -1240,7 +1196,7 @@ impl OnboardingDialog {
             );
         }
 
-        let mut right_controls = div().flex().items_center().gap(px(10.0)).flex_shrink_0();
+        let mut right_controls = h_stack(10.0).flex_shrink_0();
 
         if row.enabled && !is_not_found {
             let key_for_default = row.key.clone();
@@ -1292,18 +1248,12 @@ impl OnboardingDialog {
                 ),
         );
 
-        let mut container = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut container = h_between()
             .gap(px(12.0))
             .px(px(14.0))
             .py(px(11.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                h_stack(10.0)
                     .flex_1()
                     .min_w_0()
                     .child(ProviderIcon::new(logo).size(px(20.0)))
@@ -1339,16 +1289,10 @@ impl OnboardingDialog {
             .border_color(theme.border_subtle)
             .bg(theme.bg_control)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(12.0))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
+                        h_stack(12.0)
                             .flex_1()
                             .min_w_0()
                             .child(
@@ -1357,10 +1301,7 @@ impl OnboardingDialog {
                                     .color(theme.accent),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.0))
+                                v_stack(3.0)
                                     .flex_1()
                                     .min_w_0()
                                     .child(
@@ -1408,17 +1349,14 @@ impl OnboardingDialog {
                     .child(tr!(cx, "onboarding.no_workspace_added")),
             );
         } else {
-            let mut ws_list = div().flex().flex_col().gap(px(8.0));
+            let mut ws_list = v_stack(8.0);
 
             for ws in &workspaces {
                 let ws_id = ws.id.clone();
                 let store_del = self.store.clone();
 
                 ws_list = ws_list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(10.0))
                         .px(px(14.0))
                         .py(px(10.0))
@@ -1427,10 +1365,7 @@ impl OnboardingDialog {
                         .border_1()
                         .border_color(theme.border_subtle)
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
+                            h_stack(10.0)
                                 .flex_1()
                                 .min_w_0()
                                 .child(
@@ -1439,10 +1374,7 @@ impl OnboardingDialog {
                                         .color(theme.fg_muted),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
+                                    v_stack(2.0)
                                         .flex_1()
                                         .min_w_0()
                                         .child(
@@ -1486,17 +1418,11 @@ impl OnboardingDialog {
             ws_card = ws_card.child(ws_list);
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .pt(px(16.0))
-            .child(ws_card)
-            .into_any_element()
+        v_stack(16.0).pt(px(16.0)).child(ws_card).into_any_element()
     }
 
     fn render_footer(&self, cx: &Context<Self>) -> AnyElement {
-        let mut left = div().flex().items_center().gap(px(8.0));
+        let mut left = h_stack(8.0);
 
         let back_step = match self.step {
             OnboardingStep::Appearance => None,
@@ -1570,7 +1496,7 @@ impl OnboardingDialog {
             .justify_between()
             .w_full()
             .child(left)
-            .child(div().flex().items_center().gap(px(8.0)).child(primary_btn))
+            .child(h_stack(8.0).child(primary_btn))
             .into_any_element()
     }
 }
@@ -1593,9 +1519,7 @@ impl Render for OnboardingDialog {
             OnboardingStep::Workspace => self.render_step_workspace(cx),
         };
 
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = v_flex()
             .w_full()
             .pt(px(20.0))
             .child(self.render_stepper(cx))

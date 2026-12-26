@@ -12,7 +12,8 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
-    Select, SelectAlign, SelectOption, TextInputEvent, TextInputView, UiSize,
+    Select, SelectAlign, SelectOption, TextInputEvent, TextInputView, UiSize, h_between, h_stack,
+    v_flex, v_stack,
 };
 
 use super::helpers::{extract_discovered_thought_levels, note_box, replace_slug_in_vec};
@@ -355,11 +356,8 @@ impl ProvidersSettingsPanel {
             },
         );
 
-        let mut thought_section = div().flex().flex_col().gap(px(8.0)).w_full().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+        let mut thought_section = v_stack(8.0).w_full().child(
+            h_between()
                 .gap(px(8.0))
                 .child(
                     div()
@@ -477,13 +475,7 @@ impl ProvidersSettingsPanel {
                     );
                 }
 
-                let mut quick_row = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .w_full()
-                    .child(std_chips);
+                let mut quick_row = h_between().gap(px(8.0)).w_full().child(std_chips);
 
                 if !dialog.discovered_efforts.is_empty() {
                     quick_row = quick_row.child(
@@ -509,10 +501,7 @@ impl ProvidersSettingsPanel {
 
                 let can_add_custom = !dialog.custom_value_input.read(cx).text().trim().is_empty();
 
-                let add_row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                let add_row = h_stack(6.0)
                     .w_full()
                     .child(
                         div()
@@ -563,9 +552,7 @@ impl ProvidersSettingsPanel {
                 } else {
                     let total = dialog.custom_levels.len();
 
-                    let mut list = div()
-                        .flex()
-                        .flex_col()
+                    let mut list = v_flex()
                         .w_full()
                         .rounded(px(8.0))
                         .border_1()
@@ -591,10 +578,7 @@ impl ProvidersSettingsPanel {
                                     }))
                             };
 
-                        let mut row = div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        let mut row = h_between()
                             .gap(px(8.0))
                             .px(px(10.0))
                             .py(px(6.0))
@@ -626,10 +610,7 @@ impl ProvidersSettingsPanel {
                                     ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.0))
+                                h_stack(2.0)
                                     .flex_shrink_0()
                                     .child(swap_btn(
                                         format!("effort-up-{idx}"),
@@ -675,11 +656,8 @@ impl ProvidersSettingsPanel {
             }
         }
 
-        let mut body = div()
+        let mut body = v_stack(12.0)
             .id("edit-model-modal-body")
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
             .w_full()
             .max_h(px(480.0))
             .overflow_y_scroll()

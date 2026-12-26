@@ -5,6 +5,7 @@ use gpui::{
 };
 
 use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
+use crate::styled_ext::v_flex;
 
 const HORIZONTAL_WHEEL_LINE_PX: f32 = 28.0;
 
@@ -195,10 +196,8 @@ impl RenderOnce for ScrollArea {
             }
         };
 
-        let mut scroller = div()
+        let mut scroller = v_flex()
             .id(self.id)
-            .flex()
-            .flex_col()
             .overflow_y_scroll()
             .track_scroll(&handle);
 
@@ -348,10 +347,8 @@ impl RenderOnce for HorizontalScrollArea {
         // - `w_full().min_w(...)` children (tables) keep a definite width and wrap cells,
         // - `min_w_full().whitespace_nowrap()` children (code blocks) expand to their
         //   unwrapped text width so `overflow_x_scroll` computes a non-zero `max_offset().x`.
-        let mut scroller = div()
+        let mut scroller = v_flex()
             .id(self.id)
-            .flex()
-            .flex_col()
             .items_start()
             .w_full()
             .overflow_x_scroll()

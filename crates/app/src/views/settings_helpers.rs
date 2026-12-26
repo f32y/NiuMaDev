@@ -22,7 +22,7 @@ use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
     SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, TextInputView, Theme,
-    ToastTone, ToggleSwitch, UiSize, ValueStepper,
+    ToastTone, ToggleSwitch, UiSize, ValueStepper, h_between, h_flex, h_stack,
 };
 use tokio::sync::watch;
 
@@ -342,10 +342,7 @@ fn build_setting_row(
     };
 
     let control_el: AnyElement = match opts.leading_control {
-        Some(leading) => div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        Some(leading) => h_stack(8.0)
             .child(leading)
             .child(primary)
             .into_any_element(),
@@ -743,10 +740,8 @@ pub(super) fn icon_choice_chip(
 ) -> AnyElement {
     let hover_bg = theme.bg_control_hover;
 
-    let mut chip = div()
+    let mut chip = h_flex()
         .id(id)
-        .flex()
-        .items_center()
         .justify_center()
         .size(px(30.0))
         .rounded(px(8.0))
@@ -1229,7 +1224,7 @@ pub(super) fn inline_drawer_footer(
     on_submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
-    let mut row = div().flex().items_center().justify_between().gap(px(8.0));
+    let mut row = h_between().gap(px(8.0));
 
     if let Some(err) = error {
         row = row.child(
@@ -1245,10 +1240,7 @@ pub(super) fn inline_drawer_footer(
     }
 
     row.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        h_stack(8.0)
             .flex_shrink_0()
             .child(
                 Button::new(cancel_id, cancel_label)
@@ -1365,9 +1357,7 @@ pub(super) fn picker_empty_state(
     debug_id: Option<&'static str>,
     theme: &Theme,
 ) -> AnyElement {
-    let mut el = div()
-        .flex()
-        .items_center()
+    let mut el = h_flex()
         .justify_center()
         .h(height)
         .text_size(px(13.0))

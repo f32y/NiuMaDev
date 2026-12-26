@@ -9,7 +9,7 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_ui::{
     ActiveTheme, Button, IconButton, IconName, InlineImportDrawer, SettingGroup, TextAreaView,
-    UiSize,
+    UiSize, h_stack, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -208,11 +208,8 @@ impl CustomThemesSection {
         let custom_themes = store.custom_themes().to_vec();
         let themes_dir = store.runtime().themes_dir();
 
-        let actions = div()
-            .flex()
-            .items_center()
+        let actions = h_stack(8.0)
             .flex_wrap()
-            .gap(px(8.0))
             .child(
                 Button::new(
                     "settings-import-theme-file",
@@ -299,7 +296,7 @@ impl CustomThemesSection {
                         .detach();
                     })),
             );
-        let mut body = div().flex().flex_col().gap(px(10.0)).child(actions);
+        let mut body = v_stack(10.0).child(actions);
 
         if self.theme_json_open {
             body = body.child(
@@ -334,17 +331,14 @@ impl CustomThemesSection {
                     .child(tr!(cx, "settings.custom_themes_empty")),
             );
         } else {
-            let mut chips = div().flex().items_center().flex_wrap().gap(px(8.0));
+            let mut chips = h_stack(8.0).flex_wrap();
 
             for (index, custom) in custom_themes.into_iter().enumerate() {
                 let theme_id = custom.id.clone();
                 let theme_name = custom.name.clone();
 
                 chips = chips.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                    h_stack(6.0)
                         .pl(px(10.0))
                         .pr(px(4.0))
                         .py(px(4.0))

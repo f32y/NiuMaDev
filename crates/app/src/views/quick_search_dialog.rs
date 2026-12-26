@@ -21,7 +21,8 @@ use nmd_storage::records::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Checkbox, ContextMenuItem, Icon, IconName, ModalDialog, PickerList,
-    PickerSectionLabel, PopoverMenu, TextInputEvent, TextInputView, Theme, UiSize, tooltip_text,
+    PickerSectionLabel, PopoverMenu, TextInputEvent, TextInputView, Theme, UiSize, h_between,
+    h_flex, h_stack, tooltip_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -410,11 +411,8 @@ impl QuickSearchDialog {
             .anchor(Anchor::TopLeft)
             .min_width(px(164.0))
             .trigger_with_open(move |open, _window, _cx| {
-                div()
+                h_stack(5.0)
                     .id("quick-search-scope-trigger")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
                     .h(px(28.0))
                     .px(px(10.0))
                     .rounded_full()
@@ -485,11 +483,9 @@ impl QuickSearchDialog {
             .anchor(Anchor::TopRight)
             .min_width(px(260.0))
             .trigger_with_open(move |open, _window, _cx| {
-                div()
+                h_flex()
                     .id("quick-search-filter-trigger")
                     .relative()
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .w(px(28.0))
                     .h(px(28.0))
@@ -524,16 +520,13 @@ impl QuickSearchDialog {
                 let workspaces = store.workspaces().to_vec();
                 let active_workspace_name = store.active_workspace().map(|ws| ws.name.clone());
 
-                let mut panel = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
+                let mut panel = v_stack(10.0)
                     .w(px(268.0))
                     .p(px(12.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
                 // Section 1: Workspace filter
-                let mut ws_section = div().flex().flex_col().gap(px(4.0)).child(
+                let mut ws_section = v_stack(4.0).child(
                     div()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -569,7 +562,7 @@ impl QuickSearchDialog {
                     opts
                 };
 
-                let mut ws_list = div().flex().flex_col().gap(px(2.0)).max_h(px(132.0));
+                let mut ws_list = v_stack(2.0).max_h(px(132.0));
                 let row_hover = theme.bg_control_hover;
                 let row_active = theme.bg_control;
 
@@ -578,11 +571,8 @@ impl QuickSearchDialog {
                     let entity_ws = entity.clone();
 
                     ws_list = ws_list.child(
-                        div()
+                        h_between()
                             .id(("quick-search-filter-ws", idx))
-                            .flex()
-                            .items_center()
-                            .justify_between()
                             .gap(px(6.0))
                             .px(px(8.0))
                             .py(px(5.0))
@@ -632,10 +622,7 @@ impl QuickSearchDialog {
                 let entity_closed = entity.clone();
                 let entity_archived = entity.clone();
 
-                let status_section = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
+                let status_section = v_stack(6.0)
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -676,10 +663,7 @@ impl QuickSearchDialog {
                 let entity_titles = entity.clone();
                 let entity_tools = entity.clone();
 
-                let options_section = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
+                let options_section = v_stack(6.0)
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -794,10 +778,7 @@ impl QuickSearchDialog {
             )
         };
 
-        let workspace_tag = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+        let workspace_tag = h_stack(4.0)
             .flex_shrink_0()
             .text_size(px(12.0))
             .text_color(theme.fg_muted)
@@ -808,21 +789,10 @@ impl QuickSearchDialog {
             )
             .child(hit.workspace_name.clone());
 
-        let mut content_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
+        let mut content_col = v_stack(3.0)
             .flex_1()
             .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .min_w_0()
-                    .child(title_el)
-                    .child(workspace_tag),
-            );
+            .child(h_stack(8.0).min_w_0().child(title_el).child(workspace_tag));
 
         if let Some(snippet) = &hit.snippet {
             content_col = content_col.child(render_highlighted_line(
@@ -835,15 +805,13 @@ impl QuickSearchDialog {
             ));
         }
 
-        let mut trailing = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+        let mut trailing = h_stack(6.0).flex_shrink_0();
 
         match hit.lifecycle {
             ChatLifecycle::Archived => {
                 trailing = trailing.child(
-                    div()
+                    h_flex()
                         .id(("quick-search-archived-badge", index))
-                        .flex()
-                        .items_center()
                         .tooltip(tooltip_text(tr!(cx, "search.archived_tooltip")))
                         .child(
                             Icon::new(IconName::Archive)
@@ -854,10 +822,8 @@ impl QuickSearchDialog {
             }
             ChatLifecycle::Closed => {
                 trailing = trailing.child(
-                    div()
+                    h_flex()
                         .id(("quick-search-closed-badge", index))
-                        .flex()
-                        .items_center()
                         .tooltip(tooltip_text(tr!(cx, "search.closed_tooltip")))
                         .child(
                             Icon::new(IconName::History)
@@ -876,11 +842,8 @@ impl QuickSearchDialog {
                 .child(format_relative_time(hit.updated_at_ms, current_ms)),
         );
 
-        div()
+        h_between()
             .id(("quick-search-row", index))
-            .flex()
-            .items_center()
-            .justify_between()
             .gap(px(12.0))
             .w_full()
             .px(px(10.0))
@@ -893,10 +856,7 @@ impl QuickSearchDialog {
                 this.activate_target(&target, cx);
             }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                h_stack(10.0)
                     .flex_1()
                     .min_w_0()
                     .child(div().flex_shrink_0().child(leading))
@@ -924,11 +884,8 @@ impl QuickSearchDialog {
 
         let target = QuickSearchTarget::Workspace(ws.workspace_id.clone());
 
-        div()
+        h_stack(10.0)
             .id(("quick-search-row", index))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
             .w_full()
             .px(px(10.0))
             .py(px(8.0))
@@ -945,10 +902,7 @@ impl QuickSearchDialog {
                     .color(theme.fg_muted),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                v_stack(2.0)
                     .flex_1()
                     .min_w_0()
                     .child(render_highlighted_line(
@@ -1026,7 +980,7 @@ impl Render for QuickSearchDialog {
         let selected_index = self.state.selected_index.min(total_count.saturating_sub(1));
         let show_section_labels =
             self.state.scope == GlobalSearchScope::All && chat_count > 0 && ws_count > 0;
-        let mut list = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
+        let mut list = v_stack(2.0).px(px(8.0)).py(px(6.0));
 
         if total_count == 0 {
             let empty_label = translate_in_app(cx, self.state.empty_state_key());
@@ -1080,10 +1034,7 @@ impl Render for QuickSearchDialog {
         let scope_menu = self.render_scope_menu(cx);
         let filter_menu = self.render_filter_menu(cx);
 
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        let header = h_stack(8.0)
             .w_full()
             .px(px(12.0))
             .py(px(9.0))
@@ -1094,10 +1045,7 @@ impl Render for QuickSearchDialog {
             .child(filter_menu);
 
         let footer_left: AnyElement = if self.state.response.indexing_in_progress {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
+            h_stack(5.0)
                 .text_size(px(11.0))
                 .text_color(fg_muted)
                 .child(
@@ -1111,10 +1059,7 @@ impl Render for QuickSearchDialog {
             div().into_any_element()
         };
 
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let footer = h_between()
             .gap(px(12.0))
             .w_full()
             .px(px(14.0))
@@ -1125,18 +1070,13 @@ impl Render for QuickSearchDialog {
             .text_color(fg_muted)
             .child(footer_left)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                h_stack(10.0)
                     .child(format!("↑↓ {}", tr!(cx, "search.hint_navigate")))
                     .child(format!("↵ {}", tr!(cx, "search.hint_open")))
                     .child(format!("Tab {}", tr!(cx, "search.hint_scope"))),
             );
 
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = v_flex()
             .w_full()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 match event.keystroke.key.as_str() {

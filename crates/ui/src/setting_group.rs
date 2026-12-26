@@ -3,7 +3,7 @@ use gpui::{
     Window, div, px,
 };
 
-use crate::styled_ext::UiSize;
+use crate::styled_ext::{UiSize, h_between, h_stack, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 /// Grouped setting card stacking rows separated by delicate 1px hairlines.
@@ -65,9 +65,7 @@ impl RenderOnce for SettingGroup {
         let theme = cx.theme();
         let row_count = self.rows.len();
 
-        let mut card = div()
-            .flex()
-            .flex_col()
+        let mut card = v_flex()
             .w_full()
             .min_w_0()
             .rounded(px(12.0))
@@ -87,8 +85,8 @@ impl RenderOnce for SettingGroup {
             return card;
         }
 
-        let mut section = div().flex().flex_col().w_full().min_w_0().gap(px(10.0));
-        let mut header = div().flex().flex_col().gap(px(3.0));
+        let mut section = v_stack(10.0).w_full().min_w_0();
+        let mut header = v_stack(3.0);
 
         if let Some(title) = self.title {
             header = header.child(
@@ -207,7 +205,7 @@ impl RenderOnce for SettingRow {
             (16.0, 13.0)
         };
 
-        let title_line = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+        let title_line = h_stack(6.0).flex_wrap().child(
             div()
                 .text_size(px(if self.compact { 13.0 } else { 13.5 }))
                 .font_weight(FontWeight::MEDIUM)
@@ -215,10 +213,7 @@ impl RenderOnce for SettingRow {
                 .child(self.title),
         );
 
-        let mut labels = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
+        let mut labels = v_stack(3.0)
             .min_w(if self.stacked { px(0.0) } else { px(120.0) })
             .flex_1()
             .child(title_line);
@@ -233,10 +228,7 @@ impl RenderOnce for SettingRow {
         }
 
         let label_block = if let Some(icon) = self.leading_icon {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
+            h_stack(10.0)
                 .flex_1()
                 .min_w(if self.stacked { px(0.0) } else { px(120.0) })
                 .child(div().flex_shrink_0().child(icon))
@@ -246,10 +238,7 @@ impl RenderOnce for SettingRow {
         };
 
         if self.stacked {
-            let mut header = div()
-                .flex()
-                .items_center()
-                .justify_between()
+            let mut header = h_between()
                 .gap(px(12.0))
                 .w_full()
                 .min_h(UiSize::Xs.height())
@@ -259,10 +248,7 @@ impl RenderOnce for SettingRow {
                 header = header.child(div().flex_shrink_0().child(action));
             }
 
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
+            let mut row = v_stack(10.0)
                 .w_full()
                 .px(px(pad_x))
                 .py(px(pad_y))
@@ -275,10 +261,7 @@ impl RenderOnce for SettingRow {
             return row;
         }
 
-        let mut row = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut row = h_between()
             .gap(px(16.0))
             .w_full()
             .px(px(pad_x))

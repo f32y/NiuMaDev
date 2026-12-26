@@ -17,7 +17,7 @@ use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotItemEventType, BotItemRecord, BotItemStatus};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, TextInputView, UiSize,
-    UiTone, tooltip_text,
+    UiTone, h_between, h_stack, tooltip_text, v_stack,
 };
 use serde_json::Value;
 
@@ -208,20 +208,14 @@ impl BotItemsTab {
                     .is_some_and(|first| first.id == item.id)
             });
 
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        let mut card = v_stack(8.0)
             .p(px(10.0))
             .rounded(px(7.0))
             .bg(theme.bg_canvas)
             .border_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(6.0))
                     .child(
                         div()
@@ -251,7 +245,7 @@ impl BotItemsTab {
             );
 
         if !options.is_empty() {
-            let mut option_row = div().flex().items_center().gap(px(6.0)).flex_wrap();
+            let mut option_row = h_stack(6.0).flex_wrap();
 
             for (idx, option_text) in options.iter().enumerate() {
                 let target_id = item_id.clone();
@@ -284,10 +278,7 @@ impl BotItemsTab {
             let target_id = item_id.clone();
 
             card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .child(div().flex_1().min_w_0().child(self.answer_input.clone()))
                     .child(
                         Button::new(
@@ -370,20 +361,14 @@ impl BotItemsTab {
         let current_ms = now_ms();
 
         let mut card = bot_card(6.0, cx).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(6.0))
                 .child(
-                    div()
+                    h_stack(6.0)
                         .id(SharedString::from(format!(
                             "bot-item-header-{}",
                             item.id.as_str()
                         )))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
                         .flex_1()
                         .min_w_0()
                         .cursor_pointer()
@@ -412,10 +397,7 @@ impl BotItemsTab {
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
+                    h_stack(4.0)
                         .flex_shrink_0()
                         .child(
                             div()
@@ -488,10 +470,7 @@ impl BotItemsTab {
                     let summary = format_item_event_summary(ev.event_type, &ev.payload);
 
                     timeline = timeline.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .gap(px(6.0))
                             .text_size(px(11.0))
                             .child(
@@ -695,25 +674,19 @@ impl Render for BotItemsTab {
             )
         };
 
-        let mut container = div().flex().flex_col().gap(px(12.0)).w_full();
+        let mut container = v_stack(12.0).w_full();
 
         if !self.cached_needs_you.is_empty() {
             let needs_you_items = Rc::clone(&self.cached_needs_you);
 
-            let mut pinned = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
+            let mut pinned = v_stack(8.0)
                 .p(px(10.0))
                 .rounded(px(8.0))
                 .bg(bg_panel)
                 .border_1()
                 .border_color(accent.opacity(0.45))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                    h_stack(6.0)
                         .child(
                             Icon::new(IconName::CircleAlert)
                                 .size(px(14.0))
@@ -736,14 +709,9 @@ impl Render for BotItemsTab {
         }
 
         // Filter chips + New Item toggle row.
-        let mut filter_bar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .flex_wrap();
+        let mut filter_bar = h_between().gap(px(6.0)).flex_wrap();
 
-        let mut chips = div().flex().items_center().gap(px(4.0)).flex_wrap();
+        let mut chips = h_stack(4.0).flex_wrap();
 
         for filter in ITEM_FILTERS {
             let is_selected = self.item_filter == filter;
@@ -803,7 +771,7 @@ impl Render for BotItemsTab {
                 tr!(cx, "bot.items_empty"),
             ));
         } else {
-            let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
+            let mut list = v_stack(8.0).w_full();
             for item in items.iter() {
                 list = list.child(self.render_item_card(item, cx));
             }

@@ -22,7 +22,7 @@ use nmd_protocol::quota::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, Spinner, UiSize, UiTone, tooltip_text,
+    Memoized, Spinner, UiSize, UiTone, h_between, h_flex, h_stack, tooltip_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -387,11 +387,8 @@ impl UsageSettingsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let mut title_line = div()
-            .flex()
+        let mut title_line = h_stack(6.0)
             .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
             .child(
                 div()
                     .text_size(px(13.5))
@@ -409,7 +406,7 @@ impl UsageSettingsPanel {
             title_line = title_line.child(Badge::new(plan).tone(UiTone::Accent).compact());
         }
 
-        let mut identity_col = div().flex().flex_col().min_w_0().child(title_line);
+        let mut identity_col = v_flex().min_w_0().child(title_line);
 
         if let Some(email) = card_data.email.clone() {
             identity_col = identity_col.child(
@@ -424,7 +421,7 @@ impl UsageSettingsPanel {
             );
         }
 
-        let mut right_actions = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+        let mut right_actions = h_stack(8.0).flex_shrink_0();
 
         if let Some(label) = card_data.source_label.clone()
             && card_data.has_data
@@ -463,15 +460,10 @@ impl UsageSettingsPanel {
             .justify_between()
             .gap(px(12.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                h_stack(10.0)
                     .min_w_0()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .justify_center()
                             .size(px(32.0))
                             .flex_shrink_0()
@@ -510,10 +502,7 @@ impl UsageSettingsPanel {
         let body: AnyElement = if card_data.has_data {
             self.render_quota_data_body(card_data, display_mode, current_ms, cx)
         } else if card_data.is_fetching {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .py(px(6.0))
                 .child(Spinner::new().size(px(14.0)).color(theme.fg_muted))
                 .child(
@@ -527,7 +516,7 @@ impl UsageSettingsPanel {
             let pid_retry = card_data.provider_id.clone();
             let store_retry = self.store.clone();
 
-            let mut msg_col = div().flex().flex_col().min_w_0().child(
+            let mut msg_col = v_flex().min_w_0().child(
                 div()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
@@ -545,10 +534,7 @@ impl UsageSettingsPanel {
                 );
             }
 
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(12.0))
                 .rounded(px(8.0))
                 .border_1()
@@ -593,10 +579,7 @@ impl UsageSettingsPanel {
             let pid_check = card_data.provider_id.clone();
             let store_check = self.store.clone();
 
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(12.0))
                 .py(px(4.0))
                 .child(
@@ -637,10 +620,10 @@ impl UsageSettingsPanel {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let mut container = div().flex().flex_col().gap(px(14.0));
+        let mut container = v_stack(14.0);
 
         for group in &card_data.window_groups {
-            let mut rows = div().flex().flex_col().gap(px(12.0));
+            let mut rows = v_stack(12.0);
 
             for cached_win in &group.windows {
                 let window = &cached_win.window;
@@ -657,7 +640,7 @@ impl UsageSettingsPanel {
                     QuotaHealthTone::Ok => theme.fg_primary,
                 };
 
-                let mut left_label = div().flex().items_center().gap(px(8.0)).min_w_0().child(
+                let mut left_label = h_stack(8.0).min_w_0().child(
                     div()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -693,10 +676,7 @@ impl UsageSettingsPanel {
                     );
                 }
 
-                let mut win_col = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
+                let mut win_col = v_stack(6.0)
                     .child(
                         div()
                             .flex()
@@ -722,10 +702,7 @@ impl UsageSettingsPanel {
                     ));
 
                 if reset_duration.is_some() || exact_reset.is_some() {
-                    let mut reset_row = div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    let mut reset_row = h_between()
                         .gap(px(8.0))
                         .text_size(px(11.0))
                         .text_color(theme.fg_muted)
@@ -746,7 +723,7 @@ impl UsageSettingsPanel {
             }
 
             if let Some(title) = group.title.clone() {
-                let mut group_header = div().flex().flex_col().gap(px(2.0)).child(
+                let mut group_header = v_stack(2.0).child(
                     div()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -764,10 +741,7 @@ impl UsageSettingsPanel {
                 }
 
                 container = container.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
+                    v_stack(10.0)
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme.border_subtle)
@@ -794,25 +768,17 @@ impl UsageSettingsPanel {
             })
             .compact();
 
-            let mut top_row = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "quota.extra_usage")),
-                        )
-                        .child(status_badge),
-                );
+            let mut top_row = h_between().gap(px(8.0)).child(
+                h_stack(8.0)
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "quota.extra_usage")),
+                    )
+                    .child(status_badge),
+            );
 
             if let Some(detail) = extra.detail_text.clone() {
                 top_row = top_row.child(
@@ -825,10 +791,7 @@ impl UsageSettingsPanel {
                 );
             }
 
-            let mut extra_section = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
+            let mut extra_section = v_stack(8.0)
                 .pt(px(12.0))
                 .border_t_1()
                 .border_color(theme.border_subtle)
@@ -928,10 +891,7 @@ impl UsageSettingsPanel {
             })
         };
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+        h_between()
             .gap(px(12.0))
             .rounded(px(8.0))
             .border_1()
@@ -947,9 +907,7 @@ impl UsageSettingsPanel {
                     .min_w_0()
                     .child(Icon::new(icon).size(px(15.0)).color(theme.fg_muted))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
                             .min_w_0()
                             .child(
                                 div()
@@ -1016,17 +974,11 @@ impl Render for UsageSettingsPanel {
             });
         });
 
-        let toolbar = div()
-            .flex()
+        let toolbar = h_between()
             .flex_wrap()
-            .items_center()
-            .justify_between()
             .gap(px(12.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .text_size(px(11.5))
                     .text_color(theme.fg_muted)
                     .child(
@@ -1043,14 +995,7 @@ impl Render for UsageSettingsPanel {
                     .child("·")
                     .child(last_updated_text),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(mode_control)
-                    .child(refresh_all_btn),
-            );
+            .child(h_stack(8.0).child(mode_control).child(refresh_all_btn));
 
         let mut root = div()
             .id("settings-usage-section")
@@ -1063,11 +1008,8 @@ impl Render for UsageSettingsPanel {
         if cache.cards.is_empty() {
             root = root.child(
                 Card::new().hairline().padding(16.0).child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_stack(12.0)
                         .items_center()
-                        .gap(px(12.0))
                         .child(
                             EmptyState::new(IconName::Gauge, tr!(cx, "quota.empty_title"))
                                 .description(tr!(cx, "quota.empty_desc")),
@@ -1089,7 +1031,7 @@ impl Render for UsageSettingsPanel {
                 ),
             );
         } else {
-            let mut list = div().flex().flex_col().gap(px(12.0));
+            let mut list = v_stack(12.0);
 
             for card_data in &cache.cards {
                 list = list.child(self.render_provider_card(

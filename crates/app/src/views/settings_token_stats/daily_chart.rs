@@ -8,7 +8,7 @@ use nmd_i18n::tr;
 use nmd_protocol::token_usage::format_compact_token_count;
 use nmd_ui::{
     ActiveTheme, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
-    StructuredTooltipFooterRow, StructuredTooltipRow, Theme,
+    StructuredTooltipFooterRow, StructuredTooltipRow, Theme, h_stack,
 };
 
 use crate::views::token_stats_helpers::{
@@ -178,12 +178,7 @@ pub(super) fn render_daily_chart(
         })
         .collect();
 
-    let mut legend = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .mt(px(12.0));
+    let mut legend = h_stack(6.0).flex_wrap().mt(px(12.0));
 
     for (idx, series) in all_series.into_iter().enumerate() {
         let is_hidden = hidden_keys.contains(series);
@@ -198,11 +193,8 @@ pub(super) fn render_daily_chart(
         let border_hover = theme.border_strong;
         let toggle = on_toggle_series.clone();
 
-        let mut chip = div()
+        let mut chip = h_stack(6.0)
             .id(("token-chart-legend", idx))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
             .px(px(8.0))
             .py(px(3.0))
             .rounded(px(6.0))

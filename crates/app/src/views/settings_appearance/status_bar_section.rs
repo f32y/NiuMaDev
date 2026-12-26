@@ -13,6 +13,7 @@ use nmd_i18n::tr;
 use nmd_storage::preferences::{DEFAULT_STATUS_BAR_ITEMS, StatusBarItemId};
 use nmd_ui::{
     ActiveTheme, Button, DragGrip, DragPreviewPill, Icon, IconName, SettingGroup, UiSize,
+    h_between, h_flex, h_stack, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -170,9 +171,7 @@ impl StatusBarEditorSection {
         });
         let lane_hovered = active_target.is_some();
 
-        let badge = div()
-            .flex()
-            .items_center()
+        let badge = h_flex()
             .justify_center()
             .min_w(px(20.0))
             .px(px(7.0))
@@ -192,16 +191,10 @@ impl StatusBarEditorSection {
             })
             .child(lane_len.to_string());
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let header = h_between()
             .gap(px(8.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
+                h_stack(7.0)
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -394,13 +387,11 @@ impl StatusBarEditorSection {
                     chip = chip.opacity(0.3);
                 }
 
-                let mut slot = div()
+                let mut slot = h_flex()
                     .id(SharedString::from(format!(
                         "settings-status-bar-slot-{slug}"
                     )))
                     .relative()
-                    .flex()
-                    .items_center()
                     .p(px(4.0))
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<DraggedStatusBarItem>, _window, cx| {
@@ -455,10 +446,7 @@ impl StatusBarEditorSection {
             }
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        v_stack(8.0)
             .w_full()
             .px(px(16.0))
             .py(px(13.0))
@@ -484,31 +472,23 @@ impl StatusBarEditorSection {
             .row(self.render_status_bar_lane(StatusBarLane::Available, &available, active_drag, cx))
             .row(self.render_status_bar_lane(StatusBarLane::Active, &active, active_drag, cx))
             .row(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .child(
-                        Button::new(
-                            "settings-status-bar-reset",
-                            tr!(cx, "settings.reset_default"),
-                        )
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .icon(IconName::RotateCcw)
-                        .on_click(move |_event, _window, cx| {
-                            store_reset.update(cx, |store, cx| {
-                                store.update_prefs(
-                                    |p| {
-                                        p.status_bar_items = Some(DEFAULT_STATUS_BAR_ITEMS.to_vec())
-                                    },
-                                    cx,
-                                );
-                            });
-                        }),
-                    ),
+                h_flex().justify_end().px(px(16.0)).py(px(10.0)).child(
+                    Button::new(
+                        "settings-status-bar-reset",
+                        tr!(cx, "settings.reset_default"),
+                    )
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .icon(IconName::RotateCcw)
+                    .on_click(move |_event, _window, cx| {
+                        store_reset.update(cx, |store, cx| {
+                            store.update_prefs(
+                                |p| p.status_bar_items = Some(DEFAULT_STATUS_BAR_ITEMS.to_vec()),
+                                cx,
+                            );
+                        });
+                    }),
+                ),
             )
             .into_any_element()
     }

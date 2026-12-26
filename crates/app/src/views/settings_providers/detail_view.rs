@@ -12,7 +12,8 @@ use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Divider, Icon, IconButton, IconName, ProviderIcon,
     ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl,
-    SelectOption, SettingGroup, SettingRow, StatusDot, ToggleSwitch, UiSize, UiTone,
+    SelectOption, SettingGroup, SettingRow, StatusDot, ToggleSwitch, UiSize, UiTone, h_stack,
+    v_stack,
 };
 
 use super::env_editor::EnvEditorTarget;
@@ -64,10 +65,7 @@ impl ProvidersSettingsPanel {
         }));
 
         (
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
+            h_stack(10.0)
                 .child(
                     Badge::new(tr!(
                         cx,
@@ -84,10 +82,7 @@ impl ProvidersSettingsPanel {
                         .child(checked_label),
                 )
                 .into_any_element(),
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .child(refresh_btn)
                 .child(
                     Button::new("providers-add-btn", tr!(cx, "providers_page.add_provider"))
@@ -114,16 +109,10 @@ impl ProvidersSettingsPanel {
             .filter(|entry| entry.enabled && !entry.name.trim().is_empty())
             .count();
 
-        let mut list =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .p(px(10.0))
-                .child(RailSectionLabel::new(tr!(
-                    cx,
-                    "providers_page.rail_providers"
-                )));
+        let mut list = v_stack(4.0).p(px(10.0)).child(RailSectionLabel::new(tr!(
+            cx,
+            "providers_page.rail_providers"
+        )));
 
         for (index, provider) in providers.iter().enumerate() {
             let selected = self.selection == RailSelection::Provider(provider.id.clone());
@@ -175,10 +164,7 @@ impl ProvidersSettingsPanel {
                         }),
                 )
                 .subtitle(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
+                    h_stack(5.0)
                         .child(StatusDot::new(dot_tone).size(6.0))
                         .child(
                             div()
@@ -265,7 +251,7 @@ impl ProvidersSettingsPanel {
 
         let logo = resolve_provider_logo(Some(draft.base.ty()), Some(draft.base.icon.as_str()));
         let driver_label = driver_display_label(draft.base.ty());
-        let mut actions = div().flex().items_center().gap(px(6.0));
+        let mut actions = h_stack(6.0);
 
         if !is_default && draft.base.enabled {
             let id_for_default = provider_id.clone();
@@ -328,10 +314,7 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        let mut title_row = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        let mut title_row = h_stack(8.0)
             .w_full()
             .min_w_0()
             .child(
@@ -368,10 +351,7 @@ impl ProvidersSettingsPanel {
                 .child(Badge::new(tr!(cx, "providers_page.default_badge")).tone(UiTone::Accent));
         }
 
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+        let header = v_stack(10.0)
             .w_full()
             .pb(px(14.0))
             .border_b_1()
@@ -379,7 +359,7 @@ impl ProvidersSettingsPanel {
             .child(title_row)
             .child(actions);
 
-        let mut body = div().flex().flex_col().gap(px(18.0)).w_full().child(header);
+        let mut body = v_stack(18.0).w_full().child(header);
 
         if let Some(verify_snap) = &draft.verify_result {
             body = body.child(render_verify_banner(verify_snap, cx));
@@ -406,12 +386,7 @@ impl ProvidersSettingsPanel {
         );
 
         if matches!(draft.base.options, ProviderOptions::Acp(_)) {
-            let mut icon_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .w_full();
+            let mut icon_row = h_stack(6.0).flex_wrap().w_full();
 
             for (index, &(key, logo)) in ACP_ICON_OPTIONS.iter().enumerate() {
                 let selected = ProviderLogo::from_icon_key(&draft.base.icon) == Some(logo);

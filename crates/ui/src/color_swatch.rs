@@ -3,7 +3,7 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::Selectable;
+use crate::styled_ext::{Selectable, h_stack};
 use crate::theme::{ActiveTheme, parse_css_color};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -59,11 +59,8 @@ impl RenderOnce for ColorSwatchPill {
             (theme.bg_control, theme.border_subtle)
         };
 
-        let mut pill = div()
+        let mut pill = h_stack(6.0)
             .id(self.id)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
             .h(px(30.0))
             .px(px(10.0))
             .rounded_full()

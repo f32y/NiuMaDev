@@ -15,7 +15,8 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, tooltip_text,
+    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, StyledExt,
+    h_stack, tooltip_text, v_flex, v_stack,
 };
 
 use super::super::app_actions::emit_err_toast;
@@ -431,7 +432,7 @@ impl SidebarView {
         let is_open = self.disclosures.is_open(&ws_key);
         let is_mounted = self.disclosures.is_mounted(&ws_key);
         let initial_open = self.disclosures.initial_open(&ws_key);
-        let mut group = div().flex().flex_col().child(ws_header);
+        let mut group = v_flex().child(ws_header);
 
         if !is_mounted {
             return group;
@@ -439,11 +440,8 @@ impl SidebarView {
 
         // Put the 1px spacing inside the collapsible body so collapsing to 0px and unmounting
         // produces zero vertical jump for sibling workspaces below.
-        let mut body = div()
+        let mut body = v_stack(1.0)
             .relative()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
             .pt(px(1.0))
             .pl(px(WORKSPACE_TAB_BODY_INDENT))
             .w_full();
@@ -736,7 +734,7 @@ impl SidebarView {
             pinned: chat.pinned,
         };
 
-        let mut title_cluster = div().flex().items_center().gap(px(4.0)).flex_1().min_w_0();
+        let mut title_cluster = h_stack(4.0).flex_1().min_w_0();
 
         if chat.pinned {
             let pin_id = chat.chat_id.clone();
@@ -934,10 +932,7 @@ impl SidebarView {
             pinned: false,
         };
 
-        let title_cluster = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let title_cluster = h_stack(6.0)
             .flex_1()
             .min_w_0()
             .child(
@@ -1113,9 +1108,7 @@ fn render_sidebar_tab_title(
 ) -> Div {
     div()
         .debug_selector(move || dbg.clone())
-        .flex_1()
-        .min_w_0()
-        .truncate()
+        .ellipsis()
         .text_size(px(13.0))
         .line_height(px(18.0))
         .font_weight(FontWeight::NORMAL)
@@ -1230,10 +1223,7 @@ fn render_terminal_trailing_status(
         };
 
         return Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
+            h_stack(4.0)
                 .child(div().size(px(6.0)).rounded_full().bg(theme.warn))
                 .child(
                     div()

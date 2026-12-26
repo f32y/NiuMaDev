@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::scroll_area::ScrollArea;
+use crate::styled_ext::v_flex;
 use crate::text_input::TextInputView;
 use crate::theme::ActiveTheme;
 
@@ -145,7 +146,7 @@ impl RenderOnce for SearchablePickerBody {
         let on_move = self.on_move_selection;
         let on_escape = self.on_escape;
 
-        let mut body = div().flex().flex_col().gap(self.gap);
+        let mut body = v_flex().gap(self.gap);
 
         if let Some(selector) = self.debug_selector {
             body = body.debug_selector(move || selector.to_string());

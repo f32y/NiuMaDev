@@ -7,7 +7,9 @@ use gpui::{
     Styled, div, px,
 };
 use nmd_i18n::tr;
-use nmd_ui::{Button, Disableable, IconName, ProgressBar, Theme, UiSize, UiTone};
+use nmd_ui::{
+    Button, Disableable, IconName, ProgressBar, Theme, UiSize, UiTone, h_between, v_stack,
+};
 use nmd_updater::UpdateDownloadProgress;
 
 use super::settings_helpers::format_compact_byte_size;
@@ -200,16 +202,10 @@ pub(super) fn render_download_progress(
     gap_px: f32,
     theme: &Theme,
 ) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(gap_px))
+    v_stack(gap_px)
         .child(ProgressBar::new((progress.percent / 100.0) as f32).height(bar_height))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .text_size(px(font_size))
                 .text_color(theme.fg_muted)
                 .child(format_progress_bytes(progress))

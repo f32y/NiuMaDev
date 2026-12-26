@@ -5,7 +5,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::UiTone;
+use crate::styled_ext::{UiTone, h_flex, h_stack};
 use crate::theme::ActiveTheme;
 
 /// Compact pill status badge using semantic surface tints.
@@ -70,10 +70,7 @@ impl RenderOnce for Badge {
             (8.0, 2.0, 11.0, 11.0)
         };
 
-        let mut badge = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+        let mut badge = h_stack(4.0)
             .px(px(px_val))
             .py(px(py_val))
             .rounded_full()
@@ -144,10 +141,7 @@ impl RenderOnce for Chip {
             theme.fg_primary
         };
 
-        let mut chip = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+        let mut chip = h_stack(4.0)
             .px(px(6.0))
             .py(px(1.5))
             .rounded(px(5.0))
@@ -212,9 +206,7 @@ impl RenderOnce for Kbd {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        div()
-            .flex()
-            .items_center()
+        h_flex()
             .justify_center()
             .px(px(6.0))
             .py(px(2.0))

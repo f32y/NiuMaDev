@@ -19,7 +19,7 @@ use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
     ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, RenderCounter,
-    tooltip_text,
+    h_stack, tooltip_text, v_stack,
 };
 
 use super::settings_helpers::observe_theme_locale;
@@ -302,21 +302,15 @@ impl StatusBar {
                 let theme = cx.theme();
                 let row_hover = theme.bg_control;
 
-                let mut sheet = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .w(px(230.0))
-                    .p(px(6.0))
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "status_bar.configure")),
-                    );
+                let mut sheet = v_stack(2.0).w(px(230.0)).p(px(6.0)).child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "status_bar.configure")),
+                );
 
                 for item in &items {
                     let label = match item.id {
@@ -330,11 +324,8 @@ impl StatusBar {
                     let store = store.clone();
                     let toggle_id = SharedString::from(format!("status-bar-item-{item_id:?}"));
 
-                    let row = div()
+                    let row = h_stack(8.0)
                         .id(SharedString::from(format!("status-bar-row-{item_id:?}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
                         .w_full()
                         .px(px(8.0))
                         .py(px(6.0))
@@ -367,10 +358,7 @@ impl Render for StatusBar {
         let theme = cx.theme();
         let entries = self.render_visible_items(cx);
 
-        let mut left = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        let mut left = h_stack(8.0)
             .min_w_0()
             .flex_1()
             .font_family(theme.mono_font_family.clone())

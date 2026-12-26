@@ -9,6 +9,7 @@ use gpui::{
 use crate::assets::{
     PRIMITIVE_DOT_CIRCLE_SVG, PRIMITIVE_TERMINAL_CARET_SVG, PRIMITIVE_TERMINAL_CHEVRON_SVG,
 };
+use crate::styled_ext::h_flex;
 use crate::theme::ActiveTheme;
 
 /// Global cycle period for the 2x2 clockwise dot-chase spinner (`1400ms`).
@@ -356,11 +357,9 @@ impl RenderOnce for UnreadPingDot {
         let core_px = f32::from(self.size).max(4.0);
         let outer_px = core_px * 2.0;
 
-        let mut container = div()
+        let mut container = h_flex()
             .id(self.id)
             .relative()
-            .flex()
-            .items_center()
             .justify_center()
             .size(px(outer_px))
             .flex_shrink_0();
@@ -393,9 +392,7 @@ pub fn render_status_dot_ring(color: Hsla, size: Pixels) -> AnyElement {
     let size_px = f32::from(size).max(8.0);
     let core = (size_px * 0.5).clamp(4.0, 8.0);
 
-    div()
-        .flex()
-        .items_center()
+    h_flex()
         .justify_center()
         .size(px(size_px))
         .rounded_full()

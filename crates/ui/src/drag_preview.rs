@@ -5,6 +5,7 @@ use gpui::{
     Styled, Window, div, px,
 };
 
+use crate::styled_ext::{h_stack, v_stack};
 use crate::theme::ActiveTheme;
 
 /// Floating cursor-following drag preview pill used by sidebar tabs, queued prompts, and
@@ -61,10 +62,7 @@ impl RenderOnce for DragPreviewPill {
             theme.accent_border
         };
 
-        let mut pill = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let mut pill = h_stack(6.0)
             .px(px(10.0))
             .py(px(5.0))
             .rounded(px(8.0))
@@ -123,23 +121,7 @@ impl RenderOnce for DragGrip {
         div()
             .flex()
             .gap(px(2.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(dot())
-                    .child(dot())
-                    .child(dot()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(dot())
-                    .child(dot())
-                    .child(dot()),
-            )
+            .child(v_stack(2.0).child(dot()).child(dot()).child(dot()))
+            .child(v_stack(2.0).child(dot()).child(dot()).child(dot()))
     }
 }

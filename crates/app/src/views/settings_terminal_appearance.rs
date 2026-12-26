@@ -27,7 +27,7 @@ use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
     IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, SelectAlign, SelectOption,
     SettingRow, TextAreaView, TextInputView, Theme, UiSize, UiTone, dismiss_active_select,
-    parse_css_color,
+    h_between, h_stack, parse_css_color, v_stack,
 };
 use uuid::Uuid;
 
@@ -938,7 +938,7 @@ impl TerminalAppearanceSection {
             purple,
         } = colors;
 
-        let mut swatch_bar = div().flex().items_center().gap(px(4.0));
+        let mut swatch_bar = h_stack(4.0);
 
         for color in [bg, fg, green, red, blue, yellow, cyan, purple] {
             swatch_bar = swatch_bar.child(
@@ -965,10 +965,7 @@ impl TerminalAppearanceSection {
             .font_family(mono_font)
             .text_size(px(12.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .pb(px(4.0))
                     .child(
                         div()
@@ -980,19 +977,13 @@ impl TerminalAppearanceSection {
                     .child(swatch_bar),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .child(div().text_color(blue).child("~/niumadev"))
                     .child(div().text_color(purple).child("main"))
                     .child(div().text_color(fg).child("$ cargo test --locked")),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .child(div().text_color(green).child("ok"))
                     .child(div().text_color(fg).child("nmd_terminal::ghostty"))
                     .child(
@@ -1005,10 +996,7 @@ impl TerminalAppearanceSection {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .child(div().text_color(yellow).child("warn"))
                     .child(div().text_color(cyan).child("0.04s"))
                     .child(div().text_color(red).child("0 failed"))
@@ -1032,10 +1020,7 @@ impl TerminalAppearanceSection {
             }
         });
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
+        let mut body = v_stack(12.0)
             .px(px(16.0))
             .py(px(12.0))
             .child(self.render_mock_terminal_preview_colors(
@@ -1044,11 +1029,8 @@ impl TerminalAppearanceSection {
                 cx,
             ))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_stack(8.0)
                     .flex_wrap()
-                    .gap(px(8.0))
                     .child(
                         Button::new(
                             "terminal-scheme-customize",
@@ -1152,7 +1134,7 @@ impl TerminalAppearanceSection {
                     .child(tr!(cx, "terminal_appearance.custom_schemes_empty")),
             );
         } else {
-            let mut chips = div().flex().items_center().flex_wrap().gap(px(8.0));
+            let mut chips = h_stack(8.0).flex_wrap();
 
             for (idx, chip) in cache.custom_chips.iter().enumerate() {
                 let scheme_id_edit = chip.id.clone();
@@ -1161,10 +1143,7 @@ impl TerminalAppearanceSection {
                 let scheme_name_del = chip.name.to_string();
 
                 chips = chips.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                    h_stack(6.0)
                         .pl(px(8.0))
                         .pr(px(4.0))
                         .py(px(4.0))
@@ -1173,10 +1152,7 @@ impl TerminalAppearanceSection {
                         .border_color(theme.border_subtle)
                         .bg(theme.bg_control)
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.0))
+                            h_stack(2.0)
                                 .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.bg))
                                 .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.fg))
                                 .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.accent))
@@ -1286,10 +1262,7 @@ impl TerminalAppearanceSection {
                                     .child(field.label(cx)),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
+                                h_stack(6.0)
                                     .child(
                                         div()
                                             .size(px(20.0))
@@ -1305,10 +1278,7 @@ impl TerminalAppearanceSection {
                 }
             }
 
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
+            v_stack(6.0)
                 .child(
                     div()
                         .text_size(px(11.5))
@@ -1338,10 +1308,7 @@ impl TerminalAppearanceSection {
             .border_color(theme.accent_border)
             .bg(theme.bg_frame)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -1359,10 +1326,7 @@ impl TerminalAppearanceSection {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                h_stack(10.0)
                     .child(div().flex_1().min_w_0().child(editor.name_input.clone()))
                     .child(enum_segmented_control(
                         "terminal-scheme-editor-appearance",
@@ -1411,11 +1375,8 @@ impl TerminalAppearanceSection {
 
         box_el
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_stack(8.0)
                     .justify_end()
-                    .gap(px(8.0))
                     .child(
                         Button::new("terminal-scheme-editor-cancel", tr!(cx, "common.cancel"))
                             .size(UiSize::Xs)
@@ -1446,10 +1407,7 @@ impl Render for TerminalAppearanceSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_schemes_cache(cx);
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
+        v_stack(18.0)
             .child(self.render_font_card(cx))
             .child(self.render_schemes_card(cx))
     }

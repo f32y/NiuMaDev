@@ -6,6 +6,7 @@ use gpui::{
 use super::tooltip::StructuredTooltipData;
 use super::{analytics_card_header, compute_stacked_bar_heights};
 use crate::card::Card;
+use crate::styled_ext::v_flex;
 use crate::theme::ActiveTheme;
 
 /// Single vertical bar column inside a `StackedBarChartCard`.
@@ -92,9 +93,7 @@ impl RenderOnce for StackedBarChartCard {
             let segment_heights =
                 compute_stacked_bar_heights(&column.segments, self.max_value, self.plot_height);
 
-            let mut bar_fill = div()
-                .flex()
-                .flex_col()
+            let mut bar_fill = v_flex()
                 .w_full()
                 .rounded_t(px(if compact { 2.0 } else { 3.0 }))
                 .overflow_hidden();
@@ -107,10 +106,8 @@ impl RenderOnce for StackedBarChartCard {
 
             let tooltip_data = column.tooltip;
 
-            let stack = div()
+            let stack = v_flex()
                 .id((self.id.clone(), idx))
-                .flex()
-                .flex_col()
                 .justify_end()
                 .w_full()
                 .h(px(self.plot_height))
@@ -120,9 +117,7 @@ impl RenderOnce for StackedBarChartCard {
                 .tooltip(move |_window, cx| tooltip_data.clone().into_tooltip_view(cx))
                 .child(bar_fill);
 
-            let mut col = div()
-                .flex()
-                .flex_col()
+            let mut col = v_flex()
                 .items_center()
                 .flex_1()
                 .min_w_0()
@@ -160,9 +155,7 @@ impl RenderOnce for StackedBarChartCard {
             columns_el = columns_el.child(col.child(bar_host).child(x_axis));
         }
 
-        let mut body = div()
-            .flex()
-            .flex_col()
+        let mut body = v_flex()
             .child(analytics_card_header(
                 self.title,
                 self.subtitle,

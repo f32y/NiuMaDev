@@ -5,6 +5,7 @@ use gpui::{
 
 use super::{analytics_card_header, mono_pill};
 use crate::card::Card;
+use crate::styled_ext::{h_between, h_stack, v_flex, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tooltip::tooltip_text;
 
@@ -139,10 +140,10 @@ impl RenderOnce for IntensityHeatmapCard {
 
         let cols_per_row = self.cols_per_row;
         let cell_height = if cols_per_row <= 7 { 22.0 } else { 16.0 };
-        let mut grid = div().flex().flex_col().gap(px(4.0));
+        let mut grid = v_stack(4.0);
 
         for (row_idx, chunk) in self.cells.chunks(cols_per_row).enumerate() {
-            let mut row = div().flex().items_center().gap(px(4.0)).w_full();
+            let mut row = h_stack(4.0).w_full();
 
             for (col_idx, cell) in chunk.iter().enumerate() {
                 let (fill, border) = heatmap_intensity_colors(cell.intensity, theme);
@@ -168,7 +169,7 @@ impl RenderOnce for IntensityHeatmapCard {
             grid = grid.child(row);
         }
 
-        let mut swatches = div().flex().items_center().gap(px(3.0));
+        let mut swatches = h_stack(3.0);
 
         for level in HeatmapIntensity::ALL {
             let (fill, border) = heatmap_intensity_colors(level, theme);
@@ -183,20 +184,14 @@ impl RenderOnce for IntensityHeatmapCard {
             );
         }
 
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let footer = h_between()
             .gap(px(8.0))
             .mt(px(12.0))
             .text_size(px(10.0))
             .text_color(theme.fg_muted)
             .child(self.first_label)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .child(self.less_label)
                     .child(swatches)
                     .child(self.more_label),
@@ -210,9 +205,7 @@ impl RenderOnce for IntensityHeatmapCard {
         }
 
         card.child(
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .flex_1()
                 .justify_between()
                 .w_full()

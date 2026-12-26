@@ -8,7 +8,7 @@ use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::token_usage::{TokenUsageSessionEntry, format_compact_token_count};
 use nmd_ui::{
     ActiveTheme, AnalyticsTableCard, ProviderIcon, ProviderLogo, RankedBarRow, RankedBreakdownCard,
-    TableColumn, mono_pill, mono_table_cell, tooltip_text,
+    StyledExt, TableColumn, h_stack, mono_pill, mono_table_cell, tooltip_text,
 };
 
 use crate::views::token_stats_helpers::{
@@ -155,9 +155,7 @@ pub(super) fn render_recent_sessions_table(
 
             let mut model_cell = div()
                 .id(("token-session-model", idx))
-                .flex_1()
-                .min_w_0()
-                .truncate()
+                .ellipsis()
                 .text_color(theme.fg_muted)
                 .child(model_text);
 
@@ -165,10 +163,7 @@ pub(super) fn render_recent_sessions_table(
                 model_cell = model_cell.tooltip(tooltip_text(session.models_used.join(", ")));
             }
 
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            let mut row = h_stack(8.0)
                 .py(px(7.0))
                 .text_size(px(11.5))
                 .child(

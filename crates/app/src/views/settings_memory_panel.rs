@@ -11,7 +11,9 @@ use gpui::{
 use nmd_app_core::{LifecycleRequest, TabCloseScope, WorkspaceTabRef};
 use nmd_base::format::format_iec_bytes;
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, UiSize, UiTone};
+use nmd_ui::{
+    ActiveTheme, Badge, Button, Icon, IconName, UiSize, UiTone, h_between, h_stack, v_flex, v_stack,
+};
 
 use super::ShellOverlayState;
 use super::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch};
@@ -239,12 +241,9 @@ impl MemoryDiagnosticsPanel {
             .map_or_else(|| "N/A".to_string(), format_mib);
 
         let stat_tile = |label: SharedString, value: String, accent: bool| {
-            div()
-                .flex()
-                .flex_col()
+            v_stack(2.0)
                 .flex_1()
                 .min_w(px(120.0))
-                .gap(px(2.0))
                 .px(px(12.0))
                 .py(px(10.0))
                 .rounded(px(8.0))
@@ -270,11 +269,8 @@ impl MemoryDiagnosticsPanel {
                 )
         };
 
-        let mut breakdown = div()
-            .flex()
-            .items_center()
+        let mut breakdown = h_stack(12.0)
             .flex_wrap()
-            .gap(px(12.0))
             .text_size(px(11.5))
             .text_color(theme.fg_muted)
             .child(format!(
@@ -296,10 +292,7 @@ impl MemoryDiagnosticsPanel {
             ));
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        v_stack(8.0)
             .px(px(14.0))
             .py(px(12.0))
             .border_b_1()
@@ -348,10 +341,7 @@ impl MemoryDiagnosticsPanel {
             ))
         };
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+        h_between()
             .flex_wrap()
             .gap(px(8.0))
             .px(px(14.0))
@@ -359,11 +349,8 @@ impl MemoryDiagnosticsPanel {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_stack(4.0)
                     .flex_wrap()
-                    .gap(px(4.0))
                     .child(filter_btn(
                         "mem-filter-all",
                         TabMemoryFilter::All,
@@ -420,10 +407,7 @@ impl MemoryDiagnosticsPanel {
                 .child(label)
         };
 
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        h_stack(6.0)
             .px(px(14.0))
             .py(px(7.0))
             .bg(theme.bg_canvas)
@@ -545,11 +529,8 @@ impl MemoryDiagnosticsPanel {
             col
         };
 
-        let mut meta_line = div()
-            .flex()
-            .items_center()
+        let mut meta_line = h_stack(4.0)
             .flex_wrap()
-            .gap(px(4.0))
             .text_size(px(10.5))
             .text_color(theme.fg_muted);
 
@@ -607,11 +588,8 @@ impl MemoryDiagnosticsPanel {
         let ext_sub = (!row.external_processes.is_empty())
             .then(|| format!("{} proc", row.external_processes.len()));
 
-        let header = div()
+        let header = h_stack(6.0)
             .id(("mem-tab-row", index))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
             .px(px(14.0))
             .py(px(8.0))
             .cursor_pointer()
@@ -633,12 +611,9 @@ impl MemoryDiagnosticsPanel {
                             .color(theme.fg_secondary),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_stack(2.0)
                             .min_w_0()
                             .flex_1()
-                            .gap(px(2.0))
                             .child(
                                 div()
                                     .text_size(px(12.5))
@@ -667,7 +642,7 @@ impl MemoryDiagnosticsPanel {
             ))
             .child(metric_cell(row.total_bytes(), 72.0, true, None));
 
-        let mut wrapper = div().flex().flex_col().w_full();
+        let mut wrapper = v_flex().w_full();
 
         if !is_last {
             wrapper = wrapper.border_b_1().border_color(theme.border_subtle);
@@ -695,19 +670,13 @@ impl MemoryDiagnosticsPanel {
         let title_hibernate = row.title.clone();
         let title_close = row.title.clone();
 
-        let mut proc_section = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .flex_1()
-            .min_w(px(220.0))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_secondary)
-                    .child(tr!(cx, "settings.memory_detail_processes")),
-            );
+        let mut proc_section = v_stack(4.0).flex_1().min_w(px(220.0)).child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_secondary)
+                .child(tr!(cx, "settings.memory_detail_processes")),
+        );
 
         if row.external_processes.is_empty() {
             proc_section = proc_section.child(
@@ -719,10 +688,7 @@ impl MemoryDiagnosticsPanel {
         } else {
             for proc_entry in &row.external_processes {
                 proc_section = proc_section.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(8.0))
                         .text_size(px(11.0))
                         .child(
@@ -754,23 +720,18 @@ impl MemoryDiagnosticsPanel {
                 ));
         }
 
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .flex_shrink_0()
-            .child(
-                Button::new(
-                    ("mem-tab-focus", index),
-                    tr!(cx, "settings.memory_action_focus"),
-                )
-                .size(UiSize::Xs)
-                .secondary()
-                .icon(IconName::ExternalLink)
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.focus_tab(&kind_focus, cx);
-                })),
-            );
+        let mut actions = h_stack(6.0).flex_shrink_0().child(
+            Button::new(
+                ("mem-tab-focus", index),
+                tr!(cx, "settings.memory_action_focus"),
+            )
+            .size(UiSize::Xs)
+            .secondary()
+            .icon(IconName::ExternalLink)
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.focus_tab(&kind_focus, cx);
+            })),
+        );
 
         if row.status != TabMemoryStatus::Hibernated {
             actions = actions.child(
@@ -823,10 +784,7 @@ impl MemoryDiagnosticsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
+        let mut list = v_stack(6.0)
             .px(px(14.0))
             .py(px(10.0))
             .border_t_1()
@@ -855,23 +813,14 @@ impl MemoryDiagnosticsPanel {
                 .join(" · ");
 
             list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_stack(1.0)
                             .min_w_0()
                             .flex_1()
-                            .gap(px(1.0))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
+                                h_stack(6.0)
                                     .child(
                                         div()
                                             .text_size(px(12.0))
@@ -912,10 +861,7 @@ impl MemoryDiagnosticsPanel {
         let theme = cx.theme();
         let caches = snapshot.shared_ui_caches;
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+        h_between()
             .flex_wrap()
             .gap(px(8.0))
             .px(px(14.0))
@@ -930,11 +876,8 @@ impl MemoryDiagnosticsPanel {
                     .child(tr!(cx, "settings.memory_shared_caches_title")),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_stack(6.0)
                     .flex_wrap()
-                    .gap(px(6.0))
                     .child(
                         Badge::new(format!(
                             "{}: {}",
@@ -971,10 +914,7 @@ impl Render for MemoryDiagnosticsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
+        let header = v_stack(3.0)
             .child(
                 div()
                     .text_size(px(14.0))
@@ -989,9 +929,7 @@ impl Render for MemoryDiagnosticsPanel {
                     .child(tr!(cx, "settings.memory_panel_subtitle")),
             );
 
-        let mut card = div()
-            .flex()
-            .flex_col()
+        let mut card = v_flex()
             .w_full()
             .min_w_0()
             .rounded(px(12.0))
@@ -1010,14 +948,7 @@ impl Render for MemoryDiagnosticsPanel {
                     .child(tr!(cx, "settings.memory_sampling")),
             );
 
-            return div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(px(10.0))
-                .child(header)
-                .child(card);
+            return v_stack(10.0).w_full().min_w_0().child(header).child(card);
         };
 
         card = card
@@ -1067,13 +998,6 @@ impl Render for MemoryDiagnosticsPanel {
 
         card = card.child(self.render_shared_ui_caches(snapshot, cx));
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .gap(px(10.0))
-            .child(header)
-            .child(card)
+        v_stack(10.0).w_full().min_w_0().child(header).child(card)
     }
 }

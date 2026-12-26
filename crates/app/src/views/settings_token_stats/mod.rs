@@ -21,7 +21,7 @@ use nmd_protocol::token_usage::{
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, Memoized,
     OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    Spinner, UiSize, UiTone,
+    Spinner, UiSize, UiTone, h_between, h_stack, v_flex, v_stack,
 };
 
 use self::breakdown_sessions::{
@@ -253,17 +253,11 @@ impl Render for TokenStatsSettingsPanel {
             this.trigger_force_refresh(cx);
         }));
 
-        let toolbar = div()
-            .flex()
+        let toolbar = h_between()
             .flex_wrap()
-            .items_center()
-            .justify_between()
             .gap(px(10.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
                     .child(
@@ -276,11 +270,8 @@ impl Render for TokenStatsSettingsPanel {
                     .child(tr!(cx, "token_usage.source_hint")),
             )
             .child(
-                div()
-                    .flex()
+                h_stack(8.0)
                     .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
                     .child(range_control)
                     .child(agent_select)
                     .child(refresh_btn),
@@ -311,11 +302,8 @@ impl Render for TokenStatsSettingsPanel {
         if snapshot_status == TokenUsageStatus::Unavailable && !has_any_snapshot_data {
             root = root.child(
                 Card::new().hairline().padding(24.0).child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_stack(12.0)
                         .items_center()
-                        .gap(px(12.0))
                         .child(
                             EmptyState::new(
                                 IconName::Terminal,
@@ -344,10 +332,7 @@ impl Render for TokenStatsSettingsPanel {
         }
         if snapshot_status == TokenUsageStatus::Error && !has_any_snapshot_data {
             root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(12.0))
                     .px(px(14.0))
                     .py(px(12.0))
@@ -367,10 +352,7 @@ impl Render for TokenStatsSettingsPanel {
                                     .color(theme.danger),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
+                                v_stack(2.0)
                                     .min_w_0()
                                     .child(
                                         div()
@@ -405,11 +387,8 @@ impl Render for TokenStatsSettingsPanel {
         if is_fetching && !has_any_snapshot_data {
             root = root.child(
                 Card::new().hairline().padding(28.0).child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_stack(8.0)
                         .items_center()
-                        .gap(px(8.0))
                         .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
                         .child(
                             div()
@@ -594,34 +573,27 @@ impl Render for TokenStatsSettingsPanel {
 
         // Agent breakdown section (only on Overview when agents are present).
         if view_model.effective_agent == "all" && !view_model.agent_rows.is_empty() {
-            let mut section_header = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "token_usage.providers_section_title")),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.0))
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(
-                                    cx,
-                                    "token_usage.providers_summary",
-                                    count = view_model.agent_rows.len()
-                                )),
-                        ),
-                );
+            let mut section_header = h_between().gap(px(12.0)).child(
+                v_flex()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "token_usage.providers_section_title")),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(
+                                cx,
+                                "token_usage.providers_summary",
+                                count = view_model.agent_rows.len()
+                            )),
+                    ),
+            );
 
             if snapshot_sessions_loaded {
                 let badge_text = if view_model.recent_sessions.len() == 1 {
@@ -635,10 +607,7 @@ impl Render for TokenStatsSettingsPanel {
                 };
 
                 section_header = section_header.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
+                    h_stack(4.0)
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(6.0))
@@ -657,7 +626,7 @@ impl Render for TokenStatsSettingsPanel {
                 );
             }
 
-            let mut cards_grid = div().flex().flex_col().gap(px(10.0));
+            let mut cards_grid = v_stack(10.0);
 
             for (pair_idx, pair) in view_model.agent_rows.chunks(2).enumerate() {
                 let mut pair_row = div().flex().items_stretch().gap(px(10.0)).w_full();
@@ -687,14 +656,7 @@ impl Render for TokenStatsSettingsPanel {
                 cards_grid = cards_grid.child(pair_row);
             }
 
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(section_header)
-                    .child(cards_grid),
-            );
+            root = root.child(v_stack(10.0).child(section_header).child(cards_grid));
         }
 
         // Model breakdown Top 8.

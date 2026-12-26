@@ -25,7 +25,7 @@ use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
     Memoized, OVERLAY_PRIORITY_DIALOG, ProviderLogo, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, Spinner, Theme, UiSize, UiTone,
+    SelectAlign, SelectOption, Spinner, Theme, UiSize, UiTone, h_between, h_stack, v_stack,
 };
 
 use self::breakdowns::{
@@ -413,10 +413,7 @@ impl Render for ChatRecapSettingsPanel {
             RecapGranularity::Month => tr!(cx, "chat_recap.jump_this_month"),
         };
 
-        let mut period_nav = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let mut period_nav = h_stack(6.0)
             .child(
                 IconButton::new("chat-recap-prev-period", IconName::ChevronLeft)
                     .size(UiSize::Xs)
@@ -467,11 +464,8 @@ impl Render for ChatRecapSettingsPanel {
             );
         }
 
-        let header_bar = div()
-            .flex()
+        let header_bar = h_between()
             .flex_wrap()
-            .items_center()
-            .justify_between()
             .gap(px(10.0))
             .child(granularity_control)
             .child(period_nav);
@@ -565,11 +559,8 @@ impl Render for ChatRecapSettingsPanel {
             theme.fg_muted
         };
 
-        let bots_chip = div()
+        let bots_chip = h_stack(5.0)
             .id("chat-recap-include-bots")
-            .flex()
-            .items_center()
-            .gap(px(5.0))
             .h(px(28.0))
             .px(px(9.0))
             .rounded(px(7.0))
@@ -615,30 +606,17 @@ impl Render for ChatRecapSettingsPanel {
                 this.reload(cx);
             }));
 
-        let filter_bar = div()
-            .flex()
+        let filter_bar = h_between()
             .flex_wrap()
-            .items_center()
-            .justify_between()
             .gap(px(8.0))
             .child(
-                div()
-                    .flex()
+                h_stack(8.0)
                     .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
                     .child(harness_select)
                     .child(ws_select)
                     .child(bots_chip),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(copy_btn)
-                    .child(refresh_btn),
-            );
+            .child(h_stack(6.0).child(copy_btn).child(refresh_btn));
 
         let mut root = div()
             .id("settings-chat-recap-section")
@@ -646,14 +624,7 @@ impl Render for ChatRecapSettingsPanel {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(header_bar)
-                    .child(filter_bar),
-            );
+            .child(v_stack(8.0).child(header_bar).child(filter_bar));
 
         if let Some(err) = self.error.as_deref() {
             root = root.child(
@@ -687,11 +658,8 @@ impl Render for ChatRecapSettingsPanel {
             if self.loading {
                 root = root.child(
                     Card::new().hairline().padding(28.0).child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_stack(8.0)
                             .items_center()
-                            .gap(px(8.0))
                             .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
                             .child(
                                 div()
@@ -1113,10 +1081,7 @@ impl Render for ChatRecapSettingsPanel {
 
         // Subtle footer hint clarifying local offline scope.
         root = root.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .text_size(px(10.5))
                 .text_color(theme.fg_muted)
                 .child(tr!(cx, "chat_recap.footer_scope_hint")),

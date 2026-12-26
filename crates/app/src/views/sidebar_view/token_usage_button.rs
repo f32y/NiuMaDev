@@ -19,8 +19,8 @@ use nmd_protocol::token_usage::{
 };
 use nmd_ui::{
     ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
-    Spinner, Theme, hover_popover_frame, popover_empty_state, popover_loading_row, tooltip_text,
-    wrap_hover_popover,
+    Spinner, Theme, h_between, h_flex, h_stack, hover_popover_frame, popover_empty_state,
+    popover_loading_row, tooltip_text, v_flex, v_stack, wrap_hover_popover,
 };
 
 use crate::app_state::AppState;
@@ -177,14 +177,12 @@ impl SidebarTokenUsageButton {
 
         let cache = self.ensure_popover_cache(cx);
         let today_key = cache.today_key.clone();
-        let mut header_status = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+        let mut header_status = h_stack(6.0).flex_shrink_0();
 
         if status == TokenUsageStatus::Error && has_snapshot_data {
             header_status = header_status.child(
-                div()
+                h_flex()
                     .id("sidebar-token-usage-error-hint")
-                    .flex()
-                    .items_center()
                     .tooltip(tooltip_text(tr!(cx, "token_usage.popover_error_hint")))
                     .child(
                         Icon::new(IconName::TriangleAlert)
@@ -199,10 +197,7 @@ impl SidebarTokenUsageButton {
                 header_status.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
         }
 
-        let header_left = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        let header_left = h_stack(8.0)
             .min_w_0()
             .child(
                 div()
@@ -221,11 +216,8 @@ impl SidebarTokenUsageButton {
                     .child(today_key),
             );
 
-        let mut body = div()
+        let mut body = v_stack(10.0)
             .id("sidebar-token-usage-popover-body")
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
             .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
             .overflow_y_scroll()
             .px(px(12.0))
@@ -243,9 +235,7 @@ impl SidebarTokenUsageButton {
                     .justify_between()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
                             .min_w_0()
                             .child(
                                 div()
@@ -267,9 +257,7 @@ impl SidebarTokenUsageButton {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
                             .items_end()
                             .flex_shrink_0()
                             .child(
@@ -334,10 +322,7 @@ impl SidebarTokenUsageButton {
                 );
             }
 
-            let legend = div()
-                .flex()
-                .items_center()
-                .justify_between()
+            let legend = h_between()
                 .gap(px(6.0))
                 .child(render_popover_mix_legend_item(
                     theme.accent,
@@ -358,20 +343,10 @@ impl SidebarTokenUsageButton {
                     theme,
                 ));
 
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(mix_bar)
-                    .child(legend),
-            );
+            body = body.child(v_stack(6.0).child(mix_bar).child(legend));
 
             if !today.sorted_agents.is_empty() {
-                let mut agents_box = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
+                let mut agents_box = v_stack(5.0)
                     .pt(px(8.0))
                     .border_t_1()
                     .border_color(theme.border_subtle)
@@ -387,17 +362,11 @@ impl SidebarTokenUsageButton {
                     let logo = ProviderLogo::from_icon_key(&entry.agent);
 
                     agents_box = agents_box.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .gap(px(8.0))
                             .text_size(px(11.0))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
+                                h_stack(6.0)
                                     .min_w_0()
                                     .child(
                                         ProviderIcon::new(logo)
@@ -425,10 +394,7 @@ impl SidebarTokenUsageButton {
             }
 
             if !today.top_models.is_empty() {
-                let mut models_box = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
+                let mut models_box = v_stack(5.0)
                     .pt(px(8.0))
                     .border_t_1()
                     .border_color(theme.border_subtle)
@@ -442,10 +408,7 @@ impl SidebarTokenUsageButton {
 
                 for model in &today.top_models {
                     models_box = models_box.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .gap(px(8.0))
                             .text_size(px(11.0))
                             .child(
@@ -514,10 +477,7 @@ fn render_popover_mix_legend_item(
     value: String,
     theme: &Theme,
 ) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
+    h_stack(4.0)
         .min_w_0()
         .text_size(px(10.0))
         .text_color(theme.fg_muted)

@@ -27,7 +27,8 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
     DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
-    UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, tooltip_text,
+    UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, h_between, h_flex, h_stack,
+    tooltip_text, v_flex, v_stack,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
@@ -1051,10 +1052,7 @@ impl RightSidebarPane {
             tabs_viewport = tabs_viewport.child(tabs_scrollbar);
         }
 
-        let mut right_actions = div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
+        let mut right_actions = h_stack(2.0)
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -1190,13 +1188,10 @@ impl RightSidebarPane {
             .flex_shrink_0()
             .child(left_spacer)
             .child(
-                div()
-                    .flex()
+                h_between()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .items_center()
-                    .justify_between()
                     .gap(px(4.0))
                     .child(tabs_viewport)
                     .child(right_actions),
@@ -1417,19 +1412,14 @@ impl RightSidebarPane {
         let hidden = self.panel_state.hidden_side_chats();
         let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
 
-        let mut container = div()
-            .flex()
-            .flex_col()
+        let mut container = v_stack(12.0)
             .items_center()
             .justify_center()
-            .gap(px(12.0))
             .size_full()
             .px(px(20.0))
             .py(px(24.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_center()
                     .size(px(40.0))
                     .rounded(px(10.0))
@@ -1470,10 +1460,7 @@ impl RightSidebarPane {
         if !hidden.is_empty()
             && let Some(pid) = parent_id
         {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
+            let mut list = v_stack(4.0)
                 .w_full()
                 .max_w(px(300.0))
                 .mt(px(12.0))
@@ -1525,10 +1512,7 @@ impl RightSidebarPane {
                             });
                         })
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
+                            h_stack(6.0)
                                 .flex_1()
                                 .min_w_0()
                                 .child(Icon::new(IconName::Sparkles).size(px(12.0)).color(fg_muted))
@@ -1612,9 +1596,7 @@ impl Render for RightSidebarPane {
             .bg(theme.bg_frame)
             .child(tab_strip)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()

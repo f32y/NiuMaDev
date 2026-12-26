@@ -21,7 +21,10 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{
     ChatFeedBucket, ChatPhase, PermissionDecision, classify_chat_feed_bucket,
 };
-use nmd_ui::{ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone};
+use nmd_ui::{
+    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone, h_between,
+    h_stack, v_stack,
+};
 
 use super::app_actions::{cancel_turn, dispatch_prompt_response, open_target};
 use super::settings_helpers::observe_theme_locale;
@@ -645,75 +648,57 @@ impl Render for FeedView {
         let current_ms = now_ms();
         let model = &self.cached_model;
 
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(760.0))
-            .gap(px(20.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        Icon::new(IconName::Layers)
-                                            .size(px(18.0))
-                                            .color(theme.accent),
+        let mut column = v_stack(20.0).w_full().max_w(px(760.0)).child(
+            v_stack(4.0)
+                .child(
+                    h_between()
+                        .gap(px(12.0))
+                        .child(
+                            h_stack(8.0)
+                                .child(
+                                    Icon::new(IconName::Layers)
+                                        .size(px(18.0))
+                                        .color(theme.accent),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(20.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.fg_primary)
+                                        .child(tr!(cx, "feed.title")),
+                                ),
+                        )
+                        .child(
+                            h_stack(6.0)
+                                .when(!model.needs_you.is_empty(), |el| {
+                                    el.child(
+                                        Badge::new(format!(
+                                            "{} {}",
+                                            model.needs_you.len(),
+                                            tr!(cx, "feed.status_needs_you")
+                                        ))
+                                        .tone(UiTone::Warn),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(20.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .child(tr!(cx, "feed.title")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .when(!model.needs_you.is_empty(), |el| {
-                                        el.child(
-                                            Badge::new(format!(
-                                                "{} {}",
-                                                model.needs_you.len(),
-                                                tr!(cx, "feed.status_needs_you")
-                                            ))
-                                            .tone(UiTone::Warn),
-                                        )
-                                    })
-                                    .when(!model.working.is_empty(), |el| {
-                                        el.child(
-                                            Badge::new(format!(
-                                                "{} {}",
-                                                model.working.len(),
-                                                tr!(cx, "feed.status_working")
-                                            ))
-                                            .tone(UiTone::Accent),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "feed.subtitle")),
-                    ),
-            );
+                                })
+                                .when(!model.working.is_empty(), |el| {
+                                    el.child(
+                                        Badge::new(format!(
+                                            "{} {}",
+                                            model.working.len(),
+                                            tr!(cx, "feed.status_working")
+                                        ))
+                                        .tone(UiTone::Accent),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "feed.subtitle")),
+                ),
+        );
 
         let mut sections: Vec<(SharedString, UiTone, &[usize])> = Vec::new();
 
@@ -758,11 +743,8 @@ impl Render for FeedView {
             );
         } else {
             for (heading, tone, group) in sections {
-                let mut group_col = div().flex().flex_col().gap(px(10.0)).w_full().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                let mut group_col = v_stack(10.0).w_full().child(
+                    h_stack(8.0)
                         .child(
                             div()
                                 .text_size(px(12.0))

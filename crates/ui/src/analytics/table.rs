@@ -8,6 +8,7 @@ use gpui::{
 use super::{analytics_card_header, table_expand_toggle};
 use crate::card::Card;
 use crate::icon::Spinner;
+use crate::styled_ext::{h_stack, v_flex};
 use crate::theme::{ActiveTheme, Theme};
 
 type ExpandHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -149,10 +150,7 @@ impl RenderOnce for AnalyticsTableCard {
         );
 
         let body: AnyElement = if let Some(loading_label) = self.loading_label {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .py(px(12.0))
                 .text_size(px(12.0))
                 .text_color(theme.fg_muted)
@@ -167,10 +165,7 @@ impl RenderOnce for AnalyticsTableCard {
                 .child(self.empty_label)
                 .into_any_element()
         } else {
-            let mut col_header = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            let mut col_header = h_stack(8.0)
                 .py(px(6.5))
                 .border_b_1()
                 .border_color(theme.border_subtle)
@@ -193,7 +188,7 @@ impl RenderOnce for AnalyticsTableCard {
                 col_header = col_header.child(cell.child(col.label));
             }
 
-            let mut table = div().flex().flex_col().w_full().child(col_header);
+            let mut table = v_flex().w_full().child(col_header);
 
             for row in self.rows {
                 table = table.child(row);
@@ -216,6 +211,6 @@ impl RenderOnce for AnalyticsTableCard {
         Card::new()
             .hairline()
             .padding(14.0)
-            .child(div().flex().flex_col().child(header).child(body))
+            .child(v_flex().child(header).child(body))
     }
 }

@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
+use crate::styled_ext::{h_flex, h_stack};
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
 
@@ -149,7 +150,7 @@ impl RenderOnce for HoverActionBar {
         let visible = self.visible;
         let debug_selector = self.debug_selector;
         let items_builder = self.items_builder;
-        let mut slot = div().flex().items_center().h(self.height);
+        let mut slot = h_flex().h(self.height);
 
         if self.align_end {
             slot = slot.justify_end();
@@ -176,12 +177,7 @@ impl RenderOnce for HoverActionBar {
                 let built_lazy = items_builder.as_ref().map(|build| build());
                 let resolved_items: &[HoverActionItem] = built_lazy.as_deref().unwrap_or(&[]);
 
-                let mut actions = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h_full()
-                    .opacity(alpha);
+                let mut actions = h_stack(6.0).h_full().opacity(alpha);
 
                 if let Some(selector) = &debug_selector {
                     let selector = selector.clone();

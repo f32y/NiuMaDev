@@ -20,8 +20,8 @@ use nmd_protocol::quota::{
 };
 use nmd_ui::{
     ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
-    Spinner, Theme, hover_popover_frame, popover_empty_state, popover_loading_row, tooltip_text,
-    wrap_hover_popover,
+    Spinner, Theme, h_between, h_stack, hover_popover_frame, popover_empty_state,
+    popover_loading_row, tooltip_text, v_stack, wrap_hover_popover,
 };
 
 use crate::app_runtime::now_ms;
@@ -234,10 +234,7 @@ impl SidebarQuotaButton {
         let cache = self.ensure_popover_cache(cx);
         let current_ms = now_ms();
 
-        let header_left = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let header_left = h_stack(6.0)
             .child(
                 Icon::new(IconName::Kanban)
                     .size(px(13.0))
@@ -258,11 +255,8 @@ impl SidebarQuotaButton {
                 .into_any_element()
         });
 
-        let mut body = div()
+        let mut body = v_stack(12.0)
             .id("sidebar-quota-popover-body")
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
             .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
             .overflow_y_scroll()
             .px(px(12.0))
@@ -270,10 +264,7 @@ impl SidebarQuotaButton {
 
         if !cache.entries.is_empty() {
             for entry in &cache.entries {
-                let mut title_row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                let mut title_row = h_stack(6.0)
                     .min_w_0()
                     .child(
                         ProviderIcon::new(entry.logo)
@@ -308,12 +299,7 @@ impl SidebarQuotaButton {
                     );
                 }
 
-                let mut provider_header = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(title_row);
+                let mut provider_header = h_between().gap(px(8.0)).child(title_row);
 
                 if let Some(stale_id) = entry.stale_id.clone() {
                     provider_header = provider_header.child(
@@ -329,10 +315,10 @@ impl SidebarQuotaButton {
                     );
                 }
 
-                let mut windows_col = div().flex().flex_col().gap(px(8.0));
+                let mut windows_col = v_stack(8.0);
 
                 for group in &entry.window_groups {
-                    let mut group_box = div().flex().flex_col().gap(px(6.0));
+                    let mut group_box = v_stack(6.0);
 
                     if let Some(title) = group.title.clone() {
                         group_box = group_box.child(
@@ -347,7 +333,7 @@ impl SidebarQuotaButton {
                         );
                     }
 
-                    let mut list = div().flex().flex_col().gap(px(6.0));
+                    let mut list = v_stack(6.0);
 
                     if group.title.is_some() {
                         list = list
@@ -366,10 +352,7 @@ impl SidebarQuotaButton {
                         let reset_text =
                             format_quota_reset_duration(window.resets_at_ms, current_ms, cx);
 
-                        let mut row = div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                        let mut row = v_stack(4.0)
                             .child(
                                 div()
                                     .flex()
@@ -421,10 +404,7 @@ impl SidebarQuotaButton {
 
                 if let Some(extra) = entry.extra_text.clone() {
                     windows_col = windows_col.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .gap(px(8.0))
                             .pt(px(2.0))
                             .child(
@@ -443,14 +423,7 @@ impl SidebarQuotaButton {
                     );
                 }
 
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(provider_header)
-                        .child(windows_col),
-                );
+                body = body.child(v_stack(6.0).child(provider_header).child(windows_col));
             }
         } else if cache.any_fetching {
             body = body.child(popover_loading_row(tr!(cx, "quota.popover_loading"), theme));

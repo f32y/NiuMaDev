@@ -3,7 +3,7 @@ use gpui::{
     RenderOnce, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::Disableable;
+use crate::styled_ext::{Disableable, h_flex};
 use crate::theme::{ActiveTheme, blend_hsla, hex_hsla};
 
 const TOGGLE_SPRING: SpringConfig = SpringConfig::new(500.0, 40.0, 1.0);
@@ -57,10 +57,8 @@ impl RenderOnce for ToggleSwitch {
         let thumb_shadow = theme.shadow_pill.clone();
         let spring_id = (self.id.clone(), "spring");
 
-        let mut track = div()
+        let mut track = h_flex()
             .id(self.id)
-            .flex()
-            .items_center()
             .w(px(36.0))
             .h(px(20.0))
             .p(px(2.0))

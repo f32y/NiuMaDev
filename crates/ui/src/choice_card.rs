@@ -3,7 +3,7 @@ use gpui::{
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::{Disableable, Selectable};
+use crate::styled_ext::{Disableable, Selectable, h_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -93,9 +93,7 @@ impl RenderOnce for ChoiceCard {
             theme.bg_control
         };
 
-        let mut indicator = div()
-            .flex()
-            .items_center()
+        let mut indicator = h_flex()
             .justify_center()
             .flex_shrink_0()
             .mt(px(1.5))
@@ -112,19 +110,13 @@ impl RenderOnce for ChoiceCard {
             indicator = indicator.child(div().size(px(7.0)).rounded_full().bg(theme.accent));
         }
 
-        let mut text_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.title),
-            );
+        let mut text_col = v_stack(2.0).flex_1().min_w_0().child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(self.title),
+        );
 
         if let Some(description) = self.description {
             text_col = text_col.child(
@@ -144,11 +136,8 @@ impl RenderOnce for ChoiceCard {
             .child(indicator)
             .child(text_col);
 
-        let mut card = div()
+        let mut card = v_stack(8.0)
             .id(self.id)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
             .w_full()
             .px(px(12.0))
             .py(px(10.0))

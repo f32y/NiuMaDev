@@ -5,6 +5,7 @@ use gpui::{
 };
 
 use crate::scroll_area::ScrollArea;
+use crate::styled_ext::{h_between, h_stack, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type DetailMouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -149,9 +150,7 @@ impl RenderOnce for MasterDetailLayout {
             rail_scroll_area = rail_scroll_area.debug_selector(selector);
         }
 
-        let rail = div()
-            .flex()
-            .flex_col()
+        let rail = v_flex()
             .w(self.rail_width)
             .flex_shrink_0()
             .h_full()
@@ -170,9 +169,7 @@ impl RenderOnce for MasterDetailLayout {
             detail_scroll_area = detail_scroll_area.py(py_val);
         }
 
-        let mut detail = div()
-            .flex()
-            .flex_col()
+        let mut detail = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -202,7 +199,7 @@ impl RenderOnce for MasterDetailLayout {
             split = split.flex_1();
         }
 
-        let mut root = div().id(self.id).flex().flex_col().min_w_0().min_h_0();
+        let mut root = v_flex().id(self.id).min_w_0().min_h_0();
 
         if let Some(selector) = self.debug_selector {
             root = root.debug_selector(selector);
@@ -227,10 +224,7 @@ impl RenderOnce for MasterDetailLayout {
                 (12.0, 18.0)
             };
 
-            let mut bar = div()
-                .flex()
-                .items_center()
-                .justify_between()
+            let mut bar = h_between()
                 .gap(px(gap))
                 .px(px(pad_x))
                 .py(px(10.0))
@@ -382,12 +376,7 @@ impl RenderOnce for RailItem {
         let title_el: AnyElement = if self.title_badges.is_empty() {
             label_el.into_any_element()
         } else {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .min_w_0()
-                .child(label_el);
+            let mut row = h_stack(5.0).min_w_0().child(label_el);
 
             for badge in self.title_badges {
                 row = row.child(badge);
@@ -397,10 +386,7 @@ impl RenderOnce for RailItem {
         };
 
         let content: AnyElement = if let Some(subtitle) = self.subtitle {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
+            v_stack(2.0)
                 .flex_1()
                 .min_w_0()
                 .child(title_el)
@@ -410,7 +396,7 @@ impl RenderOnce for RailItem {
             div().flex_1().min_w_0().child(title_el).into_any_element()
         };
 
-        let mut main = div().flex().items_center().gap(px(gap)).flex_1().min_w_0();
+        let mut main = h_stack(gap).flex_1().min_w_0();
 
         if let Some(leading) = self.leading {
             main = main.child(div().flex_shrink_0().child(leading));
@@ -418,11 +404,8 @@ impl RenderOnce for RailItem {
 
         main = main.child(content);
 
-        let mut row = div()
+        let mut row = h_between()
             .id(self.id)
-            .flex()
-            .items_center()
-            .justify_between()
             .gap(px(gap))
             .w_full()
             .px(px(pad_x))

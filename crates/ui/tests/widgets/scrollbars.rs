@@ -6,7 +6,7 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     StyledText, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use nmd_ui::{HorizontalScrollArea, ScrollArea, Scrollbar};
+use nmd_ui::{HorizontalScrollArea, ScrollArea, Scrollbar, v_flex, v_stack};
 
 use super::common::{
     advance_clock, assert_idle_frames, click_point, drag_points, init_light_view, mouse_move,
@@ -320,10 +320,7 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             self.render_count.set(self.render_count.get() + 1);
 
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
+            v_stack(12.0)
                 .w(px(300.0))
                 .child(
                     HorizontalScrollArea::new("test-wide-hscroll")
@@ -436,10 +433,7 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
 
     impl Render for LayoutModesHost {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
+            v_stack(12.0)
                 .w(px(300.0))
                 .child(
                     HorizontalScrollArea::new("test-wide-code-hscroll")
@@ -472,7 +466,7 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
                         .handle(self.table_handle.clone())
                         .debug_selector(|| "test-table-min-w-hscroll".to_string())
                         .child(
-                            div().flex().flex_col().w_full().min_w(px(500.0)).child(
+                            v_flex().w_full().min_w(px(500.0)).child(
                                 div()
                                     .w_full()
                                     .child(StyledText::new(self.long_cell.clone())),
@@ -565,10 +559,7 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
                 })
             };
 
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
+            v_stack(12.0)
                 .w(px(300.0))
                 .child(
                     ScrollArea::keyed("test-vscroll-overflow")

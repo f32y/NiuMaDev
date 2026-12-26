@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::styled_ext::h_flex;
 use crate::text_buffer::{
     EditableTextView, EnterKey, TextEditorCore, TextInputEvent, attach_shared_text_edit_handlers,
     build_text_runs,
@@ -685,9 +686,7 @@ impl Render for TextInputView {
         };
 
         let mut container = attach_shared_text_edit_handlers(
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .gap(inner_gap)
                 .h(self.height)
                 .px(horizontal_padding)
@@ -761,10 +760,8 @@ impl Render for TextInputView {
             let hover_fg = theme.fg_primary;
 
             container = container.child(
-                div()
+                h_flex()
                     .id("search-clear-button")
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .size(px(18.0))
                     .rounded_full()

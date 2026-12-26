@@ -15,7 +15,7 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Banner, Button, Disableable, IconName, Select, SelectAlign, SelectOption, UiSize,
-    UiTone,
+    UiTone, h_stack, v_flex, v_stack,
 };
 
 use super::super::settings_helpers::{
@@ -405,10 +405,7 @@ impl ProvidersSettingsPanel {
         };
 
         let labeled_select = |label: SharedString, select: Select| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
+            v_stack(5.0)
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -479,7 +476,7 @@ impl ProvidersSettingsPanel {
                     .flex_shrink_0(),
             );
 
-        let mut content = div().flex().flex_col().gap(px(8.0)).w_full();
+        let mut content = v_stack(8.0).w_full();
 
         if let Some(notice) = self
             .store
@@ -546,10 +543,7 @@ impl ProvidersSettingsPanel {
             }
         }
 
-        let header_actions = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let header_actions = h_stack(6.0)
             .child(
                 Button::new(
                     "provider-refresh-models",
@@ -598,9 +592,7 @@ impl ProvidersSettingsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let mut group_card = div()
-            .flex()
-            .flex_col()
+        let mut group_card = v_flex()
             .w_full()
             .rounded(px(10.0))
             .border_1()
@@ -730,10 +722,7 @@ impl ProvidersSettingsPanel {
 
             let slug_fav = slug.clone();
 
-            let mut left = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+            let mut left = h_stack(6.0)
                 .flex_1()
                 .min_w_0()
                 .child(
@@ -762,10 +751,7 @@ impl ProvidersSettingsPanel {
 
             let slug_edit = slug.clone();
 
-            let mut actions = div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
+            let mut actions = h_stack(2.0)
                 .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                     cx.stop_propagation();
@@ -906,10 +892,7 @@ impl ProvidersSettingsPanel {
             return group_card.into_any_element();
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
+        v_stack(4.0)
             .w_full()
             .child(
                 div()

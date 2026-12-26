@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::button::IconButton;
-use crate::styled_ext::UiSize;
+use crate::styled_ext::{UiSize, h_flex};
 use crate::text_input::TextInputView;
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
@@ -121,10 +121,8 @@ impl RenderOnce for FindBar {
         let active_fg = theme.accent;
         let muted = theme.fg_muted;
 
-        let mut case_btn = div()
+        let mut case_btn = h_flex()
             .id((self.id.clone(), 1usize))
-            .flex()
-            .items_center()
             .justify_center()
             .px(px(6.0))
             .h(px(24.0))

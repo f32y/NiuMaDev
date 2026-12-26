@@ -17,7 +17,8 @@ use nmd_storage::preferences::{
 };
 use nmd_ui::{
     ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,
-    SettingRow, TextInputEvent, TextInputView, UiSize, ValueStepper, ui_font_display_name,
+    SettingRow, TextInputEvent, TextInputView, UiSize, ValueStepper, h_between, h_stack,
+    ui_font_display_name, v_flex,
 };
 
 use super::super::ShellOverlayState;
@@ -527,7 +528,7 @@ impl TypographySection {
                 .unwrap_or_else(|| ui_font_display_name(theme.ui_font_family.as_ref()))
         };
 
-        let mut preview_caption_left = div().flex().items_center().gap(px(6.0)).min_w_0();
+        let mut preview_caption_left = h_stack(6.0).min_w_0();
 
         if is_live_preview {
             preview_caption_left = preview_caption_left.child(
@@ -594,29 +595,21 @@ impl TypographySection {
             .flex_col()
             .gap(px(6.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(preview_caption_left)
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .flex_shrink_0()
-                            .child(format!(
-                                "{} px",
-                                format_font_size(FontSizeSlot::Chat, font_size)
-                            )),
-                    ),
+                h_between().gap(px(8.0)).child(preview_caption_left).child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .flex_shrink_0()
+                        .child(format!(
+                            "{} px",
+                            format_font_size(FontSizeSlot::Chat, font_size)
+                        )),
+                ),
             )
             .child(preview_sample)
             .child(mono_preview_sample);
 
-        let font_family_block = div()
-            .flex()
-            .flex_col()
+        let font_family_block = v_flex()
             .w_full()
             .child(
                 SettingRow::new(tr!(cx, "settings.chat_font_family"))

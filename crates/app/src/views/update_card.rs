@@ -6,7 +6,9 @@ use gpui::{
     ParentElement, SharedString, Styled, deferred, div, px,
 };
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, Spinner, UiSize};
+use nmd_ui::{
+    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, Spinner, UiSize, h_stack,
+};
 
 use super::update_presenter::{
     UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView,
@@ -90,21 +92,15 @@ pub(crate) fn render_update_notification_card(
         _ => return None,
     };
 
-    let mut header = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .w_full()
-        .child(icon_element)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(title),
-        );
+    let mut header = h_stack(8.0).w_full().child(icon_element).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(13.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.fg_primary)
+            .child(title),
+    );
 
     if dismissible {
         let updater_dismiss = updater.clone();
@@ -302,16 +298,11 @@ fn render_card_actions(
         _ => return None,
     };
 
-    let row = div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(8.0))
-        .children(
-            specs
-                .into_iter()
-                .map(|spec| render_update_button(spec, updater)),
-        );
+    let row = h_stack(8.0).justify_end().children(
+        specs
+            .into_iter()
+            .map(|spec| render_update_button(spec, updater)),
+    );
 
     Some(row.into_any_element())
 }

@@ -27,6 +27,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+use crate::styled_ext::v_flex;
 use crate::theme::Theme;
 
 /// Key-checked single-slot cache for derived dashboard and popover view models.
@@ -76,9 +77,7 @@ pub fn analytics_card_header(
     margin_bottom: Pixels,
     theme: &Theme,
 ) -> Div {
-    let title_col = div()
-        .flex()
-        .flex_col()
+    let title_col = v_flex()
         .min_w_0()
         .child(
             div()

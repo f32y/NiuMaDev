@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::overlay_transition::TransformSurface;
-use crate::styled_ext::Disableable;
+use crate::styled_ext::{Disableable, h_stack};
 use crate::theme::{ActiveTheme, blend_hsla};
 
 const CHECKBOX_SPRING: SpringConfig = SpringConfig::new(680.0, 42.0, 1.0);
@@ -133,12 +133,7 @@ impl RenderOnce for Checkbox {
                 },
             );
 
-        let mut container = div()
-            .id(self.id)
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(animated_box);
+        let mut container = h_stack(8.0).id(self.id).child(animated_box);
 
         if let Some(label) = self.label {
             container = container.child(

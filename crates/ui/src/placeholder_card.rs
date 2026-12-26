@@ -9,7 +9,7 @@ use crate::assets::IconName;
 use crate::badge::Badge;
 use crate::card::Card;
 use crate::icon::Icon;
-use crate::styled_ext::UiTone;
+use crate::styled_ext::{UiTone, h_flex, h_stack, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 /// Centered placeholder card featuring a circular icon badge, heading stack, optional neutral
@@ -83,7 +83,7 @@ impl RenderOnce for StatusPlaceholderCard {
             UiTone::Neutral => (theme.bg_control, theme.fg_secondary),
         };
 
-        let mut text_stack = div().flex().flex_col().items_center().gap(px(4.0)).child(
+        let mut text_stack = v_stack(4.0).items_center().child(
             div()
                 .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -109,15 +109,10 @@ impl RenderOnce for StatusPlaceholderCard {
             );
         }
 
-        let mut content = div()
-            .flex()
-            .flex_col()
+        let mut content = v_stack(14.0)
             .items_center()
-            .gap(px(14.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_center()
                     .size(px(44.0))
                     .rounded_full()
@@ -127,7 +122,7 @@ impl RenderOnce for StatusPlaceholderCard {
             .child(text_stack);
 
         if !self.badges.is_empty() {
-            let mut row = div().flex().items_center().gap(px(8.0));
+            let mut row = h_stack(8.0);
             for label in self.badges {
                 row = row.child(Badge::new(label).tone(UiTone::Neutral));
             }
@@ -135,7 +130,7 @@ impl RenderOnce for StatusPlaceholderCard {
         }
 
         if !self.actions.is_empty() {
-            let mut row = div().flex().items_center().gap(px(8.0));
+            let mut row = h_stack(8.0);
             for action in self.actions {
                 row = row.child(action);
             }
@@ -148,9 +143,7 @@ impl RenderOnce for StatusPlaceholderCard {
             wrapper = wrapper.debug_selector(move || selector.to_string());
         }
 
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .items_center()
             .justify_center()
             .size_full()

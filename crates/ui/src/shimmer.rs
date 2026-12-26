@@ -441,6 +441,7 @@ mod tests {
 
     use super::{ShimmerText, sanitize_single_line};
     use crate::Theme;
+    use crate::styled_ext::v_stack;
 
     struct ShimmerHost {
         renders: Rc<Cell<usize>>,
@@ -458,11 +459,7 @@ mod tests {
 
     impl Render for MultilineShimmerHost {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(4.0))
+            v_stack(4.0).items_start()
                 .child(div().debug_selector(|| "shimmer-line-one".to_string()).child(
                     ShimmerText::new(
                         "line-one",

@@ -23,7 +23,8 @@ use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes}
 use nmd_ui::FontSelect;
 use nmd_ui::{
     ActiveTheme, Button, IconName, Select, SelectAlign, SelectOption, SettingRow, TextInputEvent,
-    TextInputView, UiSize, dismiss_active_select, ensure_system_fonts_loaded, parse_css_color,
+    TextInputView, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_stack,
+    parse_css_color, v_flex,
 };
 
 use self::custom_themes_section::CustomThemesSection;
@@ -548,9 +549,7 @@ impl AppearanceSettingsPanel {
             }
         }));
 
-        let mut accent_block = div()
-            .flex()
-            .flex_col()
+        let mut accent_block = v_flex()
             .w_full()
             .child(SettingRow::new(tr!(cx, "settings.accent")).control(accent_select));
 
@@ -565,11 +564,8 @@ impl AppearanceSettingsPanel {
 
             let preview_color = parse_css_color(&live_normalized).unwrap_or(theme.accent);
 
-            let custom_hex_drawer = div()
-                .flex()
-                .items_center()
+            let custom_hex_drawer = h_stack(8.0)
                 .justify_end()
-                .gap(px(8.0))
                 .px(px(16.0))
                 .pb(px(12.0))
                 .child(

@@ -23,7 +23,8 @@ use nmd_protocol::bot::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Select, SelectAlign,
-    SelectOption, TextAreaView, TextInputView, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    SelectOption, TextAreaView, TextInputView, ToggleSwitch, UiSize, UiTone, h_between, h_flex,
+    h_stack, tooltip_text, v_stack,
 };
 
 use super::{
@@ -252,10 +253,7 @@ impl BotAutomationsTab {
             .child(self.new_auto_name.clone())
             .child(self.new_auto_prompt.clone())
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(8.0))
                     .child(
                         div()
@@ -289,10 +287,7 @@ impl BotAutomationsTab {
                 self.new_auto_minute.clone(),
                 false,
             ),
-            AutomationPresetChoice::Daily | AutomationPresetChoice::Weekdays => div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            AutomationPresetChoice::Daily | AutomationPresetChoice::Weekdays => h_stack(8.0)
                 .child(bot_labeled_field(
                     tr!(cx, "bot.automation_hour_label"),
                     self.new_auto_hour.clone(),
@@ -303,10 +298,7 @@ impl BotAutomationsTab {
                     self.new_auto_minute.clone(),
                     true,
                 )),
-            AutomationPresetChoice::Weekly => div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+            AutomationPresetChoice::Weekly => h_stack(6.0)
                 .child(bot_labeled_field(
                     tr!(cx, "bot.automation_weekday_label"),
                     self.new_auto_weekday.clone(),
@@ -340,16 +332,10 @@ impl BotAutomationsTab {
             .child(schedule_inputs)
             .child(self.new_auto_precheck.clone())
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                        h_stack(6.0)
                             .child(
                                 ToggleSwitch::new(
                                     "bot-auto-target-home-toggle",
@@ -411,20 +397,14 @@ impl BotAutomationsTab {
 
         let mut card = bot_card(6.0, cx)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(6.0))
                     .child(
-                        div()
+                        h_stack(6.0)
                             .id(SharedString::from(format!(
                                 "bot-auto-expand-{}",
                                 auto.id.as_str()
                             )))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()
@@ -459,10 +439,7 @@ impl BotAutomationsTab {
                             }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
+                        h_stack(4.0)
                             .flex_shrink_0()
                             .child(
                                 IconButton::new(
@@ -519,10 +496,7 @@ impl BotAutomationsTab {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .flex_wrap()
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
@@ -583,22 +557,13 @@ impl BotAutomationsTab {
                     .map(|pre| format!("precheck exit {:?} ({}ms)", pre.exit_code, pre.duration_ms))
             });
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
+        v_stack(2.0)
             .py(px(3.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(6.0))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                        h_stack(6.0)
                             .child(
                                 Badge::new(run_status_label(run.status, cx))
                                     .tone(run_status_tone(run.status)),
@@ -802,10 +767,10 @@ impl Render for BotAutomationsTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_cache(cx);
 
-        let mut container = div().flex().flex_col().gap(px(12.0)).w_full();
+        let mut container = v_stack(12.0).w_full();
 
         container = container.child(
-            div().flex().items_center().justify_end().child(
+            h_flex().justify_end().child(
                 bot_new_toggle_button(
                     "bot-auto-toggle-new",
                     tr!(cx, "bot.automation_new"),
@@ -830,7 +795,7 @@ impl Render for BotAutomationsTab {
                 tr!(cx, "bot.automations_empty"),
             ));
         } else {
-            let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
+            let mut list = v_stack(8.0).w_full();
             for auto in automations.iter() {
                 list = list.child(self.render_automation_card(auto, cx));
             }

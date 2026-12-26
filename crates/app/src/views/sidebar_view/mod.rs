@@ -31,7 +31,8 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
     DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, TextInputEvent,
-    TextInputView, Theme, UiTone, blend_hsla, hex_hsla, tooltip_text,
+    TextInputView, Theme, UiTone, blend_hsla, h_between, h_stack, hex_hsla, tooltip_text, v_flex,
+    v_stack,
 };
 
 use self::bots_section::SidebarBotsSection;
@@ -615,16 +616,10 @@ impl Render for SidebarView {
         let section_open = self.disclosures.is_open(&section_key);
         let section_mounted = self.disclosures.is_mounted(&section_key);
         let section_initial_open = self.disclosures.initial_open(&section_key);
-        let mut list_content = div().flex().flex_col().w_full().px(px(8.0));
+        let mut list_content = v_flex().w_full().px(px(8.0));
 
         if section_mounted {
-            let mut section_body = div()
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .pb(px(12.0))
-                .w_full();
+            let mut section_body = v_stack(6.0).relative().pb(px(12.0)).w_full();
 
             if self.last_slice.workspaces.is_empty() {
                 section_body = section_body.child(
@@ -734,10 +729,7 @@ impl Render for SidebarView {
                 });
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .child(
                         Icon::new(IconName::Layers)
                             .size(px(14.5))
@@ -812,28 +804,20 @@ impl Render for SidebarView {
         .absolute()
         .inset_0();
 
-        let mut root = div()
+        let mut root = v_flex()
             .relative()
-            .flex()
-            .flex_col()
             .size_full()
             .pb(px(8.0))
             .bg(theme.bg_frame)
             .child(root_origin_probe)
             .child(titlebar_spacer)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
+                v_stack(4.0)
                     .px(px(8.0))
                     .pb(px(8.0))
                     .child(
-                        div()
+                        h_stack(8.0)
                             .id("sidebar-new-chat")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
                             .w_full()
                             .h(px(32.0))
                             .px(px(10.0))
@@ -898,10 +882,7 @@ impl Render for SidebarView {
                 let fg_muted = theme.fg_muted;
                 let fg_primary = theme.fg_primary;
 
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .px(px(8.0))
                     .pt(px(6.0))
                     .child(
@@ -935,10 +916,7 @@ impl Render for SidebarView {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
+                        h_stack(4.0)
                             .child(self.token_usage_button.clone())
                             .child(self.quota_button.clone()),
                     )

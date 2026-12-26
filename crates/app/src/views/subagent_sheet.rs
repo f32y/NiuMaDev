@@ -24,7 +24,7 @@ use nmd_protocol::chat::{
     SubagentStreamEvent, SubagentSummary, TranscriptItem, UrlDecision, UrlPrompt,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
-use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner};
+use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, h_flex, h_stack};
 use tokio::sync::broadcast;
 
 use super::chat_stream::{
@@ -969,13 +969,10 @@ impl Render for SubagentSheet {
         let has_rows = self.chat_view.read(cx).row_count() > 0;
 
         let body: AnyElement = if self.loading && !has_rows {
-            div()
-                .flex()
+            h_stack(8.0)
                 .flex_1()
                 .min_h_0()
-                .items_center()
                 .justify_center()
-                .gap(px(8.0))
                 .text_size(px(13.0))
                 .text_color(fg_muted)
                 .child(
@@ -986,11 +983,9 @@ impl Render for SubagentSheet {
                 .child(tr!(cx, "subagent.loading"))
                 .into_any_element()
         } else if !has_rows {
-            div()
-                .flex()
+            h_flex()
                 .flex_1()
                 .min_h_0()
-                .items_center()
                 .justify_center()
                 .text_size(px(13.0))
                 .text_color(fg_muted)

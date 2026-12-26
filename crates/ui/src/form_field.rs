@@ -10,7 +10,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
 use crate::icon::Icon;
-use crate::styled_ext::{Disableable, UiSize};
+use crate::styled_ext::{Disableable, UiSize, h_between, h_stack, v_flex, v_stack};
 use crate::text_input::TextInputView;
 use crate::theme::ActiveTheme;
 
@@ -64,7 +64,7 @@ impl RenderOnce for FormField {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let gap = if self.compact { px(3.0) } else { px(5.0) };
-        let mut field = div().flex().flex_col().gap(gap).w_full();
+        let mut field = v_flex().gap(gap).w_full();
 
         if let Some(selector) = self.debug_selector {
             field = field.debug_selector(move || selector.to_string());
@@ -225,7 +225,7 @@ impl FilterChipBar {
 impl RenderOnce for FilterChipBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut bar = div().flex().flex_wrap().items_center().gap(px(self.gap));
+        let mut bar = h_stack(self.gap).flex_wrap();
 
         for (index, item) in self.items.into_iter().enumerate() {
             let active = index == self.selected_index;
@@ -246,11 +246,8 @@ impl RenderOnce for FilterChipBar {
                 )
             };
 
-            let mut chip = div()
+            let mut chip = h_stack(5.0)
                 .id(item.id)
-                .flex()
-                .items_center()
-                .gap(px(5.0))
                 .h(px(26.0))
                 .px(px(10.0))
                 .rounded_full()
@@ -354,12 +351,7 @@ impl RenderOnce for PathInputField {
             input_slot = input_slot.debug_selector(move || selector.to_string());
         }
 
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .w_full()
-            .child(input_slot);
+        let mut row = h_stack(6.0).w_full().child(input_slot);
 
         if let Some((id, label, disabled, on_browse)) = self.browse {
             let mut button = Button::new(id, label)
@@ -387,12 +379,7 @@ impl RenderOnce for SecretInputField {
             input_slot = input_slot.debug_selector(move || selector.to_string());
         }
 
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .w_full()
-            .child(input_slot);
+        let mut row = h_stack(6.0).w_full().child(input_slot);
 
         if let Some((id, revealed, on_toggle)) = self.reveal {
             row = row.child(
@@ -494,10 +481,7 @@ impl RenderOnce for InlineImportDrawer {
             theme.border_subtle
         };
 
-        let mut drawer = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        let mut drawer = v_stack(8.0)
             .p(px(12.0))
             .rounded(px(10.0))
             .border_1()
@@ -514,7 +498,7 @@ impl RenderOnce for InlineImportDrawer {
             );
         }
 
-        let mut actions = div().flex().items_center().gap(px(6.0));
+        let mut actions = h_stack(6.0);
 
         if let Some((id, label, on_cancel)) = self.cancel {
             actions = actions.child(
@@ -536,20 +520,9 @@ impl RenderOnce for InlineImportDrawer {
         }
 
         let footer = if let Some(leading) = self.leading_action {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(leading)
-                .child(actions)
+            h_between().gap(px(8.0)).child(leading).child(actions)
         } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(actions)
+            h_stack(8.0).justify_end().child(actions)
         };
 
         drawer.child(footer)
