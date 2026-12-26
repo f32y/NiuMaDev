@@ -2,12 +2,11 @@
 
 use std::time::Instant;
 
-use anyhow::Result;
 use gpui::{
-    Anchor, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    point, px,
+    Anchor, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
+use nmd_app_core::{LifecycleRequest, TabCloseScope, WorkspaceTabRef};
 use nmd_base::id::{ChatId, TerminalProfileId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::terminal::TerminalProfile;
@@ -18,10 +17,10 @@ use nmd_ui::{
     StatusPlaceholderCard, UiSize, UiTone, h_between, h_flex, h_stack, v_flex, v_stack,
 };
 
-use super::super::ShellOverlayState;
+use super::super::app_actions::AppActions;
 use super::super::settings_helpers::OverlayToastExt;
 use super::{EXTERNAL_SYNC_FOCUS_THROTTLE, WorkspaceView};
-use crate::app_state::{AppState, ChatSummary, display_chat_title};
+use crate::app_state::{ChatSummary, display_chat_title};
 
 pub(super) struct HibernatedCardSpec<'a> {
     pub card_debug: &'static str,
@@ -37,23 +36,6 @@ pub(super) struct HibernatedCardSpec<'a> {
     pub close_id: &'static str,
     pub close_debug: Option<&'static str>,
     pub close_label: SharedString,
-}
-
-fn open_terminal_tab_with_toast(
-    store: &Entity<AppState>,
-    overlays: &Entity<ShellOverlayState>,
-    ws_id: WorkspaceId,
-    profile_id: Option<TerminalProfileId>,
-    cx: &mut App,
-) {
-    let result = store.update(cx, |s, cx| {
-        s.create_terminal_tab(Some(ws_id), profile_id, None, cx)
-    });
-
-    if let Err(err) = result {
-        let msg = tr!(cx, "terminal.new");
-        overlays.toast_err(msg, Some(err.to_string().into()), cx);
-    }
 }
 
 impl WorkspaceView {
@@ -90,7 +72,14 @@ impl WorkspaceView {
             )
             .child(tr!(cx, "terminal.new"))
             .on_click(move |_, _, cx| {
-                open_terminal_tab_with_toast(&store_btn, &overlays_btn, ws_btn.clone(), None, cx);
+                AppActions::new(&store_btn, &overlays_btn).request_lifecycle(
+                    LifecycleRequest::CreateTerminal {
+                        workspace_id: Some(ws_btn.clone()),
+                        profile_id: None,
+                    },
+                    None,
+                    cx,
+                );
             });
 
         let term_profiles_menu = PopoverMenu::new("welcome-terminal-profiles-menu")
@@ -135,7 +124,14 @@ impl WorkspaceView {
                     let (s, o, w) = (store.clone(), overlays.clone(), ws_id.clone());
 
                     let item = ContextMenuItem::action(label, move |_, cx| {
-                        open_terminal_tab_with_toast(&s, &o, w.clone(), profile_id.clone(), cx);
+                        AppActions::new(&s, &o).request_lifecycle(
+                            LifecycleRequest::CreateTerminal {
+                                workspace_id: Some(w.clone()),
+                                profile_id: profile_id.clone(),
+                            },
+                            None,
+                            cx,
+                        );
                     })
                     .with_icon(icon)
                     .with_debug_selector(debug_sel);
@@ -233,12 +229,13 @@ impl WorkspaceView {
                         .size(UiSize::Sm)
                         .icon(IconName::Check)
                         .on_click(move |_, _, cx| {
-                            if let Ok(true) =
-                                store.update(cx, |s, cx| s.activate_workspace(&ws_id, cx))
-                            {
-                                let msg = tr!(cx, "workspace.activated");
-                                overlays.toast_ok(msg, None, cx);
-                            }
+                            AppActions::new(&store, &overlays).request_lifecycle(
+                                LifecycleRequest::ActivateTempWorkspace {
+                                    workspace_id: ws_id.clone(),
+                                },
+                                None,
+                                cx,
+                            );
                         }),
                 );
         } else {
@@ -293,8 +290,12 @@ impl WorkspaceView {
                 cx,
             );
 
-            let (store, overlays, ws_id) =
-                (self.store.clone(), self.overlays.clone(), ws.id.clone());
+            let (store, overlays, workspace, ws_id) = (
+                self.store.clone(),
+                self.overlays.clone(),
+                cx.entity(),
+                ws.id.clone(),
+            );
 
             actions = actions
                 .child(
@@ -304,16 +305,16 @@ impl WorkspaceView {
                             Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
                                 .primary()
                                 .icon(IconName::Plus)
-                                .on_click(move |_, _, cx| {
-                                    if let Err(err) = store.update(cx, |s, cx| {
-                                        s.create_chat(Some(ws_id.clone()), None, None, cx)
-                                    }) {
-                                        overlays.toast_err(
-                                            "Could not start conversation",
-                                            Some(err.to_string().into()),
+                                .on_click(move |_, window, cx| {
+                                    AppActions::with_workspace(&store, &overlays, &workspace)
+                                        .request_lifecycle(
+                                            LifecycleRequest::CreateChat {
+                                                workspace_id: Some(ws_id.clone()),
+                                                provider_id: None,
+                                            },
+                                            Some(window),
                                             cx,
                                         );
-                                    }
                                 }),
                         ),
                 )
@@ -358,24 +359,6 @@ impl WorkspaceView {
             .size_full()
             .p(px(28.0))
             .child(content.child(actions))
-    }
-
-    pub(super) fn close_or_confirm_hibernated(
-        &self,
-        open_confirm: impl FnOnce(&mut ShellOverlayState, &mut Context<ShellOverlayState>),
-        close_now: impl FnOnce(&mut AppState, &mut Context<AppState>) -> Result<()>,
-        err_title: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.store.read(cx).preferences().confirm_before_close_tab {
-            self.overlays.update(cx, open_confirm);
-            return;
-        }
-
-        if let Err(err) = self.store.update(cx, close_now) {
-            self.overlays
-                .toast_err(err_title, Some(SharedString::from(err.to_string())), cx);
-        }
     }
 
     pub(super) fn render_hibernated_card(
@@ -433,7 +416,13 @@ impl WorkspaceView {
         let (chat_id_resume, chat_id_close) = (chat.chat_id.clone(), chat.chat_id.clone());
         let display_title = display_chat_title(&chat.title, cx);
         let title_for_close = display_title.to_string();
-        let (store_resume, this_close) = (self.store.clone(), cx.entity());
+
+        let (store_resume, store_close, overlays_close, ws_close) = (
+            self.store.clone(),
+            self.store.clone(),
+            self.overlays.clone(),
+            cx.entity(),
+        );
 
         let provider_label = self
             .last_slice
@@ -459,16 +448,14 @@ impl WorkspaceView {
             },
             move |_, _, cx| store_resume.update(cx, |s, cx| s.resume_chat(&chat_id_resume, cx)),
             move |_, _, cx| {
-                let (chat_id, title) = (chat_id_close.clone(), title_for_close.clone());
-
-                this_close.update(cx, |this, cx| {
-                    this.close_or_confirm_hibernated(
-                        |o, cx| o.confirm_close_chat(chat_id.clone(), title.clone(), false, cx),
-                        |s, cx| s.close_chat_tab(&chat_id, cx).map(|_| ()),
-                        "Failed to close tab",
+                AppActions::with_workspace(&store_close, &overlays_close, &ws_close)
+                    .request_tab_close(
+                        TabCloseScope::Single {
+                            tab: WorkspaceTabRef::Chat(chat_id_close.clone()),
+                            title: title_for_close.clone(),
+                        },
                         cx,
                     );
-                });
             },
         )
     }

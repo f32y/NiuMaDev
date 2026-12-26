@@ -6,17 +6,24 @@ use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Edges, Entity,
     EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    Subscription, Task, Window, div, px,
 };
-use nmd_base::id::ChatId;
+use nmd_app_core::{
+    ArtifactProceedPlan, ConfirmKind, ConfirmSpec, InteractionSurface, LifecycleEffect,
+    LifecyclePlan, LifecycleRequest, PromptSubmitInput, PromptSubmitPlan, PromptSurface,
+    ToastMessage, plan_artifact_proceed, plan_lifecycle, plan_prompt_submit,
+};
+use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, PromptCardsPanel, PromptCardsPanelEvent,
     PromptCardsPanelStyle,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{ChatPhase, ViewSlots};
+use nmd_protocol::chat::{ArtifactStatus, ChatPhase, RewoundPromptDraft, ViewSlots};
 use nmd_protocol::state::ChatWidthPreference;
+use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_storage::preferences::SendShortcut;
+use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
     TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, h_between, h_flex, h_stack,
@@ -24,26 +31,32 @@ use nmd_ui::{
 };
 
 use super::super::ShellOverlayState;
+use super::super::app_actions::{
+    PromptPayload, cancel_turn, copy_text_with_toast, dispatch_prompt_response, emit_ok_toast,
+    emit_toast_async, handle_common_chat_view_event, handle_invalid_url, reopen_async_question,
+    rollback_optimistic_and_plan_failure, spawn_workspace_trust_prep,
+};
 use super::super::chat_draft::{ChatDraftController, insert_quote_into_input};
 use super::super::chat_stream::{
     ChatStreamAttachment, StreamAttachmentEvent, spawn_bound_chat_view,
     spawn_load_older_history_page, spawn_prompt_cards_panel,
 };
 use super::super::composer_view::map_submit_shortcut;
-use super::super::settings_helpers::OverlayToastExt;
 use super::super::workspace_view::chat_session_host::{
-    PromptResponsePayload, WindowRuntimeMirror, focus_handle_deferred,
-    reopen_async_question_in_runtime, require_chat_provider, starting_provider_status_label,
+    PromptResponsePayload, WindowRuntimeMirror, clear_panel_prompt_submitting,
+    focus_handle_deferred, require_chat_provider, starting_provider_status_label,
     sync_prompt_cards_from_slots,
 };
+use super::super::workspace_view::trust_modal_host::PendingTrustApproval;
 use crate::app_state::{AppState, SideChatEntry};
 use crate::shortcuts::{ACTION_CHAT_FIND, FindInChat, tooltip_for_action};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum SideChatPaneEvent {
     ChatViewEvent(Box<ChatViewEvent>),
     PromoteRequested { side_chat_id: ChatId },
     DeleteRequested { side_chat_id: ChatId },
+    TrustApprovalNeeded(Box<PendingTrustApproval>),
 }
 
 pub(crate) struct SideChatPaneInit {
@@ -59,6 +72,7 @@ pub(crate) struct SideChatPane {
     overlays: Entity<ShellOverlayState>,
     parent_chat_id: ChatId,
     entry: SideChatEntry,
+    workspace_root: Option<SharedString>,
     chat_host: ChatTranscriptHost,
     chat_view: Entity<ChatView>,
     prompt_cards: Entity<PromptCardsPanel>,
@@ -68,7 +82,9 @@ pub(crate) struct SideChatPane {
     phase: ChatPhase,
     last_title: String,
     last_error: Option<String>,
-    confirming_delete: bool,
+    pending_delete: Option<ConfirmSpec<LifecycleEffect>>,
+    pending_trust_check: Option<(u64, Option<TranscriptItemId>, Task<()>)>,
+    next_trust_check_gen: u64,
     promoting: bool,
     send_shortcut: SendShortcut,
     chat_width: ChatWidthPreference,
@@ -107,6 +123,8 @@ impl SideChatPane {
 
         let window_runtime = WindowRuntimeMirror::from_entity(&window_runtime_entity, cx);
         let image_loader = bridge.image_byte_loader(cx);
+
+        let workspace_root = init.workspace_root.clone();
 
         let mut view_config = window_runtime.chat_view_config(
             init.workspace_root,
@@ -191,6 +209,7 @@ impl SideChatPane {
             overlays,
             parent_chat_id: init.parent_chat_id,
             entry: init.entry,
+            workspace_root,
             chat_host,
             chat_view,
             prompt_cards,
@@ -200,7 +219,9 @@ impl SideChatPane {
             phase: initial_phase,
             last_title: initial_title,
             last_error: None,
-            confirming_delete: false,
+            pending_delete: None,
+            pending_trust_check: None,
+            next_trust_check_gen: 0,
             promoting: false,
             send_shortcut,
             chat_width,
@@ -285,9 +306,58 @@ impl SideChatPane {
     }
 
     fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
+        if handle_common_chat_view_event(
+            &self.overlays,
+            event,
+            Some(&self.entry.cwd),
+            self.workspace_root.as_deref(),
+            cx,
+        ) {
+            return;
+        }
+
         match event {
             ChatViewEvent::FocusComposer => {
                 focus_handle_deferred(self.window_handle, self.input.focus_handle(cx), false, cx);
+            }
+            ChatViewEvent::QuoteSelection(text) => {
+                if self.insert_quote(text.as_ref(), None, cx) {
+                    focus_handle_deferred(
+                        self.window_handle,
+                        self.input.focus_handle(cx),
+                        true,
+                        cx,
+                    );
+
+                    emit_ok_toast(&self.overlays, ToastMessage::SideChatQuotedToInput, cx);
+                }
+            }
+            ChatViewEvent::ProceedArtifact {
+                chat_id,
+                artifact_id,
+                title,
+                ..
+            } => {
+                if let ArtifactProceedPlan::ApproveAndSubmit {
+                    chat_id,
+                    artifact_id,
+                    prompt_text,
+                    ..
+                } = plan_artifact_proceed(
+                    InteractionSurface::SideChat,
+                    chat_id.clone(),
+                    Some(artifact_id.to_string()),
+                    Some(title.as_ref()),
+                ) {
+                    self.store.read(cx).runtime().set_artifact_status(
+                        &chat_id,
+                        &artifact_id,
+                        ArtifactStatus::Approved,
+                        cx,
+                    );
+
+                    self.submit_prompt(prompt_text, None, cx);
+                }
             }
             ChatViewEvent::ReopenAsyncQuestion {
                 chat_id,
@@ -295,16 +365,15 @@ impl SideChatPane {
             } => {
                 let weak_panel = self.prompt_cards.downgrade();
 
-                reopen_async_question_in_runtime(
+                reopen_async_question(
                     &self.store,
+                    &self.overlays,
                     chat_id.clone(),
                     message_id,
                     cx,
-                    move |res, async_cx| {
-                        if let Ok(request_id) = res {
-                            let _ = weak_panel
-                                .update(async_cx, |p, cx| p.activate_question(&request_id, cx));
-                        }
+                    move |request_id, async_cx| {
+                        let _ = weak_panel
+                            .update(async_cx, |p, cx| p.activate_question(&request_id, cx));
                     },
                 );
             }
@@ -426,6 +495,25 @@ impl SideChatPane {
         insert_quote_into_input(&self.input, raw_text, window, cx)
     }
 
+    pub(crate) fn load_rewound_draft(
+        &mut self,
+        draft: &RewoundPromptDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |i, cx| {
+            i.set_text_and_emit(&draft.text, Some(window), cx)
+        });
+        let next_has = !draft.text.trim().is_empty();
+
+        if self.has_draft_text != next_has {
+            self.has_draft_text = next_has;
+            cx.notify();
+        }
+
+        self.focus_input(window, cx);
+    }
+
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_view.update(cx, |v, cx| v.open_find(window, cx));
     }
@@ -502,13 +590,12 @@ impl SideChatPane {
             return true;
         }
 
-        if self.confirming_delete {
-            self.confirming_delete = false;
+        if self.pending_delete.take().is_some() {
             cx.notify();
             return true;
         }
 
-        if self.phase.is_working() {
+        if self.phase.is_working() || self.pending_trust_check.is_some() {
             self.stop_generation(cx);
             return true;
         }
@@ -516,9 +603,39 @@ impl SideChatPane {
         false
     }
 
-    pub(crate) fn stop_generation(&self, cx: &mut Context<Self>) {
-        let runtime = self.store.read(cx).runtime().clone();
-        runtime.cancel_turn(self.entry.chat_id.clone(), cx, |_, _| {});
+    pub(crate) fn stop_generation(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, opt_id, _)) = self.pending_trust_check.take() {
+            self.cancel_trust_prompt(opt_id, cx);
+            return;
+        }
+        cancel_turn(&self.store, &self.overlays, self.entry.chat_id.clone(), cx);
+    }
+
+    pub(crate) fn complete_trust_prompt(
+        &mut self,
+        provider: ProviderConfig,
+        text: String,
+        optimistic_id: Option<TranscriptItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch_prompt_submission(provider, text, optimistic_id, cx);
+    }
+
+    pub(crate) fn cancel_trust_prompt(
+        &mut self,
+        optimistic_id: Option<TranscriptItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(opt_id) = optimistic_id {
+            self.chat_view
+                .update(cx, |v, cx| v.rollback_optimistic_user_message(&opt_id, cx));
+        }
+
+        if self.phase != ChatPhase::Idle {
+            self.phase = ChatPhase::Idle;
+            self.update_runtime_state(Some(ChatPhase::Idle), None, None, cx);
+            cx.notify();
+        }
     }
 
     /// Submits `raw_text` to this side chat's independent runtime session.
@@ -552,29 +669,137 @@ impl SideChatPane {
             self.clear_draft_input(Some(window), true, cx);
         }
 
-        let is_running = self.phase.is_working();
+        if self.last_error.take().is_some() {
+            cx.notify();
+        }
 
-        let status_label = starting_provider_status_label(
-            !bridge.is_chat_live(&self.entry.chat_id),
-            &provider,
-            cx,
-        );
+        let is_live = bridge.is_chat_live(&self.entry.chat_id);
 
-        let optimistic_id = (!is_running).then(|| {
+        let trust_task = (!is_live)
+            .then(|| {
+                spawn_workspace_trust_prep(&self.store, &self.entry.workspace_id, &provider, cx)
+            })
+            .flatten();
+
+        let plan = plan_prompt_submit(PromptSubmitInput {
+            surface: PromptSurface::SideChat,
+            is_live,
+            effective_phase: self.phase,
+            has_pending_trust_check: self.pending_trust_check.is_some(),
+            should_prepare_workspace_trust: trust_task.is_some(),
+        });
+
+        let PromptSubmitPlan::Proceed {
+            start_phase,
+            push_optimistic,
+            show_starting_label,
+            run_workspace_trust_check,
+        } = plan
+        else {
+            return;
+        };
+
+        let status_label = starting_provider_status_label(show_starting_label, &provider, cx);
+
+        let optimistic_id = push_optimistic.then(|| {
             self.chat_view.update(cx, |v, cx| {
                 v.push_optimistic_user_message(text.clone(), status_label, cx)
             })
         });
 
-        if !is_running && self.phase != ChatPhase::Prompting {
-            self.phase = ChatPhase::Prompting;
-            self.update_runtime_state(Some(ChatPhase::Prompting), None, None, cx);
-            cx.notify();
+        if let Some(next_start) = start_phase {
+            let next_phase = next_start.to_chat_phase();
+
+            if self.phase != next_phase {
+                self.phase = next_phase;
+                self.update_runtime_state(Some(next_phase), None, None, cx);
+                cx.notify();
+            }
         }
 
+        if run_workspace_trust_check
+            && let Some(bg_task) = trust_task
+            && let Some(workspace) = self
+                .store
+                .read(cx)
+                .workspace_by_id(&self.entry.workspace_id)
+                .cloned()
+        {
+            self.next_trust_check_gen = self.next_trust_check_gen.wrapping_add(1);
+            let generation = self.next_trust_check_gen;
+            let opt_for_cancel = optimistic_id.clone();
+
+            let fg_task = cx.spawn(async move |this, cx| {
+                let prepared = bg_task.await;
+
+                let _ = this.update(cx, |this, cx| {
+                    let is_current = this
+                        .pending_trust_check
+                        .as_ref()
+                        .is_some_and(|(g, _, _)| *g == generation);
+
+                    if !is_current {
+                        return;
+                    }
+
+                    this.pending_trust_check = None;
+
+                    if let WorkspaceTrustPrepareResult::NeedsApproval {
+                        bundle_hash,
+                        previously_approved,
+                        files,
+                        ..
+                    } = prepared
+                    {
+                        let opt_entry = optimistic_id.map(|id| (this.chat_view.downgrade(), id));
+
+                        cx.emit(SideChatPaneEvent::TrustApprovalNeeded(Box::new(
+                            PendingTrustApproval {
+                                surface: PromptSurface::SideChat,
+                                workspace,
+                                chat_id: this.entry.chat_id.clone(),
+                                workspace_id: this.entry.workspace_id.clone(),
+                                provider,
+                                payload: PromptPayload {
+                                    text,
+                                    attachments: Vec::new(),
+                                    references: Vec::new(),
+                                    steer: false,
+                                },
+                                optimistic_entry: opt_entry,
+                                bundle_hash,
+                                previously_approved,
+                                files,
+                            },
+                        )));
+
+                        return;
+                    }
+
+                    this.dispatch_prompt_submission(provider, text, optimistic_id, cx);
+                });
+            });
+
+            self.pending_trust_check = Some((generation, opt_for_cancel, fg_task));
+
+            return;
+        }
+
+        self.dispatch_prompt_submission(provider, text, optimistic_id, cx);
+    }
+
+    fn dispatch_prompt_submission(
+        &mut self,
+        provider: ProviderConfig,
+        text: String,
+        optimistic_id: Option<TranscriptItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        let bridge = self.store.read(cx).runtime().clone();
         let entity_weak = cx.entity().downgrade();
-        let chat_view_weak = self.chat_view.downgrade();
-        let overlays = self.overlays.clone();
+        let optimistic_entry = optimistic_id.map(|id| (self.chat_view.downgrade(), id));
+        let overlays_weak = self.overlays.downgrade();
+        let had_content = !self.chat_view.read(cx).items().is_empty();
 
         bridge.submit_prompt(
             self.entry.chat_id.clone(),
@@ -585,18 +810,31 @@ impl SideChatPane {
             Vec::new(),
             false,
             cx,
-            move |result, cx| {
-                if let Err(err) = result {
-                    if let Some(opt_id) = optimistic_id {
-                        let _ = chat_view_weak
-                            .update(cx, |v, cx| v.rollback_optimistic_user_message(&opt_id, cx));
-                    }
+            move |result, async_cx| {
+                let Err(err) = result else {
+                    return;
+                };
 
-                    let _ = entity_weak.update(cx, |this, cx| this.sync_slots_from_chat_view(cx));
-                    cx.update(|cx| {
-                        let msg = tr!(cx, "side_chat.send_failed");
-                        overlays.toast_err(msg, Some(SharedString::from(err.message)), cx);
-                    });
+                let err_text = err.message.clone();
+
+                let rollback = rollback_optimistic_and_plan_failure(
+                    optimistic_entry,
+                    PromptSurface::SideChat,
+                    had_content,
+                    err.is_auth_required,
+                    err.message,
+                    async_cx,
+                );
+
+                let _ = entity_weak.update(async_cx, |this, cx| {
+                    this.phase = rollback.next_phase;
+                    this.last_error = Some(err_text);
+                    this.update_runtime_state(Some(rollback.next_phase), None, None, cx);
+                    cx.notify();
+                });
+
+                if let Some(toast) = rollback.toast {
+                    emit_toast_async(&overlays_weak, toast, async_cx);
                 }
             },
         );
@@ -604,14 +842,26 @@ impl SideChatPane {
 
     fn handle_prompt_cards_event(&self, event: &PromptCardsPanelEvent, cx: &mut Context<Self>) {
         if let Some((request_id, payload)) = PromptResponsePayload::from_panel_event(event) {
-            let runtime = self.store.read(cx).runtime().clone();
+            let kind = payload.kind();
+            let req_id = request_id.to_string();
+            let req_id_clear = req_id.clone();
+            let panel_weak = self.prompt_cards.downgrade();
 
-            payload.dispatch_in_runtime(
-                &runtime,
+            dispatch_prompt_response(
+                &self.store,
+                &self.overlays,
                 self.entry.chat_id.clone(),
-                request_id.to_string(),
+                req_id,
+                payload,
                 cx,
-                |_, _| {},
+                move |result, async_cx| {
+                    if result.is_err() {
+                        let _ = panel_weak.update(async_cx, |_, cx| {
+                            let panel = cx.entity().clone();
+                            clear_panel_prompt_submitting(kind, &panel, &req_id_clear, cx);
+                        });
+                    }
+                },
             );
 
             return;
@@ -619,13 +869,22 @@ impl SideChatPane {
 
         match event {
             PromptCardsPanelEvent::InvalidUrl { title, detail } => {
-                self.overlays
-                    .toast_err(title.clone(), Some(detail.clone()), cx);
+                handle_invalid_url(
+                    &self.overlays,
+                    InteractionSurface::SideChat,
+                    title.as_ref(),
+                    detail.as_ref(),
+                    cx,
+                );
             }
             PromptCardsPanelEvent::CopyCode(code) => {
-                cx.emit(SideChatPaneEvent::ChatViewEvent(Box::new(
-                    ChatViewEvent::CopyText(code.clone()),
-                )));
+                copy_text_with_toast(
+                    &self.overlays,
+                    code.as_ref(),
+                    ToastMessage::ChatCopied,
+                    None,
+                    cx,
+                );
             }
             _ => {}
         }
@@ -721,44 +980,47 @@ impl SideChatPane {
 
         let mut actions = h_stack(4.0).flex_shrink_0();
 
-        if self.confirming_delete {
+        if let Some(spec) = &self.pending_delete {
             let side_id = self.entry.chat_id.clone();
+            let delete_busy =
+                matches!(spec.kind, ConfirmKind::DeleteSideChat { is_busy: true, .. });
 
-            actions = actions
-                .child(
-                    div()
-                        .id("side-chat-delete-confirm-wrap")
-                        .debug_selector(|| "side-chat-delete-confirm".to_string())
-                        .child(
-                            Button::new(
-                                "side-chat-delete-confirm",
-                                tr!(cx, "side_chat.delete_confirm"),
-                            )
-                            .variant(ButtonVariant::Danger)
-                            .size(UiSize::Xs)
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.emit(SideChatPaneEvent::DeleteRequested {
-                                        side_chat_id: side_id.clone(),
-                                    });
-                                },
-                            )),
-                        ),
-                )
+            let mut confirm_wrap = div()
+                .id("side-chat-delete-confirm-wrap")
+                .debug_selector(|| "side-chat-delete-confirm".to_string())
                 .child(
                     Button::new(
-                        "side-chat-delete-cancel",
-                        tr!(cx, "side_chat.delete_cancel"),
+                        "side-chat-delete-confirm",
+                        tr!(cx, "side_chat.delete_confirm"),
                     )
-                    .variant(ButtonVariant::Ghost)
+                    .variant(ButtonVariant::Danger)
                     .size(UiSize::Xs)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.confirming_delete {
-                            this.confirming_delete = false;
-                            cx.notify();
-                        }
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pending_delete = None;
+                        cx.emit(SideChatPaneEvent::DeleteRequested {
+                            side_chat_id: side_id.clone(),
+                        });
                     })),
                 );
+
+            if delete_busy {
+                confirm_wrap =
+                    confirm_wrap.tooltip(tooltip_text(tr!(cx, "side_chat.delete_busy_tooltip")));
+            }
+
+            actions = actions.child(confirm_wrap).child(
+                Button::new(
+                    "side-chat-delete-cancel",
+                    tr!(cx, "side_chat.delete_cancel"),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(UiSize::Xs)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.pending_delete.take().is_some() {
+                        cx.notify();
+                    }
+                })),
+            );
         } else {
             if is_working {
                 actions = actions.child(
@@ -808,9 +1070,29 @@ impl SideChatPane {
                     false,
                     tooltip_text(tr!(cx, "side_chat.delete")),
                     cx.listener(|this, _, _, cx| {
-                        if !this.confirming_delete {
-                            this.confirming_delete = true;
-                            cx.notify();
+                        if this.pending_delete.is_none() {
+                            let req = LifecycleRequest::DeleteSideChat {
+                                parent_chat_id: this.parent_chat_id.clone(),
+                                side_chat_id: this.entry.chat_id.clone(),
+                                title: this.entry.effective_title().to_string(),
+                            };
+
+                            let plan = {
+                                let store = this.store.read(cx);
+
+                                plan_lifecycle(
+                                    req,
+                                    store.chats(),
+                                    store.terminals(),
+                                    store.side_chats_for_parent(&this.parent_chat_id),
+                                    !store.workspaces().is_empty(),
+                                )
+                            };
+
+                            if let LifecyclePlan::Confirm(spec) = plan {
+                                this.pending_delete = Some(spec);
+                                cx.notify();
+                            }
                         }
                     }),
                 ));

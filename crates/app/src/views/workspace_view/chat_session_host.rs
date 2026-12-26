@@ -1,6 +1,7 @@
 //! Shared chat-session hosting helpers reused by `WorkspaceView` and `SideChatPane`.
 
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, SharedString, WeakEntity};
+use nmd_app_core::{PromptResponseKind, ToastMessage, ToastSpec};
 use nmd_base::id::{ChatId, ProviderId, TranscriptItemId};
 use nmd_chat_core::async_question_request_id;
 use nmd_chat_ui::{ChatView, PromptCardsPanel, PromptCardsPanelEvent};
@@ -9,41 +10,24 @@ use nmd_protocol::chat::{PermissionDecision, QuestionDecision, UrlDecision, View
 use nmd_storage::provider::ProviderConfig;
 
 use super::super::ShellOverlayState;
+use super::super::app_actions::emit_toast;
 use super::super::chat_stream::ChatViewHostConfig;
 use super::super::composer_view::ComposerEvent;
-use super::super::settings_helpers::OverlayToastExt;
 use super::super::subagent_sheet::SubagentSheetEvent;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{AppState, WindowRuntimeState};
 
-#[derive(Clone, Copy)]
-pub(crate) enum PromptResponseKind {
-    Permission,
-    Question,
-    Url,
-}
-
-impl PromptResponseKind {
-    pub(crate) fn error_title(self) -> &'static str {
-        match self {
-            Self::Permission => "Failed to submit approval",
-            Self::Question => "Failed to submit response",
-            Self::Url => "Failed to respond to link request",
-        }
-    }
-
-    pub(crate) fn clear_panel_submitting(
-        self,
-        panel: &Entity<PromptCardsPanel>,
-        request_id: &str,
-        cx: &mut App,
-    ) {
-        panel.update(cx, |p, cx| match self {
-            Self::Permission => p.clear_permission_submitting(request_id, cx),
-            Self::Question => p.clear_question_submitting(request_id, cx),
-            Self::Url => p.clear_url_submitting(request_id, cx),
-        });
-    }
+pub(crate) fn clear_panel_prompt_submitting(
+    kind: PromptResponseKind,
+    panel: &Entity<PromptCardsPanel>,
+    request_id: &str,
+    cx: &mut App,
+) {
+    panel.update(cx, |p, cx| match kind {
+        PromptResponseKind::Permission => p.clear_permission_submitting(request_id, cx),
+        PromptResponseKind::Question => p.clear_question_submitting(request_id, cx),
+        PromptResponseKind::UrlElicitation => p.clear_url_submitting(request_id, cx),
+    });
 }
 
 pub(crate) enum PromptResponsePayload {
@@ -77,7 +61,7 @@ impl PromptResponsePayload {
         match self {
             Self::Permission(_) => PromptResponseKind::Permission,
             Self::Question(_) => PromptResponseKind::Question,
-            Self::Url(_) => PromptResponseKind::Url,
+            Self::Url(_) => PromptResponseKind::UrlElicitation,
         }
     }
 
@@ -202,10 +186,16 @@ pub(crate) fn require_chat_provider(
     cx: &mut App,
 ) -> Option<(AppRuntime, ProviderConfig)> {
     let (bridge, provider) = resolve_chat_provider(store, provider_id, cx);
+
     let Some(provider) = provider else {
-        overlays.toast_err("No provider configured", None, cx);
+        emit_toast(
+            overlays,
+            ToastSpec::err(ToastMessage::NoProviderConfigured, None),
+            cx,
+        );
         return None;
     };
+
     Some((bridge, provider))
 }
 

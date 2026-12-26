@@ -474,6 +474,7 @@ impl AppState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn fork_chat(
         &mut self,
         source_chat_id: &ChatId,
@@ -752,22 +753,40 @@ impl AppState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn close_workspace_tabs(
         &mut self,
         workspace_id: &WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Result<usize> {
+        self.close_workspace_tabs_with_keep(workspace_id, None, cx)
+    }
+
+    pub fn close_workspace_tabs_with_keep(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        keep: Option<&WorkspaceTabRef>,
+        cx: &mut Context<Self>,
+    ) -> Result<usize> {
         let target_ids: Vec<ChatId> = self
             .chats
             .iter()
-            .filter(|c| &c.workspace_id == workspace_id && !c.pinned)
+            .filter(|c| {
+                &c.workspace_id == workspace_id
+                    && !c.pinned
+                    && !matches!(keep, Some(WorkspaceTabRef::Chat(id)) if id == &c.chat_id)
+            })
             .map(|c| c.chat_id.clone())
             .collect();
 
         let target_term_ids: Vec<TerminalId> = self
             .terminals
             .iter()
-            .filter(|t| &t.workspace_id == workspace_id && t.is_workspace_tab())
+            .filter(|t| {
+                &t.workspace_id == workspace_id
+                    && t.is_workspace_tab()
+                    && !matches!(keep, Some(WorkspaceTabRef::Terminal(id)) if id == &t.id)
+            })
             .map(|t| t.id.clone())
             .collect();
 

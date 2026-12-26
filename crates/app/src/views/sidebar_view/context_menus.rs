@@ -1,15 +1,18 @@
 //! Context menu and New-Tab dropdown builders for workspaces, chats, and terminals.
 
-use gpui::{Anchor, ClipboardItem, Context, SharedString, Window, point, px};
+use gpui::{Anchor, Context, SharedString, Window, point, px};
+use nmd_app_core::{
+    LifecycleRequest, TabCloseScope, ToastMessage, WorkspaceTabRef,
+    count_closable_other_workspace_tabs,
+};
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_i18n::{open_in_file_manager_label, tr};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
-use super::super::settings_helpers::OverlayToastExt;
-use super::{SidebarContextMenu, SidebarMenuAnchor, SidebarView};
+use super::super::app_actions::{copy_text_with_toast, emit_err_toast, open_target};
+use super::{SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarView};
 use crate::app_state::{ChatSummary, SidebarProviderSummary};
-use crate::utils::local_path_to_native_path_buf;
 
 impl SidebarView {
     fn open_menu(&self) -> Option<&SidebarContextMenu> {
@@ -71,6 +74,29 @@ impl SidebarView {
         .with_debug_selector(selector)
     }
 
+    fn other_closable_tabs_info(
+        &self,
+        workspace_id: &WorkspaceId,
+        keep: &WorkspaceTabRef,
+    ) -> (WorkspaceId, String, usize) {
+        let ws_name = self
+            .last_slice
+            .workspaces
+            .iter()
+            .find(|ws| &ws.id == workspace_id)
+            .map(|ws| ws.name.clone())
+            .unwrap_or_default();
+
+        let others = count_closable_other_workspace_tabs(
+            workspace_id,
+            Some(keep),
+            &self.last_slice.chats,
+            &self.last_slice.terminals,
+        );
+
+        (workspace_id.clone(), ws_name, others)
+    }
+
     pub(super) fn render_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
         let (menu, is_open) = self.context_menu.current()?;
         let this_dismiss = cx.entity().clone();
@@ -89,6 +115,13 @@ impl SidebarView {
                 let is_pinned = chat_summary.is_some_and(|c| c.pinned);
                 let can_archive = chat_summary.is_some_and(ChatSummary::has_content);
 
+                let chat_ws_info = chat_summary.map(|c| {
+                    self.other_closable_tabs_info(
+                        &c.workspace_id,
+                        &WorkspaceTabRef::Chat(chat_id.clone()),
+                    )
+                });
+
                 let (pin_label, pin_icon) = if is_pinned {
                     (tr!(cx, "chat.unpin"), IconName::PinOff)
                 } else {
@@ -101,7 +134,7 @@ impl SidebarView {
                     (tr!(cx, "chat.hibernate"), IconName::Moon)
                 };
 
-                let items = vec![
+                let mut items = vec![
                     self.menu_item(
                         pin_label,
                         pin_icon,
@@ -116,9 +149,10 @@ impl SidebarView {
                                 });
 
                                 if let Err(err) = result {
-                                    this.overlays.toast_err(
-                                        "Pin failed",
-                                        Some(err.to_string().into()),
+                                    emit_err_toast(
+                                        &this.overlays,
+                                        ToastMessage::PinFailed,
+                                        err,
                                         cx,
                                     );
                                 }
@@ -134,7 +168,12 @@ impl SidebarView {
                             let id = chat_id.clone();
                             let title = display_title.clone();
                             move |this, window, cx| {
-                                this.start_rename(id.clone(), &title, window, cx)
+                                this.start_inline_rename(
+                                    SidebarInlineEdit::Chat(id.clone()),
+                                    &title,
+                                    window,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -145,22 +184,15 @@ impl SidebarView {
                         "sidebar-chat-menu-fork",
                         {
                             let id = chat_id.clone();
-                            move |this, _window, cx| {
-                                let task =
-                                    this.store.update(cx, |store, cx| store.fork_chat(&id, cx));
-
-                                cx.spawn(async move |this, cx| {
-                                    if let Err(err) = task.await {
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.overlays.toast_err(
-                                                "Fork failed",
-                                                Some(err.to_string().into()),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                })
-                                .detach();
+                            move |this, window, cx| {
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::ForkChat {
+                                        chat_id: id.clone(),
+                                        up_to_turn: None,
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -173,10 +205,12 @@ impl SidebarView {
                             let id = chat_id.clone();
                             let title = display_title.clone();
                             move |this, _window, cx| {
-                                this.request_hibernate_or_resume_chat(
-                                    id.clone(),
-                                    title.clone(),
-                                    is_hibernated,
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::HibernateOrResumeChat {
+                                        chat_id: id.clone(),
+                                        title: title.clone(),
+                                    },
+                                    None,
                                     cx,
                                 );
                             }
@@ -191,7 +225,14 @@ impl SidebarView {
                             let id = chat_id.clone();
                             let title = display_title.clone();
                             move |this, _window, cx| {
-                                this.request_archive_chat(id.clone(), title.clone(), cx);
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::ArchiveChat {
+                                        chat_id: id.clone(),
+                                        title: title.clone(),
+                                    },
+                                    None,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -205,11 +246,43 @@ impl SidebarView {
                             let id = chat_id.clone();
                             let title = display_title.clone();
                             move |this, _window, cx| {
-                                this.request_close_chat(id.clone(), title.clone(), cx);
+                                this.dispatch_tab_close(
+                                    TabCloseScope::Single {
+                                        tab: WorkspaceTabRef::Chat(id.clone()),
+                                        title: title.clone(),
+                                    },
+                                    cx,
+                                );
                             }
                         },
                         cx,
                     ),
+                ];
+
+                if let Some((ws_id, ws_name, others)) = chat_ws_info
+                    && others > 0
+                {
+                    let keep = WorkspaceTabRef::Chat(chat_id.clone());
+
+                    items.push(self.menu_item(
+                        tr!(cx, "chat.close_others"),
+                        IconName::X,
+                        "sidebar-chat-menu-close-others",
+                        move |this, _window, cx| {
+                            this.dispatch_tab_close(
+                                TabCloseScope::Others {
+                                    keep: keep.clone(),
+                                    workspace_id: ws_id.clone(),
+                                    workspace_name: ws_name.clone(),
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    ));
+                }
+
+                items.extend([
                     ContextMenuItem::Separator,
                     self.menu_item(
                         tr!(cx, "chat.delete"),
@@ -218,6 +291,7 @@ impl SidebarView {
                         {
                             let id = chat_id.clone();
                             let title = display_title.clone();
+
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.confirm_delete_chat(id.clone(), title.clone(), cx);
@@ -227,7 +301,7 @@ impl SidebarView {
                         cx,
                     )
                     .danger(),
-                ];
+                ]);
 
                 ("sidebar-chat-context-menu", *anchor, items)
             }
@@ -237,13 +311,22 @@ impl SidebarView {
                 hibernated,
                 anchor,
             } => {
-                let title_rename = self
+                let term_summary = self
                     .last_slice
                     .terminals
                     .iter()
-                    .find(|t| &t.id == terminal_id)
+                    .find(|t| &t.id == terminal_id);
+
+                let title_rename = term_summary
                     .and_then(|t| t.custom_title.clone())
                     .unwrap_or_else(|| display_title.clone());
+
+                let term_ws_info = term_summary.map(|t| {
+                    self.other_closable_tabs_info(
+                        &t.workspace_id,
+                        &WorkspaceTabRef::Terminal(terminal_id.clone()),
+                    )
+                });
 
                 let is_hibernated = *hibernated;
 
@@ -260,7 +343,12 @@ impl SidebarView {
                     {
                         let id = terminal_id.clone();
                         move |this, window, cx| {
-                            this.start_terminal_rename(id.clone(), &title_rename, window, cx);
+                            this.start_inline_rename(
+                                SidebarInlineEdit::Terminal(id.clone()),
+                                &title_rename,
+                                window,
+                                cx,
+                            );
                         }
                     },
                     cx,
@@ -292,16 +380,41 @@ impl SidebarView {
                         let title = display_title.clone();
 
                         move |this, _window, cx| {
-                            this.request_hibernate_or_resume_terminal(
-                                id.clone(),
-                                title.clone(),
-                                is_hibernated,
+                            this.dispatch_lifecycle(
+                                LifecycleRequest::HibernateOrResumeTerminal {
+                                    terminal_id: id.clone(),
+                                    title: title.clone(),
+                                },
+                                None,
                                 cx,
                             );
                         }
                     },
                     cx,
                 ));
+
+                if let Some((ws_id, ws_name, others)) = term_ws_info
+                    && others > 0
+                {
+                    let keep = WorkspaceTabRef::Terminal(terminal_id.clone());
+
+                    items.push(self.menu_item(
+                        tr!(cx, "terminal.close_others"),
+                        IconName::X,
+                        "sidebar-terminal-menu-close-others",
+                        move |this, _window, cx| {
+                            this.dispatch_tab_close(
+                                TabCloseScope::Others {
+                                    keep: keep.clone(),
+                                    workspace_id: ws_id.clone(),
+                                    workspace_name: ws_name.clone(),
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    ));
+                }
 
                 items.push(ContextMenuItem::Separator);
 
@@ -313,8 +426,15 @@ impl SidebarView {
                         {
                             let id = terminal_id.clone();
                             let title = display_title.clone();
+
                             move |this, _window, cx| {
-                                this.request_close_terminal(id.clone(), title.clone(), cx);
+                                this.dispatch_tab_close(
+                                    TabCloseScope::Single {
+                                        tab: WorkspaceTabRef::Terminal(id.clone()),
+                                        title: title.clone(),
+                                    },
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -371,23 +491,14 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
 
-                            move |this, _window, cx| match this
-                                .store
-                                .update(cx, |store, cx| store.activate_workspace(&id, cx))
-                            {
-                                Ok(true) => {
-                                    let title = tr!(cx, "workspace.activated");
-                                    this.overlays.toast_ok(title, None, cx);
-                                }
-                                Ok(false) => {}
-                                Err(err) => {
-                                    let title = tr!(cx, "workspace.activate");
-                                    this.overlays.toast_err(
-                                        title,
-                                        Some(err.to_string().into()),
-                                        cx,
-                                    );
-                                }
+                            move |this, _window, cx| {
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::ActivateTempWorkspace {
+                                        workspace_id: id.clone(),
+                                    },
+                                    None,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -405,8 +516,16 @@ impl SidebarView {
                         "sidebar-ws-menu-new-chat",
                         {
                             let id = workspace_id.clone();
-                            move |this, _window, cx| {
-                                this.create_chat_or_prompt_workspace(Some(id.clone()), None, cx);
+
+                            move |this, window, cx| {
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::CreateChat {
+                                        workspace_id: Some(id.clone()),
+                                        provider_id: None,
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -419,8 +538,11 @@ impl SidebarView {
                             let id = workspace_id.clone();
 
                             move |this, _window, cx| {
-                                this.create_terminal_or_prompt_workspace(
-                                    Some(id.clone()),
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::CreateTerminal {
+                                        workspace_id: Some(id.clone()),
+                                        profile_id: None,
+                                    },
                                     None,
                                     cx,
                                 );
@@ -444,7 +566,7 @@ impl SidebarView {
                     ),
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(open_in_file_manager_label(cx), move |_window, cx| {
-                        cx.open_with_system(&local_path_to_native_path_buf(&ws_root_open));
+                        open_target(&ws_root_open, false, None, None, cx);
                     })
                     .with_icon(IconName::FolderOpen)
                     .with_debug_selector("sidebar-ws-menu-reveal"),
@@ -454,10 +576,15 @@ impl SidebarView {
                         "sidebar-ws-menu-copy-path",
                         {
                             let root = root_path.clone();
+
                             move |this, _window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(root.clone()));
-                                let title = tr!(cx, "workspace.path_copied");
-                                this.overlays.toast_ok(title, None, cx);
+                                copy_text_with_toast(
+                                    &this.overlays,
+                                    root.clone(),
+                                    ToastMessage::WorkspacePathCopied,
+                                    None,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -476,9 +603,10 @@ impl SidebarView {
                                 });
 
                                 if let Err(err) = result {
-                                    this.overlays.toast_err(
-                                        "Pin failed",
-                                        Some(err.to_string().into()),
+                                    emit_err_toast(
+                                        &this.overlays,
+                                        ToastMessage::PinFailed,
+                                        err,
                                         cx,
                                     );
                                 }
@@ -493,8 +621,14 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
+
                             move |this, window, cx| {
-                                this.start_workspace_rename(id.clone(), &ws_name, window, cx);
+                                this.start_inline_rename(
+                                    SidebarInlineEdit::Workspace(id.clone()),
+                                    &ws_name,
+                                    window,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -523,9 +657,12 @@ impl SidebarView {
                             let ws_name = name.clone();
 
                             move |this, _window, cx| {
-                                this.request_hibernate_workspace_chats(
-                                    id.clone(),
-                                    ws_name.clone(),
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::HibernateWorkspaceTabs {
+                                        workspace_id: id.clone(),
+                                        name: ws_name.clone(),
+                                    },
+                                    None,
                                     cx,
                                 );
                             }
@@ -540,8 +677,15 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
+
                             move |this, _window, cx| {
-                                this.request_close_workspace_tabs(id.clone(), ws_name.clone(), cx);
+                                this.dispatch_tab_close(
+                                    TabCloseScope::WorkspaceAll {
+                                        workspace_id: id.clone(),
+                                        workspace_name: ws_name.clone(),
+                                    },
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -583,8 +727,15 @@ impl SidebarView {
                     "sidebar-new-tab-chat",
                     {
                         let id = workspace_id.clone();
-                        move |this, _window, cx| {
-                            this.create_chat_or_prompt_workspace(Some(id.clone()), None, cx);
+                        move |this, window, cx| {
+                            this.dispatch_lifecycle(
+                                LifecycleRequest::CreateChat {
+                                    workspace_id: Some(id.clone()),
+                                    provider_id: None,
+                                },
+                                Some(window),
+                                cx,
+                            );
                         }
                     },
                     cx,
@@ -618,9 +769,12 @@ impl SidebarView {
                             terminal_profile_icon(Some(profile.icon)),
                             format!("sidebar-new-tab-terminal:{}", profile.id.as_str()),
                             move |this, _window, cx| {
-                                this.create_terminal_or_prompt_workspace(
-                                    Some(ws_id_term.clone()),
-                                    Some(profile_id.clone()),
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::CreateTerminal {
+                                        workspace_id: Some(ws_id_term.clone()),
+                                        profile_id: Some(profile_id.clone()),
+                                    },
+                                    None,
                                     cx,
                                 );
                             },
@@ -636,8 +790,11 @@ impl SidebarView {
                         IconName::Terminal,
                         "sidebar-new-tab-terminal-default",
                         move |this, _window, cx| {
-                            this.create_terminal_or_prompt_workspace(
-                                Some(ws_id_term.clone()),
+                            this.dispatch_lifecycle(
+                                LifecycleRequest::CreateTerminal {
+                                    workspace_id: Some(ws_id_term.clone()),
+                                    profile_id: None,
+                                },
                                 None,
                                 cx,
                             );

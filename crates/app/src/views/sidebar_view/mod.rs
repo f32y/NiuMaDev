@@ -16,12 +16,15 @@ mod token_usage_button;
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[cfg(test)]
+use gpui::App;
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
     WindowControlArea, canvas, div, hsla, px, svg,
 };
+use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
@@ -35,8 +38,8 @@ use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use self::token_usage_button::SidebarTokenUsageButton;
-use super::ShellOverlayState;
 use super::settings_helpers::observe_theme_locale;
+use super::{ShellOverlayState, WorkspaceView};
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, ResolvedTabSlot, SidebarSlice, TerminalSummary,
@@ -200,6 +203,7 @@ pub(crate) enum SidebarEvent {
 pub(crate) struct SidebarView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    workspace: WeakEntity<WorkspaceView>,
     last_slice: SidebarSlice,
     last_data_revision: u64,
     resolved_workspace_tabs: Vec<Vec<ResolvedTabSlot>>,
@@ -225,6 +229,7 @@ impl SidebarView {
     pub fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
+        workspace: WeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -380,6 +385,7 @@ impl SidebarView {
         let mut view = Self {
             store,
             overlays,
+            workspace,
             last_slice,
             last_data_revision,
             resolved_workspace_tabs: Vec::new(),
@@ -488,7 +494,7 @@ impl SidebarView {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_workspaces_header_hovered(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn is_workspaces_header_hovered(&self, cx: &App) -> bool {
         self.workspaces_header.read(cx).is_hovered()
     }
 
@@ -841,8 +847,15 @@ impl Render for SidebarView {
                             .text_color(theme.fg_primary)
                             .cursor_pointer()
                             .hover(move |style| style.bg(new_chat_hover_bg))
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.create_chat_or_prompt_workspace(None, None, cx);
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::CreateChat {
+                                        workspace_id: None,
+                                        provider_id: None,
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
                             }))
                             .child(
                                 Icon::new(IconName::Plus)

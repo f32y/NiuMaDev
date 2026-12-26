@@ -5,13 +5,16 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
+    Window, div, px,
 };
+use nmd_app_core::{LifecycleRequest, TabCloseScope, WorkspaceTabRef};
 use nmd_base::format::format_iec_bytes;
 use nmd_i18n::tr;
 use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, UiSize, UiTone};
 
 use super::ShellOverlayState;
+use super::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch};
 use super::settings_helpers::observe_active_theme_locale;
 use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
@@ -68,7 +71,7 @@ pub(crate) struct MemoryDiagnosticsPanel {
     sample_gen: u64,
     sample_task: Option<Task<()>>,
     poll_task: Option<Task<()>>,
-    _subscriptions: Vec<gpui::Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl MemoryDiagnosticsPanel {
@@ -179,20 +182,40 @@ impl MemoryDiagnosticsPanel {
             .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
     }
 
-    fn hibernate_tab(&mut self, ty: &TabMemoryType, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| match ty {
-            TabMemoryType::Chat(chat_id) => store.hibernate_chat(chat_id, cx),
-            TabMemoryType::Terminal(term_id) => store.hibernate_terminal(term_id, cx),
-        });
-        self.refresh(cx);
+    fn hibernate_tab(&mut self, ty: &TabMemoryType, title: String, cx: &mut Context<Self>) {
+        let req = match ty {
+            TabMemoryType::Chat(chat_id) => LifecycleRequest::HibernateOrResumeChat {
+                chat_id: chat_id.clone(),
+                title,
+            },
+            TabMemoryType::Terminal(terminal_id) => LifecycleRequest::HibernateOrResumeTerminal {
+                terminal_id: terminal_id.clone(),
+                title,
+            },
+        };
+
+        let dispatch =
+            AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace)
+                .request_lifecycle(req, None, cx);
+
+        if dispatch == LifecycleDispatch::Executed {
+            self.refresh(cx);
+        }
     }
 
-    fn close_tab(&mut self, ty: &TabMemoryType, cx: &mut Context<Self>) {
-        let _ = self.store.update(cx, |store, cx| match ty {
-            TabMemoryType::Chat(chat_id) => store.close_chat_tab(chat_id, cx),
-            TabMemoryType::Terminal(term_id) => store.close_terminal_tab(term_id, cx),
-        });
-        self.refresh(cx);
+    fn close_tab(&mut self, ty: &TabMemoryType, title: String, cx: &mut Context<Self>) {
+        let tab = match ty {
+            TabMemoryType::Chat(chat_id) => WorkspaceTabRef::Chat(chat_id.clone()),
+            TabMemoryType::Terminal(terminal_id) => WorkspaceTabRef::Terminal(terminal_id.clone()),
+        };
+
+        let dispatch =
+            AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace)
+                .request_tab_close(TabCloseScope::Single { tab, title }, cx);
+
+        if dispatch == TabCloseDispatch::Executed {
+            self.refresh(cx);
+        }
     }
 
     fn render_summary_bar(&self, snapshot: &TabMemorySnapshot, cx: &Context<Self>) -> AnyElement {
@@ -669,6 +692,8 @@ impl MemoryDiagnosticsPanel {
         let kind_focus = row.ty.clone();
         let kind_hibernate = row.ty.clone();
         let kind_close = row.ty.clone();
+        let title_hibernate = row.title.clone();
+        let title_close = row.title.clone();
 
         let mut proc_section = div()
             .flex()
@@ -757,7 +782,7 @@ impl MemoryDiagnosticsPanel {
                 .secondary()
                 .icon(IconName::Moon)
                 .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.hibernate_tab(&kind_hibernate, cx);
+                    this.hibernate_tab(&kind_hibernate, title_hibernate.clone(), cx);
                 })),
             );
         }
@@ -771,7 +796,7 @@ impl MemoryDiagnosticsPanel {
             .danger()
             .icon(IconName::X)
             .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.close_tab(&kind_close, cx);
+                this.close_tab(&kind_close, title_close.clone(), cx);
             })),
         );
 

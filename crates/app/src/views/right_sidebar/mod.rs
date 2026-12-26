@@ -18,9 +18,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, canvas, div,
     point, px,
 };
-use nmd_base::id::{BotId, ChatId};
+use nmd_app_core::{LifecycleEffect, LifecycleRequest, ToastMessage};
+use nmd_base::id::{BotId, ChatId, TranscriptItemId};
 use nmd_chat_ui::ChatViewEvent;
 use nmd_i18n::tr;
+use nmd_protocol::chat::RewoundPromptDraft;
+use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
     DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
@@ -28,9 +31,11 @@ use nmd_ui::{
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
+use super::app_actions::{AppActions, emit_err_toast};
 use super::bot_panel::BotPanelView;
-use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
+use super::settings_helpers::observe_theme_locale;
 use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
+use super::workspace_view::trust_modal_host::PendingTrustApproval;
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
 use crate::window::TITLEBAR_HEIGHT;
@@ -46,9 +51,10 @@ pub(crate) struct ParentChatContext {
     pub workspace_root: Option<SharedString>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum RightSidebarEvent {
     ChatViewEvent(Box<ChatViewEvent>),
+    TrustApprovalNeeded(Box<PendingTrustApproval>),
 }
 
 struct HostedSideChat {
@@ -568,6 +574,10 @@ impl RightSidebarPane {
             .map(|hosted| hosted.pane.clone())
     }
 
+    pub(crate) fn active_side_chat_id(&self) -> Option<&ChatId> {
+        self.panel_state.active_side_chat_id()
+    }
+
     pub(crate) fn active_side_chat_working(&self, cx: &gpui::App) -> bool {
         let Some(active_id) = self.panel_state.active_side_chat_id() else {
             return false;
@@ -575,6 +585,75 @@ impl RightSidebarPane {
         self.side_panes
             .get(active_id)
             .is_some_and(|hosted| hosted.pane.read(cx).is_working())
+    }
+
+    pub(crate) fn stop_side_chat(&self, side_chat_id: &ChatId, cx: &mut Context<Self>) -> bool {
+        let Some(hosted) = self.side_panes.get(side_chat_id) else {
+            return false;
+        };
+        hosted.pane.update(cx, |pane, cx| pane.stop_generation(cx));
+        true
+    }
+
+    pub(crate) fn load_rewound_draft(
+        &mut self,
+        side_chat_id: &ChatId,
+        draft: &RewoundPromptDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(hosted) = self.side_panes.get(side_chat_id) else {
+            return false;
+        };
+
+        hosted
+            .pane
+            .update(cx, |pane, cx| pane.load_rewound_draft(draft, window, cx));
+
+        true
+    }
+
+    pub(crate) fn complete_trust_prompt(
+        &mut self,
+        side_chat_id: &ChatId,
+        provider: ProviderConfig,
+        text: String,
+        optimistic_id: Option<TranscriptItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(hosted) = self.side_panes.get(side_chat_id) {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.complete_trust_prompt(provider, text, optimistic_id, cx);
+            });
+        }
+    }
+
+    pub(crate) fn cancel_trust_prompt(
+        &mut self,
+        side_chat_id: &ChatId,
+        optimistic_id: Option<TranscriptItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(hosted) = self.side_panes.get(side_chat_id) {
+            hosted
+                .pane
+                .update(cx, |pane, cx| pane.cancel_trust_prompt(optimistic_id, cx));
+        }
+    }
+
+    pub(crate) fn cleanup_deleted_side_chat(
+        &mut self,
+        side_chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(hosted) = self.side_panes.remove(side_chat_id) {
+            hosted.pane.update(cx, |pane, _| {
+                pane.discard_pending_draft_save();
+            });
+        }
+
+        self.pending_prompts.remove(side_chat_id);
+        self.pending_quotes.remove(side_chat_id);
     }
 
     fn create_new_side_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -598,9 +677,7 @@ impl RightSidebarPane {
             }
             Err(err) => {
                 let _ = this.update(cx, |this, cx| {
-                    let msg = tr!(cx, "side_chat.create_failed");
-                    this.overlays
-                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                    emit_err_toast(&this.overlays, ToastMessage::SideChatCreateFailed, err, cx);
                 });
             }
         })
@@ -616,7 +693,10 @@ impl RightSidebarPane {
                 self.promote_side_chat(side_chat_id.clone(), cx);
             }
             SideChatPaneEvent::DeleteRequested { side_chat_id } => {
-                self.delete_side_chat(side_chat_id.clone(), cx);
+                self.delete_side_chat_immediately(side_chat_id.clone(), cx);
+            }
+            SideChatPaneEvent::TrustApprovalNeeded(pending) => {
+                cx.emit(RightSidebarEvent::TrustApprovalNeeded(pending.clone()));
             }
         }
     }
@@ -653,31 +733,28 @@ impl RightSidebarPane {
                         });
                     }
 
-                    let msg = tr!(cx, "side_chat.promote_failed");
-                    this.overlays
-                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                    emit_err_toast(&this.overlays, ToastMessage::SideChatPromoteFailed, err, cx);
                 });
             }
         })
         .detach();
     }
 
-    fn delete_side_chat(&mut self, side_chat_id: ChatId, cx: &mut Context<Self>) {
-        let Some(parent_id) = self.parent_chat.as_ref().map(|p| p.chat_id.clone()) else {
+    fn delete_side_chat_immediately(&mut self, side_chat_id: ChatId, cx: &mut Context<Self>) {
+        let Some(parent_chat_id) = self.parent_chat.as_ref().map(|p| p.chat_id.clone()) else {
             return;
         };
 
-        if let Some(hosted) = self.side_panes.remove(&side_chat_id) {
-            hosted.pane.update(cx, |pane, _| {
-                pane.discard_pending_draft_save();
-            });
-        }
+        self.cleanup_deleted_side_chat(&side_chat_id, cx);
 
-        self.pending_prompts.remove(&side_chat_id);
-        self.pending_quotes.remove(&side_chat_id);
-        self.store.update(cx, |store, cx| {
-            store.delete_side_chat(&parent_id, &side_chat_id, cx);
-        });
+        AppActions::new(&self.store, &self.overlays).execute_lifecycle(
+            LifecycleEffect::DeleteSideChat {
+                parent_chat_id,
+                side_chat_id,
+            },
+            None,
+            cx,
+        );
     }
 
     fn reconcile_hosted_panes(&mut self, cx: &mut Context<Self>) {
@@ -1416,8 +1493,10 @@ impl RightSidebarPane {
                 let side_id = entry.chat_id.clone();
                 let side_id_del = entry.chat_id.clone();
                 let pid_open = pid.clone();
+                let pid_del = pid.clone();
                 let store_open = self.store.clone();
                 let title = display_side_chat_title(entry, cx);
+                let title_del = title.to_string();
                 let hover_bg = theme.bg_control;
                 let fg_muted = theme.fg_muted;
 
@@ -1478,7 +1557,15 @@ impl RightSidebarPane {
                                 move |this, _ev, _window, cx| {
                                     cx.stop_propagation();
 
-                                    this.delete_side_chat(side_id_del.clone(), cx);
+                                    AppActions::new(&this.store, &this.overlays).request_lifecycle(
+                                        LifecycleRequest::DeleteSideChat {
+                                            parent_chat_id: pid_del.clone(),
+                                            side_chat_id: side_id_del.clone(),
+                                            title: title_del.clone(),
+                                        },
+                                        None,
+                                        cx,
+                                    );
                                 },
                             )),
                         ),

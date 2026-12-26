@@ -4,9 +4,11 @@ use std::iter;
 use std::path::PathBuf;
 
 use gpui::{App, AppContext, Context, SharedString, Task, WeakEntity, Window};
+use nmd_app_core::{
+    PromptSubmitInput, PromptSubmitPlan, PromptSurface, ToastMessage, plan_prompt_submit,
+};
 use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::ChatView;
-use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ChatPhase, FileReference};
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
@@ -14,8 +16,11 @@ use nmd_protocol::trust::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 
+use super::super::app_actions::{
+    PromptPayload, emit_err_toast, emit_ok_toast, emit_toast_async,
+    rollback_optimistic_and_plan_failure, spawn_workspace_trust_prep,
+};
 use super::super::composer_view::ComposerSessionState;
-use super::super::settings_helpers::OverlayToastExt;
 use super::WorkspaceView;
 use super::chat_activity::derive_chat_activity;
 use super::chat_session_host::{
@@ -24,14 +29,6 @@ use super::chat_session_host::{
 use super::trust_modal_host::PendingTrustApproval;
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::ChatSummary;
-
-#[derive(Clone)]
-pub(super) struct PromptPayload {
-    pub(super) text: String,
-    pub(super) attachments: Vec<BlobRef>,
-    pub(super) references: Vec<FileReference>,
-    pub(super) steer: bool,
-}
 
 pub(super) struct AuthRequiredOverride {
     pub(super) error_message: String,
@@ -46,28 +43,6 @@ pub(super) struct PendingTrustCheck {
 }
 
 impl WorkspaceView {
-    pub(super) fn spawn_workspace_trust_prep(
-        &self,
-        bridge: &AppRuntime,
-        provider: &ProviderConfig,
-        cx: &Context<Self>,
-    ) -> Option<Task<WorkspaceTrustPrepareResult>> {
-        let auto_pre_trust = self.store.read(cx).preferences().auto_pre_trust_workspaces;
-        let workspace = self.last_slice.active_workspace.clone()?;
-
-        if !bridge.should_prepare_workspace_trust(&workspace, provider, auto_pre_trust) {
-            return None;
-        }
-
-        let (bridge, provider) = (bridge.clone(), provider.clone());
-
-        Some(cx.background_spawn(async move {
-            bridge
-                .prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
-                .await
-        }))
-    }
-
     pub(super) fn is_chat_open_and_awake(&self, chat_id: &ChatId, cx: &App) -> bool {
         self.store
             .read(cx)
@@ -189,34 +164,60 @@ impl WorkspaceView {
             steer,
         };
 
-        if let Some(pending) = self
+        let has_pending_trust = self
             .chat_states
-            .get_mut(&chat.chat_id)
-            .and_then(|s| s.pending_trust_check.as_mut())
-        {
-            pending.followups.push(payload);
-            if let Some(window) = clear_draft_window {
-                self.composer.update(cx, |c, cx| c.clear_draft(window, cx));
-            }
-            return;
-        }
-
+            .get(&chat.chat_id)
+            .is_some_and(|s| s.pending_trust_check.is_some());
         let is_live = bridge.is_chat_live(&chat.chat_id);
-        let effective_phase = self.active_chat_effective_phase(&chat, cx);
-        let needs_start = !is_live || effective_phase == ChatPhase::AuthRequired;
-        let is_running = effective_phase.is_working();
-        let status_label = starting_provider_status_label(needs_start, &provider, cx);
-        let optimistic_entry = (!is_running)
+        let trust_task = (!is_live)
+            .then(|| spawn_workspace_trust_prep(&self.store, &chat.workspace_id, &provider, cx))
+            .flatten();
+
+        let plan = plan_prompt_submit(PromptSubmitInput {
+            surface: PromptSurface::MainChat,
+            is_live,
+            effective_phase: self.active_chat_effective_phase(&chat, cx),
+            has_pending_trust_check: has_pending_trust,
+            should_prepare_workspace_trust: trust_task.is_some(),
+        });
+
+        let (start_phase, push_optimistic, show_starting_label, run_workspace_trust_check) =
+            match plan {
+                PromptSubmitPlan::QueueBehindPendingTrustCheck => {
+                    if let Some(pending) = self
+                        .chat_states
+                        .get_mut(&chat.chat_id)
+                        .and_then(|s| s.pending_trust_check.as_mut())
+                    {
+                        pending.followups.push(payload);
+                    }
+
+                    if let Some(window) = clear_draft_window {
+                        self.composer.update(cx, |c, cx| c.clear_draft(window, cx));
+                    }
+
+                    return;
+                }
+                PromptSubmitPlan::Proceed {
+                    start_phase,
+                    push_optimistic,
+                    show_starting_label,
+                    run_workspace_trust_check,
+                } => (
+                    start_phase,
+                    push_optimistic,
+                    show_starting_label,
+                    run_workspace_trust_check,
+                ),
+            };
+
+        let status_label = starting_provider_status_label(show_starting_label, &provider, cx);
+        let optimistic_entry = push_optimistic
             .then(|| self.push_optimistic_message(&chat.chat_id, &payload, status_label, cx))
             .flatten();
 
-        if !is_running {
-            let phase = if needs_start {
-                ChatPhase::Starting
-            } else {
-                ChatPhase::Prompting
-            };
-
+        if let Some(next_start) = start_phase {
+            let phase = next_start.to_chat_phase();
             self.set_chat_phase(&chat.chat_id, phase, cx);
 
             if let Some(entry) = self.cached_views.get(&chat.chat_id) {
@@ -236,9 +237,9 @@ impl WorkspaceView {
             }
         });
 
-        if !is_live
+        if run_workspace_trust_check
             && let Some(workspace) = self.last_slice.active_workspace.clone()
-            && let Some(bg_task) = self.spawn_workspace_trust_prep(&bridge, &provider, cx)
+            && let Some(bg_task) = trust_task
         {
             self.start_trust_check_for_prompt(
                 chat,
@@ -325,6 +326,7 @@ impl WorkspaceView {
                     this.trust_modal.update(cx, |modal, cx| {
                         modal.open(
                             PendingTrustApproval {
+                                surface: PromptSurface::MainChat,
                                 workspace,
                                 chat_id: task_chat_id,
                                 workspace_id,
@@ -439,8 +441,7 @@ impl WorkspaceView {
                                 );
                             } else {
                                 this.sync_composer_if_active(&target_chat_id, cx);
-                                let msg = tr!(cx, "auth_required.reconnected_toast");
-                                this.overlays.toast_ok(msg, None, cx);
+                                emit_ok_toast(&this.overlays, ToastMessage::AuthReconnected, cx);
                             }
                         }
                         Err(err) if err.is_auth_required => {
@@ -457,9 +458,13 @@ impl WorkspaceView {
                             this.update_chat_state(&target_chat_id, |s| s.auth_override = None);
                             this.set_chat_phase(&target_chat_id, ChatPhase::Error, cx);
                             this.sync_composer_if_active(&target_chat_id, cx);
-                            let msg = tr!(cx, "auth_required.reconnect_failed");
-                            this.overlays
-                                .toast_err(msg, Some(SharedString::from(err.message)), cx);
+
+                            emit_err_toast(
+                                &this.overlays,
+                                ToastMessage::AuthReconnectFailed,
+                                err.message,
+                                cx,
+                            );
                         }
                     }
                 });
@@ -508,47 +513,61 @@ impl WorkspaceView {
                     return;
                 };
 
-                let mut rolled_back_to_empty = !had_content;
+                let err_message = err.message.clone();
 
-                if let Some((pane_weak, optimistic_id)) = optimistic_entry
-                    && let Ok(is_empty) = pane_weak.update(async_cx, |pane, cx| {
-                        pane.rollback_optimistic_user_message(&optimistic_id, cx);
-                        pane.items().is_empty() && pane.latest_activity_at_ms().is_none()
-                    })
-                {
-                    rolled_back_to_empty &= is_empty;
-                }
+                let rollback = rollback_optimistic_and_plan_failure(
+                    optimistic_entry,
+                    PromptSurface::MainChat,
+                    had_content,
+                    err.is_auth_required,
+                    err.message,
+                    async_cx,
+                );
 
-                if err.is_auth_required {
+                if rollback.next_phase == ChatPhase::AuthRequired {
                     let _ = this_weak.update(async_cx, |this, cx| {
                         this.set_auth_required(
                             &chat_id_for_err,
-                            err.message,
-                            Some(retry_candidate),
+                            err_message,
+                            rollback.retain_retry_prompt.then_some(retry_candidate),
                             false,
-                            rolled_back_to_empty,
+                            rollback.clear_last_activity,
                             cx,
                         );
                     });
                 } else {
                     let _ = store_weak.update(async_cx, |s, cx| {
-                        if rolled_back_to_empty {
+                        if rollback.clear_last_activity {
                             s.clear_chat_last_activity(&chat_id_for_err, cx);
                         }
-                        s.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
+                        s.update_chat_phase(&chat_id_for_err, rollback.next_phase, cx);
                     });
+                }
 
-                    overlays.toast_err_async(
-                        "Failed to send message",
-                        Some(SharedString::from(err.message)),
-                        async_cx,
-                    );
+                if let Some(toast) = rollback.toast {
+                    emit_toast_async(&overlays, toast, async_cx);
                 }
             },
         );
     }
 
     fn dispatch_pending_trust(&mut self, pending: PendingTrustApproval, cx: &mut Context<Self>) {
+        if pending.surface == PromptSurface::SideChat {
+            let opt_id = pending.optimistic_entry.map(|(_, id)| id);
+
+            self.right_sidebar.update(cx, |p, cx| {
+                p.complete_trust_prompt(
+                    &pending.chat_id,
+                    pending.provider,
+                    pending.payload.text,
+                    opt_id,
+                    cx,
+                );
+            });
+
+            return;
+        }
+
         self.dispatch_prompt_submission(
             pending.chat_id,
             pending.workspace_id,
@@ -567,6 +586,14 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if !continue_prompt {
+            if pending.surface == PromptSurface::SideChat {
+                let opt_id = pending.optimistic_entry.map(|(_, id)| id);
+                self.right_sidebar.update(cx, |p, cx| {
+                    p.cancel_trust_prompt(&pending.chat_id, opt_id, cx)
+                });
+                return;
+            }
+
             rollback_optimistic_message(pending.optimistic_entry.as_ref(), cx);
             self.set_chat_phase(&pending.chat_id, ChatPhase::Idle, cx);
 
@@ -661,7 +688,9 @@ impl WorkspaceView {
                 this.store
                     .update(cx, |s, cx| s.refresh_repo_script_trusts(cx));
 
-                if !this.is_chat_open_and_awake(&task_chat_id, cx) {
+                if pending.surface == PromptSurface::MainChat
+                    && !this.is_chat_open_and_awake(&task_chat_id, cx)
+                {
                     rollback_optimistic_message(pending.optimistic_entry.as_ref(), cx);
                     return;
                 }

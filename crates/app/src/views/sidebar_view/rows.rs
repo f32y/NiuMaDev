@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, point, px,
     svg,
 };
+use nmd_app_core::{LifecycleRequest, TabCloseScope, ToastMessage};
 use nmd_base::id::WorkspaceId;
 use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
 use nmd_i18n::tr;
@@ -17,7 +18,7 @@ use nmd_ui::{
     ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, tooltip_text,
 };
 
-use super::super::settings_helpers::OverlayToastExt;
+use super::super::app_actions::emit_err_toast;
 use super::{
     DraggedPillIcon, DraggedSidebarPillPreview, DraggedWorkspace, DraggedWorkspaceTab,
     SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarRowPalette, SidebarView,
@@ -387,9 +388,10 @@ impl SidebarView {
                             });
 
                             if let Err(err) = result {
-                                this.overlays.toast_err(
-                                    "Reorder failed",
-                                    Some(err.to_string().into()),
+                                emit_err_toast(
+                                    &this.overlays,
+                                    ToastMessage::ReorderFailed,
+                                    err,
                                     cx,
                                 );
                             }
@@ -833,7 +835,14 @@ impl SidebarView {
             move |this, event, window, cx| {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
-                    this.start_rename(chat_id_left.clone(), &title_left, window, cx);
+
+                    this.start_inline_rename(
+                        SidebarInlineEdit::Chat(chat_id_left.clone()),
+                        &title_left,
+                        window,
+                        cx,
+                    );
+
                     return;
                 }
 
@@ -859,9 +868,22 @@ impl SidebarView {
                 cx.stop_propagation();
 
                 if has_content {
-                    this.request_archive_chat(chat_id_action.clone(), title_action.clone(), cx);
+                    this.dispatch_lifecycle(
+                        LifecycleRequest::ArchiveChat {
+                            chat_id: chat_id_action.clone(),
+                            title: title_action.clone(),
+                        },
+                        None,
+                        cx,
+                    );
                 } else {
-                    this.request_close_chat(chat_id_action.clone(), title_action.clone(), cx);
+                    this.dispatch_tab_close(
+                        TabCloseScope::Single {
+                            tab: WorkspaceTabRef::Chat(chat_id_action.clone()),
+                            title: title_action.clone(),
+                        },
+                        cx,
+                    );
                 }
             },
             palette,
@@ -960,7 +982,14 @@ impl SidebarView {
             move |this, event, window, cx| {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
-                    this.start_terminal_rename(term_id_left.clone(), &title_for_rename, window, cx);
+
+                    this.start_inline_rename(
+                        SidebarInlineEdit::Terminal(term_id_left.clone()),
+                        &title_for_rename,
+                        window,
+                        cx,
+                    );
+
                     return;
                 }
 
@@ -983,7 +1012,14 @@ impl SidebarView {
             },
             move |this, _event, _window, cx| {
                 cx.stop_propagation();
-                this.request_close_terminal(term_id_action.clone(), title_action.clone(), cx);
+
+                this.dispatch_tab_close(
+                    TabCloseScope::Single {
+                        tab: WorkspaceTabRef::Terminal(term_id_action.clone()),
+                        title: title_action.clone(),
+                    },
+                    cx,
+                );
             },
             palette,
             cx,

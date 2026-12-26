@@ -5,6 +5,18 @@
 //! Kept free of GPUI, Tokio, and native terminal dependencies so business state machines
 //! compile in under a second and run deterministic unit tests in sub-millisecond time.
 
+pub use self::actions::{
+    ArtifactProceedPlan, CancelTurnTarget, ConfirmKind, ConfirmSpec, ConfirmToneSpec,
+    EmptyChatDisposition, InteractionSurface, LifecycleEffect, LifecyclePlan, LifecycleRequest,
+    OpenTargetPlan, PromptFailureInput, PromptFailureRollbackPlan, PromptResponseKind,
+    PromptStartPhase, PromptSubmitInput, PromptSubmitPlan, PromptSurface, RightSidebarFocusAction,
+    TabBusySummary, TabCloseEffect, TabClosePlan, TabClosePrefs, TabCloseScope, ToastMessage,
+    ToastSpec, ToastToneSpec, bound_drawer_is_busy_or_spawning,
+    count_closable_other_workspace_tabs, plan_artifact_proceed, plan_cancel_turn_target,
+    plan_invalid_url, plan_lifecycle, plan_open_target, plan_prompt_failure_rollback,
+    plan_prompt_submit, plan_tab_close, resolve_empty_chat_disposition, summarize_busy_tabs,
+    summarize_busy_tabs_excluding,
+};
 pub use self::cache_expiry::{
     CacheExpiryEvaluation, EXPIRED_REFRESH_INTERVAL_MS, MAX_CACHE_TIMER_DELAY_MS,
     evaluate_cache_expiry, next_cache_timer_delay_ms,
@@ -39,6 +51,7 @@ pub use self::status_bar::{
 };
 pub use self::window_bounds::PersistedWindowBounds;
 
+pub mod actions;
 pub mod cache_expiry;
 pub mod providers_form;
 pub mod quick_search;

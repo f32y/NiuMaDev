@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui::{
     ClipboardItem, Context, Empty, Entity, EventEmitter, IntoElement, Render, WeakEntity, Window,
 };
+use nmd_app_core::PromptSurface;
 use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::{
     ChatView, TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal,
@@ -16,12 +17,13 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{AnimatedPresence, OverlayMotion};
 
 use super::super::ShellOverlayState;
+use super::super::app_actions::PromptPayload;
 use super::super::settings_helpers::OverlayToastExt;
-use super::prompt_pipeline::PromptPayload;
 
 /// Pending workspace script trust confirmation paired with the deferred prompt submission.
 #[derive(Clone)]
-pub(super) struct PendingTrustApproval {
+pub(crate) struct PendingTrustApproval {
+    pub surface: PromptSurface,
     pub workspace: WorkspaceConfig,
     pub chat_id: ChatId,
     pub workspace_id: WorkspaceId,

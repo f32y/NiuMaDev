@@ -3,48 +3,33 @@
 use std::time::Duration;
 
 use anyhow::Error;
-use gpui::{App, AsyncApp, ClipboardItem, Context, SharedString, Window};
+use gpui::{App, Context, Window};
+use nmd_app_core::{
+    ArtifactProceedPlan, InteractionSurface, ToastMessage, ToastSpec, plan_artifact_proceed,
+};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
-use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
 
+use super::super::app_actions::{
+    AppActions, cancel_turn, copy_text_with_toast, emit_err_toast, emit_ok_toast, emit_toast,
+    handle_common_chat_view_event, reopen_async_question, runtime_err_toast_handler,
+};
 use super::super::chat_stream::{prepend_history_page, spawn_load_older_history_page};
 use super::super::composer_view::ComposerEvent;
 use super::super::settings_helpers::OverlayToastExt;
 use super::WorkspaceView;
 use super::chat_activity::{derive_chat_activity, first_pending_subagent_label};
-use super::chat_session_host::{
-    PromptResponsePayload, focus_handle_deferred, reopen_async_question_in_runtime,
-};
+use super::chat_session_host::{PromptResponsePayload, focus_handle_deferred};
 
 impl WorkspaceView {
-    fn runtime_err_toast<T>(
+    pub(crate) fn clear_draft_and_focus_composer(
         &self,
-        title: &'static str,
-    ) -> impl FnOnce(Result<T, String>, &mut AsyncApp) + 'static + use<T> {
-        let overlays = self.overlays.downgrade();
-        move |result, async_cx| {
-            if let Err(err) = result {
-                overlays.toast_err_async(title, Some(SharedString::from(err)), async_cx);
-            }
-        }
-    }
-
-    fn copy_with_toast(
-        &self,
-        text: impl Into<String>,
-        title: SharedString,
-        detail: Option<SharedString>,
-        cx: &mut App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-        self.overlays.toast_ok(title, detail, cx);
-    }
-
-    fn clear_draft_and_focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |c, cx| c.clear_draft(window, cx));
         window.focus(&self.composer.read(cx).input_focus_handle(cx), cx);
     }
@@ -58,11 +43,23 @@ impl WorkspaceView {
     }
 
     pub(super) fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
+        let chat_cwd = self
+            .last_slice
+            .active_chat
+            .as_ref()
+            .map(|chat| chat.cwd.as_str());
+
+        let workspace_root = self
+            .last_slice
+            .active_workspace
+            .as_ref()
+            .map(|ws| ws.root_path.as_str());
+
+        if handle_common_chat_view_event(&self.overlays, event, chat_cwd, workspace_root, cx) {
+            return;
+        }
+
         match event {
-            ChatViewEvent::CopyText(text) => {
-                let msg = tr!(cx, "chat.copied");
-                self.copy_with_toast(text.as_ref(), msg, None, cx);
-            }
             ChatViewEvent::QuoteSelection(text) => {
                 if self
                     .composer
@@ -70,8 +67,7 @@ impl WorkspaceView {
                 {
                     let handle = self.composer.read(cx).input_focus_handle(cx);
                     focus_handle_deferred(self.window_handle, handle, true, cx);
-                    let msg = tr!(cx, "chat.quoted_to_input");
-                    self.overlays.toast_ok(msg, None, cx);
+                    emit_ok_toast(&self.overlays, ToastMessage::ChatQuotedToInput, cx);
                 }
             }
             ChatViewEvent::AskInSideChat(text) => {
@@ -79,24 +75,6 @@ impl WorkspaceView {
             }
             ChatViewEvent::AddFileReference(raw_path) => {
                 self.handle_add_file_reference(raw_path.as_ref(), cx);
-            }
-            ChatViewEvent::OpenUrl(url) => cx.open_url(url.as_ref()),
-            ChatViewEvent::OpenFile(raw_path) => {
-                cx.open_with_system(&self.resolve_diff_path(raw_path.as_ref()));
-            }
-            ChatViewEvent::RevealFile(raw_path) => {
-                cx.reveal_path(&self.resolve_diff_path(raw_path.as_ref()));
-            }
-            ChatViewEvent::OpenImageLightbox(req) => {
-                self.overlays
-                    .update(cx, |o, cx| o.open_image_lightbox(req.clone(), cx));
-            }
-            ChatViewEvent::ImageActionNotice(notice) => {
-                self.overlays.toast_image_action(notice, cx);
-            }
-            ChatViewEvent::OpenMermaidLightbox(req) => {
-                self.overlays
-                    .update(cx, |o, cx| o.open_mermaid_lightbox(req.clone(), cx));
             }
             ChatViewEvent::OpenParentChat(id) => {
                 self.store.update(cx, |s, cx| s.select_chat(id, cx));
@@ -124,28 +102,33 @@ impl WorkspaceView {
                 title,
                 ..
             } => {
-                let target_chat = chat_id.clone();
+                if let ArtifactProceedPlan::ApproveAndSubmit {
+                    chat_id,
+                    artifact_id,
+                    prompt_text,
+                    ..
+                } = plan_artifact_proceed(
+                    InteractionSurface::MainComposer,
+                    chat_id.clone(),
+                    Some(artifact_id.to_string()),
+                    Some(title.as_ref()),
+                ) {
+                    self.store.read(cx).runtime().set_artifact_status(
+                        &chat_id,
+                        &artifact_id,
+                        ArtifactStatus::Approved,
+                        cx,
+                    );
 
-                self.store.read(cx).runtime().set_artifact_status(
-                    &target_chat,
-                    artifact_id.as_ref(),
-                    ArtifactStatus::Approved,
-                    cx,
-                );
-
-                self.submit_prompt_for_active_chat(
-                    Some(&target_chat),
-                    format!("Proceed with {}", title.as_ref()),
-                    Vec::new(),
-                    Vec::new(),
-                    false,
-                    None,
-                    cx,
-                );
-            }
-            ChatViewEvent::OpenArtifact { path, .. } => {
-                if let Some(raw_path) = path {
-                    cx.open_with_system(&self.resolve_diff_path(raw_path.as_ref()));
+                    self.submit_prompt_for_active_chat(
+                        Some(&chat_id),
+                        prompt_text,
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                        None,
+                        cx,
+                    );
                 }
             }
             ChatViewEvent::ReopenAsyncQuestion {
@@ -155,27 +138,20 @@ impl WorkspaceView {
                 let target_chat = chat_id.clone();
                 let weak_self = cx.weak_entity();
 
-                reopen_async_question_in_runtime(
+                reopen_async_question(
                     &self.store,
+                    &self.overlays,
                     target_chat.clone(),
                     message_id,
                     cx,
-                    move |result, async_cx| {
-                        let _ = weak_self.update(async_cx, |this, cx| match result {
-                            Ok(req_id) if this.active_chat_id.as_ref() == Some(&target_chat) => {
+                    move |req_id, async_cx| {
+                        let _ = weak_self.update(async_cx, |this, cx| {
+                            if this.active_chat_id.as_ref() == Some(&target_chat) {
                                 this.composer
                                     .read(cx)
                                     .prompt_cards()
                                     .clone()
                                     .update(cx, |p, cx| p.activate_question(&req_id, cx));
-                            }
-                            Ok(_) => {}
-                            Err(err) => {
-                                this.overlays.toast_err(
-                                    SharedString::from("Failed to open question"),
-                                    Some(SharedString::from(err)),
-                                    cx,
-                                );
                             }
                         });
                     },
@@ -306,19 +282,28 @@ impl WorkspaceView {
                         }
                     }
                     Err(err) => {
-                        let msg = tr!(cx, "terminal.create_failed");
-                        self.overlays
-                            .toast_err(msg, Some(err.to_string().into()), cx);
+                        emit_err_toast(&self.overlays, ToastMessage::CreateTerminalFailed, err, cx);
                     }
                 }
             }
+            ChatViewEvent::CopyText(_)
+            | ChatViewEvent::OpenUrl(_)
+            | ChatViewEvent::OpenFile(_)
+            | ChatViewEvent::RevealFile(_)
+            | ChatViewEvent::OpenArtifact { .. }
+            | ChatViewEvent::OpenImageLightbox(_)
+            | ChatViewEvent::ImageActionNotice(_)
+            | ChatViewEvent::OpenMermaidLightbox(_) => {}
         }
     }
 
     fn handle_add_file_reference(&self, raw_path: &str, cx: &mut Context<Self>) {
         let Some(workspace) = self.last_slice.active_workspace.clone() else {
-            let msg = tr!(cx, "chat.reference_not_found");
-            self.overlays.toast_warn(msg, None, cx);
+            emit_toast(
+                &self.overlays,
+                ToastSpec::warn(ToastMessage::ReferenceNotFound, None),
+                cx,
+            );
             return;
         };
 
@@ -337,9 +322,13 @@ impl WorkspaceView {
             move |resolved, cx| {
                 let Some(file_ref) = resolved else {
                     cx.update(|cx| {
-                        let msg = tr!(cx, "chat.reference_not_found");
-                        overlays.toast_warn(msg, None, cx);
+                        emit_toast(
+                            &overlays,
+                            ToastSpec::warn(ToastMessage::ReferenceNotFound, None),
+                            cx,
+                        );
                     });
+
                     return;
                 };
 
@@ -357,13 +346,13 @@ impl WorkspaceView {
                     });
 
                 cx.update(|cx| {
-                    if added {
-                        let title = tr!(cx, "chat.added_reference", path = rel_path.as_str());
-                        overlays.toast_ok(title, None, cx);
+                    let spec = if added {
+                        ToastSpec::ok(ToastMessage::AddedReference { path: rel_path })
                     } else {
-                        let msg = tr!(cx, "chat.reference_exists");
-                        overlays.toast_info(msg, None, cx);
-                    }
+                        ToastSpec::info(ToastMessage::ReferenceExists)
+                    };
+
+                    emit_toast(&overlays, spec, cx);
                 });
             },
         );
@@ -761,12 +750,22 @@ impl WorkspaceView {
                     .update(cx, |o, cx| o.open_provider_settings(id.clone(), cx));
             }
             ComposerEvent::CopyAuthCommand(cmd) => {
-                let msg = tr!(cx, "auth_required.command_copied");
-                self.copy_with_toast(cmd.clone(), msg, Some(SharedString::from(cmd.clone())), cx);
+                copy_text_with_toast(
+                    &self.overlays,
+                    cmd.clone(),
+                    ToastMessage::CommandCopied,
+                    Some(cmd.clone()),
+                    cx,
+                );
             }
             ComposerEvent::CopySnippet(snippet) => {
-                let msg = tr!(cx, "chat.copied");
-                self.copy_with_toast(snippet.as_ref(), msg, None, cx);
+                copy_text_with_toast(
+                    &self.overlays,
+                    snippet.as_ref(),
+                    ToastMessage::ChatCopied,
+                    None,
+                    cx,
+                );
             }
             ComposerEvent::OpenImageLightbox(req) => {
                 self.overlays
@@ -785,7 +784,7 @@ impl WorkspaceView {
                         item_id.clone(),
                         *editing,
                         cx,
-                        self.runtime_err_toast("Failed to update queued message state"),
+                        runtime_err_toast_handler(&self.overlays, ToastMessage::QueueUpdateFailed),
                     );
                 }
             }
@@ -819,7 +818,7 @@ impl WorkspaceView {
         match event {
             ComposerEvent::CancelTurn => {
                 if !self.cancel_pending_trust_check(&chat_id, cx) {
-                    self.dispatch_cancel_turn(chat_id, cx);
+                    cancel_turn(&self.store, &self.overlays, chat_id, cx);
                 }
             }
             ComposerEvent::OpenSubagent(id) => self.open_subagent_sheet(chat_id, id.clone(), cx),
@@ -841,19 +840,19 @@ impl WorkspaceView {
                 attachments.clone(),
                 references.clone(),
                 cx,
-                self.runtime_err_toast("Failed to save queued message"),
+                runtime_err_toast_handler(&self.overlays, ToastMessage::QueueSaveFailed),
             ),
             ComposerEvent::SteerQueuedPrompt(id) => bridge.steer_queued_prompt(
                 chat_id,
                 id.clone(),
                 cx,
-                self.runtime_err_toast("Failed to send queued message"),
+                runtime_err_toast_handler(&self.overlays, ToastMessage::QueueSteerFailed),
             ),
             ComposerEvent::ResumeQueue => {
                 bridge.resume_queue(
                     chat_id,
                     cx,
-                    self.runtime_err_toast("Failed to resume queue"),
+                    runtime_err_toast_handler(&self.overlays, ToastMessage::QueueResumeFailed),
                 );
             }
             _ => {}
@@ -884,11 +883,7 @@ impl WorkspaceView {
                 }
             }
             Err(err) => {
-                self.overlays.toast_err(
-                    "Could not switch provider",
-                    Some(SharedString::from(err.to_string())),
-                    cx,
-                );
+                emit_err_toast(&self.overlays, ToastMessage::SwitchProviderFailed, err, cx);
             }
         }
     }
@@ -952,13 +947,13 @@ impl WorkspaceView {
                 config_id.to_string(),
                 value.to_string(),
                 cx,
-                self.runtime_err_toast("Failed to update option"),
+                runtime_err_toast_handler(&self.overlays, ToastMessage::OptionUpdateFailed),
             ),
             None => bridge.set_mode(
                 chat.chat_id,
                 value.to_string(),
                 cx,
-                self.runtime_err_toast("Failed to switch mode"),
+                runtime_err_toast_handler(&self.overlays, ToastMessage::ModeSwitchFailed),
             ),
         }
     }
@@ -991,9 +986,7 @@ impl WorkspaceView {
                         self.clear_draft_and_focus_composer(window, cx);
                     }
                     Err(err) => {
-                        let msg = tr!(cx, "composer.reset_failed");
-                        self.overlays
-                            .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                        emit_err_toast(&self.overlays, ToastMessage::ResetFailed, err, cx);
                     }
                 }
             }
@@ -1002,29 +995,18 @@ impl WorkspaceView {
                     return;
                 };
 
-                let task = self.store.update(cx, |s, cx| s.fork_chat(&chat_id, cx));
-                let window_handle = window.window_handle();
+                let store = self.store.clone();
+                let overlays = self.overlays.clone();
+                let workspace = cx.entity();
 
-                cx.spawn(async move |this, cx| match task.await {
-                    Ok(_) => {
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.clear_draft_and_focus_composer(window, cx);
-                            });
-                        });
-                    }
-                    Err(err) => {
-                        let _ = this.update(cx, |this, cx| {
-                            let msg = tr!(cx, "composer.fork_failed");
-                            this.overlays.toast_err(
-                                msg,
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
-                    }
-                })
-                .detach();
+                AppActions::with_workspace(&store, &overlays, &workspace).fork_chat_async(
+                    chat_id,
+                    None,
+                    true,
+                    true,
+                    Some(window.window_handle()),
+                    cx,
+                );
             }
             ClientSlashCommand::Resume => {
                 let source = self

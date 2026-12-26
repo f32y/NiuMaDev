@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext, AsyncApp, ClipboardItem, Context, FocusHandle, Focusable, SharedString,
 };
+use nmd_app_core::{InteractionSurface, PromptResponseKind};
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat_ui::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatViewEvent,
@@ -14,10 +15,13 @@ use nmd_protocol::chat::{BackgroundTask, SubagentStopOutcome, TranscriptItem};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::ToastTone;
 
+use super::super::app_actions::{dispatch_prompt_response, handle_invalid_url};
 use super::super::settings_helpers::OverlayToastExt;
 use super::super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::WorkspaceView;
-use super::chat_session_host::{PromptResponseKind, PromptResponsePayload, focus_handle_deferred};
+use super::chat_session_host::{
+    PromptResponsePayload, clear_panel_prompt_submitting, focus_handle_deferred,
+};
 use crate::utils::fetch_background_task_output_into_pane;
 
 impl WorkspaceView {
@@ -177,12 +181,12 @@ impl WorkspaceView {
     ) {
         if from_composer {
             let panel = self.composer.read(cx).prompt_cards().clone();
-            kind.clear_panel_submitting(&panel, request_id, cx);
+            clear_panel_prompt_submitting(kind, &panel, request_id, cx);
         } else if let Some((_, sheet, _)) = &self.subagent_sheet {
             sheet.clone().update(cx, |s, cx| match kind {
                 PromptResponseKind::Permission => s.clear_permission_submitting(request_id, cx),
                 PromptResponseKind::Question => s.clear_question_submitting(request_id, cx),
-                PromptResponseKind::Url => s.clear_url_submitting(request_id, cx),
+                PromptResponseKind::UrlElicitation => s.clear_url_submitting(request_id, cx),
             });
         }
     }
@@ -202,20 +206,25 @@ impl WorkspaceView {
             return;
         };
 
-        let bridge = self.store.read(cx).runtime().clone();
         let req_id = request_id.to_string();
         let req_id_done = req_id.clone();
         let weak_self = cx.weak_entity();
 
-        payload.dispatch_in_runtime(&bridge, id, req_id, cx, move |result, async_cx| {
-            if let Err(err) = result {
-                let _ = weak_self.update(async_cx, |this, cx| {
-                    this.clear_prompt_submitting(from_composer, kind, &req_id_done, cx);
-                    this.overlays
-                        .toast_err(kind.error_title(), Some(SharedString::from(err)), cx);
-                });
-            }
-        });
+        dispatch_prompt_response(
+            &self.store,
+            &self.overlays,
+            id,
+            req_id,
+            payload,
+            cx,
+            move |result, async_cx| {
+                if result.is_err() {
+                    let _ = weak_self.update(async_cx, |this, cx| {
+                        this.clear_prompt_submitting(from_composer, kind, &req_id_done, cx);
+                    });
+                }
+            },
+        );
     }
 
     pub(super) fn handle_subagent_sheet_event(
@@ -252,6 +261,15 @@ impl WorkspaceView {
             }
             SubagentSheetEvent::StopBackgroundTask(id) => {
                 self.stop_background_task_for_chat(chat_id, id.clone(), cx);
+            }
+            SubagentSheetEvent::InvalidUrl { title, detail } => {
+                handle_invalid_url(
+                    &self.overlays,
+                    InteractionSurface::SubagentSheet,
+                    title.as_ref(),
+                    detail.as_ref(),
+                    cx,
+                );
             }
             SubagentSheetEvent::ChatEvent(chat_event) => {
                 if matches!(

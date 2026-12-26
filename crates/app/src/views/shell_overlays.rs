@@ -4,6 +4,9 @@
 use std::cell::Cell;
 
 use gpui::{AppContext, Context, Entity, SharedString};
+#[cfg(test)]
+use nmd_app_core::{ConfirmKind, ConfirmToneSpec};
+use nmd_app_core::{ConfirmSpec, LifecycleEffect, TabCloseEffect};
 use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest};
 use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
@@ -14,6 +17,8 @@ use super::settings_dialog::SettingsSection;
 
 #[derive(Clone, Debug)]
 pub(super) enum ConfirmTarget {
+    TabClose(ConfirmSpec<TabCloseEffect>),
+    Lifecycle(ConfirmSpec<LifecycleEffect>),
     DeleteChat {
         chat_id: ChatId,
         title: String,
@@ -25,43 +30,6 @@ pub(super) enum ConfirmTarget {
     DeleteBot {
         bot_id: BotId,
         name: String,
-    },
-    HibernateChat {
-        chat_id: ChatId,
-        title: String,
-    },
-    ArchiveChat {
-        chat_id: ChatId,
-        title: String,
-    },
-    CloseChat {
-        chat_id: ChatId,
-        title: String,
-        is_busy: bool,
-    },
-    CloseTerminal {
-        terminal_id: TerminalId,
-        title: String,
-        is_busy: bool,
-    },
-    HibernateTerminal {
-        terminal_id: TerminalId,
-        title: String,
-    },
-    HibernateWorkspaceChats {
-        workspace_id: WorkspaceId,
-        name: String,
-        busy_count: usize,
-    },
-    CloseWorkspaceTabs {
-        workspace_id: WorkspaceId,
-        name: String,
-        tab_count: usize,
-        busy_count: usize,
-    },
-    CloseWindow {
-        busy_count: usize,
-        quit_app: bool,
     },
     ForkTurn {
         chat_id: ChatId,
@@ -497,6 +465,22 @@ impl ShellOverlayState {
         self.confirm_delete.open(target, cx);
     }
 
+    pub(super) fn confirm_tab_close_spec(
+        &mut self,
+        spec: ConfirmSpec<TabCloseEffect>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_confirm(ConfirmTarget::TabClose(spec), false, cx);
+    }
+
+    pub(super) fn confirm_lifecycle_spec(
+        &mut self,
+        spec: ConfirmSpec<LifecycleEffect>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_confirm(ConfirmTarget::Lifecycle(spec), false, cx);
+    }
+
     pub fn confirm_delete_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
         self.open_confirm(ConfirmTarget::DeleteChat { chat_id, title }, false, cx);
     }
@@ -518,19 +502,7 @@ impl ShellOverlayState {
         self.open_confirm(ConfirmTarget::DeleteBot { bot_id, name }, false, cx);
     }
 
-    pub fn confirm_hibernate_chat(
-        &mut self,
-        chat_id: ChatId,
-        title: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(ConfirmTarget::HibernateChat { chat_id, title }, false, cx);
-    }
-
-    pub fn confirm_archive_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
-        self.open_confirm(ConfirmTarget::ArchiveChat { chat_id, title }, false, cx);
-    }
-
+    #[cfg(test)]
     pub fn confirm_close_chat(
         &mut self,
         chat_id: ChatId,
@@ -538,98 +510,21 @@ impl ShellOverlayState {
         is_busy: bool,
         cx: &mut Context<Self>,
     ) {
-        self.open_confirm(
-            ConfirmTarget::CloseChat {
-                chat_id,
-                title,
-                is_busy,
+        self.confirm_tab_close_spec(
+            ConfirmSpec {
+                kind: ConfirmKind::CloseChat {
+                    title,
+                    is_busy,
+                    has_busy_drawer: false,
+                },
+                tone: if is_busy {
+                    ConfirmToneSpec::Warning
+                } else {
+                    ConfirmToneSpec::Neutral
+                },
+                allow_dont_ask_again: !is_busy,
+                effect: TabCloseEffect::CloseChat(chat_id),
             },
-            false,
-            cx,
-        );
-    }
-
-    pub fn confirm_close_terminal(
-        &mut self,
-        terminal_id: TerminalId,
-        title: String,
-        is_busy: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::CloseTerminal {
-                terminal_id,
-                title,
-                is_busy,
-            },
-            false,
-            cx,
-        );
-    }
-
-    pub fn confirm_hibernate_terminal(
-        &mut self,
-        terminal_id: TerminalId,
-        title: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::HibernateTerminal { terminal_id, title },
-            false,
-            cx,
-        );
-    }
-
-    pub fn confirm_hibernate_workspace_chats(
-        &mut self,
-        workspace_id: WorkspaceId,
-        name: String,
-        busy_count: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::HibernateWorkspaceChats {
-                workspace_id,
-                name,
-                busy_count,
-            },
-            false,
-            cx,
-        );
-    }
-
-    pub fn confirm_close_workspace_tabs(
-        &mut self,
-        workspace_id: WorkspaceId,
-        name: String,
-        tab_count: usize,
-        busy_count: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::CloseWorkspaceTabs {
-                workspace_id,
-                name,
-                tab_count,
-                busy_count,
-            },
-            false,
-            cx,
-        );
-    }
-
-    pub fn confirm_close_window(
-        &mut self,
-        busy_count: usize,
-        quit_app: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::CloseWindow {
-                busy_count,
-                quit_app,
-            },
-            false,
             cx,
         );
     }

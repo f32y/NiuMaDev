@@ -3,6 +3,7 @@
 //! mounted as flat parallel `PaneSlot` islands.
 
 pub(crate) mod chat_session_host;
+pub(crate) mod trust_modal_host;
 
 mod chat_activity;
 mod empty_states;
@@ -10,11 +11,9 @@ mod events;
 mod prompt_pipeline;
 mod sheets;
 mod terminals;
-mod trust_modal_host;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +21,9 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task,
     WeakEntity, Window, div, px,
+};
+use nmd_app_core::{
+    CancelTurnTarget, RightSidebarFocusAction, ToastMessage, plan_cancel_turn_target,
 };
 use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
@@ -54,6 +56,7 @@ use self::chat_session_host::{WindowRuntimeMirror, resolve_chat_provider};
 use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
 use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
+use super::app_actions::{AppActions, cancel_turn, emit_err_toast, spawn_workspace_trust_prep};
 use super::chat_stream::{
     ChatStreamAttachment, StreamAttachmentEvent, extract_chat_selection_with_window,
     prepend_history_page, spawn_chat_view,
@@ -74,7 +77,6 @@ use crate::app_state::{
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
-use crate::utils::local_path_to_native_path_buf;
 use crate::window::TITLEBAR_HEIGHT;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -297,6 +299,11 @@ impl WorkspaceView {
             }),
             cx.subscribe(&right_sidebar, |this, _, event, cx| match event {
                 RightSidebarEvent::ChatViewEvent(ev) => this.handle_chat_view_event(ev, cx),
+                RightSidebarEvent::TrustApprovalNeeded(pending) => {
+                    this.trust_modal_open = true;
+                    this.trust_modal
+                        .update(cx, |modal, cx| modal.open(*pending.clone(), cx));
+                }
             }),
             cx.subscribe(&running_items_tray, |this, _, event, cx| match event {
                 RunningItemsTrayEvent::OpenSubagent {
@@ -868,9 +875,7 @@ impl WorkspaceView {
             Err(err) => {
                 let _ = this.update(cx, |this, cx| {
                     on_err(this, cx);
-                    let msg = tr!(cx, "side_chat.create_failed");
-                    this.overlays
-                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                    emit_err_toast(&this.overlays, ToastMessage::SideChatCreateFailed, err, cx);
                 });
             }
         })
@@ -942,6 +947,74 @@ impl WorkspaceView {
         window.focus(&self.composer_focus_handle(cx), cx);
     }
 
+    pub(crate) fn right_sidebar_and_drawer_focus(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let focus_in_right = self.right_sidebar.read(cx).contains_focused(window, cx);
+
+        let focus_in_drawer = self.terminal_drawer_open
+            && self
+                .last_slice
+                .active_chat_drawer
+                .as_ref()
+                .and_then(|d| self.hosted_terminals.get(&d.id))
+                .is_some_and(|h| {
+                    h.pane
+                        .read(cx)
+                        .focus_handle(cx)
+                        .contains_focused(window, cx)
+                });
+
+        (focus_in_right, focus_in_drawer)
+    }
+
+    pub(crate) fn apply_right_sidebar_focus(
+        &mut self,
+        focus: RightSidebarFocusAction,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        match focus {
+            RightSidebarFocusAction::None | RightSidebarFocusAction::PreserveDrawerFocus => {}
+            RightSidebarFocusAction::FocusSideInput => {
+                if let Some(window) = window {
+                    self.right_sidebar
+                        .update(cx, |p, cx| _ = p.focus_active_side_input(window, cx));
+                } else {
+                    let sidebar = self.right_sidebar.downgrade();
+                    let window_handle = self.window_handle;
+
+                    cx.defer(move |cx| {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            let _ = sidebar.update(cx, |p, cx| {
+                                _ = p.focus_active_side_input(window, cx);
+                            });
+                        });
+                    });
+                }
+            }
+            RightSidebarFocusAction::FocusComposer {
+                allow_when_find_open,
+            } => {
+                if self.should_focus_composer(allow_when_find_open, cx) {
+                    if let Some(window) = window {
+                        window.focus(&self.composer_focus_handle(cx), cx);
+                    } else {
+                        self.schedule_focus_composer_inner(allow_when_find_open, cx);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cleanup_deleted_side_chat(
+        &mut self,
+        side_chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        self.right_sidebar.update(cx, |p, cx| {
+            p.cleanup_deleted_side_chat(side_chat_id, cx);
+        });
+    }
+
     /// Toggles the per-chat auxiliary right sidebar and synchronizes keyboard focus.
     pub fn toggle_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_active_chat_surface() {
@@ -951,35 +1024,15 @@ impl WorkspaceView {
             return;
         };
 
-        if self.store.read(cx).is_right_panel_open(&chat_id) {
-            let focus_in_right = self.right_sidebar.read(cx).contains_focused(window, cx);
-            self.store
-                .update(cx, |s, cx| s.set_right_panel_open(&chat_id, false, cx));
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let workspace = cx.entity();
 
-            let focus_in_drawer = self.terminal_drawer_open
-                && self
-                    .last_slice
-                    .active_chat_drawer
-                    .as_ref()
-                    .and_then(|d| self.hosted_terminals.get(&d.id))
-                    .is_some_and(|h| {
-                        h.pane
-                            .read(cx)
-                            .focus_handle(cx)
-                            .contains_focused(window, cx)
-                    });
-
-            if (focus_in_right || !focus_in_drawer)
-                && self.should_focus_composer(focus_in_right, cx)
-            {
-                window.focus(&self.composer_focus_handle(cx), cx);
-            }
-        } else {
-            self.store
-                .update(cx, |s, cx| s.set_right_panel_open(&chat_id, true, cx));
-            self.right_sidebar
-                .update(cx, |p, cx| _ = p.focus_active_side_input(window, cx));
-        }
+        AppActions::with_workspace(&store, &overlays, &workspace).request_toggle_right_sidebar(
+            chat_id,
+            Some(window),
+            cx,
+        );
     }
 
     /// Expands the auxiliary right sidebar and either quotes the current transcript selection
@@ -1128,47 +1181,55 @@ impl WorkspaceView {
             .update(cx, |c, cx| _ = c.toggle_model_picker(window, cx));
     }
 
-    /// Cancels the active chat turn (or pending trust check) when generation is in progress.
-    pub fn cancel_active_turn_if_running(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Cancels the active side or main chat turn (or pending trust check) when running.
+    pub fn cancel_active_turn_if_running(
+        &mut self,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.last_slice.active_surface != ActiveSurface::Workspace {
             return false;
         }
-        let Some(chat_id) = self.active_chat_id.clone() else {
+
+        let focus_in_right =
+            window.is_some_and(|win| self.right_sidebar.read(cx).contains_focused(win, cx));
+        let active_side_id = self.right_sidebar.read(cx).active_side_chat_id().cloned();
+        let active_side_working = self.right_sidebar.read(cx).active_side_chat_working(cx);
+
+        let main_can_cancel =
+            self.active_chat_id.as_ref().is_some_and(|chat_id| {
+                self.chat_states
+                    .get(chat_id)
+                    .is_some_and(|s| s.pending_trust_check.is_some())
+                    || self.composer.read(cx).is_running_turn()
+                    || self.last_slice.active_chat.as_ref().is_some_and(|c| {
+                        &c.chat_id == chat_id && !c.hibernated && c.phase.is_working()
+                    })
+            });
+
+        let Some(target) = plan_cancel_turn_target(
+            self.right_panel.open,
+            self.right_panel.maximized,
+            focus_in_right,
+            active_side_id.as_ref(),
+            active_side_working,
+            self.active_chat_id.as_ref(),
+            main_can_cancel,
+        ) else {
             return false;
         };
-        if self.cancel_pending_trust_check(&chat_id, cx) {
-            return true;
-        }
 
-        let is_running = self.composer.read(cx).is_running_turn()
-            || self
-                .last_slice
-                .active_chat
-                .as_ref()
-                .is_some_and(|c| c.chat_id == chat_id && !c.hibernated && c.phase.is_working());
-
-        if !is_running {
-            return false;
-        }
-
-        self.dispatch_cancel_turn(chat_id, cx);
-
-        true
-    }
-
-    pub(super) fn dispatch_cancel_turn(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
-        let overlays = self.overlays.downgrade();
-
-        bridge.cancel_turn(chat_id, cx, move |result, async_cx| {
-            if let Err(err) = result {
-                overlays.toast_err_async(
-                    "Failed to stop turn",
-                    Some(SharedString::from(err)),
-                    async_cx,
-                );
+        match target {
+            CancelTurnTarget::SideChat(side_id) => self
+                .right_sidebar
+                .update(cx, |p, cx| p.stop_side_chat(&side_id, cx)),
+            CancelTurnTarget::MainChat(chat_id) => {
+                if !self.cancel_pending_trust_check(&chat_id, cx) {
+                    cancel_turn(&self.store, &self.overlays, chat_id, cx);
+                }
+                true
             }
-        });
+        }
     }
 
     pub(crate) fn handle_global_escape_stop(
@@ -1192,7 +1253,8 @@ impl WorkspaceView {
             return true;
         }
 
-        is_escape_bound_to_stop_generation(cx) && self.cancel_active_turn_if_running(cx)
+        is_escape_bound_to_stop_generation(cx)
+            && self.cancel_active_turn_if_running(Some(window), cx)
     }
 
     fn should_focus_composer(&self, allow_when_find_open: bool, cx: &App) -> bool {
@@ -1284,14 +1346,26 @@ impl WorkspaceView {
             .update(cx, |c, cx| c.handle_question_key_down(event, window, cx))
     }
 
-    pub fn load_rewound_draft(
+    pub fn load_rewound_draft_for_chat(
         &mut self,
+        chat_id: &ChatId,
+        is_side_chat: bool,
         draft: &RewoundPromptDraft,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if is_side_chat
+            && self
+                .right_sidebar
+                .update(cx, |p, cx| p.load_rewound_draft(chat_id, draft, window, cx))
+        {
+            return;
+        }
+
         self.composer
             .update(cx, |c, cx| c.load_rewound_draft(draft, window, cx));
+        let handle = self.composer_focus_handle(cx);
+        window.focus(&handle, cx);
     }
 
     #[cfg(test)]
@@ -1599,7 +1673,7 @@ impl WorkspaceView {
             chat.cwd.clone(),
         );
 
-        if let Some(bg_task) = self.spawn_workspace_trust_prep(&bridge, &provider, cx) {
+        if let Some(bg_task) = spawn_workspace_trust_prep(&self.store, &ws_id, &provider, cx) {
             cx.spawn(async move |this, cx| {
                 if matches!(
                     bg_task.await,
@@ -1994,11 +2068,7 @@ impl WorkspaceView {
                     }
                 }
                 StreamAttachmentEvent::AttachError(err) => {
-                    this.overlays.toast_err(
-                        "Failed to load conversation",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
+                    emit_err_toast(&this.overlays, ToastMessage::LoadChatFailed, err, cx);
                 }
                 StreamAttachmentEvent::Updated => {}
             },
@@ -2030,24 +2100,6 @@ impl WorkspaceView {
             }
         })
         .detach();
-    }
-
-    fn resolve_diff_path(&self, raw_path: &str) -> PathBuf {
-        let candidate = local_path_to_native_path_buf(raw_path);
-
-        if candidate.is_absolute() {
-            return candidate;
-        }
-        if let Some(chat) = self.last_slice.active_chat.as_ref()
-            && !chat.cwd.trim().is_empty()
-        {
-            return local_path_to_native_path_buf(&chat.cwd).join(&candidate);
-        }
-        if let Some(ws) = self.last_slice.active_workspace.as_ref() {
-            return local_path_to_native_path_buf(&ws.root_path).join(&candidate);
-        }
-
-        candidate
     }
 
     fn render_active_chat(

@@ -76,6 +76,20 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn side_chats_for_parent(&self, parent_chat_id: &ChatId) -> &[SideChatEntry] {
+        self.rp
+            .panels
+            .get(parent_chat_id)
+            .map_or(&[], |panel| panel.side_chats.as_slice())
+    }
+
+    pub fn find_side_chat(&self, side_chat_id: &ChatId) -> Option<&SideChatEntry> {
+        self.rp
+            .panels
+            .values()
+            .find_map(|panel| panel.side_chat(side_chat_id))
+    }
+
     fn apply_right_panel_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
         let next = RightPanelSizing::Ratio(clamp_right_panel_ratio(ratio));
 
@@ -145,6 +159,7 @@ impl AppState {
         self.update_right_panel_flags(parent_chat_id, open, max, cx);
     }
 
+    #[cfg(test)]
     pub fn toggle_right_panel(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
         let next_open = !self.is_right_panel_open(parent_chat_id);
 

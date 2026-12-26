@@ -6,6 +6,7 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, point,
     px,
 };
+use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::trust::WorkspaceTrustPolicy;
@@ -17,6 +18,7 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
+use super::app_actions::AppActions;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
     AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, enum_segmented_control,
@@ -500,14 +502,13 @@ impl WorkspacesSettingsPanel {
                     .size(UiSize::Sm)
                     .icon(IconName::Check)
                     .on_click(move |_event, _window, cx| {
-                        let result = store_activate.update(cx, |store, cx| {
-                            store.activate_workspace(&ws_for_activate, cx)
-                        });
-
-                        if let Ok(true) = result {
-                            let title = tr!(cx, "workspace.activated");
-                            overlays_activate.toast_ok(title, None, cx);
-                        }
+                        AppActions::new(&store_activate, &overlays_activate).request_lifecycle(
+                            LifecycleRequest::ActivateTempWorkspace {
+                                workspace_id: ws_for_activate.clone(),
+                            },
+                            None,
+                            cx,
+                        );
                     }),
             );
         }

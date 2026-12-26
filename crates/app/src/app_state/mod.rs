@@ -51,6 +51,8 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmd_app_core::effective_coalesce_ms;
+#[cfg(test)]
+use nmd_app_core::summarize_busy_tabs;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::usage::RefreshTokenUsageOptions;
@@ -83,9 +85,11 @@ use nmd_ui::{
 use uuid::Uuid;
 
 use self::chats::{ActiveTarget, ChatTeardown, PersistLayout, UnreadClear};
+#[cfg(test)]
+use self::models::count_closable_workspace_tabs;
 use self::models::{
-    apply_workspace_tab_order, clamp_terminal_drawer_height, count_closable_workspace_tabs,
-    hydrate_right_panel_sizing, normalize_workspace_path_key, partition_pinned_first,
+    apply_workspace_tab_order, clamp_terminal_drawer_height, hydrate_right_panel_sizing,
+    normalize_workspace_path_key, partition_pinned_first,
 };
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
@@ -793,8 +797,8 @@ impl AppState {
         pub fn workspace_by_id(&self, id: &WorkspaceId) -> Option<&WorkspaceConfig> { self.workspaces.iter().chain(&self.bot_home_workspaces).find(|ws| &ws.id == id) }
         pub fn active_workspace(&self) -> Option<&WorkspaceConfig> { self.sel.workspace_id.as_ref().and_then(|id| self.workspace_by_id(id)) }
         pub fn active_chat(&self) -> Option<&ChatSummary> { self.sel.chat_id.as_ref().and_then(|id| self.chat_ref(id)) }
-        pub fn is_chat_id_busy(&self, chat_id: &ChatId) -> bool { self.chat_ref(chat_id).is_some_and(is_chat_busy) }
         pub fn can_archive_chat_id(&self, chat_id: &ChatId) -> bool { self.chat_ref(chat_id).is_some_and(ChatSummary::has_content) }
+        #[cfg(test)]
         pub fn closable_tab_count_in_workspace(&self, ws_id: &WorkspaceId) -> usize { count_closable_workspace_tabs(ws_id, &self.chats, &self.terminals) }
         pub fn terminal_by_id(&self, id: &TerminalId) -> Option<&TerminalSummary> { self.terminals.iter().find(|t| &t.id == id) }
         pub fn active_terminal(&self) -> Option<&TerminalSummary> { self.sel.terminal_id.as_ref().and_then(|id| self.terminals.iter().find(|t| &t.id == id && t.is_workspace_tab())) }
@@ -879,41 +883,17 @@ impl AppState {
         )
     }
 
-    fn busy_terminal_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.terminals
-            .iter()
-            .filter(|t| &t.workspace_id == workspace_id && t.is_busy_or_spawning())
-            .count()
-    }
+    /// Resolves `(workspace_id, provider_id, is_side_chat)` for either a main or side chat.
+    pub fn chat_workspace_and_provider(
+        &self,
+        chat_id: &ChatId,
+    ) -> Option<(WorkspaceId, ProviderId, bool)> {
+        if let Some(chat) = self.chat_ref(chat_id) {
+            return Some((chat.workspace_id.clone(), chat.provider_id.clone(), false));
+        }
 
-    pub fn busy_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.chats
-            .iter()
-            .filter(|c| &c.workspace_id == workspace_id && is_chat_busy(c))
-            .count()
-            + self.busy_terminal_count_in_workspace(workspace_id)
-    }
-
-    pub fn closable_busy_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.chats
-            .iter()
-            .filter(|c| &c.workspace_id == workspace_id && !c.pinned && is_chat_busy(c))
-            .count()
-            + self.busy_terminal_count_in_workspace(workspace_id)
-    }
-
-    pub fn non_hibernated_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.chats
-            .iter()
-            .filter(|c| &c.workspace_id == workspace_id && !c.hibernated)
-            .count()
-            + self
-                .terminals
-                .iter()
-                .filter(|t| {
-                    &t.workspace_id == workspace_id && t.is_workspace_tab() && !t.hibernated
-                })
-                .count()
+        self.find_side_chat(chat_id)
+            .map(|side| (side.workspace_id.clone(), side.provider_id.clone(), true))
     }
 
     pub fn effective_default_terminal_profile(&self) -> Option<TerminalProfile> {
@@ -1074,13 +1054,9 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     pub fn busy_tab_count(&self) -> usize {
-        self.busy_chat_count()
-            + self
-                .terminals
-                .iter()
-                .filter(|t| t.is_busy_or_spawning())
-                .count()
+        summarize_busy_tabs(&self.chats, &self.terminals, None, false, false).busy_tab_count
     }
 
     pub fn set_window_bounds(&mut self, bounds: PersistedWindowBounds) {

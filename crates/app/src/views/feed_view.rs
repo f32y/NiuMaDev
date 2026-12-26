@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
 };
+use nmd_app_core::{ArtifactProceedPlan, InteractionSurface, plan_artifact_proceed};
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
@@ -22,16 +23,16 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone};
 
-use super::INSET_MARGIN;
+use super::app_actions::{cancel_turn, dispatch_prompt_response, open_target};
 use super::settings_helpers::observe_theme_locale;
+use super::workspace_view::chat_session_host::PromptResponsePayload;
+use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
     next_relative_time_refresh_delay_ms,
 };
-use crate::utils::{
-    local_path_to_native_path_buf, resolve_provider_logo, schedule_relative_time_refresh,
-};
+use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
 
 struct PendingDoneEntry {
     started_at: Instant,
@@ -40,6 +41,7 @@ struct PendingDoneEntry {
 
 struct CachedFeedModel {
     workspace_names: HashMap<WorkspaceId, String>,
+    workspace_roots: HashMap<WorkspaceId, String>,
     chats: Vec<ChatSummary>,
     needs_you: Vec<usize>,
     working: Vec<usize>,
@@ -52,6 +54,7 @@ impl Default for CachedFeedModel {
     fn default() -> Self {
         Self {
             workspace_names: HashMap::new(),
+            workspace_roots: HashMap::new(),
             chats: Vec::new(),
             needs_you: Vec::new(),
             working: Vec::new(),
@@ -64,9 +67,11 @@ impl Default for CachedFeedModel {
 
 pub(crate) struct FeedView {
     store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
     scroll_handle: ScrollHandle,
     pending_done: HashMap<ChatId, PendingDoneEntry>,
     dismissed_chats: HashSet<ChatId>,
+    submitting_permissions: HashSet<(ChatId, String)>,
     cached_model: CachedFeedModel,
     window_visible: bool,
     countdown_ticker: Option<Task<()>>,
@@ -75,7 +80,11 @@ pub(crate) struct FeedView {
 }
 
 impl FeedView {
-    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut last_feed_revision = store.read(cx).feed_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -136,9 +145,11 @@ impl FeedView {
 
         let mut view = Self {
             store,
+            overlays,
             scroll_handle: ScrollHandle::new(),
             pending_done: HashMap::new(),
             dismissed_chats: HashSet::new(),
+            submitting_permissions: HashSet::new(),
             cached_model: CachedFeedModel::default(),
             window_visible,
             countdown_ticker: None,
@@ -385,10 +396,61 @@ impl FeedView {
         }
     }
 
+    fn submit_permission_response(
+        &mut self,
+        chat_id: ChatId,
+        request_id: String,
+        decision: PermissionDecision,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (chat_id.clone(), request_id.clone());
+
+        if !self.submitting_permissions.insert(key.clone()) {
+            return;
+        }
+
+        let weak_self = cx.weak_entity();
+
+        dispatch_prompt_response(
+            &self.store,
+            &self.overlays,
+            chat_id,
+            request_id,
+            PromptResponsePayload::Permission(decision),
+            cx,
+            move |_result, async_cx| {
+                let _ = weak_self.update(async_cx, |this, _cx| {
+                    this.submitting_permissions.remove(&key);
+                });
+            },
+        );
+    }
+
+    fn permission_action(
+        &self,
+        chat_id: &ChatId,
+        req_id: String,
+        decision: PermissionDecision,
+        cx: &Context<Self>,
+    ) -> FeedCardAction {
+        let entity = cx.entity().clone();
+        let target_chat = chat_id.clone();
+
+        Rc::new(move |_window: &mut Window, cx: &mut App| {
+            let chat_id = target_chat.clone();
+            let req = req_id.clone();
+            let decision = decision.clone();
+            entity.update(cx, |this, cx| {
+                this.submit_permission_response(chat_id, req, decision, cx);
+            });
+        })
+    }
+
     fn render_card(
         &self,
         chat: &ChatSummary,
         workspace_name: &str,
+        workspace_root: Option<&str>,
         current_ms: u64,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -403,10 +465,19 @@ impl FeedView {
             });
         });
 
+        let chat_cwd = (!chat.cwd.trim().is_empty()).then(|| chat.cwd.clone());
+        let ws_root_owned = workspace_root.map(str::to_string);
+
         let on_view_plan: Option<FeedCardAction> =
             chat.activity.plan_artifact_path.clone().map(|path| {
                 Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    cx.open_with_system(&local_path_to_native_path_buf(&path));
+                    open_target(
+                        &path,
+                        false,
+                        chat_cwd.as_deref(),
+                        ws_root_owned.as_deref(),
+                        cx,
+                    );
                 }) as FeedCardAction
             });
 
@@ -414,64 +485,53 @@ impl FeedView {
             chat.activity.pending_permission_request_id.clone(),
             chat.activity.pending_approve_option_id.clone(),
         ) {
-            let bridge = self.store.read(cx).runtime().clone();
-            let target_chat = chat.chat_id.clone();
-
-            Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                bridge.respond_permission(
-                    target_chat.clone(),
-                    req_id.clone(),
-                    PermissionDecision::Selected {
-                        option_id: opt_id.clone(),
-                    },
-                    cx,
-                    |_, _| {},
-                );
-            }) as FeedCardAction)
+            Some(self.permission_action(
+                &chat.chat_id,
+                req_id,
+                PermissionDecision::Selected { option_id: opt_id },
+                cx,
+            ))
         } else if chat.activity.plan_artifact_awaiting_review {
-            let target = chat.chat_id.clone();
+            let plan = plan_artifact_proceed(
+                InteractionSurface::FeedCard,
+                chat.chat_id.clone(),
+                None,
+                chat.activity.plan_artifact_title.as_deref(),
+            );
+
             let store = self.store.clone();
 
             Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                store.update(cx, |store, cx| {
-                    store.select_chat(&target, cx);
-                });
+                if let ArtifactProceedPlan::SelectChatForReview { chat_id } = &plan {
+                    store.update(cx, |store, cx| {
+                        store.select_chat(chat_id, cx);
+                    });
+                }
             }) as FeedCardAction)
         } else {
             None
         };
 
-        let on_deny_blocker: Option<FeedCardAction> =
-            if let Some(req_id) = chat.activity.pending_permission_request_id.clone() {
-                let bridge = self.store.read(cx).runtime().clone();
-                let target_chat = chat.chat_id.clone();
-                let opt_id = chat.activity.pending_deny_option_id.clone();
+        let on_deny_blocker: Option<FeedCardAction> = chat
+            .activity
+            .pending_permission_request_id
+            .clone()
+            .map(|req_id| {
+                let decision = match chat.activity.pending_deny_option_id.clone() {
+                    Some(option_id) => PermissionDecision::Selected { option_id },
+                    None => PermissionDecision::Cancelled,
+                };
 
-                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    let decision = match &opt_id {
-                        Some(id) => PermissionDecision::Selected {
-                            option_id: id.clone(),
-                        },
-                        None => PermissionDecision::Cancelled,
-                    };
-
-                    bridge.respond_permission(
-                        target_chat.clone(),
-                        req_id.clone(),
-                        decision,
-                        cx,
-                        |_, _| {},
-                    );
-                }) as FeedCardAction)
-            } else {
-                None
-            };
+                self.permission_action(&chat.chat_id, req_id, decision, cx)
+            });
 
         let on_pause: Option<FeedCardAction> = if data.status == FeedCardStatus::Working {
-            let bridge = self.store.read(cx).runtime().clone();
+            let store = self.store.clone();
+            let overlays = self.overlays.clone();
             let target_chat = chat.chat_id.clone();
+
             Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                bridge.cancel_turn(target_chat.clone(), cx, |_res, _cx| {});
+                cancel_turn(&store, &overlays, target_chat.clone(), cx);
             }) as FeedCardAction)
         } else {
             None
@@ -536,13 +596,16 @@ impl FeedView {
 
         let store_ref = self.store.read(cx);
         self.cached_model.workspace_names.clear();
+        self.cached_model.workspace_roots.clear();
 
-        self.cached_model.workspace_names.extend(
-            store_ref
-                .workspaces()
-                .iter()
-                .map(|ws| (ws.id.clone(), ws.name.clone())),
-        );
+        for ws in store_ref.workspaces() {
+            self.cached_model
+                .workspace_names
+                .insert(ws.id.clone(), ws.name.clone());
+            self.cached_model
+                .workspace_roots
+                .insert(ws.id.clone(), ws.root_path.clone());
+        }
 
         self.cached_model.chats.clear();
 
@@ -718,7 +781,13 @@ impl Render for FeedView {
                         .get(&chat.workspace_id)
                         .map(String::as_str)
                         .unwrap_or("");
-                    group_col = group_col.child(self.render_card(chat, ws_name, current_ms, cx));
+
+                    let ws_root = model
+                        .workspace_roots
+                        .get(&chat.workspace_id)
+                        .map(String::as_str);
+                    group_col =
+                        group_col.child(self.render_card(chat, ws_name, ws_root, current_ms, cx));
                 }
 
                 column = column.child(group_col);

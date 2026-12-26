@@ -63,6 +63,10 @@ pub(crate) enum SubagentSheetEvent {
         request_id: String,
         decision: UrlDecision,
     },
+    InvalidUrl {
+        title: SharedString,
+        detail: SharedString,
+    },
 }
 
 pub(crate) struct SubagentSheetInit {
@@ -204,9 +208,13 @@ impl SubagentSheet {
                         ChatViewEvent::CopyText(code.clone()),
                     )));
                 }
-                PromptCardsPanelEvent::InvalidUrl { .. }
-                | PromptCardsPanelEvent::OpenSubagent(_)
-                | PromptCardsPanelEvent::HeightChanged => {}
+                PromptCardsPanelEvent::InvalidUrl { title, detail } => {
+                    cx.emit(SubagentSheetEvent::InvalidUrl {
+                        title: title.clone(),
+                        detail: detail.clone(),
+                    });
+                }
+                PromptCardsPanelEvent::OpenSubagent(_) | PromptCardsPanelEvent::HeightChanged => {}
             });
 
         let window_runtime_sub = cx.observe(&init.window_runtime, |this, rt, cx| {

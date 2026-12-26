@@ -8,8 +8,8 @@ use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, SharedString, Styled, Subscription, div, px,
 };
+use nmd_app_core::{TabCloseScope, ToastMessage, WorkspaceTabRef};
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_base::path::parse_file_uri_to_local_path;
 use nmd_i18n::tr;
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_storage::records::WorkspaceConfig;
@@ -26,6 +26,7 @@ use nmd_ui::{
     h_stack,
 };
 
+use super::super::app_actions::{AppActions, emit_err_toast, open_target};
 use super::super::settings_helpers::OverlayToastExt;
 use super::super::terminal_panes::{
     ASK_AGENT_BLOCK_ACTION_ID, TerminalDrawerAction, build_terminal_action_labels,
@@ -36,7 +37,6 @@ use super::WorkspaceView;
 use super::chat_session_host::focus_handle_deferred;
 use super::empty_states::HibernatedCardSpec;
 use crate::app_state::{AppState, TerminalRuntimeState, TerminalSummary, terminal_display_title};
-use crate::utils::local_path_to_native_path_buf;
 
 pub(super) struct HostedTerminal {
     pub(super) pane: Entity<TerminalPane>,
@@ -491,9 +491,7 @@ impl WorkspaceView {
                     .store
                     .update(cx, |s, cx| s.promote_terminal_drawer_to_tab(&id, cx))
                 {
-                    let msg = tr!(cx, "terminal.promote_failed");
-                    self.overlays
-                        .toast_err(msg, Some(err.to_string().into()), cx);
+                    emit_err_toast(&self.overlays, ToastMessage::PromoteTerminalFailed, err, cx);
                 }
             }
             TerminalDrawerAction::Clear(id) => self.clear_terminal(id, cx),
@@ -505,17 +503,36 @@ impl WorkspaceView {
                 }
             }
             TerminalDrawerAction::Close(id) => {
-                if let Some(chat_id) = self.drawer_chat_id_for(id, cx)
-                    && let Err(err) = self.close_chat_drawer_and_restore_focus(id, &chat_id, cx)
-                {
-                    self.overlays
-                        .toast_err("Close failed", Some(err.to_string().into()), cx);
+                if let Some(chat_id) = self.drawer_chat_id_for(id, cx) {
+                    let title = {
+                        let store = self.store.read(cx);
+                        let profiles = store.merged_terminal_profiles();
+                        let fallback = tr!(cx, "terminal.default_title").to_string();
+
+                        store
+                            .terminal_by_id(id)
+                            .map(|term| terminal_display_title(term, &profiles, &fallback))
+                            .unwrap_or(fallback)
+                    };
+
+                    let store = self.store.clone();
+                    let overlays = self.overlays.clone();
+                    let workspace = cx.entity();
+
+                    AppActions::with_workspace(&store, &overlays, &workspace).request_tab_close(
+                        TabCloseScope::ChatDrawer {
+                            chat_id,
+                            terminal_id: id.clone(),
+                            title,
+                        },
+                        cx,
+                    );
                 }
             }
         }
     }
 
-    fn close_chat_drawer_and_restore_focus(
+    pub(crate) fn close_chat_drawer_and_restore_focus(
         &mut self,
         terminal_id: &TerminalId,
         chat_id: &ChatId,
@@ -600,11 +617,7 @@ impl WorkspaceView {
                 self.set_terminal_state(terminal_id, TerminalRuntimeState::Exited(*code), cx);
             }
             TerminalPaneEvent::OpenLink(LinkTarget::Url(url)) => {
-                if let Some(local) = parse_file_uri_to_local_path(url) {
-                    cx.open_with_system(&local_path_to_native_path_buf(&local));
-                } else {
-                    cx.open_url(url);
-                }
+                open_target(url, false, None, None, cx);
             }
             TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile { path, .. }) => {
                 cx.open_with_system(path);
@@ -742,7 +755,13 @@ impl WorkspaceView {
         let icon = profile_label
             .as_ref()
             .map_or(IconName::Terminal, |(_, i)| *i);
-        let (store_resume, this_close) = (self.store.clone(), cx.entity());
+
+        let (store_resume, store_close, overlays_close, ws_close) = (
+            self.store.clone(),
+            self.store.clone(),
+            self.overlays.clone(),
+            cx.entity(),
+        );
 
         self.render_hibernated_card(
             HibernatedCardSpec {
@@ -762,16 +781,14 @@ impl WorkspaceView {
             },
             move |_, _, cx| store_resume.update(cx, |s, cx| s.resume_terminal(&term_id_resume, cx)),
             move |_, _, cx| {
-                let (id, title) = (term_id_close.clone(), title_for_close.clone());
-
-                this_close.update(cx, |this, cx| {
-                    this.close_or_confirm_hibernated(
-                        |o, cx| o.confirm_close_terminal(id.clone(), title.clone(), false, cx),
-                        |s, cx| s.close_terminal_tab(&id, cx).map(|_| ()),
-                        "Close failed",
+                AppActions::with_workspace(&store_close, &overlays_close, &ws_close)
+                    .request_tab_close(
+                        TabCloseScope::Single {
+                            tab: WorkspaceTabRef::Terminal(term_id_close.clone()),
+                            title: title_for_close.clone(),
+                        },
                         cx,
                     );
-                });
             },
         )
     }

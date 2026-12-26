@@ -5,6 +5,7 @@ pub(crate) use self::shell_overlays::{ShellOverlayState, TerminalControlCommand}
 pub(crate) use self::workspace_view::WorkspaceView;
 
 mod add_workspace_dialog;
+mod app_actions;
 mod bot_create_dialog;
 mod bot_panel;
 mod cache_expiry;
@@ -59,12 +60,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, OperatingSystem, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    Window, div, px,
+    KeyDownEvent, OperatingSystem, ParentElement, Render, Styled, Subscription, Task, Window, div,
+    px,
 };
 use gpui_tokio::Tokio;
-use nmd_base::id::{ChatId, TerminalId};
-use nmd_i18n::tr;
+use nmd_app_core::{LifecycleRequest, TabCloseScope};
+#[cfg(not(test))]
+use nmd_base::id::ChatId;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
 use nmd_ui::{
@@ -73,17 +75,17 @@ use nmd_ui::{
 #[cfg(not(test))]
 use tracing::warn;
 
+use self::app_actions::{AppActions, TabCloseDispatch};
 use self::feed_view::FeedView;
 #[cfg(not(test))]
 use self::onboarding_dialog::OnboardingMode;
 use self::overlay_host_view::{OverlayHostEvent, ShellOverlayHostInit, ShellOverlayHostView};
-use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::{SidebarEvent, SidebarView};
 use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, TopbarView};
 use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy, terminal_display_title,
+    ShellLayoutSlice, display_chat_title,
 };
 #[cfg(not(test))]
 use crate::cli::CliAction;
@@ -208,6 +210,9 @@ impl MainView {
         let layout_slice = store.read(cx).shell_layout_slice();
 
         let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
+        let workspace_view = cx.new(|cx| {
+            WorkspaceView::new(store.clone(), overlays.clone(), topbar.clone(), window, cx)
+        });
         let topbar_left_cluster =
             cx.new(|cx| TopbarLeftCluster::new(store.clone(), overlays.clone(), window, cx));
 
@@ -216,16 +221,23 @@ impl MainView {
                 store.clone(),
                 overlays.clone(),
                 topbar.downgrade(),
+                workspace_view.downgrade(),
                 window,
                 cx,
             )
         });
 
-        let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), window, cx));
-        let workspace_view = cx.new(|cx| {
-            WorkspaceView::new(store.clone(), overlays.clone(), topbar.clone(), window, cx)
+        let sidebar = cx.new(|cx| {
+            SidebarView::new(
+                store.clone(),
+                overlays.clone(),
+                workspace_view.downgrade(),
+                window,
+                cx,
+            )
         });
-        let feed_view = cx.new(|cx| FeedView::new(store.clone(), cx));
+
+        let feed_view = cx.new(|cx| FeedView::new(store.clone(), overlays.clone(), cx));
 
         let store_for_boot = store.downgrade();
 
@@ -321,24 +333,15 @@ impl MainView {
                 });
             }
 
-            if allow_close_hook.get() {
-                let bridge = store_for_close.read(cx).runtime();
-                bridge.shutdown_all_terminals();
-                if cx.platform_info().os != OperatingSystem::Mac {
-                    bridge.cleanup_temporary_workspaces_detached();
-                }
-                return true;
-            }
-
-            let (busy_count, confirm_pref) = {
-                let state = store_for_close.read(cx);
-                (
-                    state.busy_tab_count(),
-                    state.preferences().confirm_before_close_window,
+            if allow_close_hook.get()
+                || AppActions::with_workspace(
+                    &store_for_close,
+                    &overlays_for_close,
+                    &workspace_for_close,
                 )
-            };
-
-            if busy_count == 0 && !confirm_pref {
+                .request_tab_close(TabCloseScope::Window { quit_app: false }, cx)
+                    == (TabCloseDispatch::RequestWindowClose { quit_app: false })
+            {
                 let bridge = store_for_close.read(cx).runtime();
                 bridge.shutdown_all_terminals();
                 if cx.platform_info().os != OperatingSystem::Mac {
@@ -346,10 +349,6 @@ impl MainView {
                 }
                 return true;
             }
-
-            overlays_for_close.update(cx, |overlays, cx| {
-                overlays.confirm_close_window(busy_count, false, cx);
-            });
 
             false
         });
@@ -564,6 +563,10 @@ impl MainView {
         }
     }
 
+    fn actions(&self) -> AppActions<'_> {
+        AppActions::with_workspace(&self.store, &self.overlays, &self.workspace_view)
+    }
+
     /// Prompts for confirmation when active tasks are running or `confirm_before_close_window`
     /// is enabled; otherwise saves window bounds and closes the window or quits the app.
     pub fn request_window_close(
@@ -575,118 +578,18 @@ impl MainView {
         self.flush_pending_drafts(cx);
         self.flush_window_bounds(window, cx);
 
-        let (busy_count, confirm_pref) = {
-            let state = self.store.read(cx);
-            (
-                state.busy_tab_count(),
-                state.preferences().confirm_before_close_window,
-            )
-        };
-
-        if busy_count > 0 || confirm_pref {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.confirm_close_window(busy_count, quit_app, cx);
-            });
-            return;
+        if self
+            .actions()
+            .request_tab_close(TabCloseScope::Window { quit_app }, cx)
+            == (TabCloseDispatch::RequestWindowClose { quit_app })
+        {
+            self.perform_confirmed_window_close(quit_app, window, cx);
         }
-
-        self.perform_confirmed_window_close(quit_app, window, cx);
     }
 
     pub(crate) fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        enum ActiveCloseTarget {
-            Terminal {
-                id: TerminalId,
-                title: String,
-                is_busy: bool,
-                confirm_pref: bool,
-            },
-            Chat {
-                id: ChatId,
-                title: String,
-                is_busy: bool,
-                confirm_pref: bool,
-            },
-            None,
-        }
-
-        let target = {
-            let state = self.store.read(cx);
-            let confirm_pref = state.preferences().confirm_before_close_tab;
-
-            if let Some(term) = state.active_terminal() {
-                let profiles = state.merged_terminal_profiles();
-                let fallback = tr!(cx, "terminal.default_title").to_string();
-
-                ActiveCloseTarget::Terminal {
-                    id: term.id.clone(),
-                    title: terminal_display_title(term, &profiles, &fallback),
-                    is_busy: term.is_busy_or_spawning(),
-                    confirm_pref,
-                }
-            } else if let Some(chat) = state.active_chat() {
-                let is_busy = is_chat_busy(chat)
-                    || state
-                        .chat_drawer(&chat.chat_id)
-                        .is_some_and(TerminalSummary::is_busy_or_spawning);
-
-                ActiveCloseTarget::Chat {
-                    id: chat.chat_id.clone(),
-                    title: display_chat_title(&chat.title, cx).to_string(),
-                    is_busy,
-                    confirm_pref,
-                }
-            } else {
-                ActiveCloseTarget::None
-            }
-        };
-
-        match target {
-            ActiveCloseTarget::Terminal {
-                id,
-                title,
-                is_busy,
-                confirm_pref,
-            } => {
-                if is_busy || confirm_pref {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.confirm_close_terminal(id, title, is_busy, cx);
-                    });
-                } else if let Err(err) = self
-                    .store
-                    .update(cx, |store, cx| store.close_terminal_tab(&id, cx))
-                {
-                    self.overlays.toast_err(
-                        "Close failed",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                }
-            }
-            ActiveCloseTarget::Chat {
-                id,
-                title,
-                is_busy,
-                confirm_pref,
-            } => {
-                if is_busy || confirm_pref {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.confirm_close_chat(id, title, is_busy, cx);
-                    });
-                } else if let Err(err) = self
-                    .store
-                    .update(cx, |store, cx| store.close_chat_tab(&id, cx))
-                {
-                    self.overlays.toast_err(
-                        "Close failed",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                }
-            }
-            ActiveCloseTarget::None => {
-                self.request_window_close(false, window, cx);
-            }
+        if self.actions().request_close_active_tab(cx).is_none() {
+            self.request_window_close(false, window, cx);
         }
     }
 
@@ -694,7 +597,7 @@ impl MainView {
         if self.layout_slice.active_surface != ActiveSurface::Workspace {
             return;
         }
-        let Some((chat_id, display_title)) = self.store.read(cx).active_chat().map(|chat| {
+        let Some((chat_id, title)) = self.store.read(cx).active_chat().map(|chat| {
             (
                 chat.chat_id.clone(),
                 display_chat_title(&chat.title, cx).to_string(),
@@ -703,23 +606,22 @@ impl MainView {
             return;
         };
 
-        request_archive_chat(&self.store, &self.overlays, chat_id, display_title, cx);
+        self.actions().request_lifecycle(
+            LifecycleRequest::ArchiveChat { chat_id, title },
+            None,
+            cx,
+        );
     }
 
     fn create_terminal_or_prompt_workspace(&mut self, cx: &mut Context<Self>) {
-        if self.store.read(cx).workspaces().is_empty() {
-            self.overlays
-                .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
-            return;
-        }
-
-        if let Err(err) = self.store.update(cx, |store, cx| {
-            store.create_terminal_tab(None, None, None, cx)
-        }) {
-            let title = tr!(cx, "terminal.spawn_failed_toast");
-            self.overlays
-                .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-        }
+        self.actions().request_lifecycle(
+            LifecycleRequest::CreateTerminal {
+                workspace_id: None,
+                profile_id: None,
+            },
+            None,
+            cx,
+        );
     }
 
     fn toggle_active_chat_drawer(&mut self, cx: &mut Context<Self>) {
@@ -733,20 +635,7 @@ impl MainView {
             return;
         };
 
-        if self.store.read(cx).is_right_panel_maximized(&chat_id) {
-            self.store.update(cx, |store, cx| {
-                store.set_right_panel_maximized(&chat_id, false, cx);
-            });
-        }
-
-        if let Err(err) = self
-            .store
-            .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx))
-        {
-            let title = tr!(cx, "terminal.spawn_failed_toast");
-            self.overlays
-                .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-        }
+        self.actions().request_toggle_terminal_drawer(chat_id, cx);
     }
 
     pub(crate) fn flush_pending_drafts(&self, cx: &mut gpui::App) {
@@ -812,30 +701,14 @@ impl MainView {
     }
 
     fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.read(cx).workspaces().is_empty() {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.open_add_workspace(cx);
-            });
-            return;
-        }
-
-        let result = self
-            .store
-            .update(cx, |store, cx| store.create_chat(None, None, None, cx));
-
-        match result {
-            Ok(_) => {
-                let handle = self.workspace_view.read(cx).composer_focus_handle(cx);
-                window.focus(&handle, cx);
-            }
-            Err(err) => {
-                self.overlays.toast_err(
-                    "Failed to create conversation",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            }
-        }
+        self.actions().request_lifecycle(
+            LifecycleRequest::CreateChat {
+                workspace_id: None,
+                provider_id: None,
+            },
+            Some(window),
+            cx,
+        );
     }
 }
 
@@ -1032,12 +905,12 @@ impl Render for MainView {
                 }
                 this.request_archive_active_chat(cx);
             }))
-            .on_action(cx.listener(|this, _: &StopGeneration, _window, cx| {
+            .on_action(cx.listener(|this, _: &StopGeneration, window, cx| {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
                 this.workspace_view.update(cx, |workspace, cx| {
-                    let _ = workspace.cancel_active_turn_if_running(cx);
+                    let _ = workspace.cancel_active_turn_if_running(Some(window), cx);
                 });
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _window, cx| {
@@ -1148,41 +1021,5 @@ impl Render for MainView {
                 .child(self.topbar_right_cluster.clone()),
         )
         .child(self.overlay_host.clone())
-    }
-}
-
-pub(crate) fn request_archive_chat(
-    store: &Entity<AppState>,
-    overlays: &Entity<ShellOverlayState>,
-    chat_id: ChatId,
-    display_title: String,
-    cx: &mut App,
-) {
-    let (can_archive, is_busy) = {
-        let store_ref = store.read(cx);
-        (
-            store_ref.can_archive_chat_id(&chat_id),
-            store_ref.is_chat_id_busy(&chat_id),
-        )
-    };
-
-    if !can_archive {
-        return;
-    }
-    if is_busy {
-        overlays.update(cx, |overlays, cx| {
-            overlays.confirm_archive_chat(chat_id, display_title, cx);
-        });
-        return;
-    }
-
-    match store.update(cx, |store, cx| store.archive_chat(&chat_id, cx)) {
-        Ok(()) => {
-            let title = tr!(cx, "chat.archived_toast");
-            overlays.toast_ok(title, None, cx);
-        }
-        Err(err) => {
-            overlays.toast_err("Archive failed", Some(err.to_string().into()), cx);
-        }
     }
 }

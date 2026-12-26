@@ -14,6 +14,7 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
+use nmd_app_core::ToastMessage;
 use nmd_base::id::{ChatId, TerminalId};
 use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 use nmd_i18n::tr;
@@ -27,8 +28,9 @@ use nmd_ui::{
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
 
+use super::app_actions::{AppActions, emit_err_toast};
 use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
-use super::{INSET_MARGIN, ShellOverlayState};
+use super::{INSET_MARGIN, ShellOverlayState, WorkspaceView};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
     ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
@@ -377,8 +379,7 @@ impl TopbarView {
         };
 
         if let Err(err) = result {
-            self.overlays
-                .toast_err("Rename failed", Some(err.to_string().into()), cx);
+            emit_err_toast(&self.overlays, ToastMessage::RenameFailed, err, cx);
         }
 
         cx.notify();
@@ -732,6 +733,7 @@ impl Render for TopbarView {
                 }
 
                 let store_drawer = self.store.clone();
+                let overlays_drawer = self.overlays.clone();
                 let drawer_open = slice.active_chat_drawer_open;
                 let drawer_tip = tr!(cx, "terminal.toggle_drawer");
                 let active_bg = theme.accent_soft;
@@ -766,8 +768,8 @@ impl Render for TopbarView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_ev, _window, cx| {
                             cx.stop_propagation();
-                            let _ = store_drawer
-                                .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
+                            AppActions::new(&store_drawer, &overlays_drawer)
+                                .request_toggle_terminal_drawer(chat_id.clone(), cx);
                         })
                         .child(
                             Icon::new(IconName::PanelBottom)
@@ -1247,6 +1249,7 @@ pub(crate) struct TopbarRightCluster {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     topbar: WeakEntity<TopbarView>,
+    workspace: WeakEntity<WorkspaceView>,
     last_slice: RightClusterSlice,
     last_data_revision: u64,
     last_right_panel_revision: u64,
@@ -1266,6 +1269,7 @@ impl TopbarRightCluster {
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         topbar: WeakEntity<TopbarView>,
+        workspace: WeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1379,6 +1383,7 @@ impl TopbarRightCluster {
             store,
             overlays,
             topbar,
+            workspace,
             last_slice,
             last_data_revision,
             last_right_panel_revision,
@@ -1654,6 +1659,8 @@ impl Render for TopbarRightCluster {
             && let Some(right_chat_id) = slice.chat_id
         {
             let store_right = self.store.clone();
+            let overlays_right = self.overlays.clone();
+            let workspace_right = self.workspace.clone();
             let right_open = slice.active_chat_right_panel_open;
             let right_tip = tr!(cx, "side_chat.toggle_panel");
             let active_bg = theme.accent_soft;
@@ -1686,11 +1693,19 @@ impl Render for TopbarRightCluster {
                         ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
                     ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, _window, cx| {
+                    .on_click(move |_ev, window, cx| {
                         cx.stop_propagation();
-                        store_right.update(cx, |store, cx| {
-                            store.toggle_right_panel(&right_chat_id, cx);
-                        });
+
+                        AppActions::with_weak_workspace(
+                            &store_right,
+                            &overlays_right,
+                            &workspace_right,
+                        )
+                        .request_toggle_right_sidebar(
+                            right_chat_id.clone(),
+                            Some(window),
+                            cx,
+                        );
                     })
                     .child(
                         Icon::new(IconName::PanelRight)
