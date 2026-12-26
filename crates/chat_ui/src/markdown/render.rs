@@ -17,7 +17,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_ui::{
     ActiveTheme, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner, StreamFadeBinding,
-    StreamFadeSpec, Theme, h_between, h_flex, h_stack, tooltip_text, v_flex, v_stack,
+    StreamFadeSpec, StyledExt, Theme, center_box, h_between, h_flex, h_stack, shrink0_text,
+    text_el, tooltip_text, v_flex, v_stack,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -234,21 +235,16 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                     _ => (chat_size + 0.5, 2.0),
                 };
 
-                div()
-                    .w_full()
-                    .pt(px(top_pad))
-                    .text_size(px(font_size))
-                    .line_height(px(font_size * 1.4))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.theme.fg_primary)
-                    .child(self.render_spans(
-                        spans,
-                        font_size,
-                        self.theme.fg_primary,
-                        segment_key,
-                        fade,
-                    ))
-                    .into_any_element()
+                text_el(
+                    font_size,
+                    self.theme.fg_primary,
+                    self.render_spans(spans, font_size, self.theme.fg_primary, segment_key, fade),
+                )
+                .w_full()
+                .pt(px(top_pad))
+                .line_height(px(font_size * 1.4))
+                .font_weight(FontWeight::SEMIBOLD)
+                .into_any_element()
             }
             MarkdownBlock::Paragraph(spans) => self.render_paragraph(
                 spans,
@@ -340,7 +336,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                         }
                     };
 
-                    let mut body = v_stack(4.0).flex_1().min_w_0();
+                    let mut body = v_stack(4.0).flex_min_w_0();
 
                     if !item.spans.is_empty() {
                         body = body.child(self.render_paragraph(
@@ -430,13 +426,14 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         segment_key: FindSegmentKey,
         fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
-        div()
-            .w_full()
-            .text_size(px(font_size))
-            .line_height(line_height)
-            .text_color(fg_color)
-            .child(self.render_spans(spans, font_size, fg_color, segment_key, fade))
-            .into_any_element()
+        text_el(
+            font_size,
+            fg_color,
+            self.render_spans(spans, font_size, fg_color, segment_key, fade),
+        )
+        .w_full()
+        .line_height(line_height)
+        .into_any_element()
     }
 
     fn render_owned_text(
@@ -591,8 +588,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                         .id(link_id)
                         .debug_selector(move || debug_id.to_string())
                         .max_w(px(520.0))
-                        .px(px(8.0))
-                        .py(px(3.0))
+                        .pad_xy(8.0, 3.0)
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .text_size(px(11.5))
@@ -631,12 +627,8 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                     .id(chip_id)
                     .debug_selector(move || debug_id.to_string())
                     .max_w(px(480.0))
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(self.theme.border_subtle)
-                    .bg(self.theme.bg_panel)
+                    .pad_xy(10.0, 5.0)
+                    .surface(8.0, self.theme.border_subtle, self.theme.bg_panel)
                     .cursor_pointer()
                     .text_size(px(12.0))
                     .text_color(self.theme.fg_primary)
@@ -699,12 +691,8 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                         h_stack(4.0)
                             .id(load_id)
                             .debug_selector(move || load_debug.to_string())
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(self.theme.border_subtle)
-                            .bg(self.theme.bg_control)
+                            .pad_xy(8.0, 3.0)
+                            .surface(6.0, self.theme.border_subtle, self.theme.bg_control)
                             .cursor_pointer()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -735,18 +723,13 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                         .debug_selector(move || debug_id.to_string())
                         .gap(px(10.0))
                         .max_w(px(520.0))
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(self.theme.border_subtle)
-                        .bg(self.theme.bg_panel)
+                        .pad_xy(12.0, 9.0)
+                        .surface(10.0, self.theme.border_subtle, self.theme.bg_panel)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .child(
                             h_stack(8.0)
-                                .min_w_0()
-                                .flex_1()
+                                .flex_min_w_0()
                                 .child(
                                     Icon::new(IconName::Image)
                                         .size(px(15.0))
@@ -754,22 +737,15 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                                 )
                                 .child(
                                     v_stack(1.0)
-                                        .min_w_0()
-                                        .flex_1()
+                                        .flex_min_w_0()
                                         .child(
-                                            div()
-                                                .text_size(px(12.5))
+                                            text_el(12.5, self.theme.fg_primary, title)
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(self.theme.fg_primary)
-                                                .truncate()
-                                                .child(title),
+                                                .truncate(),
                                         )
                                         .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(self.theme.fg_muted)
-                                                .truncate()
-                                                .child(target_url.clone()),
+                                            text_el(11.0, self.theme.fg_muted, target_url.clone())
+                                                .truncate(),
                                         ),
                                 ),
                         )
@@ -1108,12 +1084,11 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                 .justify_center()
                 .bg(stage_bg)
                 .child(Spinner::new().size(px(15.0)).color(self.theme.fg_muted))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(self.theme.fg_muted)
-                        .child(tr!(self.cx, "mermaid.rendering")),
-                )
+                .child(text_el(
+                    12.0,
+                    self.theme.fg_muted,
+                    tr!(self.cx, "mermaid.rendering"),
+                ))
                 .into_any_element(),
             Some(MermaidCacheEntry::Failed(_)) => unreachable!("handled above"),
         };
@@ -1254,10 +1229,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                     .top(px(6.0))
                     .right(px(8.0))
                     .p(px(2.0))
-                    .rounded(px(7.0))
-                    .border_1()
-                    .border_color(self.theme.border_subtle)
-                    .bg(self.theme.bg_panel)
+                    .surface(7.0, self.theme.border_subtle, self.theme.bg_panel)
                     .opacity(0.0)
                     .group_hover(hover_group.clone(), |s| s.opacity(1.0))
                     .child(source_btn)
@@ -1272,27 +1244,19 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                     .debug_selector(move || card_debug_id.clone())
                     .relative()
                     .w_full()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(border_color)
-                    .bg(card_bg)
+                    .surface(10.0, border_color, card_bg)
                     .overflow_hidden()
                     .child(
                         HorizontalScrollArea::new(SharedString::from(format!(
                             "{block_key}-scroll"
                         )))
                         .child(
-                            h_flex()
-                                .justify_center()
-                                .min_w_full()
-                                .px(px(16.0))
-                                .py(px(12.0))
-                                .child(
-                                    img(Arc::clone(&rendered.render_image))
-                                        .w(px(rendered.metrics.width_px))
-                                        .h(px(rendered.metrics.height_px))
-                                        .flex_shrink_0(),
-                                ),
+                            center_box().min_w_full().pad_xy(16.0, 12.0).child(
+                                img(Arc::clone(&rendered.render_image))
+                                    .w(px(rendered.metrics.width_px))
+                                    .h(px(rendered.metrics.height_px))
+                                    .flex_shrink_0(),
+                            ),
                         ),
                     )
                     .child(toolbar);
@@ -1382,8 +1346,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
             .debug_selector(move || fallback_debug.clone())
             .gap(px(8.0))
             .min_h(px(32.0))
-            .px(px(12.0))
-            .py(px(4.0))
+            .pad_xy(12.0, 4.0)
             .border_b_1()
             .border_color(self.theme.border_subtle)
             .bg(self.theme.warn_soft)
@@ -1397,12 +1360,9 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                             .color(self.theme.warn),
                     )
                     .child(
-                        div()
-                            .text_size(px(11.5))
+                        text_el(11.5, self.theme.fg_secondary, notice)
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.fg_secondary)
-                            .truncate()
-                            .child(notice),
+                            .truncate(),
                     ),
             )
             .child(actions)
@@ -1430,10 +1390,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
         div()
             .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(self.theme.border_subtle)
-            .bg(bg)
+            .surface(10.0, self.theme.border_subtle, bg)
             .px(px(14.0))
             .py(pad_y)
             .font_family(self.theme.mono_font_family.clone())
@@ -1464,10 +1421,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
         let mut card = v_flex()
             .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(border_color)
-            .bg(bg)
+            .surface(10.0, border_color, bg)
             .overflow_hidden();
 
         if let Some(debug_id) = debug_id {
@@ -1497,11 +1451,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         label: SharedString,
         right_controls: AnyElement,
     ) -> AnyElement {
-        let label_el = div()
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(self.theme.fg_muted)
-            .child(label);
+        let label_el = text_el(11.5, self.theme.fg_muted, label).font_weight(FontWeight::MEDIUM);
 
         let left: AnyElement = if let Some((icon, color)) = leading_icon {
             h_stack(6.0)
@@ -1528,10 +1478,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
     fn mode_tab_group(&self, first: AnyElement, second: AnyElement) -> AnyElement {
         h_stack(2.0)
             .p(px(2.0))
-            .rounded(px(7.0))
-            .bg(self.theme.bg_canvas)
-            .border_1()
-            .border_color(self.theme.border_subtle)
+            .surface(7.0, self.theme.border_subtle, self.theme.bg_canvas)
             .child(first)
             .child(second)
             .into_any_element()
@@ -1625,9 +1572,8 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
     ) -> AnyElement {
         let hover_bg = self.theme.bg_control_hover;
 
-        let mut btn = h_flex()
+        let mut btn = center_box()
             .id(id)
-            .justify_center()
             .size(px(22.0))
             .rounded(px(6.0))
             .cursor_pointer()
@@ -1803,8 +1749,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         let scroll_id = SharedString::from(format!("{block_key}-{scroll_id_suffix}"));
 
         let code_inner = div()
-            .px(px(12.0))
-            .py(px(10.0))
+            .pad_xy(12.0, 10.0)
             .font_family(self.theme.mono_font_family.clone())
             .text_size(px(code_font_size))
             .line_height(px(code_font_size * 1.55))
@@ -1830,8 +1775,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                 .child(
                     div()
                         .w_full()
-                        .px(px(12.0))
-                        .py(px(5.0))
+                        .pad_xy(12.0, 5.0)
                         .border_b_1()
                         .border_color(self.theme.border_subtle)
                         .bg(self.theme.bg_code)
@@ -1865,9 +1809,8 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
         let hover_bg = self.theme.bg_control;
 
-        let mut footer_el = h_flex()
+        let mut footer_el = center_box()
             .id(SharedString::from(format!("{toggle_key}-expand")))
-            .justify_center()
             .h(px(30.0))
             .rounded_b(px(9.0))
             .border_t_1()
@@ -1987,7 +1930,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
             .border_color(self.theme.border_subtle);
 
         for (item_idx, item) in items.iter().enumerate() {
-            let mut body = v_stack(4.0).flex_1().min_w_0();
+            let mut body = v_stack(4.0).flex_min_w_0();
 
             for (child_idx, child) in item.blocks.iter().enumerate() {
                 let child_seg_key = segment_key.footnote_child(item_idx, child_idx);
@@ -2019,14 +1962,14 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                     .gap(px(6.0))
                     .w_full()
                     .child(
-                        div()
-                            .min_w(px(20.0))
-                            .flex_shrink_0()
-                            .text_size(px(footnote_size))
-                            .line_height(footnote_lh)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.fg_muted)
-                            .child(format!("{}.", item.label)),
+                        shrink0_text(
+                            footnote_size,
+                            self.theme.fg_muted,
+                            format!("{}.", item.label),
+                        )
+                        .min_w(px(20.0))
+                        .line_height(footnote_lh)
+                        .font_weight(FontWeight::MEDIUM),
                     )
                     .child(body),
             );

@@ -49,8 +49,8 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
-    RenderCounter, SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView,
-    TextInputEvent, Theme, h_between, h_flex, h_stack, tooltip_text, v_flex,
+    RenderCounter, StyledExt, SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot,
+    TextAreaView, TextInputEvent, Theme, h_between_gap, h_flex, h_stack, tooltip_text, v_flex,
 };
 
 use self::completion::CompletionState;
@@ -1905,10 +1905,7 @@ impl Render for ComposerView {
         let mut card = v_flex()
             .relative()
             .w_full()
-            .rounded(px(20.0))
-            .border_1()
-            .border_color(border_color)
-            .bg(theme.elevated_surface())
+            .surface(20.0, border_color, theme.elevated_surface())
             .shadow(theme.shadow_elevated_input.clone())
             .child(SurfaceRim::specular_top(px(20.0), card_specular))
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
@@ -1930,8 +1927,7 @@ impl Render for ComposerView {
         }
 
         card = card.child(self.input.clone()).child(
-            h_between()
-                .gap(px(8.0))
+            h_between_gap(8.0)
                 .min_h(px(36.0))
                 .px(px(10.0))
                 .pb(px(8.0))

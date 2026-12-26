@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::h_flex;
+use crate::styled_ext::{StyledExt, center_box, h_flex, shrink0_text};
 use crate::text_buffer::{
     EditableTextView, EnterKey, TextEditorCore, TextInputEvent, attach_shared_text_edit_handlers,
     build_text_runs,
@@ -738,8 +738,7 @@ impl Render for TextInputView {
                 .child(SingleLineTextElement { input: cx.entity() })
         } else {
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .overflow_hidden()
                 .child(SingleLineTextElement { input: cx.entity() })
         };
@@ -747,22 +746,15 @@ impl Render for TextInputView {
         container = container.child(text_slot);
 
         if let Some(suffix) = &self.suffix {
-            container = container.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(suffix.clone()),
-            );
+            container = container.child(shrink0_text(12.0, theme.fg_muted, suffix.clone()));
         }
 
         if self.search_style && has_content && !self.core.disabled {
             let hover_fg = theme.fg_primary;
 
             container = container.child(
-                h_flex()
+                center_box()
                     .id("search-clear-button")
-                    .justify_center()
                     .size(px(18.0))
                     .rounded_full()
                     .cursor_pointer()

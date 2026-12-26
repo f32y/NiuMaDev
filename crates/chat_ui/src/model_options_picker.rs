@@ -13,8 +13,9 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion,
-    ScrollArea, SegmentOption, SegmentedControl, Spinner, TextInputEvent, TextInputView, Theme,
-    ToggleSwitch, h_between, h_stack, overlay_surface_transition, tooltip_text, v_flex, v_stack,
+    ScrollArea, SegmentOption, SegmentedControl, Spinner, StyledExt, TextInputEvent, TextInputView,
+    Theme, ToggleSwitch, h_between, h_between_gap, h_stack, overlay_surface_transition, text_el,
+    tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 pub const MODEL_SEARCH_THRESHOLD: usize = 5;
@@ -498,10 +499,7 @@ impl Render for ModelOptionsPicker {
             .debug_selector(|| "composer-model-popover".to_string())
             .track_focus(&self.popover_focus)
             .w(px(344.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
+            .surface(12.0, theme.border_strong, theme.bg_popover)
             .shadow(theme.shadow_popover.clone())
             .overflow_hidden();
 
@@ -568,8 +566,7 @@ impl Render for ModelOptionsPicker {
                 list = list.child(
                     div()
                         .debug_selector(|| "composer-model-search-empty".to_string())
-                        .px(px(10.0))
-                        .py(px(14.0))
+                        .pad_xy(10.0, 14.0)
                         .text_center()
                         .text_size(px(12.0))
                         .text_color(theme.fg_muted)
@@ -602,29 +599,27 @@ impl Render for ModelOptionsPicker {
                     let is_selected = choice.value == model.current_value;
 
                     let mut title_row = h_stack(6.0).min_w_0().child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .font_weight(if is_selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if is_selected {
+                        trunc_text(
+                            12.5,
+                            if is_selected {
                                 theme.accent
                             } else {
                                 theme.fg_primary
-                            })
-                            .child(choice.name.clone()),
+                            },
+                            choice.name.clone(),
+                        )
+                        .font_weight(if is_selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        }),
                     );
 
                     if choice.is_custom == Some(true) {
                         title_row = title_row.child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(4.0))
-                                .py(px(1.0))
+                                .pad_xy(4.0, 1.0)
                                 .rounded(px(4.0))
                                 .bg(theme.accent_soft)
                                 .text_size(px(9.5))
@@ -634,7 +629,7 @@ impl Render for ModelOptionsPicker {
                         );
                     }
 
-                    let mut col = v_stack(2.0).min_w_0().flex_1().child(title_row);
+                    let mut col = v_stack(2.0).flex_min_w_0().child(title_row);
 
                     if let Some(desc) = choice
                         .description
@@ -645,13 +640,8 @@ impl Render for ModelOptionsPicker {
                         let desc_val = choice.value.clone();
 
                         col = col.child(
-                            div()
-                                .debug_selector(move || format!("composer-model-desc:{desc_val}"))
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(desc.to_string()),
+                            trunc_text(11.0, theme.fg_muted, desc.to_string())
+                                .debug_selector(move || format!("composer-model-desc:{desc_val}")),
                         );
                     }
 
@@ -662,8 +652,7 @@ impl Render for ModelOptionsPicker {
                         .debug_selector(move || format!("composer-model-opt:{debug_val}"))
                         .gap(px(8.0))
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(6.0))
+                        .pad_xy(10.0, 6.0)
                         .rounded(px(8.0))
                         .cursor_pointer()
                         .child(col);
@@ -817,14 +806,10 @@ impl Render for ModelOptionsPicker {
                     }
                 };
 
-                let mut row = h_between()
-                    .gap(px(8.0))
+                let mut row = h_between_gap(8.0)
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(extra.name.clone()),
+                        text_el(12.0, theme.fg_muted, extra.name.clone())
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(control);
 

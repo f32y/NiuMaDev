@@ -15,14 +15,14 @@ use nmd_protocol::chat::{
     SubagentSummary, UrlPrompt, is_client_mcp_approval_option_id,
 };
 use nmd_ui::{
-    ActiveTheme, Disableable, Divider, Icon, IconName, ScrollArea, Theme, UiSize, UiTone,
-    h_between, h_stack, v_stack,
+    ActiveTheme, Disableable, Divider, Icon, IconName, ScrollArea, StyledExt, Theme, UiSize,
+    UiTone, h_between, h_stack, text_el, trunc_text, v_stack,
 };
 
 use crate::prompt_cards::PermissionRespondFn;
 use crate::subagent_card::subagent_status_icon_for;
 use crate::subagent_header::{SubagentActionFn, SubagentSelectFn, display_subagent_label};
-use crate::utils::{section_count_header, stop_prop_button, text_el, trunc_text};
+use crate::utils::{section_count_header, stop_prop_button};
 
 const MAX_SWITCHER_DEPTH: usize = 8;
 const TREE_SECTION_VISIBLE_LIMIT: usize = 8;
@@ -112,8 +112,7 @@ pub fn render_subagent_tree_switcher(
                 .id("subagent-switcher-main")
                 .debug_selector(|| "subagent-switcher-main".to_string())
                 .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
+                .pad_xy(8.0, 6.0)
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
@@ -177,8 +176,7 @@ pub fn render_subagent_tree_switcher(
                 .debug_selector(move || format!("subagent-switcher-item:{}", selector_id.as_str()))
                 .gap(px(6.0))
                 .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
+                .pad_xy(8.0, 6.0)
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .bg(if is_current {
@@ -194,8 +192,7 @@ pub fn render_subagent_tree_switcher(
                 })
                 .child(
                     h_stack(6.0)
-                        .min_w_0()
-                        .flex_1()
+                        .flex_min_w_0()
                         .child(subagent_status_icon_for(
                             SharedString::from(format!(
                                 "subagent-tree-icon-{}",
@@ -275,8 +272,7 @@ pub fn render_subagent_tree_switcher(
                     tr!(cx, "subagent.tree_show_more", count = remaining),
                 )
                 .id(SharedString::from(format!("tree-show-more-{group_kind:?}")))
-                .px(px(8.0))
-                .py(px(5.0))
+                .pad_xy(8.0, 5.0)
                 .rounded(px(6.0))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
@@ -290,10 +286,7 @@ pub fn render_subagent_tree_switcher(
         .debug_selector(|| "subagent-sheet-switcher-menu".to_string())
         .occlude()
         .w(px(340.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.bg_popover)
+        .surface(12.0, theme.border_strong, theme.bg_popover)
         .shadow(theme.shadow_glass.clone())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(menu);
@@ -394,12 +387,8 @@ fn render_inline_permission_card(
     v_stack(5.0)
         .mx(px(4.0))
         .mb(px(3.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.warn.opacity(0.42))
-        .bg(theme.warn_soft)
+        .pad_xy(8.0, 6.0)
+        .surface(8.0, theme.warn.opacity(0.42), theme.warn_soft)
         .child(
             trunc_text(11.5, theme.fg_primary, perm.title.clone()).font_weight(FontWeight::MEDIUM),
         )

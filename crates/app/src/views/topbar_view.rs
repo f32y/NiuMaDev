@@ -22,8 +22,8 @@ use nmd_platform::path::resolve_home_dir;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
-    IconName, PopoverMenu, PromptCaretIndicator, RenderCounter, ResizableSplit, TextInputEvent,
-    TextInputView, ToastTone, UiSize, UiTone, h_between, h_stack, tooltip_text,
+    IconName, PopoverMenu, PromptCaretIndicator, RenderCounter, ResizableSplit, StyledExt,
+    TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, h_between_gap, h_stack, tooltip_text,
 };
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
@@ -808,10 +808,8 @@ impl Render for TopbarView {
 
         root.child(left_spacer)
             .child(
-                h_between()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(12.0))
+                h_between_gap(12.0)
+                    .flex_min_w_0()
                     .child(breadcrumb)
                     .child(main_controls),
             )
@@ -824,8 +822,7 @@ impl TopbarView {
         let theme = cx.theme();
 
         let mut container = h_stack(8.0)
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .text_size(px(13.0))
             .line_height(px(18.0))
             .font_weight(FontWeight::NORMAL);
@@ -943,14 +940,7 @@ impl TopbarView {
                     }),
                 )
                 .child(Icon::new(icon_name).size(px(13.5)).color(theme.fg_muted))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(term_title),
-                );
+                .child(div().min_w_0().truncate().child(term_title));
 
             if term.hibernated {
                 title_chip = title_chip
@@ -1033,9 +1023,7 @@ impl TopbarView {
                     div()
                         .debug_selector(|| "breadcrumb-chat-title-text".to_string())
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .child(chat_title),
                 ),
         )

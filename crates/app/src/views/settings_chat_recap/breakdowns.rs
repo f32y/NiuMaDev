@@ -13,8 +13,9 @@ use nmd_protocol::chat_recap::{
 };
 use nmd_ui::{
     ActiveTheme, AnalyticsTableCard, Card, IconName, MetricCard, ProviderIcon, ProviderLogo,
-    ProviderShareCard, RankedBarRow, RankedBreakdownCard, TableColumn, Theme,
-    analytics_card_header, h_stack, mono_pill, mono_table_cell, tooltip_text, v_flex, v_stack,
+    ProviderShareCard, RankedBarRow, RankedBreakdownCard, StyledExt, TableColumn, Theme,
+    analytics_card_header, h_stack, mono_pill, mono_table_cell, text_el, tooltip_text, v_flex,
+    v_stack,
 };
 
 use super::helpers::tool_type_label;
@@ -176,12 +177,8 @@ pub(super) fn render_tool_breakdown_card(
         for tool in top_tools.iter().take(6) {
             pills = pills.child(
                 h_stack(5.0)
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_panel)
+                    .pad_xy(7.0, 3.0)
+                    .surface(6.0, theme.border_subtle, theme.bg_panel)
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(10.5))
                     .child(
@@ -204,12 +201,9 @@ pub(super) fn render_tool_breakdown_card(
             .border_t_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
+                text_el(10.5, theme.fg_muted, tr!(cx, "chat_recap.top_tools_label"))
                     .mb(px(6.0))
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "chat_recap.top_tools_label")),
+                    .font_weight(FontWeight::MEDIUM),
             )
             .child(pills)
             .into_any_element()
@@ -402,8 +396,7 @@ pub(super) fn render_top_sessions_card(
 
             let mut row = h_stack(8.0)
                 .id(("chat-recap-session-row", idx))
-                .px(px(4.0))
-                .py(px(7.0))
+                .pad_xy(4.0, 7.0)
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
@@ -414,8 +407,7 @@ pub(super) fn render_top_sessions_card(
                 .text_size(px(11.5))
                 .child(
                     v_flex()
-                        .flex_1()
-                        .min_w_0()
+                        .flex_min_w_0()
                         .child(
                             div()
                                 .text_color(theme.fg_primary)
@@ -424,11 +416,8 @@ pub(super) fn render_top_sessions_card(
                                 .child(title),
                         )
                         .child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(theme.fg_muted)
-                                .truncate()
-                                .child(session.workspace_name.clone()),
+                            text_el(10.0, theme.fg_muted, session.workspace_name.clone())
+                                .truncate(),
                         ),
                 )
                 .child(
@@ -441,11 +430,7 @@ pub(super) fn render_top_sessions_card(
                         .min_w_0()
                         .child(ProviderIcon::new(logo).size(px(12.5)).color(theme.fg_muted))
                         .child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(session.harness_name.clone()),
+                            text_el(11.0, theme.fg_muted, session.harness_name.clone()).truncate(),
                         ),
                 )
                 .child(mono_table_cell(

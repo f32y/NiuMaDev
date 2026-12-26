@@ -11,14 +11,15 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
     ActiveTheme, Badge, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
-    ScrollArea, StyledExt, UiTone, h_between, h_flex, h_stack, render_rotating_chevron, v_flex,
+    ScrollArea, StyledExt, UiTone, center_box, h_between, h_flex, h_stack, render_rotating_chevron,
+    shrink0_text, text_el, v_flex,
 };
 
 use crate::disclosures::{
     DisclosureKind, DisclosureState, DisclosureToggleHandler, attach_disclosure_toggle,
 };
 use crate::grouper::{PlanCardRow, PlanChipRow, count_completed_plan_steps};
-use crate::utils::{disclosure_reveal_box, inset_card, shrink0_text, text_el};
+use crate::utils::{disclosure_reveal_box, inset_card};
 
 pub const PLAN_CARD_RADIUS_PX: f32 = 14.0;
 pub const PLAN_CARD_PADDING_X_PX: f32 = 14.0;
@@ -81,8 +82,7 @@ pub fn render_plan_step_row(
             FontWeight::NORMAL,
         ),
         PlanStepStatus::Pending => (
-            h_flex()
-                .justify_center()
+            center_box()
                 .size(px(PLAN_STEP_ICON_SIZE_PX))
                 .child(
                     div()
@@ -105,8 +105,7 @@ pub fn render_plan_step_row(
         .child(div().pt(px(3.0)).flex_shrink_0().child(indicator))
         .child(
             text_el(PLAN_STEP_FONT_SIZE_PX, text_color, step.content.clone())
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
                 .font_weight(weight),
         );
@@ -137,8 +136,7 @@ pub fn render_plan_steps_card(
     )
     .debug_selector(move || card_selector.clone())
     .gap(px(PLAN_STEP_LIST_GAP_PX))
-    .px(px(PLAN_CARD_PADDING_X_PX))
-    .py(px(PLAN_CARD_PADDING_Y_PX));
+    .pad_xy(PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX);
 
     for (idx, step) in steps.iter().enumerate() {
         card = card.child(render_plan_step_row(
@@ -366,8 +364,7 @@ pub fn render_plan_bar(
     };
 
     let mut header_content = h_stack(8.0)
-        .flex_1()
-        .min_w_0()
+        .flex_min_w_0()
         .child(
             shrink0_text(
                 PLAN_STEP_FONT_SIZE_PX,
@@ -398,8 +395,7 @@ pub fn render_plan_bar(
         .on_click(move |_event: &ClickEvent, window, cx| on_toggle(window, cx))
         .child(
             h_stack(PLAN_STEP_ROW_GAP_PX)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .child(div().flex_shrink_0().child(leading_indicator))
                 .child(header_content),
         )
@@ -430,8 +426,7 @@ pub fn render_plan_bar(
             .debug_selector(|| "composer-plan-steps".to_string())
             .gap(px(PLAN_STEP_LIST_GAP_PX))
             .max_h(px(PLAN_BAR_STEPS_MAX_HEIGHT_PX))
-            .px(px(PLAN_CARD_PADDING_X_PX))
-            .py(px(PLAN_CARD_PADDING_Y_PX));
+            .pad_xy(PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX);
 
         for (idx, step) in steps.iter().enumerate() {
             list = list.child(render_plan_step_row(

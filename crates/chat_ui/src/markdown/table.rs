@@ -10,7 +10,7 @@ use gpui::{
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
     Styled, Window, canvas, div, fill, point, px, size,
 };
-use nmd_ui::{ActiveTheme, HorizontalScrollArea, Theme, v_flex};
+use nmd_ui::{ActiveTheme, HorizontalScrollArea, StyledExt, Theme, v_flex};
 use smallvec::{SmallVec, smallvec};
 
 use super::TableAlignment;
@@ -412,8 +412,7 @@ impl ResizableMarkdownTable {
 
             let mut cell = v_flex()
                 .relative()
-                .px(px(layout.cell_px))
-                .py(px(7.0))
+                .pad_xy(layout.cell_px, 7.0)
                 .text_size(px(layout.font_size))
                 .text_color(theme.fg_primary);
 

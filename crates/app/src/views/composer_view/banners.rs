@@ -13,7 +13,7 @@ use nmd_protocol::chat::{ChatConfigOption, ChatPhase};
 use nmd_storage::provider::{PromptCacheTtl, ProviderConfig};
 use nmd_ui::{
     ActiveTheme, Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, ProviderIcon, ProviderLogo,
-    Select, SelectAlign, SelectOption, h_stack, tooltip_text,
+    Select, SelectAlign, SelectOption, StyledExt, h_stack, tooltip_text,
 };
 
 use super::super::cache_expiry::{
@@ -29,8 +29,7 @@ fn composer_top_banner(debug_selector: &'static str, bg: Hsla, border: Hsla, py_
         .debug_selector(move || debug_selector.to_string())
         .flex()
         .w_full()
-        .px(px(12.0))
-        .py(px(py_px))
+        .pad_xy(12.0, py_px)
         .rounded_t(px(19.0))
         .border_b_1()
         .border_color(border)
@@ -183,8 +182,7 @@ impl ComposerView {
                     .items_baseline()
                     .gap_x(px(6.0))
                     .gap_y(px(2.0))
-                    .min_w_0()
-                    .flex_1()
+                    .flex_min_w_0()
                     .text_size(px(12.0))
                     .line_height(px(16.0))
                     .child(

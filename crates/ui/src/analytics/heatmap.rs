@@ -5,7 +5,7 @@ use gpui::{
 
 use super::{analytics_card_header, mono_pill};
 use crate::card::Card;
-use crate::styled_ext::{h_between, h_stack, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, h_between_gap, h_stack, v_flex, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tooltip::tooltip_text;
 
@@ -153,10 +153,7 @@ impl RenderOnce for IntensityHeatmapCard {
                         .id((self.id.clone(), row_idx * 100 + col_idx))
                         .flex_1()
                         .h(px(cell_height))
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(border)
-                        .bg(fill)
+                        .surface(3.0, border, fill)
                         .tooltip(tooltip_text(cell.tooltip.clone())),
                 );
             }
@@ -174,18 +171,10 @@ impl RenderOnce for IntensityHeatmapCard {
         for level in HeatmapIntensity::ALL {
             let (fill, border) = heatmap_intensity_colors(level, theme);
 
-            swatches = swatches.child(
-                div()
-                    .size(px(10.0))
-                    .rounded(px(2.0))
-                    .border_1()
-                    .border_color(border)
-                    .bg(fill),
-            );
+            swatches = swatches.child(div().size(px(10.0)).surface(2.0, border, fill));
         }
 
-        let footer = h_between()
-            .gap(px(8.0))
+        let footer = h_between_gap(8.0)
             .mt(px(12.0))
             .text_size(px(10.0))
             .text_color(theme.fg_muted)

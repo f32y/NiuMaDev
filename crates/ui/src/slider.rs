@@ -3,11 +3,10 @@ use std::rc::Rc;
 use gpui::{
     App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, FontWeight, HitboxBehavior, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, point, px, quad,
-    size,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, point, px, quad, size,
 };
 
-use crate::styled_ext::{Disableable, h_stack};
+use crate::styled_ext::{Disableable, h_stack, text_el};
 use crate::theme::ActiveTheme;
 
 type ChangeHandler = Rc<dyn Fn(&f32, &mut Window, &mut App)>;
@@ -258,12 +257,9 @@ impl RenderOnce for Slider {
 
         if let Some(label) = self.value_label {
             row = row.child(
-                div()
+                text_el(13.0, fg_primary, label)
                     .min_w(px(36.0))
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg_primary)
-                    .child(label),
+                    .font_weight(FontWeight::MEDIUM),
             );
         }
 

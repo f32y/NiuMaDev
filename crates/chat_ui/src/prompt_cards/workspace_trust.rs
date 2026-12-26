@@ -11,8 +11,8 @@ use nmd_i18n::tr;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmd_ui::{
     ActiveTheme, Badge, Button, HorizontalScrollArea, IconName, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, ScrollArea, UiSize, UiTone, h_between, h_stack, tooltip_text, v_flex,
-    v_stack,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap,
+    text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use super::{CopyCommandFn, TrustApproveFn, TrustSelectFileFn, WindowActionFn, debug_wrap};
@@ -103,12 +103,8 @@ pub fn render_workspace_trust_modal(
                 .id(SharedString::from(format!("trust-file-tab-{idx}")))
                 .debug_selector(move || format!("trust-file-tab:{idx}"))
                 .flex_shrink_0()
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(tab_border)
-                .bg(tab_bg)
+                .pad_xy(10.0, 5.0)
+                .surface(8.0, tab_border, tab_bg)
                 .text_size(px(12.0))
                 .font_weight(weight)
                 .text_color(tab_fg)
@@ -141,22 +137,15 @@ pub fn render_workspace_trust_modal(
         let copy_content = file.content.clone();
         let on_copy = Rc::clone(&handlers.on_copy_file);
 
-        let meta_row = h_between()
-            .gap(px(8.0))
+        let meta_row = h_between_gap(8.0)
             .child(
                 h_stack(8.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(
-                        div()
+                        trunc_text(12.0, theme.fg_primary, file.display_path.clone())
                             .debug_selector(|| "trust-file-path".to_string())
-                            .min_w_0()
-                            .truncate()
                             .font_family(theme.mono_font_family.clone())
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(file.display_path.clone()),
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(Badge::new(status_label).tone(tone)),
             )
@@ -167,8 +156,7 @@ pub fn render_workspace_trust_modal(
                         div()
                             .id("trust-file-sha256")
                             .debug_selector(|| "trust-file-sha256".to_string())
-                            .px(px(6.0))
-                            .py(px(2.0))
+                            .pad_xy(6.0, 2.0)
                             .rounded(px(5.0))
                             .bg(theme.bg_control)
                             .font_family(theme.mono_font_family.clone())
@@ -201,30 +189,27 @@ pub fn render_workspace_trust_modal(
         };
 
         let mut preview_box = v_flex()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_code)
+            .surface(10.0, theme.border_subtle, theme.bg_code)
             .overflow_hidden()
             .child(
                 ScrollArea::keyed("workspace-trust-preview")
                     .debug_selector(|| "trust-file-preview".to_string())
                     .max_h(px(280.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
+                    .pad_xy(12.0, 10.0)
                     .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .line_height(px(16.5))
-                            .text_color(if file.content.is_empty() {
+                        text_el(
+                            11.5,
+                            if file.content.is_empty() {
                                 theme.fg_muted
                             } else {
                                 theme.fg_secondary
-                            })
-                            .child(preview_text),
+                            },
+                            preview_text,
+                        )
+                        .w_full()
+                        .min_w_0()
+                        .font_family(theme.mono_font_family.clone())
+                        .line_height(px(16.5)),
                     ),
             );
 
@@ -234,8 +219,7 @@ pub fn render_workspace_trust_modal(
             preview_box = preview_box.child(
                 div()
                     .debug_selector(|| "trust-file-truncated".to_string())
-                    .px(px(12.0))
-                    .py(px(6.0))
+                    .pad_xy(12.0, 6.0)
                     .border_t_1()
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_control)
@@ -283,8 +267,7 @@ pub fn render_workspace_trust_modal(
         move |_: &_, window: &mut _, cx: &mut _| cb(mode, window, cx)
     };
 
-    let footer = h_stack(8.0)
-        .flex_wrap()
+    let footer = h_wrap(8.0)
         .justify_end()
         .child(
             trust_btn("trust-cancel", "trust-cancel-btn", tr!(cx, "common.cancel"))

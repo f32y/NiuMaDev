@@ -8,8 +8,8 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Button, IconButton, IconName, InlineImportDrawer, SettingGroup, TextAreaView,
-    UiSize, h_stack, v_stack,
+    ActiveTheme, Button, IconButton, IconName, InlineImportDrawer, SettingGroup, StyledExt,
+    TextAreaView, UiSize, h_stack, h_wrap, text_el, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -208,8 +208,7 @@ impl CustomThemesSection {
         let custom_themes = store.custom_themes().to_vec();
         let themes_dir = store.runtime().themes_dir();
 
-        let actions = h_stack(8.0)
-            .flex_wrap()
+        let actions = h_wrap(8.0)
             .child(
                 Button::new(
                     "settings-import-theme-file",
@@ -324,14 +323,13 @@ impl CustomThemesSection {
         }
 
         if custom_themes.is_empty() {
-            body = body.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.custom_themes_empty")),
-            );
+            body = body.child(text_el(
+                12.5,
+                theme.fg_muted,
+                tr!(cx, "settings.custom_themes_empty"),
+            ));
         } else {
-            let mut chips = h_stack(8.0).flex_wrap();
+            let mut chips = h_wrap(8.0);
 
             for (index, custom) in custom_themes.into_iter().enumerate() {
                 let theme_id = custom.id.clone();
@@ -347,11 +345,8 @@ impl CustomThemesSection {
                         .border_color(theme.border_subtle)
                         .bg(theme.bg_control)
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(custom.name),
+                            text_el(12.5, theme.fg_primary, custom.name)
+                                .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
                             IconButton::new(("settings-delete-custom-theme", index), IconName::X)
@@ -414,7 +409,7 @@ impl CustomThemesSection {
 
         SettingGroup::new()
             .title(tr!(cx, "settings.custom_themes"))
-            .row(div().px(px(16.0)).py(px(12.0)).child(body))
+            .row(div().pad_xy(16.0, 12.0).child(body))
             .into_any_element()
     }
 }

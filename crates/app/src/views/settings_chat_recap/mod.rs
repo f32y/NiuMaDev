@@ -25,7 +25,8 @@ use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
     Memoized, OVERLAY_PRIORITY_DIALOG, ProviderLogo, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, Spinner, Theme, UiSize, UiTone, h_between, h_stack, v_stack,
+    SelectAlign, SelectOption, Spinner, StyledExt, Theme, UiSize, UiTone, h_between, h_between_gap,
+    h_stack, h_wrap, text_el, v_stack,
 };
 
 use self::breakdowns::{
@@ -464,9 +465,8 @@ impl Render for ChatRecapSettingsPanel {
             );
         }
 
-        let header_bar = h_between()
+        let header_bar = h_between_gap(10.0)
             .flex_wrap()
-            .gap(px(10.0))
             .child(granularity_control)
             .child(period_nav);
 
@@ -563,10 +563,7 @@ impl Render for ChatRecapSettingsPanel {
             .id("chat-recap-include-bots")
             .h(px(28.0))
             .px(px(9.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(bots_toggle_border)
-            .bg(bots_toggle_bg)
+            .surface(7.0, bots_toggle_border, bots_toggle_bg)
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(bots_toggle_fg)
@@ -606,12 +603,10 @@ impl Render for ChatRecapSettingsPanel {
                 this.reload(cx);
             }));
 
-        let filter_bar = h_between()
+        let filter_bar = h_between_gap(8.0)
             .flex_wrap()
-            .gap(px(8.0))
             .child(
-                h_stack(8.0)
-                    .flex_wrap()
+                h_wrap(8.0)
                     .child(harness_select)
                     .child(ws_select)
                     .child(bots_chip),
@@ -662,11 +657,8 @@ impl Render for ChatRecapSettingsPanel {
                             .items_center()
                             .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
                             .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "chat_recap.loading")),
+                                text_el(12.5, theme.fg_muted, tr!(cx, "chat_recap.loading"))
+                                    .font_weight(FontWeight::MEDIUM),
                             ),
                     ),
                 );
@@ -718,8 +710,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "prompts",
@@ -736,8 +727,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "tools",
@@ -754,8 +744,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "sessions",
@@ -775,8 +764,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "top-harness",
@@ -836,8 +824,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "input-chars",
@@ -854,8 +841,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "output-chars",
@@ -872,8 +858,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "code-diffs",
@@ -890,8 +875,7 @@ impl Render for ChatRecapSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_kpi_card(
                         KpiCardProps {
                             debug_key: "ai-time",
@@ -997,18 +981,10 @@ impl Render for ChatRecapSettingsPanel {
                         div()
                             .flex()
                             .items_stretch()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(harness_el),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_stretch()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tool_card),
-                    ),
+                    .child(div().flex().items_stretch().flex_min_w_0().child(tool_card)),
             );
         } else {
             root = root.child(tool_card);
@@ -1040,20 +1016,12 @@ impl Render for ChatRecapSettingsPanel {
                 .items_stretch()
                 .gap(px(12.0))
                 .w_full()
+                .child(div().flex().items_stretch().flex_min_w_0().child(ws_card))
                 .child(
                     div()
                         .flex()
                         .items_stretch()
-                        .flex_1()
-                        .min_w_0()
-                        .child(ws_card),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_stretch()
-                        .flex_1()
-                        .min_w_0()
+                        .flex_min_w_0()
                         .child(model_card),
                 ),
         );

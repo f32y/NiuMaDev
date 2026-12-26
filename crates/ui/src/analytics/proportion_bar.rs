@@ -5,7 +5,7 @@ use gpui::{
 
 use super::analytics_card_header;
 use crate::card::Card;
-use crate::styled_ext::{h_between, h_stack, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tooltip::tooltip_text;
 
@@ -80,10 +80,8 @@ fn render_legend_item(seg: &ProportionSegment, total: u64, theme: &Theme) -> imp
         0
     };
 
-    h_between()
-        .flex_1()
-        .min_w_0()
-        .gap(px(6.0))
+    h_between_gap(6.0)
+        .flex_min_w_0()
         .text_size(px(11.0))
         .child(
             h_stack(5.0)
@@ -110,12 +108,7 @@ fn render_legend_item(seg: &ProportionSegment, total: u64, theme: &Theme) -> imp
                         .text_color(theme.fg_primary)
                         .child(seg.value_display.clone()),
                 )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(theme.fg_muted)
-                        .child(format!("({pct}%)")),
-                ),
+                .child(text_el(10.0, theme.fg_muted, format!("({pct}%)"))),
         )
 }
 
@@ -195,13 +188,12 @@ impl RenderOnce for ProportionBarCard {
         let mut content = v_flex().child(bar).child(legend_rows);
 
         if !self.footer_pills.is_empty() {
-            let mut footer = h_stack(6.0).flex_wrap().mt(px(10.0));
+            let mut footer = h_wrap(6.0).mt(px(10.0));
 
             for pill in self.footer_pills {
                 footer = footer.child(
                     div()
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .pad_xy(6.0, 2.0)
                         .rounded(px(5.0))
                         .bg(theme.bg_control)
                         .font_family(theme.mono_font_family.clone())

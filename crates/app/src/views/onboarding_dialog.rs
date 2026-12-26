@@ -21,8 +21,8 @@ use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ProviderIcon, ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner,
-    ToastTone, ToggleSwitch, UiSize, UiTone, h_between, h_flex, h_stack, tooltip_text, v_flex,
-    v_stack,
+    StyledExt, ToastTone, ToggleSwitch, UiSize, UiTone, center_box, h_between, h_between_gap,
+    h_stack, text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -710,8 +710,7 @@ impl OnboardingDialog {
                 theme.fg_muted
             };
 
-            let number_circle = h_flex()
-                .justify_center()
+            let number_circle = center_box()
                 .size(px(20.0))
                 .rounded_full()
                 .bg(badge_bg)
@@ -733,21 +732,14 @@ impl OnboardingDialog {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .px(px(6.0))
-                .py(px(4.0))
+                .pad_xy(6.0, 4.0)
                 .rounded(px(8.0))
                 .child(number_circle)
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(if is_active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(label_color)
-                        .child(label),
-                );
+                .child(text_el(12.5, label_color, label).font_weight(if is_active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                }));
 
             if is_completed {
                 let hover_bg = theme.bg_control;
@@ -814,28 +806,20 @@ impl OnboardingDialog {
             .child(
                 h_stack(14.0)
                     .p(px(16.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_control)
+                    .surface(12.0, theme.border_subtle, theme.bg_control)
                     .child(img(APP_ICON_ASSET_PATH).size(px(44.0)).flex_shrink_0())
                     .child(
                         v_stack(4.0)
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(
-                                div()
-                                    .text_size(px(17.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "onboarding.title")),
+                                text_el(17.0, theme.fg_primary, tr!(cx, "onboarding.title"))
+                                    .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "onboarding.subtitle")),
-                            ),
+                            .child(text_el(
+                                13.0,
+                                theme.fg_muted,
+                                tr!(cx, "onboarding.subtitle"),
+                            )),
                     ),
             )
             .child(
@@ -942,16 +926,16 @@ impl OnboardingDialog {
             .gap(px(12.0))
             .child(
                 v_stack(3.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(
                         h_stack(8.0)
                             .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "onboarding.harnesses_heading")),
+                                text_el(
+                                    15.0,
+                                    theme.fg_primary,
+                                    tr!(cx, "onboarding.harnesses_heading"),
+                                )
+                                .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
                                 Badge::new(tr!(
@@ -968,12 +952,11 @@ impl OnboardingDialog {
                                 ),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "onboarding.harnesses_subtitle")),
-                    ),
+                    .child(text_el(
+                        12.5,
+                        theme.fg_muted,
+                        tr!(cx, "onboarding.harnesses_subtitle"),
+                    )),
             );
 
         header_bar = header_bar.child(
@@ -999,17 +982,13 @@ impl OnboardingDialog {
                 h_stack(10.0)
                     .justify_center()
                     .py(px(40.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_control)
+                    .surface(12.0, theme.border_subtle, theme.bg_control)
                     .child(Spinner::new().size(px(16.0)))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "onboarding.scanning_harnesses")),
-                    ),
+                    .child(text_el(
+                        13.0,
+                        theme.fg_secondary,
+                        tr!(cx, "onboarding.scanning_harnesses"),
+                    )),
             );
 
             return content.into_any_element();
@@ -1029,18 +1008,18 @@ impl OnboardingDialog {
                 .child(
                     h_between()
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_secondary)
-                                .child(tr!(cx, "onboarding.section_on_demand")),
+                            text_el(
+                                12.0,
+                                theme.fg_secondary,
+                                tr!(cx, "onboarding.section_on_demand"),
+                            )
+                            .font_weight(FontWeight::MEDIUM),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "onboarding.on_demand_npx_hint")),
-                        ),
+                        .child(text_el(
+                            11.5,
+                            theme.fg_muted,
+                            tr!(cx, "onboarding.on_demand_npx_hint"),
+                        )),
                 )
                 .child(self.render_harness_list(&on_demand_rows, cx));
             content = content.child(npx_section);
@@ -1052,12 +1031,8 @@ impl OnboardingDialog {
 
             let toggle_header = h_between()
                 .id("onboarding-not-detected-toggle")
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(10.0))
-                .bg(theme.bg_control)
-                .border_1()
-                .border_color(theme.border_subtle)
+                .pad_xy(12.0, 8.0)
+                .surface(10.0, theme.border_subtle, theme.bg_control)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .on_click(cx.listener(|this, _event, _window, cx| {
@@ -1076,15 +1051,16 @@ impl OnboardingDialog {
                             .color(theme.fg_muted),
                         )
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_muted)
-                                .child(tr!(
+                            text_el(
+                                12.5,
+                                theme.fg_muted,
+                                tr!(
                                     cx,
                                     "onboarding.section_not_detected",
                                     count = not_detected_rows.len()
-                                )),
+                                ),
+                            )
+                            .font_weight(FontWeight::MEDIUM),
                         ),
                 );
             let mut collapsed_wrap = v_stack(6.0).child(toggle_header);
@@ -1111,10 +1087,7 @@ impl OnboardingDialog {
         let theme = cx.theme();
 
         let mut list = v_flex()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control)
+            .surface(12.0, theme.border_subtle, theme.bg_control)
             .overflow_hidden();
 
         for (idx, row) in rows.iter().enumerate() {
@@ -1137,15 +1110,16 @@ impl OnboardingDialog {
             .or_else(|| resolve_provider_logo(Some(row.ty), Some(&row.name)));
 
         let mut title_line = h_stack(6.0).min_w_0().child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_not_found {
+            text_el(
+                13.0,
+                if is_not_found {
                     theme.fg_muted
                 } else {
                     theme.fg_primary
-                })
-                .child(row.name.clone()),
+                },
+                row.name.clone(),
+            )
+            .font_weight(FontWeight::MEDIUM),
         );
 
         if row.is_acp_preset() {
@@ -1176,23 +1150,16 @@ impl OnboardingDialog {
             }
         }
 
-        let mut info_col = v_stack(2.0).flex_1().min_w_0().child(title_line);
+        let mut info_col = v_stack(2.0).flex_min_w_0().child(title_line);
 
         if let Some(path) = &row.resolved_path {
             let full_path = SharedString::from(path.clone());
 
             info_col = info_col.child(
-                div()
+                trunc_text(11.0, theme.fg_muted, path.clone())
                     .id(SharedString::from(format!("onboarding-path-{}", row.key)))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .tooltip(tooltip_text(full_path))
-                    .child(path.clone()),
+                    .tooltip(tooltip_text(full_path)),
             );
         }
 
@@ -1248,14 +1215,11 @@ impl OnboardingDialog {
                 ),
         );
 
-        let mut container = h_between()
-            .gap(px(12.0))
-            .px(px(14.0))
-            .py(px(11.0))
+        let mut container = h_between_gap(12.0)
+            .pad_xy(14.0, 11.0)
             .child(
                 h_stack(10.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(ProviderIcon::new(logo).size(px(20.0)))
                     .child(info_col),
             )
@@ -1284,17 +1248,12 @@ impl OnboardingDialog {
             .flex_col()
             .gap(px(14.0))
             .p(px(18.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control)
+            .surface(12.0, theme.border_subtle, theme.bg_control)
             .child(
-                h_between()
-                    .gap(px(12.0))
+                h_between_gap(12.0)
                     .child(
                         h_stack(12.0)
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(
                                 Icon::new(IconName::FolderOpen)
                                     .size(px(20.0))
@@ -1302,21 +1261,20 @@ impl OnboardingDialog {
                             )
                             .child(
                                 v_stack(3.0)
-                                    .flex_1()
-                                    .min_w_0()
+                                    .flex_min_w_0()
                                     .child(
-                                        div()
-                                            .text_size(px(15.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .child(tr!(cx, "onboarding.workspace_heading")),
+                                        text_el(
+                                            15.0,
+                                            theme.fg_primary,
+                                            tr!(cx, "onboarding.workspace_heading"),
+                                        )
+                                        .font_weight(FontWeight::SEMIBOLD),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.fg_muted)
-                                            .child(tr!(cx, "onboarding.workspace_desc")),
-                                    ),
+                                    .child(text_el(
+                                        12.5,
+                                        theme.fg_muted,
+                                        tr!(cx, "onboarding.workspace_desc"),
+                                    )),
                             ),
                     )
                     .child(
@@ -1338,12 +1296,8 @@ impl OnboardingDialog {
         if workspaces.is_empty() {
             ws_card = ws_card.child(
                 div()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(theme.bg_panel)
-                    .border_1()
-                    .border_color(theme.border_subtle)
+                    .pad_xy(14.0, 12.0)
+                    .surface(8.0, theme.border_subtle, theme.bg_panel)
                     .text_size(px(12.5))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "onboarding.no_workspace_added")),
@@ -1356,18 +1310,12 @@ impl OnboardingDialog {
                 let store_del = self.store.clone();
 
                 ws_list = ws_list.child(
-                    h_between()
-                        .gap(px(10.0))
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(theme.bg_panel)
-                        .border_1()
-                        .border_color(theme.border_subtle)
+                    h_between_gap(10.0)
+                        .pad_xy(14.0, 10.0)
+                        .surface(8.0, theme.border_subtle, theme.bg_panel)
                         .child(
                             h_stack(10.0)
-                                .flex_1()
-                                .min_w_0()
+                                .flex_min_w_0()
                                 .child(
                                     Icon::new(IconName::Folder)
                                         .size(px(15.0))
@@ -1375,25 +1323,14 @@ impl OnboardingDialog {
                                 )
                                 .child(
                                     v_stack(2.0)
-                                        .flex_1()
-                                        .min_w_0()
+                                        .flex_min_w_0()
                                         .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.fg_primary)
-                                                .child(ws.name.clone()),
+                                            text_el(13.0, theme.fg_primary, ws.name.clone())
+                                                .font_weight(FontWeight::MEDIUM),
                                         )
                                         .child(
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .text_size(px(11.5))
-                                                .text_color(theme.fg_muted)
-                                                .child(ws.root_path.clone()),
+                                            trunc_text(11.5, theme.fg_muted, ws.root_path.clone())
+                                                .font_family(theme.mono_font_family.clone()),
                                         ),
                                 ),
                         )

@@ -7,7 +7,8 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, Spinner, UiSize, h_stack,
+    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, Spinner, StyledExt, UiSize,
+    h_stack, text_el,
 };
 
 use super::update_presenter::{
@@ -93,13 +94,9 @@ pub(crate) fn render_update_notification_card(
     };
 
     let mut header = h_stack(8.0).w_full().child(icon_element).child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.fg_primary)
-            .child(title),
+        text_el(13.0, theme.fg_primary, title)
+            .flex_min_w_0()
+            .font_weight(FontWeight::SEMIBOLD),
     );
 
     if dismissible {
@@ -128,10 +125,7 @@ pub(crate) fn render_update_notification_card(
         .w(px(360.0))
         .max_w_full()
         .p(px(14.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.bg_popover)
+        .surface(12.0, theme.border_strong, theme.bg_popover)
         .shadow(theme.shadow_popover.clone())
         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
@@ -139,13 +133,7 @@ pub(crate) fn render_update_notification_card(
         .child(header);
 
     if let Some(desc) = body_text {
-        card = card.child(
-            div()
-                .text_size(px(12.0))
-                .line_height(px(17.0))
-                .text_color(theme.fg_secondary)
-                .child(desc),
-        );
+        card = card.child(text_el(12.0, theme.fg_secondary, desc).line_height(px(17.0)));
     }
 
     if snapshot.state.status == AppUpdateStatus::Downloading

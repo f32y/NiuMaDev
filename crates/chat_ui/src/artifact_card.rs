@@ -11,11 +11,11 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
 use nmd_ui::{
-    ActiveTheme, Badge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone, h_between, h_stack,
-    v_stack,
+    ActiveTheme, Badge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone, h_between,
+    h_between_gap, h_stack, text_el, trunc_text, v_stack,
 };
 
-use crate::utils::{card_shell, icon_badge_box, stop_prop_button, text_el, trunc_text};
+use crate::utils::{card_shell, icon_badge_box, stop_prop_button};
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -184,8 +184,7 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     };
 
     let header_left = h_stack(8.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .child(icon_badge_box(
             26.0,
             7.0,
@@ -218,12 +217,9 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         ArtifactStatus::Draft | ArtifactStatus::Dismissed => {}
     }
 
-    let mut body = v_stack(6.0).w_full().child(
-        h_between()
-            .gap(px(8.0))
-            .child(header_left)
-            .child(header_right),
-    );
+    let mut body = v_stack(6.0)
+        .w_full()
+        .child(h_between_gap(8.0).child(header_left).child(header_right));
 
     if let Some(summary) = card
         .data
@@ -315,7 +311,7 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
 
-    let mut text_col = v_stack(1.0).min_w_0().flex_1().child(
+    let mut text_col = v_stack(1.0).flex_min_w_0().child(
         trunc_text(13.0, theme.fg_primary, card.data.title.clone()).font_weight(FontWeight::MEDIUM),
     );
 
@@ -368,20 +364,15 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         .gap(px(10.0))
         .w_full()
         .my(px(4.0))
-        .px(px(14.0))
-        .py(px(10.0))
-        .rounded(px(20.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_control)
+        .pad_xy(14.0, 10.0)
+        .surface(20.0, theme.border_subtle, theme.bg_control)
         .child(SurfaceRim::specular_top(
             px(20.0),
             theme.surface_specular_top,
         ))
         .child(
             h_stack(10.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(icon_badge_box(
                     24.0,
                     8.0,

@@ -23,8 +23,8 @@ use nmd_protocol::bot::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Select, SelectAlign,
-    SelectOption, TextAreaView, TextInputView, ToggleSwitch, UiSize, UiTone, h_between, h_flex,
-    h_stack, tooltip_text, v_stack,
+    SelectOption, StyledExt, TextAreaView, TextInputView, ToggleSwitch, UiSize, UiTone,
+    h_between_gap, h_flex, h_stack, h_wrap, text_el, tooltip_text, v_stack,
 };
 
 use super::{
@@ -253,14 +253,12 @@ impl BotAutomationsTab {
             .child(self.new_auto_name.clone())
             .child(self.new_auto_prompt.clone())
             .child(
-                h_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "bot.automation_schedule_label")),
-                    )
+                h_between_gap(8.0)
+                    .child(text_el(
+                        11.5,
+                        theme.fg_secondary,
+                        tr!(cx, "bot.automation_schedule_label"),
+                    ))
                     .child(
                         Select::auto(
                             "bot-auto-preset-select",
@@ -332,8 +330,7 @@ impl BotAutomationsTab {
             .child(schedule_inputs)
             .child(self.new_auto_precheck.clone())
             .child(
-                h_between()
-                    .gap(px(8.0))
+                h_between_gap(8.0)
                     .child(
                         h_stack(6.0)
                             .child(
@@ -350,12 +347,7 @@ impl BotAutomationsTab {
                                     },
                                 )),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(theme.fg_secondary)
-                                    .child(target_label),
-                            ),
+                            .child(text_el(11.5, theme.fg_secondary, target_label)),
                     )
                     .child(
                         Button::new(
@@ -397,16 +389,14 @@ impl BotAutomationsTab {
 
         let mut card = bot_card(6.0, cx)
             .child(
-                h_between()
-                    .gap(px(6.0))
+                h_between_gap(6.0)
                     .child(
                         h_stack(6.0)
                             .id(SharedString::from(format!(
                                 "bot-auto-expand-{}",
                                 auto.id.as_str()
                             )))
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _ev, _window, cx| {
                                 if !this.expanded_keys.remove(&expand_key_click) {
@@ -422,14 +412,13 @@ impl BotAutomationsTab {
                                 },
                             ))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .truncate()
-                                    .child(SharedString::from(auto.name.clone())),
+                                text_el(
+                                    12.5,
+                                    theme.fg_primary,
+                                    SharedString::from(auto.name.clone()),
+                                )
+                                .ellipsis()
+                                .font_weight(FontWeight::MEDIUM),
                             )
                             .when(auto.precheck.is_some(), |el| {
                                 el.child(
@@ -496,8 +485,7 @@ impl BotAutomationsTab {
                     ),
             )
             .child(
-                h_stack(8.0)
-                    .flex_wrap()
+                h_wrap(8.0)
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
                     .child(SharedString::from(schedule_desc))
@@ -505,11 +493,12 @@ impl BotAutomationsTab {
                     .when_some(last_label, |el, label| el.child(label)),
             )
             .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(px(16.0))
-                    .text_color(theme.fg_secondary)
-                    .child(SharedString::from(auto.prompt.clone())),
+                text_el(
+                    11.5,
+                    theme.fg_secondary,
+                    SharedString::from(auto.prompt.clone()),
+                )
+                .line_height(px(16.0)),
             );
 
         if is_expanded {
@@ -519,12 +508,11 @@ impl BotAutomationsTab {
             let run_slice = runs.as_deref().unwrap_or(&[]);
 
             if run_slice.is_empty() {
-                run_section = run_section.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "bot.automation_runs_empty")),
-                );
+                run_section = run_section.child(text_el(
+                    11.0,
+                    theme.fg_muted,
+                    tr!(cx, "bot.automation_runs_empty"),
+                ));
             } else {
                 for run in run_slice.iter().take(6) {
                     run_section = run_section.child(self.render_run_row(run, current_ms, cx));
@@ -560,20 +548,14 @@ impl BotAutomationsTab {
         v_stack(2.0)
             .py(px(3.0))
             .child(
-                h_between()
-                    .gap(px(6.0))
+                h_between_gap(6.0)
                     .child(
                         h_stack(6.0)
                             .child(
                                 Badge::new(run_status_label(run.status, cx))
                                     .tone(run_status_tone(run.status)),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.fg_muted)
-                                    .child(ts),
-                            ),
+                            .child(text_el(10.5, theme.fg_muted, ts)),
                     )
                     .when_some(run.chat_id.clone(), |el, chat_id| {
                         el.child(bot_open_chat_button(
@@ -585,13 +567,7 @@ impl BotAutomationsTab {
                     }),
             )
             .when_some(detail_text, |el, detail| {
-                el.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_secondary)
-                        .truncate()
-                        .child(SharedString::from(detail)),
-                )
+                el.child(text_el(11.0, theme.fg_secondary, SharedString::from(detail)).truncate())
             })
     }
 

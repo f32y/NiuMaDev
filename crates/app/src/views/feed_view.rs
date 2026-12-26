@@ -22,8 +22,8 @@ use nmd_protocol::chat::{
     ChatFeedBucket, ChatPhase, PermissionDecision, classify_chat_feed_bucket,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone, h_between,
-    h_stack, v_stack,
+    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone, h_between_gap,
+    h_stack, text_el, v_stack,
 };
 
 use super::app_actions::{cancel_turn, dispatch_prompt_response, open_target};
@@ -651,8 +651,7 @@ impl Render for FeedView {
         let mut column = v_stack(20.0).w_full().max_w(px(760.0)).child(
             v_stack(4.0)
                 .child(
-                    h_between()
-                        .gap(px(12.0))
+                    h_between_gap(12.0)
                         .child(
                             h_stack(8.0)
                                 .child(
@@ -661,11 +660,8 @@ impl Render for FeedView {
                                         .color(theme.accent),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(20.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg_primary)
-                                        .child(tr!(cx, "feed.title")),
+                                    text_el(20.0, theme.fg_primary, tr!(cx, "feed.title"))
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 ),
                         )
                         .child(
@@ -692,12 +688,7 @@ impl Render for FeedView {
                                 }),
                         ),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "feed.subtitle")),
-                ),
+                .child(text_el(13.0, theme.fg_muted, tr!(cx, "feed.subtitle"))),
         );
 
         let mut sections: Vec<(SharedString, UiTone, &[usize])> = Vec::new();
@@ -746,11 +737,8 @@ impl Render for FeedView {
                 let mut group_col = v_stack(10.0).w_full().child(
                     h_stack(8.0)
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_secondary)
-                                .child(heading),
+                            text_el(12.0, theme.fg_secondary, heading)
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(Badge::new(group.len().to_string()).tone(tone)),
                 );
@@ -788,8 +776,7 @@ impl Render for FeedView {
             .child(
                 InsetCanvas::new().child(
                     ScrollArea::new("feed-view-scroll", self.scroll_handle.clone())
-                        .px(px(28.0))
-                        .py(px(24.0))
+                        .pad_xy(28.0, 24.0)
                         .child(div().flex().justify_center().w_full().child(column)),
                 ),
             )

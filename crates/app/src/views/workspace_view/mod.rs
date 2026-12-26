@@ -48,7 +48,8 @@ use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
 use nmd_ui::{
-    ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, Theme, v_flex,
+    ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, StyledExt,
+    Theme, v_flex,
 };
 use tracing::warn;
 
@@ -2173,8 +2174,7 @@ impl WorkspaceView {
         );
 
         v_flex()
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .h_full()
             .overflow_hidden()
             .child(chat_column)
@@ -2287,8 +2287,7 @@ impl Render for WorkspaceView {
             );
 
         let main_column = v_flex()
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .h_full()
             .overflow_hidden()
             .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))

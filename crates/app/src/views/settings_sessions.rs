@@ -22,8 +22,8 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, EmptyState, FilterChipBar, FilterChipItem,
     Icon, IconName, MasterDetailLayout, ProviderIcon, Select, SelectAlign, SelectOption, Spinner,
-    TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select, h_between,
-    h_stack, v_flex, v_stack,
+    StyledExt, TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select,
+    h_between_gap, h_stack, h_wrap, text_el, trunc_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -951,16 +951,14 @@ impl ExternalSessionsSettingsPanel {
                     })),
             );
 
-        let mut top_row = h_between()
-            .gap(px(10.0))
+        let mut top_row = h_between_gap(10.0)
             .w_full()
             .px(px(18.0))
             .pt(px(12.0))
             .pb(px(10.0))
             .child(
                 h_stack(10.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(ws_select)
                     .child(
                         div()
@@ -1102,20 +1100,15 @@ impl ExternalSessionsSettingsPanel {
         let is_loading_preview = self.preview_loading_key.as_ref() == Some(&key);
 
         let mut header = v_stack(4.0)
-            .px(px(16.0))
-            .py(px(12.0))
+            .pad_xy(16.0, 12.0)
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(candidate.title.clone()),
+                text_el(13.5, theme.fg_primary, candidate.title.clone())
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                h_stack(8.0)
-                    .flex_wrap()
+                h_wrap(8.0)
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
                     .child(Badge::new(candidate.backend_id.clone()).tone(UiTone::Neutral))
@@ -1123,12 +1116,7 @@ impl ExternalSessionsSettingsPanel {
             );
 
         if let Some(cwd) = candidate.cwd.as_deref() {
-            header = header.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(cwd.to_string()),
-            );
+            header = header.child(text_el(11.0, theme.fg_muted, cwd.to_string()));
 
             if !candidate.cwd_matches_workspace
                 && does_backend_require_cwd_match(&candidate.backend_id)
@@ -1136,12 +1124,8 @@ impl ExternalSessionsSettingsPanel {
                 header = header.child(
                     div()
                         .mt(px(4.0))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(7.0))
-                        .border_1()
-                        .border_color(theme.warn)
-                        .bg(theme.bg_control)
+                        .pad_xy(10.0, 6.0)
+                        .surface(7.0, theme.warn, theme.bg_control)
                         .text_size(px(11.5))
                         .text_color(theme.warn)
                         .child(tr!(cx, "external_sessions.cwd_mismatch_warning", cwd = cwd)),
@@ -1178,18 +1162,15 @@ impl ExternalSessionsSettingsPanel {
                 .first()
                 .map(|p| p.id.clone());
 
-            h_between()
-                .gap(px(10.0))
-                .px(px(16.0))
-                .py(px(10.0))
+            h_between_gap(10.0)
+                .pad_xy(16.0, 10.0)
                 .border_b_1()
                 .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "external_sessions.no_matching_provider")),
-                )
+                .child(text_el(
+                    12.0,
+                    theme.fg_muted,
+                    tr!(cx, "external_sessions.no_matching_provider"),
+                ))
                 .child(
                     Button::new(
                         "external-sessions-open-providers",
@@ -1222,12 +1203,11 @@ impl ExternalSessionsSettingsPanel {
                 let ty = candidate.provider_type;
 
                 left_controls = left_controls
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "external_sessions.target_provider")),
-                    )
+                    .child(text_el(
+                        11.5,
+                        theme.fg_secondary,
+                        tr!(cx, "external_sessions.target_provider"),
+                    ))
                     .child(
                         Select::for_value(
                             "external-sessions-provider-select",
@@ -1250,20 +1230,14 @@ impl ExternalSessionsSettingsPanel {
                         .min_width(px(150.0)),
                     );
             } else if let Some(provider) = chosen.as_ref() {
-                left_controls = left_controls.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_muted)
-                        .child(provider.name.clone()),
-                );
+                left_controls =
+                    left_controls.child(text_el(11.5, theme.fg_muted, provider.name.clone()));
             }
 
             let candidate_for_action = candidate.clone();
 
-            h_between()
-                .gap(px(10.0))
-                .px(px(16.0))
-                .py(px(10.0))
+            h_between_gap(10.0)
+                .pad_xy(16.0, 10.0)
                 .border_b_1()
                 .border_color(theme.border_subtle)
                 .child(left_controls)
@@ -1320,12 +1294,7 @@ impl ExternalSessionsSettingsPanel {
                     )
                 };
 
-                body = body.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(truncated_label),
-                );
+                body = body.child(text_el(11.0, theme.fg_muted, truncated_label));
             }
 
             for msg in &preview.messages {
@@ -1347,23 +1316,13 @@ impl ExternalSessionsSettingsPanel {
 
                 body = body.child(
                     v_stack(3.0)
-                        .px(px(10.0))
-                        .py(px(8.0))
+                        .pad_xy(10.0, 8.0)
                         .rounded(px(8.0))
                         .bg(bubble_bg)
                         .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(role_color)
-                                .child(role_label),
+                            text_el(10.5, role_color, role_label).font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.fg_primary)
-                                .child(msg.text.clone()),
-                        ),
+                        .child(text_el(12.0, theme.fg_primary, msg.text.clone())),
                 );
             }
         } else if candidate.file_path.is_none() {
@@ -1377,8 +1336,7 @@ impl ExternalSessionsSettingsPanel {
         } else if let Some(snippet) = candidate.preview_snippet.as_deref() {
             body = body.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .pad_xy(10.0, 8.0)
                     .rounded(px(8.0))
                     .bg(theme.bg_control)
                     .text_size(px(12.0))
@@ -1569,21 +1527,16 @@ fn render_candidate_list_content(
             .child(
                 v_stack(6.0)
                     .items_center()
-                    .py(px(48.0))
-                    .px(px(16.0))
+                    .pad_xy(16.0, 48.0)
                     .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "external_sessions.empty")),
+                        text_el(13.0, theme.fg_secondary, tr!(cx, "external_sessions.empty"))
+                            .font_weight(FontWeight::MEDIUM),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "external_sessions.empty_hint")),
-                    ),
+                    .child(text_el(
+                        12.0,
+                        theme.fg_muted,
+                        tr!(cx, "external_sessions.empty_hint"),
+                    )),
             )
             .into_any_element();
     }
@@ -1666,21 +1619,14 @@ fn render_candidate_list_content(
         let key_for_select = key.clone();
 
         let mut info_col = v_stack(3.0)
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .child(
-                h_between()
-                    .gap(px(6.0))
+                h_between_gap(6.0)
                     .min_w_0()
                     .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(candidate.title.clone()),
+                        text_el(12.5, theme.fg_primary, candidate.title.clone())
+                            .ellipsis()
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(badges),
             )
@@ -1689,14 +1635,7 @@ fn render_candidate_list_content(
         if !candidate.cwd_matches_workspace
             && let Some(cwd) = candidate.cwd.as_deref()
         {
-            info_col = info_col.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(10.5))
-                    .text_color(theme.fg_muted)
-                    .child(cwd.to_string()),
-            );
+            info_col = info_col.child(trunc_text(10.5, theme.fg_muted, cwd.to_string()));
         }
 
         let (row_bg, border_color) = if is_selected {
@@ -1721,12 +1660,8 @@ fn render_candidate_list_content(
             .items_start()
             .gap(px(8.0))
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(9.0))
-            .border_1()
-            .border_color(border_color)
-            .bg(row_bg)
+            .pad_xy(10.0, 8.0)
+            .surface(9.0, border_color, row_bg)
             .cursor_pointer()
             .hover(move |s| if is_selected { s } else { s.bg(hover_bg) })
             .on_click(cx.listener(move |this, _ev, _window, cx| {

@@ -15,8 +15,9 @@ use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, SearchablePickerBody, TextInputEvent,
-    TextInputView, Theme, UiSize, UiTone, h_between, h_stack, tooltip_text, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, SearchablePickerBody, StyledExt,
+    TextInputEvent, TextInputView, Theme, UiSize, UiTone, h_between, h_between_gap, h_stack,
+    shrink0_text, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -589,13 +590,7 @@ impl WorkspaceHistoryDialog {
         }
 
         title_row = title_row.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(display_title),
+            trunc_text(13.0, theme.fg_primary, display_title).font_weight(FontWeight::MEDIUM),
         );
 
         h_between()
@@ -609,8 +604,7 @@ impl WorkspaceHistoryDialog {
             })
             .gap(px(10.0))
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .rounded(px(9.0))
             .border_1()
             .border_color(theme.border_subtle)
@@ -621,8 +615,7 @@ impl WorkspaceHistoryDialog {
             }))
             .child(
                 h_stack(9.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(
                         ProviderIcon::new(indexed.provider_logo)
                             .size(px(15.0))
@@ -630,7 +623,7 @@ impl WorkspaceHistoryDialog {
                             .accent_css(indexed.provider_accent.as_deref()),
                     )
                     .child(
-                        v_stack(2.0).flex_1().min_w_0().child(title_row).child(
+                        v_stack(2.0).flex_min_w_0().child(title_row).child(
                             h_stack(6.0)
                                 .text_size(px(11.5))
                                 .text_color(theme.fg_muted)
@@ -715,8 +708,7 @@ impl WorkspaceHistoryDialog {
             .debug_selector(move || format!("resume-session-row:{index}"))
             .gap(px(10.0))
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .rounded(px(8.0))
             .bg(row_bg)
             .cursor_pointer()
@@ -731,41 +723,30 @@ impl WorkspaceHistoryDialog {
                 this.activate_chat(&chat_id, lifecycle, cx);
             }))
             .child(
-                h_stack(10.0).flex_1().min_w_0().child(leading).child(
+                h_stack(10.0).flex_min_w_0().child(leading).child(
                     v_flex()
-                        .flex_1()
-                        .min_w_0()
+                        .flex_min_w_0()
                         .child(
                             h_stack(6.0)
                                 .min_w_0()
                                 .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_primary)
-                                        .child(indexed.display_title.clone()),
+                                    trunc_text(
+                                        13.0,
+                                        theme.fg_primary,
+                                        indexed.display_title.clone(),
+                                    )
+                                    .font_weight(FontWeight::MEDIUM),
                                 )
                                 .child(Badge::new(status_label).tone(status_tone)),
                         )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_muted)
-                                .child(indexed.provider_name.clone()),
-                        ),
+                        .child(trunc_text(
+                            11.5,
+                            theme.fg_muted,
+                            indexed.provider_name.clone(),
+                        )),
                 ),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(relative),
-            )
+            .child(shrink0_text(11.0, theme.fg_muted, relative))
             .into_any_element()
     }
 }
@@ -881,7 +862,7 @@ impl Render for WorkspaceHistoryDialog {
                 let import_ws_id = self.workspace_id.clone();
                 let overlays_import = self.overlays.clone();
 
-                let filter_row = h_between().gap(px(8.0)).w_full().child(filter_bar).child(
+                let filter_row = h_between_gap(8.0).w_full().child(filter_bar).child(
                     Button::new(
                         "project-history-import-external",
                         tr!(cx, "external_sessions.import_from_history"),

@@ -14,8 +14,9 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus, SubagentSummary};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, IconName, ScrollArea, ShimmerText, Theme, h_between,
-    h_stack, render_rotating_chevron, v_flex, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, IconName, ScrollArea, ShimmerText, StyledExt, Theme,
+    h_between, h_stack, h_wrap, render_rotating_chevron, shrink0_text, text_el, trunc_text, v_flex,
+    v_stack,
 };
 use rustc_hash::FxHashMap;
 
@@ -31,7 +32,6 @@ use crate::markdown::{
 use crate::subagent_header::display_subagent_label;
 use crate::utils::{
     card_icon_action_btn, card_shell, hover_stop_action_btn, inset_card, meta_pill, pill_chip,
-    shrink0_text, text_el, trunc_text,
 };
 
 const MAX_PREVIEW_HEIGHT_PX: f32 = 220.0;
@@ -218,8 +218,7 @@ fn render_subagent_group_card(
     let selector_key = row.key.clone();
 
     let mut left = h_stack(7.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-grp-chevron", row.key)),
             disclosure.open,
@@ -291,8 +290,7 @@ fn render_subagent_group_card(
             .debug_selector(move || format!("subagent-group-header:{selector_key}"))
             .gap(px(10.0))
             .min_h(px(38.0))
-            .px(px(12.0))
-            .py(px(7.0))
+            .pad_xy(12.0, 7.0)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .child(left)
@@ -385,8 +383,7 @@ fn render_subagent_run_card(
     };
 
     let mut top_row = h_stack(6.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .child(render_rotating_chevron(
             SharedString::from(format!("{card_key}-chevron")),
             disclosure.open,
@@ -424,7 +421,7 @@ fn render_subagent_run_card(
         ));
     }
 
-    let mut left = v_stack(2.0).min_w_0().flex_1().child(top_row);
+    let mut left = v_stack(2.0).flex_min_w_0().child(top_row);
 
     if !disclosure.open
         && let Some(subtitle) = live_subtitle
@@ -521,8 +518,7 @@ fn render_subagent_run_card(
             .group(hover_group)
             .gap(px(8.0))
             .min_h(px(36.0))
-            .px(px(12.0))
-            .py(px(7.0))
+            .pad_xy(12.0, 7.0)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .child(left)
@@ -579,8 +575,7 @@ fn render_subagent_preview_body(
 
     let mut body = v_stack(8.0)
         .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
+        .pad_xy(12.0, 10.0)
         .border_t_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_control.opacity(0.35))
@@ -606,8 +601,7 @@ fn render_subagent_preview_body(
 
         body = body.child(
             inset_card(6.0, theme.border_subtle, theme.bg_code)
-                .px(px(8.0))
-                .py(px(6.0))
+                .pad_xy(8.0, 6.0)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.5))
                 .line_height(px(16.0))
@@ -627,8 +621,7 @@ fn render_subagent_preview_body(
         body = body.child(
             inset_card(6.0, theme.danger.opacity(0.35), theme.danger_soft)
                 .gap(px(3.0))
-                .px(px(10.0))
-                .py(px(7.0))
+                .pad_xy(10.0, 7.0)
                 .child(
                     text_el(11.5, theme.danger, tr!(cx, "subagent.error_title"))
                         .font_weight(FontWeight::MEDIUM),
@@ -690,7 +683,7 @@ fn render_subagent_preview_body(
 fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> AnyElement {
     let (status_fg, status_bg) = subagent_status_colors(summary.status, theme);
 
-    let pills = h_stack(6.0).flex_wrap().child(pill_chip(
+    let pills = h_wrap(6.0).child(pill_chip(
         subagent_status_label(summary.status, cx),
         status_fg,
         status_bg,

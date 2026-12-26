@@ -12,8 +12,8 @@ use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Divider, Icon, IconButton, IconName, ProviderIcon,
     ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl,
-    SelectOption, SettingGroup, SettingRow, StatusDot, ToggleSwitch, UiSize, UiTone, h_stack,
-    v_stack,
+    SelectOption, SettingGroup, SettingRow, StatusDot, StyledExt, ToggleSwitch, UiSize, UiTone,
+    h_stack, h_wrap, text_el, trunc_text, v_stack,
 };
 
 use super::env_editor::EnvEditorTarget;
@@ -75,12 +75,7 @@ impl ProvidersSettingsPanel {
                     ))
                     .tone(UiTone::Neutral),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_muted)
-                        .child(checked_label),
-                )
+                .child(text_el(11.5, theme.fg_muted, checked_label))
                 .into_any_element(),
             h_stack(8.0)
                 .child(refresh_btn)
@@ -166,14 +161,7 @@ impl ProvidersSettingsPanel {
                 .subtitle(
                     h_stack(5.0)
                         .child(StatusDot::new(dot_tone).size(6.0))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .child(status_subtitle),
-                        ),
+                        .child(trunc_text(11.0, theme.fg_muted, status_subtitle)),
                 )
                 .trailing(
                     div()
@@ -323,14 +311,9 @@ impl ProvidersSettingsPanel {
                     .color(theme.fg_primary),
             )
             .child(
-                div()
+                trunc_text(16.0, theme.fg_primary, display_title.clone())
                     .debug_selector(|| "provider-detail-title".to_string())
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(display_title.clone()),
+                    .font_weight(FontWeight::SEMIBOLD),
             );
 
         if !display_title.eq_ignore_ascii_case(driver_label) {
@@ -386,7 +369,7 @@ impl ProvidersSettingsPanel {
         );
 
         if matches!(draft.base.options, ProviderOptions::Acp(_)) {
-            let mut icon_row = h_stack(6.0).flex_wrap().w_full();
+            let mut icon_row = h_wrap(6.0).w_full();
 
             for (index, &(key, logo)) in ACP_ICON_OPTIONS.iter().enumerate() {
                 let selected = ProviderLogo::from_icon_key(&draft.base.icon) == Some(logo);
@@ -595,12 +578,8 @@ impl ProvidersSettingsPanel {
                 .control(
                     div()
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .bg(theme.bg_inline_code)
-                        .border_1()
-                        .border_color(theme.border_subtle)
+                        .pad_xy(10.0, 8.0)
+                        .surface(8.0, theme.border_subtle, theme.bg_inline_code)
                         .font_family(theme.mono_font_family.clone())
                         .text_size(px(11.5))
                         .line_height(px(17.0))

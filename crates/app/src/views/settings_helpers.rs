@@ -21,8 +21,9 @@ use nmd_storage::preferences::{AppPreferences, AppPreferencesPatch, SendShortcut
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, TextInputView, Theme,
-    ToastTone, ToggleSwitch, UiSize, ValueStepper, h_between, h_flex, h_stack,
+    SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, StyledExt, TextInputView,
+    Theme, ToastTone, ToggleSwitch, UiSize, ValueStepper, center_box, h_between_gap, h_stack,
+    text_el,
 };
 use tokio::sync::watch;
 
@@ -740,22 +741,22 @@ pub(super) fn icon_choice_chip(
 ) -> AnyElement {
     let hover_bg = theme.bg_control_hover;
 
-    let mut chip = h_flex()
+    let mut chip = center_box()
         .id(id)
-        .justify_center()
         .size(px(30.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if selected {
-            theme.accent_border
-        } else {
-            theme.border_subtle
-        })
-        .bg(if selected {
-            theme.accent_soft
-        } else {
-            theme.bg_control
-        })
+        .surface(
+            8.0,
+            if selected {
+                theme.accent_border
+            } else {
+                theme.border_subtle
+            },
+            if selected {
+                theme.accent_soft
+            } else {
+                theme.bg_control
+            },
+        )
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg))
         .on_click(on_click)
@@ -1224,17 +1225,10 @@ pub(super) fn inline_drawer_footer(
     on_submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
-    let mut row = h_between().gap(px(8.0));
+    let mut row = h_between_gap(8.0);
 
     if let Some(err) = error {
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.5))
-                .text_color(theme.danger)
-                .child(err.to_string()),
-        );
+        row = row.child(text_el(11.5, theme.danger, err.to_string()).flex_min_w_0());
     } else {
         row = row.child(div().flex_1());
     }
@@ -1357,8 +1351,7 @@ pub(super) fn picker_empty_state(
     debug_id: Option<&'static str>,
     theme: &Theme,
 ) -> AnyElement {
-    let mut el = h_flex()
-        .justify_center()
+    let mut el = center_box()
         .h(height)
         .text_size(px(13.0))
         .text_color(theme.fg_muted)

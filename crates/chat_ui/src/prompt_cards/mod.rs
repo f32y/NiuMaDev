@@ -42,8 +42,8 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::trust::RepoScriptApprovalMode;
 use nmd_ui::{
-    Disableable, Icon, IconButton, IconName, SurfaceRim, Theme, UiSize, blend_hsla, h_stack,
-    v_flex, v_stack,
+    Disableable, Icon, IconButton, IconName, StyledExt, SurfaceRim, Theme, UiSize, blend_hsla,
+    h_stack, h_wrap, text_el, v_flex, v_stack,
 };
 
 use crate::plan_card::PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX;
@@ -85,10 +85,7 @@ pub(super) fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme
     v_flex()
         .relative()
         .w_full()
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(border_color)
-        .bg(surface)
+        .surface(14.0, border_color, surface)
         .shadow(theme.shadow_glass.clone())
         .child(SurfaceRim::specular_top(
             px(14.0),
@@ -105,10 +102,7 @@ pub(super) fn prompt_card_box(border_color: Hsla, theme: &Theme) -> Div {
 pub(super) fn prompt_code_box(theme: &Theme) -> Div {
     div()
         .w_full()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_code)
+        .surface(8.0, theme.border_subtle, theme.bg_code)
 }
 
 pub(super) fn prompt_footer_row(wrap: bool) -> Div {
@@ -138,7 +132,7 @@ pub(super) fn render_callout_line(
                 .flex_shrink_0()
                 .child(Icon::new(icon).size(px(12.0)).color(color)),
         )
-        .child(div().flex_1().min_w_0().child(text.into()))
+        .child(div().flex_min_w_0().child(text.into()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -154,16 +148,9 @@ pub(super) fn render_dismissible_prompt_header(
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> Div {
-    let title_row = h_stack(6.0)
-        .flex_wrap()
+    let title_row = h_wrap(6.0)
         .min_w_0()
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(title),
-        )
+        .child(text_el(12.5, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD))
         .children(badges);
 
     div()
@@ -176,22 +163,18 @@ pub(super) fn render_dismissible_prompt_header(
                 .flex()
                 .items_start()
                 .gap(px(8.0))
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(
                     div()
                         .pt(px(2.0))
                         .flex_shrink_0()
                         .child(Icon::new(icon).size(px(14.0)).color(icon_color)),
                 )
-                .child(
-                    v_stack(2.0).min_w_0().flex_1().child(title_row).child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_secondary)
-                            .child(subtitle),
-                    ),
-                ),
+                .child(v_stack(2.0).flex_min_w_0().child(title_row).child(text_el(
+                    12.5,
+                    theme.fg_secondary,
+                    subtitle,
+                ))),
         )
         .child(
             debug_wrap(
@@ -219,8 +202,7 @@ pub(super) fn render_subagent_pill(
 
     let base = h_stack(4.0)
         .flex_shrink_0()
-        .px(px(7.0))
-        .py(px(1.5))
+        .pad_xy(7.0, 1.5)
         .rounded_full()
         .bg(theme.accent_soft)
         .text_size(px(10.5))

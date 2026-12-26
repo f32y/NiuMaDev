@@ -19,8 +19,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::FileReferenceType;
 use nmd_ui::{
-    ActiveTheme, CollapsibleMotion, FileIcon, HoverActionBar, HoverActionItem, IconName,
-    SurfaceRim, Theme, h_stack, schedule_view_frame_tick, tooltip_text, v_flex, v_stack,
+    ActiveTheme, CollapsibleMotion, FileIcon, HoverActionBar, HoverActionItem, IconName, StyledExt,
+    SurfaceRim, Theme, h_stack, h_wrap, schedule_view_frame_tick, tooltip_text, v_flex, v_stack,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -132,15 +132,14 @@ pub fn render_user_bubble(
         let mut bubble_body = v_stack(8.0).min_w_0();
 
         if !row.references.is_empty() {
-            let mut chips = h_stack(6.0).flex_wrap();
+            let mut chips = h_wrap(6.0);
 
             for file_ref in &row.references {
                 let is_dir = file_ref.reference_type == FileReferenceType::Directory;
 
                 chips = chips.child(
                     h_stack(4.0)
-                        .px(px(7.0))
-                        .py(px(2.0))
+                        .pad_xy(7.0, 2.0)
                         .rounded(px(6.0))
                         .bg(theme.bg_inline_code)
                         .text_size(px(11.5))
@@ -190,12 +189,8 @@ pub fn render_user_bubble(
             .relative()
             .max_w_full()
             .min_w_0()
-            .px(px(16.0))
-            .py(px(10.0))
-            .rounded(px(20.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(surface)
+            .pad_xy(16.0, 10.0)
+            .surface(20.0, theme.border_subtle, surface)
             .shadow(theme.shadow_glass.clone())
             .child(SurfaceRim::specular_top(
                 px(20.0),

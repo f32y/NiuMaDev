@@ -6,7 +6,9 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::{UiTone, h_flex, h_stack, v_flex, v_stack};
+use crate::styled_ext::{
+    StyledExt, UiTone, center_box, h_stack, shrink0_text, text_el, v_flex, v_stack,
+};
 use crate::theme::ActiveTheme;
 
 /// Rounded inset main canvas panel seated inside the unified outer chrome frame.
@@ -48,10 +50,7 @@ impl RenderOnce for InsetCanvas {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_canvas)
+            .surface(12.0, theme.border_subtle, theme.bg_canvas)
             .overflow_hidden();
 
         for child in self.children {
@@ -134,14 +133,11 @@ impl RenderOnce for Card {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        let mut card = v_flex()
-            .relative()
-            .w_full()
-            .p(px(self.padding))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel);
+        let mut card = v_flex().relative().w_full().p(px(self.padding)).surface(
+            12.0,
+            theme.border_subtle,
+            theme.bg_panel,
+        );
 
         if self.fill_height {
             card = card.h_full();
@@ -440,24 +436,20 @@ impl RenderOnce for Banner {
             UiTone::Danger => IconName::CircleAlert,
         });
 
-        let mut text_col = v_stack(2.0).flex_1().min_w_0();
+        let mut text_col = v_stack(2.0).flex_min_w_0();
 
         if let Some(title) = self.title {
             text_col = text_col.child(
-                div()
-                    .text_size(px(if self.compact { 12.0 } else { 13.0 }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(title),
+                text_el(if self.compact { 12.0 } else { 13.0 }, fg, title)
+                    .font_weight(FontWeight::SEMIBOLD),
             );
         }
 
-        text_col = text_col.child(
-            div()
-                .text_size(px(if self.compact { 11.5 } else { 12.0 }))
-                .text_color(theme.fg_primary)
-                .child(self.message),
-        );
+        text_col = text_col.child(text_el(
+            if self.compact { 11.5 } else { 12.0 },
+            theme.fg_primary,
+            self.message,
+        ));
 
         let (pad_x, pad_y, gap, icon_sz) = if self.compact {
             (10.0, 6.0, 8.0, 13.5)
@@ -465,7 +457,7 @@ impl RenderOnce for Banner {
             (14.0, 10.0, 10.0, 15.0)
         };
 
-        let mut banner = h_stack(gap).w_full().px(px(pad_x)).py(px(pad_y)).bg(bg);
+        let mut banner = h_stack(gap).w_full().pad_xy(pad_x, pad_y).bg(bg);
 
         if self.flat {
             banner = banner.border_b_1().border_color(fg.opacity(0.22));
@@ -542,17 +534,13 @@ impl RenderOnce for Divider {
         };
 
         let center_el = match center {
-            DividerCenter::Label(label) => div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .line_height(px(16.0))
-                .text_color(theme.fg_muted)
-                .child(label),
+            DividerCenter::Label(label) => {
+                shrink0_text(11.5, theme.fg_muted, label).line_height(px(16.0))
+            }
             DividerCenter::Pill { icon, label } => {
                 let mut pill = h_stack(5.0)
                     .flex_shrink_0()
-                    .px(px(10.0))
-                    .py(px(3.0))
+                    .pad_xy(10.0, 3.0)
                     .rounded_full()
                     .border_1()
                     .border_color(color)
@@ -621,28 +609,16 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .p(px(24.0))
             .child(
-                h_flex()
-                    .justify_center()
+                center_box()
                     .size(px(36.0))
                     .rounded_full()
                     .bg(icon_bg)
                     .child(Icon::new(self.icon).size(px(18.0)).color(icon_fg)),
             )
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.title),
-            );
+            .child(text_el(14.0, theme.fg_primary, self.title).font_weight(FontWeight::MEDIUM));
 
         if let Some(description) = self.description {
-            column = column.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(description),
-            );
+            column = column.child(text_el(12.0, theme.fg_muted, description));
         }
 
         column

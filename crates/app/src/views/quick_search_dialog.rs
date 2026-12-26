@@ -21,8 +21,8 @@ use nmd_storage::records::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Checkbox, ContextMenuItem, Icon, IconName, ModalDialog, PickerList,
-    PickerSectionLabel, PopoverMenu, TextInputEvent, TextInputView, Theme, UiSize, h_between,
-    h_flex, h_stack, tooltip_text, v_flex, v_stack,
+    PickerSectionLabel, PopoverMenu, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
+    center_box, h_between_gap, h_flex, h_stack, text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -420,11 +420,8 @@ impl QuickSearchDialog {
                     .cursor_pointer()
                     .hover(move |s| s.bg(bg_hover))
                     .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg_primary)
-                            .child(scope_label.clone()),
+                        text_el(12.5, fg_primary, scope_label.clone())
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(
                         Icon::new(IconName::ChevronDown)
@@ -483,10 +480,9 @@ impl QuickSearchDialog {
             .anchor(Anchor::TopRight)
             .min_width(px(260.0))
             .trigger_with_open(move |open, _window, _cx| {
-                h_flex()
+                center_box()
                     .id("quick-search-filter-trigger")
                     .relative()
-                    .justify_center()
                     .w(px(28.0))
                     .h(px(28.0))
                     .rounded(px(7.0))
@@ -527,11 +523,8 @@ impl QuickSearchDialog {
 
                 // Section 1: Workspace filter
                 let mut ws_section = v_stack(4.0).child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "search.filter_workspace")),
+                    text_el(11.0, theme.fg_muted, tr!(cx, "search.filter_workspace"))
+                        .font_weight(FontWeight::SEMIBOLD),
                 );
 
                 let ws_options = {
@@ -571,11 +564,9 @@ impl QuickSearchDialog {
                     let entity_ws = entity.clone();
 
                     ws_list = ws_list.child(
-                        h_between()
+                        h_between_gap(6.0)
                             .id(("quick-search-filter-ws", idx))
-                            .gap(px(6.0))
-                            .px(px(8.0))
-                            .py(px(5.0))
+                            .pad_xy(8.0, 5.0)
                             .rounded(px(6.0))
                             .cursor_pointer()
                             .when(is_selected, |el| el.bg(row_active))
@@ -590,18 +581,15 @@ impl QuickSearchDialog {
                                     }
                                 });
                             })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .text_color(if is_selected {
-                                        theme.fg_primary
-                                    } else {
-                                        theme.fg_secondary
-                                    })
-                                    .child(label),
-                            )
+                            .child(trunc_text(
+                                12.0,
+                                if is_selected {
+                                    theme.fg_primary
+                                } else {
+                                    theme.fg_secondary
+                                },
+                                label,
+                            ))
                             .when(is_selected, |el| {
                                 el.child(
                                     Icon::new(IconName::Check)
@@ -624,11 +612,8 @@ impl QuickSearchDialog {
 
                 let status_section = v_stack(6.0)
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "search.filter_status")),
+                        text_el(11.0, theme.fg_muted, tr!(cx, "search.filter_status"))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         Checkbox::new("quick-search-filter-closed", include_closed)
@@ -665,11 +650,8 @@ impl QuickSearchDialog {
 
                 let options_section = v_stack(6.0)
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "search.filter_options")),
+                        text_el(11.0, theme.fg_muted, tr!(cx, "search.filter_options"))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         Checkbox::new("quick-search-filter-titles-only", titles_only)
@@ -759,13 +741,8 @@ impl QuickSearchDialog {
         };
 
         let title_el: AnyElement = if hit.title.text.trim().is_empty() {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.0))
+            trunc_text(13.0, theme.fg_primary, display_chat_title("", cx))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(display_chat_title("", cx))
                 .into_any_element()
         } else {
             render_highlighted_line(
@@ -790,8 +767,7 @@ impl QuickSearchDialog {
             .child(hit.workspace_name.clone());
 
         let mut content_col = v_stack(3.0)
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .child(h_stack(8.0).min_w_0().child(title_el).child(workspace_tag));
 
         if let Some(snippet) = &hit.snippet {
@@ -835,19 +811,16 @@ impl QuickSearchDialog {
             ChatLifecycle::Open => {}
         }
 
-        trailing = trailing.child(
-            div()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(format_relative_time(hit.updated_at_ms, current_ms)),
-        );
+        trailing = trailing.child(text_el(
+            11.5,
+            theme.fg_muted,
+            format_relative_time(hit.updated_at_ms, current_ms),
+        ));
 
-        h_between()
+        h_between_gap(12.0)
             .id(("quick-search-row", index))
-            .gap(px(12.0))
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .rounded(px(8.0))
             .bg(row_bg)
             .cursor_pointer()
@@ -857,8 +830,7 @@ impl QuickSearchDialog {
             }))
             .child(
                 h_stack(10.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(div().flex_shrink_0().child(leading))
                     .child(content_col),
             )
@@ -887,8 +859,7 @@ impl QuickSearchDialog {
         h_stack(10.0)
             .id(("quick-search-row", index))
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .rounded(px(8.0))
             .bg(row_bg)
             .cursor_pointer()
@@ -903,8 +874,7 @@ impl QuickSearchDialog {
             )
             .child(
                 v_stack(2.0)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_highlighted_line(
                         &ws.name,
                         px(13.0),
@@ -957,9 +927,7 @@ fn render_highlighted_line(
 
     div()
         .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
+        .truncate()
         .text_size(font_size)
         .font_weight(base_weight)
         .text_color(base_color)
@@ -980,7 +948,7 @@ impl Render for QuickSearchDialog {
         let selected_index = self.state.selected_index.min(total_count.saturating_sub(1));
         let show_section_labels =
             self.state.scope == GlobalSearchScope::All && chat_count > 0 && ws_count > 0;
-        let mut list = v_stack(2.0).px(px(8.0)).py(px(6.0));
+        let mut list = v_stack(2.0).pad_xy(8.0, 6.0);
 
         if total_count == 0 {
             let empty_label = translate_in_app(cx, self.state.empty_state_key());
@@ -1036,12 +1004,11 @@ impl Render for QuickSearchDialog {
 
         let header = h_stack(8.0)
             .w_full()
-            .px(px(12.0))
-            .py(px(9.0))
+            .pad_xy(12.0, 9.0)
             .border_b_1()
             .border_color(border_subtle)
             .child(scope_menu)
-            .child(div().flex_1().min_w_0().child(self.search_input.clone()))
+            .child(div().flex_min_w_0().child(self.search_input.clone()))
             .child(filter_menu);
 
         let footer_left: AnyElement = if self.state.response.indexing_in_progress {
@@ -1059,11 +1026,9 @@ impl Render for QuickSearchDialog {
             div().into_any_element()
         };
 
-        let footer = h_between()
-            .gap(px(12.0))
+        let footer = h_between_gap(12.0)
             .w_full()
-            .px(px(14.0))
-            .py(px(7.0))
+            .pad_xy(14.0, 7.0)
             .border_t_1()
             .border_color(border_subtle)
             .text_size(px(11.0))

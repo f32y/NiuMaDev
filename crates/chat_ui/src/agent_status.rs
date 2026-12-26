@@ -5,7 +5,7 @@ use gpui::{
 };
 use nmd_ui::{
     ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, PromptCaretIndicator,
-    UnreadPingDot, h_flex, render_status_dot_ring,
+    UnreadPingDot, center_box, render_status_dot_ring,
 };
 
 /// Unified visual state for sessions, subagents, and background tasks.
@@ -103,9 +103,8 @@ impl RenderOnce for AgentStatusIcon {
                 let icon_color = self.color.unwrap_or(theme.warn);
                 let ping_size = (size_px * 0.36).clamp(4.0, 6.0);
 
-                h_flex()
+                center_box()
                     .relative()
-                    .justify_center()
                     .size(px(size_px))
                     .flex_shrink_0()
                     .child(Icon::new(icon).size(px(size_px)).color(icon_color))
@@ -138,8 +137,7 @@ impl RenderOnce for AgentStatusIcon {
                 let core = (size_px * 0.44).clamp(5.0, 7.5);
                 let ring = (core * 1.9).min(size_px);
 
-                h_flex()
-                    .justify_center()
+                center_box()
                     .size(px(size_px))
                     .flex_shrink_0()
                     .child(render_status_dot_ring(accent, px(ring)))

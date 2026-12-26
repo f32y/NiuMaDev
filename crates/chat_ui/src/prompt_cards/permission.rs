@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
@@ -11,8 +11,8 @@ use nmd_protocol::chat::{
     PermissionOptionType, PermissionPrompt,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, IconName, ScrollArea, UiSize, UiTone, blend_hsla,
-    v_stack,
+    ActiveTheme, Badge, Button, Disableable, IconName, ScrollArea, StyledExt, UiSize, UiTone,
+    blend_hsla, text_el, v_stack,
 };
 
 use super::{
@@ -122,17 +122,17 @@ pub fn render_permission_card(
                     "permission-preview-scroll-{req_id_key}"
                 )))
                 .max_h(px(96.0))
-                .px(px(10.0))
-                .py(px(7.0))
+                .pad_xy(10.0, 7.0)
                 .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.5))
-                        .line_height(px(16.0))
-                        .text_color(theme.fg_secondary)
-                        .child(truncate_preview(preview, MAX_PREVIEW_CHARS)),
+                    text_el(
+                        11.5,
+                        theme.fg_secondary,
+                        truncate_preview(preview, MAX_PREVIEW_CHARS),
+                    )
+                    .w_full()
+                    .min_w_0()
+                    .font_family(theme.mono_font_family.clone())
+                    .line_height(px(16.0)),
                 ),
             ),
         );
@@ -145,13 +145,11 @@ pub fn render_permission_card(
         .collect();
 
     if !warnings.is_empty() {
-        let mut warn_box = v_stack(4.0)
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.warn.opacity(0.3))
-            .bg(theme.warn.opacity(0.1));
+        let mut warn_box = v_stack(4.0).pad_xy(10.0, 6.0).surface(
+            8.0,
+            theme.warn.opacity(0.3),
+            theme.warn.opacity(0.1),
+        );
 
         for (opt_name, warning) in warnings {
             warn_box = warn_box.child(render_callout_line(

@@ -7,7 +7,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::card::SurfaceRim;
 use crate::icon::{Icon, Spinner};
-use crate::styled_ext::{Disableable, Selectable, UiSize, h_flex, h_stack};
+use crate::styled_ext::{Disableable, Selectable, UiSize, center_box, h_stack};
 use crate::theme::{ActiveTheme, Theme};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -307,10 +307,9 @@ impl RenderOnce for IconButton {
         let icon_color = self.icon_color.unwrap_or(style.fg);
 
         let element = apply_button_chrome(
-            h_flex()
+            center_box()
                 .id(self.common.id)
                 .relative()
-                .justify_center()
                 .size(side)
                 .flex_shrink_0(),
             theme,

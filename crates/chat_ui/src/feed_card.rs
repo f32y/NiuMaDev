@@ -14,14 +14,11 @@ use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_ui::{
     ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ProviderIcon, ProviderLogo,
-    ShimmerText, StyledExt, Theme, UiSize, UiTone, h_between, h_flex, h_stack,
-    render_status_dot_ring, v_stack,
+    ShimmerText, StyledExt, Theme, UiSize, UiTone, center_box, h_between, h_between_gap, h_stack,
+    render_status_dot_ring, shrink0_text, text_el, trunc_text, v_stack,
 };
 
-use crate::utils::{
-    card_shell, icon_badge_box, inset_card, on_stop_click, shrink0_text, stop_prop_button, text_el,
-    trunc_text,
-};
+use crate::utils::{card_shell, icon_badge_box, inset_card, on_stop_click, stop_prop_button};
 
 pub type FeedCardAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -198,8 +195,7 @@ impl FeedTaskCard {
         let mut block = inset_card(10.0, theme.border_subtle, theme.bg_control.opacity(0.45))
             .debug_selector(|| "feed-card-working-block".to_string())
             .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(8.0));
+            .pad_xy(10.0, 8.0);
 
         if working.total > 0 {
             let ratio = (working.completed as f32 / working.total as f32).clamp(0.0, 1.0);
@@ -233,7 +229,7 @@ impl FeedTaskCard {
                             .color(theme.accent),
                     )
                     .child(
-                        div().min_w_0().flex_1().overflow_hidden().child(
+                        div().flex_min_w_0().overflow_hidden().child(
                             ShimmerText::new(
                                 (self.id.clone(), "working-shimmer"),
                                 working.current_step.clone(),
@@ -249,7 +245,7 @@ impl FeedTaskCard {
     }
 
     fn render_plan_preview(&self, plan: &FeedPlanPreview, theme: &Theme, cx: &App) -> AnyElement {
-        let mut plan_text = v_stack(1.5).min_w_0().flex_1().child(
+        let mut plan_text = v_stack(1.5).flex_min_w_0().child(
             trunc_text(12.5, theme.fg_primary, plan.title.clone()).font_weight(FontWeight::MEDIUM),
         );
 
@@ -273,20 +269,19 @@ impl FeedTaskCard {
             .debug_selector(|| "feed-card-plan".to_string())
             .gap(px(8.0))
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(if plan.awaiting_review {
-                theme.warn.opacity(0.38)
-            } else {
-                theme.border_subtle
-            })
-            .bg(theme.bg_control.opacity(0.35))
+            .pad_xy(10.0, 8.0)
+            .surface(
+                12.0,
+                if plan.awaiting_review {
+                    theme.warn.opacity(0.38)
+                } else {
+                    theme.border_subtle
+                },
+                theme.bg_control.opacity(0.35),
+            )
             .child(
                 h_stack(8.0)
-                    .min_w_0()
-                    .flex_1()
+                    .flex_min_w_0()
                     .child(icon_badge_box(
                         24.0,
                         7.0,
@@ -335,8 +330,7 @@ impl FeedTaskCard {
         )
         .debug_selector(|| "feed-card-blocker".to_string())
         .gap(px(6.0))
-        .px(px(10.0))
-        .py(px(8.0))
+        .pad_xy(10.0, 8.0)
         .child(
             h_stack(6.0)
                 .child(Icon::new(IconName::Shield).size(px(13.0)).color(theme.warn))
@@ -410,16 +404,11 @@ impl RenderOnce for FeedTaskCard {
             .w_full()
             .child(
                 h_stack(10.0)
-                    .min_w_0()
-                    .flex_1()
+                    .flex_min_w_0()
                     .child(
-                        h_flex()
-                            .justify_center()
+                        center_box()
                             .size(px(32.0))
-                            .rounded(px(10.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .bg(theme.bg_control)
+                            .surface(10.0, theme.border_subtle, theme.bg_control)
                             .flex_shrink_0()
                             .child(
                                 ProviderIcon::new(self.data.provider_logo)
@@ -429,8 +418,7 @@ impl RenderOnce for FeedTaskCard {
                     )
                     .child(
                         v_stack(2.0)
-                            .min_w_0()
-                            .flex_1()
+                            .flex_min_w_0()
                             .child(
                                 trunc_text(13.5, theme.fg_primary, self.data.title.clone())
                                     .font_weight(FontWeight::SEMIBOLD),
@@ -466,7 +454,7 @@ impl RenderOnce for FeedTaskCard {
         }
 
         if self.data.completing_remaining.is_some() {
-            let mut undo_row = h_between().gap(px(8.0)).pt(px(2.0)).child(text_el(
+            let mut undo_row = h_between_gap(8.0).pt(px(2.0)).child(text_el(
                 12.0,
                 theme.fg_muted,
                 tr!(cx, "feed.completing_hint"),
@@ -530,8 +518,7 @@ impl RenderOnce for FeedTaskCard {
             }
 
             inner = inner.child(
-                h_between()
-                    .gap(px(8.0))
+                h_between_gap(8.0)
                     .pt(px(2.0))
                     .child(footer_left)
                     .child(footer_right),
@@ -607,8 +594,7 @@ fn render_feed_status_pill(card_id: &ElementId, status: FeedCardStatus, cx: &App
     };
 
     h_stack(5.0)
-        .px(px(8.0))
-        .py(px(3.0))
+        .pad_xy(8.0, 3.0)
         .rounded_full()
         .bg(bg)
         .text_size(px(11.0))

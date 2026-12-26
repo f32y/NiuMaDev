@@ -6,7 +6,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::card::Card;
 use crate::icon::Icon;
-use crate::styled_ext::{h_between, h_flex, h_stack, v_flex};
+use crate::styled_ext::{StyledExt, center_box, h_between_gap, h_flex, h_stack, text_el, v_flex};
 use crate::theme::ActiveTheme;
 
 /// Compact KPI summary card displaying a leading icon badge, monospace value, optional delta pill,
@@ -84,14 +84,11 @@ impl RenderOnce for MetricCard {
             (12.0, 34.0, 15.0, 10.0, 10.0)
         };
 
-        let mut value_row = h_between().gap(px(6.0)).min_w_0().child(
-            div()
+        let mut value_row = h_between_gap(6.0).min_w_0().child(
+            text_el(15.0, theme.fg_primary, self.value)
                 .font_family(theme.mono_font_family.clone())
-                .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .truncate()
-                .child(self.value),
+                .truncate(),
         );
 
         if let Some((delta_text, direction)) = self.delta {
@@ -106,8 +103,7 @@ impl RenderOnce for MetricCard {
             value_row = value_row.child(
                 div()
                     .flex_shrink_0()
-                    .px(px(5.0))
-                    .py(px(1.0))
+                    .pad_xy(5.0, 1.0)
                     .rounded(px(4.0))
                     .bg(bg)
                     .font_family(theme.mono_font_family.clone())
@@ -137,8 +133,7 @@ impl RenderOnce for MetricCard {
             let mut hint_el = div()
                 .flex_shrink_0()
                 .max_w_full()
-                .px(px(5.0))
-                .py(px(1.0))
+                .pad_xy(5.0, 1.0)
                 .rounded(px(4.0))
                 .bg(theme.bg_control)
                 .font_family(theme.mono_font_family.clone())
@@ -164,27 +159,17 @@ impl RenderOnce for MetricCard {
             h_stack(gap)
                 .flex_1()
                 .child(
-                    h_flex()
-                        .justify_center()
+                    center_box()
                         .size(px(icon_box_size))
                         .flex_shrink_0()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
+                        .surface(8.0, theme.border_subtle, theme.bg_panel)
                         .child(
                             Icon::new(self.icon)
                                 .size(px(icon_size))
                                 .color(theme.fg_muted),
                         ),
                 )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(value_row)
-                        .child(label_row),
-                ),
+                .child(v_flex().flex_min_w_0().child(value_row).child(label_row)),
         )
     }
 }

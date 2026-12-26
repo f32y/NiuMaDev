@@ -9,6 +9,8 @@ mod tests;
 
 use gpui::{Entity, Pixels, Render, StyleRefinement, Styled, ViewElement};
 
+use crate::styled_ext::StyledExt;
+
 /// Non-nested top-level pane wrapper that isolates GPUI repaint boundaries.
 pub struct PaneSlot;
 
@@ -18,8 +20,7 @@ impl PaneSlot {
     #[track_caller]
     pub fn fill<T: Render>(view: Entity<T>) -> ViewElement<Entity<T>> {
         let style = StyleRefinement::default()
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .min_h_0()
             .size_full();
         view.cached_clipped(style)

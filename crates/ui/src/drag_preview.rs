@@ -5,7 +5,7 @@ use gpui::{
     Styled, Window, div, px,
 };
 
-use crate::styled_ext::{h_stack, v_stack};
+use crate::styled_ext::{StyledExt, h_stack, trunc_text, v_stack};
 use crate::theme::ActiveTheme;
 
 /// Floating cursor-following drag preview pill used by sidebar tabs, queued prompts, and
@@ -63,12 +63,8 @@ impl RenderOnce for DragPreviewPill {
         };
 
         let mut pill = h_stack(6.0)
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(border_color)
-            .bg(theme.bg_popover)
+            .pad_xy(10.0, 5.0)
+            .surface(8.0, border_color, theme.bg_popover)
             .shadow(theme.shadow_popover.clone());
 
         if let Some(leading) = self.leading {
@@ -76,13 +72,7 @@ impl RenderOnce for DragPreviewPill {
         }
 
         pill = pill.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(self.label),
+            trunc_text(12.5, theme.fg_primary, self.label).font_weight(gpui::FontWeight::MEDIUM),
         );
 
         if let Some(max_w) = self.max_width {

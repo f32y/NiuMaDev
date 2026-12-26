@@ -11,7 +11,8 @@ use gpui::{
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SettingGroup,
-    TextInputEvent, TextInputView, UiSize, UiTone, h_between, h_stack, v_stack,
+    StyledExt, TextInputEvent, TextInputView, UiSize, UiTone, h_between_gap, h_stack, text_el,
+    v_stack,
 };
 
 use super::ShellOverlayState;
@@ -408,9 +409,8 @@ impl Render for ShortcutsSettingsPanel {
         let conflict_tab_label =
             format_filter_tab(tr!(cx, "shortcuts.filter_conflicts"), conflict_count);
 
-        let toolbar = h_between()
+        let toolbar = h_between_gap(10.0)
             .flex_wrap()
-            .gap(px(10.0))
             .child(
                 div()
                     .w(px(220.0))
@@ -467,12 +467,8 @@ impl Render for ShortcutsSettingsPanel {
         if self.recording_action.is_some() {
             root = root.child(
                 h_stack(8.0)
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(theme.accent_border)
-                    .bg(theme.accent_soft)
+                    .pad_xy(12.0, 8.0)
+                    .surface(10.0, theme.accent_border, theme.accent_soft)
                     .text_size(px(12.5))
                     .text_color(theme.accent_fg)
                     .child(
@@ -515,11 +511,8 @@ impl Render for ShortcutsSettingsPanel {
                     let is_recording = self.recording_action == Some(action_id);
 
                     let mut title_line = h_stack(6.0).child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(row.label.clone()),
+                        text_el(13.5, theme.fg_primary, row.label.clone())
+                            .font_weight(FontWeight::MEDIUM),
                     );
 
                     if row.is_modified {
@@ -537,12 +530,8 @@ impl Render for ShortcutsSettingsPanel {
                         div()
                             .id(("shortcut-record-btn", spec_index))
                             .debug_selector(move || format!("shortcut-record:{action_id}"))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.accent)
-                            .bg(theme.accent_soft)
+                            .pad_xy(10.0, 4.0)
+                            .surface(8.0, theme.accent, theme.accent_soft)
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.accent_fg)
@@ -568,12 +557,8 @@ impl Render for ShortcutsSettingsPanel {
                             .debug_selector(move || format!("shortcut-record:{action_id}"))
                             .flex()
                             .items_center()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .bg(theme.bg_frame)
+                            .pad_xy(8.0, 4.0)
+                            .surface(8.0, theme.border_subtle, theme.bg_frame)
                             .hover(move |s| s.bg(hover_bg))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _event, window, cx| {
@@ -618,18 +603,13 @@ impl Render for ShortcutsSettingsPanel {
                     }
 
                     group = group.row(
-                        h_between()
-                            .gap(px(12.0))
-                            .px(px(16.0))
-                            .py(px(10.0))
-                            .child(
-                                v_stack(2.0).min_w_0().child(title_line).child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.fg_muted)
-                                        .child(action_id),
-                                ),
-                            )
+                        h_between_gap(12.0)
+                            .pad_xy(16.0, 10.0)
+                            .child(v_stack(2.0).min_w_0().child(title_line).child(text_el(
+                                11.5,
+                                theme.fg_muted,
+                                action_id,
+                            )))
                             .child(controls),
                     );
                 }

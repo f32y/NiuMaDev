@@ -26,8 +26,8 @@ use nmd_terminal_ui::terminal_theme::{
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
     IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, SelectAlign, SelectOption,
-    SettingRow, TextAreaView, TextInputView, Theme, UiSize, UiTone, dismiss_active_select,
-    h_between, h_stack, parse_css_color, v_stack,
+    SettingRow, StyledExt, TextAreaView, TextInputView, Theme, UiSize, UiTone,
+    dismiss_active_select, h_between, h_stack, h_wrap, parse_css_color, text_el, v_stack,
 };
 use uuid::Uuid;
 
@@ -799,16 +799,16 @@ impl TerminalAppearanceSection {
 
         let preview = div()
             .w_full()
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if self.font_preview_override.is_some() {
-                theme.accent_border
-            } else {
-                theme.border_subtle
-            })
-            .bg(theme.bg_code)
+            .pad_xy(12.0, 9.0)
+            .surface(
+                8.0,
+                if self.font_preview_override.is_some() {
+                    theme.accent_border
+                } else {
+                    theme.border_subtle
+                },
+                theme.bg_code,
+            )
             .font_family(effective_font)
             .text_size(px(f32::from(font_size)))
             .line_height(px(f32::from(font_size) * line_height))
@@ -941,24 +941,14 @@ impl TerminalAppearanceSection {
         let mut swatch_bar = h_stack(4.0);
 
         for color in [bg, fg, green, red, blue, yellow, cyan, purple] {
-            swatch_bar = swatch_bar.child(
-                div()
-                    .size(px(10.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(fg.opacity(0.22))
-                    .bg(color),
-            );
+            swatch_bar =
+                swatch_bar.child(div().size(px(10.0)).surface(3.0, fg.opacity(0.22), color));
         }
 
         div()
             .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(bg)
-            .px(px(14.0))
-            .py(px(11.0))
+            .surface(10.0, theme.border_subtle, bg)
+            .pad_xy(14.0, 11.0)
             .flex()
             .flex_col()
             .gap(px(5.0))
@@ -968,11 +958,8 @@ impl TerminalAppearanceSection {
                 h_between()
                     .pb(px(4.0))
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg.opacity(0.8))
-                            .child(scheme_name),
+                        text_el(11.0, fg.opacity(0.8), scheme_name)
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(swatch_bar),
             )
@@ -1021,16 +1008,14 @@ impl TerminalAppearanceSection {
         });
 
         let mut body = v_stack(12.0)
-            .px(px(16.0))
-            .py(px(12.0))
+            .pad_xy(16.0, 12.0)
             .child(self.render_mock_terminal_preview_colors(
                 SharedString::from(cache.active_scheme.name.clone()),
                 cache.active_preview_colors,
                 cx,
             ))
             .child(
-                h_stack(8.0)
-                    .flex_wrap()
+                h_wrap(8.0)
                     .child(
                         Button::new(
                             "terminal-scheme-customize",
@@ -1119,22 +1104,22 @@ impl TerminalAppearanceSection {
         }
 
         body = body.child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_secondary)
-                .child(tr!(cx, "terminal_appearance.custom_schemes_heading")),
+            text_el(
+                12.0,
+                theme.fg_secondary,
+                tr!(cx, "terminal_appearance.custom_schemes_heading"),
+            )
+            .font_weight(FontWeight::MEDIUM),
         );
 
         if cache.custom_chips.is_empty() {
-            body = body.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "terminal_appearance.custom_schemes_empty")),
-            );
+            body = body.child(text_el(
+                12.0,
+                theme.fg_muted,
+                tr!(cx, "terminal_appearance.custom_schemes_empty"),
+            ));
         } else {
-            let mut chips = h_stack(8.0).flex_wrap();
+            let mut chips = h_wrap(8.0);
 
             for (idx, chip) in cache.custom_chips.iter().enumerate() {
                 let scheme_id_edit = chip.id.clone();
@@ -1147,10 +1132,7 @@ impl TerminalAppearanceSection {
                         .pl(px(8.0))
                         .pr(px(4.0))
                         .py(px(4.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_control)
+                        .surface(8.0, theme.border_subtle, theme.bg_control)
                         .child(
                             h_stack(2.0)
                                 .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.bg))
@@ -1159,11 +1141,8 @@ impl TerminalAppearanceSection {
                                 .child(div().size(px(8.0)).rounded(px(2.0)).bg(chip.red)),
                         )
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(chip.name.clone()),
+                            text_el(12.0, theme.fg_primary, chip.name.clone())
+                                .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
                             IconButton::new(("terminal-scheme-edit", idx), IconName::Pencil)
@@ -1255,37 +1234,26 @@ impl TerminalAppearanceSection {
                             .flex()
                             .flex_col()
                             .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(if valid { theme.fg_muted } else { theme.danger })
-                                    .child(field.label(cx)),
-                            )
+                            .child(text_el(
+                                11.0,
+                                if valid { theme.fg_muted } else { theme.danger },
+                                field.label(cx),
+                            ))
                             .child(
                                 h_stack(6.0)
-                                    .child(
-                                        div()
-                                            .size(px(20.0))
-                                            .flex_shrink_0()
-                                            .rounded(px(5.0))
-                                            .border_1()
-                                            .border_color(theme.border_strong)
-                                            .bg(swatch),
-                                    )
-                                    .child(div().flex_1().min_w_0().child(input.clone())),
+                                    .child(div().size(px(20.0)).flex_shrink_0().surface(
+                                        5.0,
+                                        theme.border_strong,
+                                        swatch,
+                                    ))
+                                    .child(div().flex_min_w_0().child(input.clone())),
                             ),
                     );
                 }
             }
 
             v_stack(6.0)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_secondary)
-                        .child(heading),
-                )
+                .child(text_el(11.5, theme.fg_secondary, heading).font_weight(FontWeight::SEMIBOLD))
                 .child(grid)
         };
 
@@ -1303,19 +1271,10 @@ impl TerminalAppearanceSection {
             .flex_col()
             .gap(px(12.0))
             .p(px(14.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.accent_border)
-            .bg(theme.bg_frame)
+            .surface(10.0, theme.accent_border, theme.bg_frame)
             .child(
                 h_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(title),
-                    )
+                    .child(text_el(13.0, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD))
                     .child(
                         Badge::new(if auto_appearance == Some(ThemeAppearance::Light) {
                             tr!(cx, "settings.light_mode")
@@ -1327,7 +1286,7 @@ impl TerminalAppearanceSection {
             )
             .child(
                 h_stack(10.0)
-                    .child(div().flex_1().min_w_0().child(editor.name_input.clone()))
+                    .child(div().flex_min_w_0().child(editor.name_input.clone()))
                     .child(enum_segmented_control(
                         "terminal-scheme-editor-appearance",
                         &[
@@ -1365,12 +1324,7 @@ impl TerminalAppearanceSection {
             ));
 
         if let Some(err) = &editor.error {
-            box_el = box_el.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(err.clone()),
-            );
+            box_el = box_el.child(text_el(12.0, theme.danger, err.clone()));
         }
 
         box_el

@@ -12,7 +12,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeType;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, FileIcon, HoverActionBar, HoverActionItem, Icon, IconName,
-    StyledExt, Theme, h_between, h_stack, render_rotating_chevron, v_flex,
+    StyledExt, Theme, h_between, h_between_gap, h_stack, render_rotating_chevron, shrink0_text,
+    text_el, v_flex,
 };
 
 use crate::diff_card::{
@@ -26,9 +27,7 @@ use crate::disclosures::{
 };
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
-use crate::utils::{
-    disclosure_reveal_box, expand_footer_bar, inset_card, on_stop_click, shrink0_text, text_el,
-};
+use crate::utils::{disclosure_reveal_box, expand_footer_bar, inset_card, on_stop_click};
 
 /// Maximum number of file rows shown inside an expanded turn diff card before pagination.
 pub const INITIAL_VISIBLE_DIFF_FILES: usize = 20;
@@ -105,8 +104,7 @@ fn render_diff_summary_card(
     let left_summary = attach_disclosure_toggle(
         h_stack(6.0)
             .id(SharedString::from(format!("{}-summary-toggle", row.key)))
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .h_full()
             .cursor_pointer()
             .child(text_el(13.0, theme.fg_primary, files_label).font_weight(FontWeight::MEDIUM))
@@ -160,8 +158,7 @@ fn render_diff_summary_card(
         .mt(px(12.0))
         .mb(px(6.0))
         .child(
-            h_between()
-                .gap(px(10.0))
+            h_between_gap(10.0)
                 .h(px(44.0))
                 .px(px(14.0))
                 .child(left_summary)
@@ -229,8 +226,7 @@ fn render_diff_summary_card(
             }
 
             let mut left_info = h_stack(7.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(icon_el)
                 .child(base_name_el);
 

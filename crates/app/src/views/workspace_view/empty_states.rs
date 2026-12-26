@@ -14,7 +14,8 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Card, ContextMenuItem, Icon, IconName, PopoverMenu,
-    StatusPlaceholderCard, UiSize, UiTone, h_between, h_flex, h_stack, v_flex, v_stack,
+    StatusPlaceholderCard, UiSize, UiTone, h_between_gap, h_flex, h_stack, text_el, trunc_text,
+    v_flex, v_stack,
 };
 
 use super::super::app_actions::AppActions;
@@ -246,20 +247,16 @@ impl WorkspaceView {
         }
 
         Card::new().padding(14.0).child(
-            h_between()
-                .gap(px(10.0))
+            h_between_gap(10.0)
                 .child(
                     h_stack(8.0)
                         .min_w_0()
                         .child(Icon::new(ws_icon).size(px(15.0)).color(theme.fg_muted))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.0))
-                                .text_color(theme.fg_secondary)
-                                .child(format!("{}  ({})", ws.name, ws.root_path)),
-                        ),
+                        .child(trunc_text(
+                            13.0,
+                            theme.fg_secondary,
+                            format!("{}  ({})", ws.name, ws.root_path),
+                        )),
                 )
                 .child(trailing),
         )
@@ -335,18 +332,14 @@ impl WorkspaceView {
         let mut content = v_stack(18.0).w_full().max_w(px(560.0)).child(
             v_stack(6.0)
                 .child(
-                    div()
-                        .text_size(px(22.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "chat.welcome_title")),
+                    text_el(22.0, theme.fg_primary, tr!(cx, "chat.welcome_title"))
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "chat.welcome_subtitle")),
-                ),
+                .child(text_el(
+                    13.0,
+                    theme.fg_muted,
+                    tr!(cx, "chat.welcome_subtitle"),
+                )),
         );
 
         if let Some(ws) = &active_ws {

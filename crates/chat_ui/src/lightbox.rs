@@ -19,9 +19,9 @@ use gpui::{
 use nmd_base::format::format_byte_size;
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, Theme, UiSize, h_between,
-    h_flex, h_stack, overlay_backdrop_transition, overlay_surface_transition, tooltip_text, v_flex,
-    v_stack,
+    ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, StyledExt, Theme, UiSize,
+    h_between_gap, h_flex, h_stack, overlay_backdrop_transition, overlay_surface_transition,
+    shrink0_text, text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use crate::image_cache::{
@@ -690,15 +690,14 @@ impl Render for ImageLightboxView {
         );
         let hover_bg = theme.bg_control_hover;
 
-        let mut left_header = h_stack(8.0).min_w_0().flex_1();
+        let mut left_header = h_stack(8.0).flex_min_w_0();
 
         if total_images > 1 {
             left_header = left_header.child(
                 div()
                     .debug_selector(|| "lightbox-counter".to_string())
                     .flex_shrink_0()
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .pad_xy(8.0, 2.0)
                     .rounded_full()
                     .bg(theme.bg_control)
                     .text_size(px(11.5))
@@ -708,24 +707,11 @@ impl Render for ImageLightboxView {
             );
         }
 
-        left_header = left_header.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(title),
-        );
+        left_header = left_header
+            .child(trunc_text(13.0, theme.fg_primary, title).font_weight(FontWeight::MEDIUM));
 
         if let Some(meta) = meta_text {
-            left_header = left_header.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_muted)
-                    .child(meta),
-            );
+            left_header = left_header.child(shrink0_text(11.5, theme.fg_muted, meta));
         }
 
         type ToolAction = fn(&mut ImageLightboxView, &mut Context<ImageLightboxView>);
@@ -864,8 +850,7 @@ impl Render for ImageLightboxView {
             }
         }
 
-        let header = h_between()
-            .gap(px(12.0))
+        let header = h_between_gap(12.0)
             .w_full()
             .h(px(46.0))
             .px(px(14.0))
@@ -914,30 +899,17 @@ impl Render for ImageLightboxView {
                         .color(theme.fg_muted),
                 )
                 .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "lightbox.load_failed")),
+                    text_el(13.0, theme.fg_primary, tr!(cx, "lightbox.load_failed"))
+                        .font_weight(FontWeight::MEDIUM),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .child(reason.clone()),
-                )
+                .child(text_el(12.0, theme.fg_muted, reason.clone()))
                 .into_any_element()
         } else {
             v_stack(8.0)
                 .items_center()
                 .justify_center()
                 .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "lightbox.loading")),
-                )
+                .child(text_el(12.5, theme.fg_muted, tr!(cx, "lightbox.loading")))
                 .into_any_element()
         };
 
@@ -1031,18 +1003,15 @@ impl Render for ImageLightboxView {
             .px(px(14.0))
             .border_t_1()
             .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(if total_images > 1 {
-                        tr!(cx, "lightbox.controls_hint_gallery")
-                    } else {
-                        tr!(cx, "lightbox.controls_hint")
-                    }),
-            );
+            .child(trunc_text(
+                11.0,
+                theme.fg_muted,
+                if total_images > 1 {
+                    tr!(cx, "lightbox.controls_hint_gallery")
+                } else {
+                    tr!(cx, "lightbox.controls_hint")
+                },
+            ));
 
         let surface = v_flex()
             .id("image-lightbox-dialog")
@@ -1050,10 +1019,7 @@ impl Render for ImageLightboxView {
             .track_focus(&self.focus_handle)
             .w(px(dialog_w))
             .h(px(dialog_h))
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
+            .surface(16.0, theme.border_strong, theme.bg_popover)
             .shadow(theme.shadow_popover.clone())
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

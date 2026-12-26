@@ -8,13 +8,15 @@ use gpui::{
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use nmd_i18n::{reveal_file_label, tr};
-use nmd_ui::{ActiveTheme, IconName, Theme, h_flex, h_stack, tooltip_text, v_flex};
+use nmd_ui::{
+    ActiveTheme, IconName, StyledExt, Theme, h_flex, h_stack, text_el, tooltip_text, v_flex,
+};
 
 use crate::diff_body::DiffBodyElement;
 use crate::diff_stats::{FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
 use crate::diff_theme::{ActiveDiffTheme, DiffThemeColors};
 use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
-use crate::utils::{expand_footer_bar, on_stop_click, text_el};
+use crate::utils::{expand_footer_bar, on_stop_click};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -108,8 +110,7 @@ pub fn render_diff_card(
     if file.truncated && (ctx.expanded_all || total_lines <= INITIAL_VISIBLE_DIFF_LINES) {
         root = root.child(
             text_el(11.0, theme.fg_muted, tr!(cx, "chat.diff_truncated"))
-                .px(px(12.0))
-                .py(px(5.0))
+                .pad_xy(12.0, 5.0)
                 .border_t_1()
                 .border_color(theme.border_subtle),
         );

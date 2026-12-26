@@ -6,7 +6,7 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     StyledText, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use nmd_ui::{HorizontalScrollArea, ScrollArea, Scrollbar, v_flex, v_stack};
+use nmd_ui::{HorizontalScrollArea, ScrollArea, Scrollbar, StyledExt, v_flex, v_stack};
 
 use super::common::{
     advance_clock, assert_idle_frames, click_point, drag_points, init_light_view, mouse_move,
@@ -443,8 +443,7 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
                             div()
                                 .min_w_full()
                                 .whitespace_nowrap()
-                                .px(px(12.0))
-                                .py(px(10.0))
+                                .pad_xy(12.0, 10.0)
                                 .child(StyledText::new(self.wide_code.clone())),
                         ),
                 )
@@ -456,8 +455,7 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
                             div()
                                 .min_w_full()
                                 .whitespace_nowrap()
-                                .px(px(12.0))
-                                .py(px(10.0))
+                                .pad_xy(12.0, 10.0)
                                 .child(StyledText::new("short")),
                         ),
                 )

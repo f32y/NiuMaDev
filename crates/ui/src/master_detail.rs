@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use crate::scroll_area::ScrollArea;
-use crate::styled_ext::{h_between, h_stack, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, h_between_gap, h_stack, trunc_text, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type DetailMouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -169,11 +169,7 @@ impl RenderOnce for MasterDetailLayout {
             detail_scroll_area = detail_scroll_area.py(py_val);
         }
 
-        let mut detail = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(detail_scroll_area);
+        let mut detail = v_flex().flex_min_w_0().h_full().child(detail_scroll_area);
 
         if let Some(bg) = self.detail_bg {
             detail = detail.bg(bg);
@@ -208,10 +204,7 @@ impl RenderOnce for MasterDetailLayout {
         if self.bordered_card {
             root = root
                 .w_full()
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
+                .surface(12.0, theme.border_subtle, theme.bg_panel)
                 .overflow_hidden();
         } else {
             root = root.size_full();
@@ -224,10 +217,8 @@ impl RenderOnce for MasterDetailLayout {
                 (12.0, 18.0)
             };
 
-            let mut bar = h_between()
-                .gap(px(gap))
-                .px(px(pad_x))
-                .py(px(10.0))
+            let mut bar = h_between_gap(gap)
+                .pad_xy(pad_x, 10.0)
                 .border_b_1()
                 .border_color(theme.border_subtle);
 
@@ -361,17 +352,16 @@ impl RenderOnce for RailItem {
             )
         };
 
-        let label_el = div()
-            .min_w_0()
-            .truncate()
-            .text_size(px(12.5))
-            .font_weight(weight)
-            .text_color(if self.muted {
+        let label_el = trunc_text(
+            12.5,
+            if self.muted {
                 theme.fg_muted
             } else {
                 theme.fg_primary
-            })
-            .child(self.label);
+            },
+            self.label,
+        )
+        .font_weight(weight);
 
         let title_el: AnyElement = if self.title_badges.is_empty() {
             label_el.into_any_element()
@@ -387,16 +377,15 @@ impl RenderOnce for RailItem {
 
         let content: AnyElement = if let Some(subtitle) = self.subtitle {
             v_stack(2.0)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .child(title_el)
                 .child(subtitle)
                 .into_any_element()
         } else {
-            div().flex_1().min_w_0().child(title_el).into_any_element()
+            div().flex_min_w_0().child(title_el).into_any_element()
         };
 
-        let mut main = h_stack(gap).flex_1().min_w_0();
+        let mut main = h_stack(gap).flex_min_w_0();
 
         if let Some(leading) = self.leading {
             main = main.child(div().flex_shrink_0().child(leading));
@@ -404,12 +393,10 @@ impl RenderOnce for RailItem {
 
         main = main.child(content);
 
-        let mut row = h_between()
+        let mut row = h_between_gap(gap)
             .id(self.id)
-            .gap(px(gap))
             .w_full()
-            .px(px(pad_x))
-            .py(px(pad_y))
+            .pad_xy(pad_x, pad_y)
             .rounded(px(radius))
             .cursor_pointer()
             .hover(move |style| style.bg(hover_bg))

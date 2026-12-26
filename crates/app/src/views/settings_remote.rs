@@ -20,7 +20,7 @@ use nmd_remote_core::protocol::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
-    TextInputView, UiSize, UiTone, h_between, h_stack, v_stack,
+    StyledExt, TextInputView, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, v_stack,
 };
 use qrcode::{Color, QrCode};
 
@@ -426,11 +426,12 @@ impl Render for RemoteSettingsPanel {
         let theme = cx.theme().clone();
 
         let Some(status) = self.status.clone() else {
-            return div()
-                .text_size(px(13.0))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "settings.remote_runtime_waiting"))
-                .into_any_element();
+            return text_el(
+                13.0,
+                theme.fg_muted,
+                tr!(cx, "settings.remote_runtime_waiting"),
+            )
+            .into_any_element();
         };
 
         let grouped_host_id = format_grouped_device_id(status.host_id.as_str());
@@ -467,10 +468,7 @@ impl Render for RemoteSettingsPanel {
 
         // 2. LAN group
         let lan_chips = if status.lan_addresses.is_empty() {
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "settings.remote_lan_none"))
+            text_el(12.0, theme.fg_muted, tr!(cx, "settings.remote_lan_none"))
         } else {
             let mut row = div().flex().flex_wrap().gap(px(6.0));
             for addr in &status.lan_addresses {
@@ -488,7 +486,7 @@ impl Render for RemoteSettingsPanel {
             toggle("remote-lan-announce", lan_announce, "settings.remote_lan_announce", desc: "settings.remote_lan_announce_desc");
             row(
                 SettingRow::new(tr!(cx, "settings.remote_lan_addresses")).control(
-                    h_stack(6.0).flex_wrap()
+                    h_wrap(6.0)
                         .child(lan_chips)
                         .when(status.lan_wt_active, |el| {
                             el.child(Badge::new(tr!(cx, "settings.remote_lan_wt_active")).tone(UiTone::Ok))
@@ -588,8 +586,7 @@ impl Render for RemoteSettingsPanel {
             div()
                 .w_full()
                 .min_w_0()
-                .px(px(16.0))
-                .py(px(8.0))
+                .pad_xy(16.0, 8.0)
                 .text_size(px(12.0))
                 .text_color(theme.danger)
                 .child(label)
@@ -637,35 +634,30 @@ impl Render for RemoteSettingsPanel {
             h_stack(20.0)
                 .w_full()
                 .min_w_0()
-                .px(px(16.0))
-                .py(px(16.0))
+                .pad_xy(16.0, 16.0)
                 .child(render_qr_code(qr_matrix, px(188.0)))
                 .child(
                     v_stack(10.0)
-                        .flex_1()
-                        .min_w_0()
+                        .flex_min_w_0()
                         .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(
+                            text_el(
+                                13.0,
+                                theme.fg_primary,
+                                tr!(
                                     cx,
                                     "settings.remote_pair_remaining",
                                     seconds = remaining_secs,
                                     attempts = pairing.remaining_attempts
-                                )),
+                                ),
+                            )
+                            .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(12.0))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "settings.remote_pair_desc")),
+                            text_el(12.0, theme.fg_muted, tr!(cx, "settings.remote_pair_desc"))
+                                .min_w_0(),
                         )
                         .child(
-                            h_stack(6.0)
-                                .flex_wrap()
+                            h_wrap(6.0)
                                 .child(
                                     Button::new(
                                         "remote-qr-mode-app",
@@ -702,8 +694,7 @@ impl Render for RemoteSettingsPanel {
                                 }),
                         )
                         .child(
-                            h_stack(8.0)
-                                .flex_wrap()
+                            h_wrap(8.0)
                                 .child(
                                     Button::new(
                                         "remote-copy-pair-link",
@@ -758,15 +749,10 @@ impl Render for RemoteSettingsPanel {
                 .w_full()
                 .min_w_0()
                 .gap(px(16.0))
-                .px(px(16.0))
-                .py(px(12.0))
+                .pad_xy(16.0, 12.0)
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "settings.remote_pair_desc")),
+                    text_el(12.5, theme.fg_muted, tr!(cx, "settings.remote_pair_desc"))
+                        .flex_min_w_0(),
                 )
                 .child(
                     div()
@@ -796,8 +782,7 @@ impl Render for RemoteSettingsPanel {
                 div()
                     .w_full()
                     .min_w_0()
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .pad_xy(16.0, 12.0)
                     .text_size(px(12.5))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "settings.remote_devices_empty")),
@@ -851,16 +836,13 @@ impl Render for RemoteSettingsPanel {
                 );
 
                 devices_group = devices_group.row(
-                    h_between()
+                    h_between_gap(12.0)
                         .w_full()
                         .min_w_0()
-                        .gap(px(12.0))
-                        .px(px(16.0))
-                        .py(px(10.0))
+                        .pad_xy(16.0, 10.0)
                         .child(
                             h_stack(10.0)
-                                .flex_1()
-                                .min_w_0()
+                                .flex_min_w_0()
                                 .child(
                                     Icon::new(IconName::Monitor)
                                         .size(px(16.0))
@@ -868,21 +850,12 @@ impl Render for RemoteSettingsPanel {
                                 )
                                 .child(
                                     v_stack(2.0)
-                                        .flex_1()
-                                        .min_w_0()
+                                        .flex_min_w_0()
                                         .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.fg_primary)
-                                                .child(device.name),
+                                            text_el(13.0, theme.fg_primary, device.name)
+                                                .font_weight(FontWeight::MEDIUM),
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(theme.fg_muted)
-                                                .child(subtitle),
-                                        ),
+                                        .child(text_el(11.5, theme.fg_muted, subtitle)),
                                 ),
                         )
                         .child(badges),

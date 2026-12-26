@@ -27,8 +27,8 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
     DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
-    UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, h_between, h_flex, h_stack,
-    tooltip_text, v_flex, v_stack,
+    StyledExt, UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, center_box, h_between,
+    h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
@@ -962,12 +962,7 @@ impl RightSidebarPane {
         let fg_muted = theme.fg_muted;
         let bg_frame = theme.bg_frame;
 
-        let mut tabs_viewport = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden();
+        let mut tabs_viewport = div().relative().flex_min_w_0().h_full().overflow_hidden();
 
         if self.panel_state.open_tabs.is_empty() {
             tabs_row = tabs_row.child(
@@ -1189,8 +1184,7 @@ impl RightSidebarPane {
             .child(left_spacer)
             .child(
                 h_between()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .h_full()
                     .gap(px(4.0))
                     .child(tabs_viewport)
@@ -1361,19 +1355,14 @@ impl RightSidebarPane {
                     .into_any_element()
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(11.5))
+                text_el(11.5, text_color, title)
+                    .ellipsis()
                     .line_height(px(16.0))
                     .font_weight(if is_active {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
-                    })
-                    .text_color(text_color)
-                    .truncate()
-                    .child(title),
+                    }),
             )
             .when(badge_count > 0, |el| {
                 el.child(Badge::new(badge_count.to_string()).tone(UiTone::Warn))
@@ -1416,11 +1405,9 @@ impl RightSidebarPane {
             .items_center()
             .justify_center()
             .size_full()
-            .px(px(20.0))
-            .py(px(24.0))
+            .pad_xy(20.0, 24.0)
             .child(
-                h_flex()
-                    .justify_center()
+                center_box()
                     .size(px(40.0))
                     .rounded(px(10.0))
                     .bg(theme.bg_control)
@@ -1431,21 +1418,15 @@ impl RightSidebarPane {
                     ),
             )
             .child(
-                div()
-                    .text_size(px(13.5))
+                text_el(13.5, theme.fg_primary, tr!(cx, "side_chat.empty_title"))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .text_center()
-                    .child(tr!(cx, "side_chat.empty_title")),
+                    .text_center(),
             )
             .child(
-                div()
+                text_el(12.0, theme.fg_muted, tr!(cx, "side_chat.empty_desc"))
                     .max_w(px(280.0))
-                    .text_size(px(12.0))
                     .line_height(px(18.0))
-                    .text_color(theme.fg_muted)
-                    .text_center()
-                    .child(tr!(cx, "side_chat.empty_desc")),
+                    .text_center(),
             )
             .child(
                 Button::new("right-sidebar-empty-new-btn", tr!(cx, "side_chat.new_tab"))
@@ -1468,12 +1449,13 @@ impl RightSidebarPane {
                 .border_t_1()
                 .border_color(theme.border_subtle)
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .mb(px(4.0))
-                        .child(tr!(cx, "side_chat.hidden_section_title")),
+                    text_el(
+                        11.0,
+                        theme.fg_muted,
+                        tr!(cx, "side_chat.hidden_section_title"),
+                    )
+                    .font_weight(FontWeight::MEDIUM)
+                    .mb(px(4.0)),
                 );
 
             for entry in hidden {
@@ -1501,8 +1483,7 @@ impl RightSidebarPane {
                         .items_center()
                         .justify_between()
                         .gap(px(6.0))
-                        .px(px(8.0))
-                        .py(px(6.0))
+                        .pad_xy(8.0, 6.0)
                         .rounded(px(7.0))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
@@ -1513,18 +1494,9 @@ impl RightSidebarPane {
                         })
                         .child(
                             h_stack(6.0)
-                                .flex_1()
-                                .min_w_0()
+                                .flex_min_w_0()
                                 .child(Icon::new(IconName::Sparkles).size(px(12.0)).color(fg_muted))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.fg_primary)
-                                        .truncate()
-                                        .child(title),
-                                ),
+                                .child(text_el(12.0, theme.fg_primary, title).ellipsis()),
                         )
                         .child(
                             IconButton::new(

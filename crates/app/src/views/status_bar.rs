@@ -19,7 +19,7 @@ use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
     ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, RenderCounter,
-    h_stack, tooltip_text, v_stack,
+    StyledExt, h_stack, text_el, tooltip_text, v_stack,
 };
 
 use super::settings_helpers::observe_theme_locale;
@@ -304,8 +304,7 @@ impl StatusBar {
 
                 let mut sheet = v_stack(2.0).w(px(230.0)).p(px(6.0)).child(
                     div()
-                        .px(px(8.0))
-                        .py(px(4.0))
+                        .pad_xy(8.0, 4.0)
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg_muted)
@@ -327,8 +326,7 @@ impl StatusBar {
                     let row = h_stack(8.0)
                         .id(SharedString::from(format!("status-bar-row-{item_id:?}")))
                         .w_full()
-                        .px(px(8.0))
-                        .py(px(6.0))
+                        .pad_xy(8.0, 6.0)
                         .rounded(px(8.0))
                         .cursor_pointer()
                         .hover(move |s| s.bg(row_hover))
@@ -338,12 +336,7 @@ impl StatusBar {
                             });
                         })
                         .child(Checkbox::new(toggle_id, item.visible))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.fg_primary)
-                                .child(label),
-                        );
+                        .child(text_el(12.5, theme.fg_primary, label));
                     sheet = sheet.child(row);
                 }
 
@@ -359,8 +352,7 @@ impl Render for StatusBar {
         let entries = self.render_visible_items(cx);
 
         let mut left = h_stack(8.0)
-            .min_w_0()
-            .flex_1()
+            .flex_min_w_0()
             .font_family(theme.mono_font_family.clone())
             .text_size(px(11.0))
             .text_color(theme.fg_muted);

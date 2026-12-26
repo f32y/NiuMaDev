@@ -1,4 +1,4 @@
-use gpui::{Div, Hsla, Pixels, Styled, div, px};
+use gpui::{Div, Fill, Hsla, IntoElement, ParentElement, Pixels, Styled, div, px};
 
 use crate::theme::Theme;
 
@@ -32,12 +32,69 @@ pub fn h_between() -> Div {
     div().flex().items_center().justify_between()
 }
 
+/// Horizontal centered flex row with space-between justification and uniform gap.
+#[inline]
+pub fn h_between_gap(gap_px: f32) -> Div {
+    h_between().gap(px(gap_px))
+}
+
+/// Flex container centered along both horizontal and vertical axes.
+#[inline]
+pub fn center_box() -> Div {
+    h_flex().justify_center()
+}
+
+/// Wrapping horizontal centered flex row with uniform gap in logical pixels.
+#[inline]
+pub fn h_wrap(gap_px: f32) -> Div {
+    h_stack(gap_px).flex_wrap()
+}
+
+/// Single-style text container with explicit font size and foreground color.
+#[inline]
+pub fn text_el(size_px: f32, color: impl Into<Hsla>, text: impl IntoElement) -> Div {
+    div().text_size(px(size_px)).text_color(color).child(text)
+}
+
+/// Single-line truncating text element (`min_w_0 + truncate`) with font size and color.
+#[inline]
+pub fn trunc_text(size_px: f32, color: impl Into<Hsla>, text: impl IntoElement) -> Div {
+    text_el(size_px, color, text).min_w_0().truncate()
+}
+
+/// Non-shrinking label element (`flex_shrink_0`) with font size and color.
+#[inline]
+pub fn shrink0_text(size_px: f32, color: impl Into<Hsla>, text: impl IntoElement) -> Div {
+    text_el(size_px, color, text).flex_shrink_0()
+}
+
 /// Zero-cost layout conveniences for GPUI `Styled` containers.
 pub trait StyledExt: Styled + Sized {
     /// Marks a flex child as shrinkable with single-line ellipsis truncation.
     #[inline]
     fn ellipsis(self) -> Self {
         self.flex_1().min_w_0().truncate()
+    }
+
+    /// Marks a flex child as growable without overflowing its container width.
+    #[inline]
+    fn flex_min_w_0(self) -> Self {
+        self.flex_1().min_w_0()
+    }
+
+    /// Applies horizontal and vertical padding in logical pixels.
+    #[inline]
+    fn pad_xy(self, x_px: f32, y_px: f32) -> Self {
+        self.px(px(x_px)).py(px(y_px))
+    }
+
+    /// Applies rounded corners, a 1px border, border color, and background fill.
+    #[inline]
+    fn surface(self, radius_px: f32, border_color: impl Into<Hsla>, bg: impl Into<Fill>) -> Self {
+        self.rounded(px(radius_px))
+            .border_1()
+            .border_color(border_color)
+            .bg(bg)
     }
 }
 

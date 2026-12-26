@@ -18,15 +18,13 @@ use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Divider, DotPulseSpinner, EdgeFadeMask,
     Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, PromptCaretIndicator, ScrollArea,
-    ShimmerText, StyledExt, UiSize, UiTone, h_between, h_stack, render_rotating_chevron,
+    ShimmerText, StyledExt, UiSize, UiTone, h_between_gap, h_stack, render_rotating_chevron,
+    shrink0_text, text_el,
 };
 
 use crate::subagent_card::format_operation_text;
 use crate::subagent_header::display_subagent_label;
-use crate::utils::{
-    card_shell, hover_stop_action_btn, section_count_header, shrink0_text, stop_prop_button,
-    text_el,
-};
+use crate::utils::{card_shell, hover_stop_action_btn, section_count_header, stop_prop_button};
 use crate::{
     background_task_status_icon, format_background_task_elapsed, format_subagent_elapsed,
     is_background_task_active, subagent_status_icon_for,
@@ -242,19 +240,16 @@ pub fn render_running_items_tray(
     let hover_bg = theme.bg_control;
     let on_toggle = Rc::clone(&handlers.on_toggle_panel);
 
-    let header = h_between()
+    let header = h_between_gap(10.0)
         .id("running-items-header")
-        .gap(px(10.0))
         .w_full()
-        .px(px(12.0))
-        .py(px(6.5))
+        .pad_xy(12.0, 6.5)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(move |_ev: &ClickEvent, window, cx| on_toggle(window, cx))
         .child(
             h_stack(7.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(leading_icon)
                 .child(title_node)
                 .child(text_el(12.0, theme.fg_muted, latest_detail).ellipsis()),
@@ -441,8 +436,7 @@ fn render_tray_item_row(spec: RunningItemSpec, expanded_style: bool, cx: &App) -
     let on_open = spec.on_open;
 
     let mut left = h_stack(7.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .child(spec.icon)
         .child(render_item_label(spec.label, spec.mono_label, cx));
 
@@ -483,12 +477,10 @@ fn render_tray_item_row(spec: RunningItemSpec, expanded_style: bool, cx: &App) -
         row_group.clone()
     };
 
-    let mut row = h_between()
+    let mut row = h_between_gap(8.0)
         .id(row_id)
-        .gap(px(8.0))
         .w_full()
-        .px(px(if expanded_style { 12.0 } else { 8.0 }))
-        .py(px(6.0))
+        .pad_xy(if expanded_style { 12.0 } else { 8.0 }, 6.0)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(move |_ev: &ClickEvent, window, cx| on_open(window, cx))

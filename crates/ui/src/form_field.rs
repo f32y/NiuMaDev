@@ -10,7 +10,9 @@ use gpui::{
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
 use crate::icon::Icon;
-use crate::styled_ext::{Disableable, UiSize, h_between, h_stack, v_flex, v_stack};
+use crate::styled_ext::{
+    Disableable, StyledExt, UiSize, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
+};
 use crate::text_input::TextInputView;
 use crate::theme::ActiveTheme;
 
@@ -71,38 +73,21 @@ impl RenderOnce for FormField {
         }
 
         let label_el = if self.compact {
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(self.label)
+            text_el(11.0, theme.fg_muted, self.label)
         } else {
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(self.label)
+            text_el(12.0, theme.fg_primary, self.label).font_weight(FontWeight::MEDIUM)
         };
 
         field = field.child(label_el);
 
         if let Some(description) = self.description {
-            field = field.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_muted)
-                    .child(description),
-            );
+            field = field.child(text_el(11.5, theme.fg_muted, description));
         }
 
         field = field.child(self.control);
 
         if let Some(error) = self.error {
-            field = field.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.danger)
-                    .child(error),
-            );
+            field = field.child(text_el(11.5, theme.danger, error));
         }
 
         field
@@ -225,7 +210,7 @@ impl FilterChipBar {
 impl RenderOnce for FilterChipBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut bar = h_stack(self.gap).flex_wrap();
+        let mut bar = h_wrap(self.gap);
 
         for (index, item) in self.items.into_iter().enumerate() {
             let active = index == self.selected_index;
@@ -274,12 +259,11 @@ impl RenderOnce for FilterChipBar {
             chip = chip.child(item.label);
 
             if let Some(count) = item.count {
-                chip = chip.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(if active { theme.accent } else { theme.fg_muted })
-                        .child(count.to_string()),
-                );
+                chip = chip.child(text_el(
+                    11.0,
+                    if active { theme.accent } else { theme.fg_muted },
+                    count.to_string(),
+                ));
             }
 
             if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {
@@ -345,7 +329,7 @@ impl PathInputField {
 
 impl RenderOnce for PathInputField {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut input_slot = div().flex_1().min_w_0().child(self.input);
+        let mut input_slot = div().flex_min_w_0().child(self.input);
 
         if let Some(selector) = self.debug_selector {
             input_slot = input_slot.debug_selector(move || selector.to_string());
@@ -373,7 +357,7 @@ impl RenderOnce for PathInputField {
 
 impl RenderOnce for SecretInputField {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut input_slot = div().flex_1().min_w_0().child(self.input);
+        let mut input_slot = div().flex_min_w_0().child(self.input);
 
         if let Some(selector) = self.debug_selector {
             input_slot = input_slot.debug_selector(move || selector.to_string());
@@ -483,19 +467,11 @@ impl RenderOnce for InlineImportDrawer {
 
         let mut drawer = v_stack(8.0)
             .p(px(12.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(border_color)
-            .bg(theme.bg_frame)
+            .surface(10.0, border_color, theme.bg_frame)
             .child(self.body);
 
         if let Some(error) = self.error {
-            drawer = drawer.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(error),
-            );
+            drawer = drawer.child(text_el(12.0, theme.danger, error));
         }
 
         let mut actions = h_stack(6.0);
@@ -520,7 +496,7 @@ impl RenderOnce for InlineImportDrawer {
         }
 
         let footer = if let Some(leading) = self.leading_action {
-            h_between().gap(px(8.0)).child(leading).child(actions)
+            h_between_gap(8.0).child(leading).child(actions)
         } else {
             h_stack(8.0).justify_end().child(actions)
         };

@@ -21,7 +21,7 @@ use nmd_protocol::token_usage::{
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, Memoized,
     OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    Spinner, UiSize, UiTone, h_between, h_stack, v_flex, v_stack,
+    Spinner, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
 };
 
 use self::breakdown_sessions::{
@@ -253,9 +253,8 @@ impl Render for TokenStatsSettingsPanel {
             this.trigger_force_refresh(cx);
         }));
 
-        let toolbar = h_between()
+        let toolbar = h_between_gap(10.0)
             .flex_wrap()
-            .gap(px(10.0))
             .child(
                 h_stack(6.0)
                     .text_size(px(11.0))
@@ -270,8 +269,7 @@ impl Render for TokenStatsSettingsPanel {
                     .child(tr!(cx, "token_usage.source_hint")),
             )
             .child(
-                h_stack(8.0)
-                    .flex_wrap()
+                h_wrap(8.0)
                     .child(range_control)
                     .child(agent_select)
                     .child(refresh_btn),
@@ -332,14 +330,9 @@ impl Render for TokenStatsSettingsPanel {
         }
         if snapshot_status == TokenUsageStatus::Error && !has_any_snapshot_data {
             root = root.child(
-                h_between()
-                    .gap(px(12.0))
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.danger.opacity(0.28))
-                    .bg(theme.danger.opacity(0.08))
+                h_between_gap(12.0)
+                    .pad_xy(14.0, 12.0)
+                    .surface(12.0, theme.danger.opacity(0.28), theme.danger.opacity(0.08))
                     .child(
                         div()
                             .flex()
@@ -355,19 +348,15 @@ impl Render for TokenStatsSettingsPanel {
                                 v_stack(2.0)
                                     .min_w_0()
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .child(tr!(cx, "token_usage.error_title")),
+                                        text_el(
+                                            12.0,
+                                            theme.fg_primary,
+                                            tr!(cx, "token_usage.error_title"),
+                                        )
+                                        .font_weight(FontWeight::SEMIBOLD),
                                     )
                                     .when_some(snapshot_error.clone(), |el, err| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(theme.fg_muted)
-                                                .child(err),
-                                        )
+                                        el.child(text_el(11.0, theme.fg_muted, err))
                                     }),
                             ),
                     )
@@ -391,18 +380,14 @@ impl Render for TokenStatsSettingsPanel {
                         .items_center()
                         .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
                         .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(cx, "token_usage.loading_title")),
+                            text_el(13.0, theme.fg_primary, tr!(cx, "token_usage.loading_title"))
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "token_usage.loading_desc")),
-                        ),
+                        .child(text_el(
+                            11.5,
+                            theme.fg_muted,
+                            tr!(cx, "token_usage.loading_desc"),
+                        )),
                 ),
             );
 
@@ -455,8 +440,7 @@ impl Render for TokenStatsSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_stat_card(
                         "total-tokens",
                         tr!(cx, "token_usage.kpi_total_tokens"),
@@ -470,8 +454,7 @@ impl Render for TokenStatsSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_stat_card(
                         "est-cost",
                         tr!(cx, "token_usage.kpi_est_cost"),
@@ -485,8 +468,7 @@ impl Render for TokenStatsSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_stat_card(
                         "active-days",
                         tr!(cx, "token_usage.kpi_active_days"),
@@ -500,8 +482,7 @@ impl Render for TokenStatsSettingsPanel {
                 div()
                     .flex()
                     .items_stretch()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .child(render_stat_card(
                         "cache-share",
                         tr!(cx, "token_usage.kpi_cache_share"),
@@ -573,25 +554,27 @@ impl Render for TokenStatsSettingsPanel {
 
         // Agent breakdown section (only on Overview when agents are present).
         if view_model.effective_agent == "all" && !view_model.agent_rows.is_empty() {
-            let mut section_header = h_between().gap(px(12.0)).child(
+            let mut section_header = h_between_gap(12.0).child(
                 v_flex()
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "token_usage.providers_section_title")),
+                        text_el(
+                            12.0,
+                            theme.fg_primary,
+                            tr!(cx, "token_usage.providers_section_title"),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        div()
-                            .mt(px(2.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(
+                        text_el(
+                            11.0,
+                            theme.fg_muted,
+                            tr!(
                                 cx,
                                 "token_usage.providers_summary",
                                 count = view_model.agent_rows.len()
-                            )),
+                            ),
+                        )
+                        .mt(px(2.0)),
                     ),
             );
 
@@ -608,12 +591,8 @@ impl Render for TokenStatsSettingsPanel {
 
                 section_header = section_header.child(
                     h_stack(4.0)
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_frame)
+                        .pad_xy(8.0, 2.0)
+                        .surface(6.0, theme.border_subtle, theme.bg_frame)
                         .text_size(px(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg_muted)

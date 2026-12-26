@@ -11,8 +11,8 @@ use nmd_base::format::format_byte_size;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{HtmlRenderRef, clamp_html_render_height};
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, Spinner, Theme, UiSize, h_between, h_flex, h_stack,
-    tooltip_text, v_stack,
+    ActiveTheme, Icon, IconButton, IconName, Spinner, StyledExt, Theme, UiSize, center_box,
+    h_between_gap, h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use super::manager::{HtmlFramePhase, HtmlFrameSnapshot, HtmlFrameSource};
@@ -63,11 +63,9 @@ pub fn render_tool_html_render_card(
     let accent_soft = theme.accent_soft;
 
     let mut header_left = h_stack(8.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .child(
-            h_flex()
-                .justify_center()
+            center_box()
                 .size(px(22.0))
                 .rounded(px(6.0))
                 .bg(theme.accent_soft)
@@ -79,13 +77,8 @@ pub fn render_tool_html_render_card(
                 ),
         )
         .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(render.title.clone()),
+            trunc_text(12.5, theme.fg_primary, render.title.clone())
+                .font_weight(FontWeight::MEDIUM),
         );
 
     if render.byte_length > 0 {
@@ -94,8 +87,7 @@ pub fn render_tool_html_render_card(
         header_left = header_left.child(
             div()
                 .flex_shrink_0()
-                .px(px(6.0))
-                .py(px(1.0))
+                .pad_xy(6.0, 1.0)
                 .rounded(px(5.0))
                 .bg(theme.bg_control)
                 .text_size(px(10.5))
@@ -167,10 +159,7 @@ pub fn render_tool_html_render_card(
             .gap(px(4.0))
             .h(px(24.0))
             .px(px(8.0))
-            .rounded(px(6.0))
-            .bg(theme.bg_control)
-            .border_1()
-            .border_color(theme.border_subtle)
+            .surface(6.0, theme.border_subtle, theme.bg_control)
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg_secondary)
@@ -217,10 +206,7 @@ pub fn render_tool_html_render_card(
             .gap(px(5.0))
             .h(px(26.0))
             .px(px(10.0))
-            .rounded(px(7.0))
-            .bg(accent_soft)
-            .border_1()
-            .border_color(theme.accent.opacity(0.32))
+            .surface(7.0, theme.accent.opacity(0.32), accent_soft)
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.accent)
@@ -255,11 +241,9 @@ pub fn render_tool_html_render_card(
         header_actions = header_actions.child(preview_btn);
     }
 
-    let mut header = h_between()
-        .gap(px(10.0))
+    let mut header = h_between_gap(10.0)
         .min_h(px(38.0))
-        .px(px(12.0))
-        .py(px(6.0))
+        .pad_xy(12.0, 6.0)
         .bg(theme.bg_panel)
         .child(header_left)
         .child(header_actions);
@@ -276,10 +260,7 @@ pub fn render_tool_html_render_card(
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_canvas)
+        .surface(10.0, theme.border_subtle, theme.bg_canvas)
         .overflow_hidden()
         .child(header);
 
@@ -342,10 +323,7 @@ pub fn render_html_preview_body(
                 .id(retry_id)
                 .h(px(24.0))
                 .px(px(8.0))
-                .rounded(px(6.0))
-                .bg(theme.bg_control)
-                .border_1()
-                .border_color(theme.border_subtle)
+                .surface(6.0, theme.border_subtle, theme.bg_control)
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
@@ -416,16 +394,14 @@ fn render_html_notice_box(
         .justify_between()
         .gap(px(10.0))
         .w_full()
-        .px(px(14.0))
-        .py(px(14.0))
+        .pad_xy(14.0, 14.0)
         .bg(theme.bg_canvas)
         .child(
             div()
                 .flex()
                 .items_start()
                 .gap(px(10.0))
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(
                     div()
                         .pt(px(1.0))
@@ -434,21 +410,11 @@ fn render_html_notice_box(
                 )
                 .child(
                     v_stack(4.0)
-                        .min_w_0()
-                        .flex_1()
+                        .flex_min_w_0()
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(title),
+                            text_el(12.5, theme.fg_primary, title).font_weight(FontWeight::MEDIUM),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.fg_muted)
-                                .child(detail),
-                        ),
+                        .child(text_el(12.0, theme.fg_muted, detail)),
                 ),
         );
 

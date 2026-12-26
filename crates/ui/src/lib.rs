@@ -87,7 +87,8 @@ pub use crate::stream_fade::{
     WAVE_STAGGER_MS, apply_stream_fade_to_highlights,
 };
 pub use crate::styled_ext::{
-    Disableable, Selectable, StyledExt, UiSize, UiTone, h_between, h_flex, h_stack, v_flex, v_stack,
+    Disableable, Selectable, StyledExt, UiSize, UiTone, center_box, h_between, h_between_gap,
+    h_flex, h_stack, h_wrap, shrink0_text, text_el, trunc_text, v_flex, v_stack,
 };
 pub use crate::text_area::{TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView};
 pub use crate::text_buffer::{

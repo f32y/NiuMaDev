@@ -12,7 +12,7 @@ use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_TOAST;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::popover_surface_div;
-use crate::styled_ext::{h_flex, v_stack};
+use crate::styled_ext::{StyledExt, center_box, text_el, v_stack};
 use crate::theme::ActiveTheme;
 
 pub const MAX_TOASTS: usize = 5;
@@ -225,22 +225,13 @@ impl RenderOnce for ToastViewport {
             let queue_for_close = self.queue.clone();
             let toast_id = entry.id;
 
-            let mut text_col = v_stack(2.0).flex_1().min_w_0().child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(entry.title),
+            let mut text_col = v_stack(2.0).flex_min_w_0().child(
+                text_el(13.0, theme.fg_primary, entry.title).font_weight(FontWeight::MEDIUM),
             );
 
             if let Some(description) = entry.description {
-                text_col = text_col.child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .text_color(theme.fg_muted)
-                        .child(description),
-                );
+                text_col = text_col
+                    .child(text_el(12.0, theme.fg_muted, description).line_height(px(16.0)));
             }
 
             let mut card = popover_surface_div(theme)
@@ -248,8 +239,7 @@ impl RenderOnce for ToastViewport {
                 .items_start()
                 .gap(px(10.0))
                 .w_full()
-                .px(px(14.0))
-                .py(px(11.0))
+                .pad_xy(14.0, 11.0)
                 .rounded(px(12.0))
                 .child(
                     div()
@@ -258,9 +248,8 @@ impl RenderOnce for ToastViewport {
                 )
                 .child(text_col)
                 .child(
-                    h_flex()
+                    center_box()
                         .id(("toast-dismiss", toast_id as usize))
-                        .justify_center()
                         .size(px(20.0))
                         .rounded_full()
                         .cursor_pointer()

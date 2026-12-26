@@ -11,7 +11,7 @@ use crate::assets::IconName;
 use crate::card::Card;
 use crate::icon::Icon;
 use crate::provider_assets::{ProviderIcon, ProviderLogo};
-use crate::styled_ext::{h_between, h_flex, h_stack, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, center_box, h_between_gap, h_stack, text_el, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -133,13 +133,8 @@ impl RankedBarRow {
             .child(self.value_primary);
 
         if let Some(secondary) = self.value_secondary {
-            value_box = value_box.child(
-                div()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(theme.fg_muted)
-                    .child(secondary),
-            );
+            value_box = value_box
+                .child(text_el(10.0, theme.fg_muted, secondary).font_weight(FontWeight::NORMAL));
         }
 
         let header = div()
@@ -154,8 +149,7 @@ impl RankedBarRow {
         let bar = proportion_track(self.ratio, self.bar_height, self.bar_color, theme);
 
         let meta_row = self.meta_left.map(|left| {
-            let mut row = h_between()
-                .gap(px(8.0))
+            let mut row = h_between_gap(8.0)
                 .text_size(px(10.5))
                 .text_color(theme.fg_muted);
 
@@ -190,10 +184,7 @@ impl RankedBarRow {
             let mut card = v_stack(4.0)
                 .id(id)
                 .p(px(7.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(border)
-                .bg(bg)
+                .surface(8.0, border, bg)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
                 .child(header)
@@ -418,8 +409,7 @@ impl RenderOnce for ProviderShareCard {
             theme.bg_frame.opacity(0.55)
         };
 
-        let mut meta_row = h_between()
-            .gap(px(6.0))
+        let mut meta_row = h_between_gap(6.0)
             .mt(px(9.0))
             .text_size(px(10.5))
             .text_color(theme.fg_muted);
@@ -435,27 +425,19 @@ impl RenderOnce for ProviderShareCard {
         let mut card = v_flex()
             .id(self.id)
             .p(px(12.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(border_color)
-            .bg(bg)
+            .surface(10.0, border_color, bg)
             .cursor_pointer()
             .hover(move |style| style.bg(hover_bg).border_color(hover_border))
             .child(
-                h_between()
-                    .gap(px(8.0))
+                h_between_gap(8.0)
                     .child(
                         h_stack(8.0)
                             .min_w_0()
                             .child(
-                                h_flex()
-                                    .justify_center()
+                                center_box()
                                     .size(px(27.0))
                                     .flex_shrink_0()
-                                    .rounded(px(7.0))
-                                    .border_1()
-                                    .border_color(theme.border_subtle)
-                                    .bg(theme.bg_panel)
+                                    .surface(7.0, theme.border_subtle, theme.bg_panel)
                                     .child(
                                         ProviderIcon::new(self.logo)
                                             .size(px(14.0))
@@ -466,27 +448,17 @@ impl RenderOnce for ProviderShareCard {
                                 v_flex()
                                     .min_w_0()
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
+                                        text_el(12.0, theme.fg_primary, self.title)
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .truncate()
-                                            .child(self.title),
+                                            .truncate(),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(theme.fg_muted)
-                                            .truncate()
-                                            .child(self.subtitle),
-                                    ),
+                                    .child(text_el(10.5, theme.fg_muted, self.subtitle).truncate()),
                             ),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(2.0))
+                            .pad_xy(6.0, 2.0)
                             .rounded(px(5.0))
                             .bg(theme.bg_control)
                             .font_family(theme.mono_font_family.clone())
@@ -500,7 +472,7 @@ impl RenderOnce for ProviderShareCard {
             .child(proportion_track(self.bar_ratio, px(5.5), theme.accent, theme).mt(px(7.0)));
 
         if self.flex_fill {
-            card = card.flex_1().min_w_0();
+            card = card.flex_min_w_0();
         }
         if let Some(on_click) = self.on_click {
             card = card.on_click(move |event, window, cx| on_click(event, window, cx));

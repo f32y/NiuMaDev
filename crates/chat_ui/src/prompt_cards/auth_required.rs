@@ -4,12 +4,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, px,
+    Styled, px,
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, StyledExt, UiSize, UiTone, blend_hsla, h_between,
-    h_stack,
+    ActiveTheme, Badge, Button, Icon, IconName, StyledExt, UiSize, UiTone, blend_hsla,
+    h_between_gap, h_stack, text_el,
 };
 
 use super::{
@@ -43,7 +43,7 @@ pub fn render_auth_required_card(
     let theme = cx.theme();
     let border_color = blend_hsla(theme.border_strong, theme.warn, 0.5);
 
-    let header = h_between().gap(px(8.0)).child(
+    let header = h_between_gap(8.0).child(
         h_stack(6.0)
             .min_w_0()
             .child(
@@ -52,11 +52,8 @@ pub fn render_auth_required_card(
                     .color(theme.warn),
             )
             .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "auth_required.title")),
+                text_el(12.5, theme.fg_primary, tr!(cx, "auth_required.title"))
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(Badge::new(model.provider_name.clone()).tone(UiTone::Warn)),
     );
@@ -65,13 +62,7 @@ pub fn render_auth_required_card(
         .debug_selector(|| "auth-required-card".to_string())
         .mb(px(8.0))
         .child(header)
-        .child(
-            div()
-                .text_size(px(12.5))
-                .line_height(px(18.0))
-                .text_color(theme.fg_secondary)
-                .child(model.hint_text.clone()),
-        );
+        .child(text_el(12.5, theme.fg_secondary, model.hint_text.clone()).line_height(px(18.0)));
 
     if let Some(command) = &model.login_command {
         let command_to_copy = command.clone();
@@ -83,24 +74,19 @@ pub fn render_auth_required_card(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(5.0))
+                .pad_xy(10.0, 5.0)
                 .child(
                     h_stack(6.0)
-                        .min_w_0()
-                        .flex_1()
+                        .flex_min_w_0()
                         .child(
                             Icon::new(IconName::Terminal)
                                 .size(px(12.0))
                                 .color(theme.fg_muted),
                         )
                         .child(
-                            div()
+                            text_el(11.5, theme.fg_primary, command.clone())
                                 .ellipsis()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_primary)
-                                .child(command.clone()),
+                                .font_family(theme.mono_font_family.clone()),
                         ),
                 )
                 .child(
@@ -132,8 +118,7 @@ pub fn render_auth_required_card(
                 truncate_preview(detail, 280),
             )
             .debug_selector(|| "auth-required-error-detail".to_string())
-            .px(px(10.0))
-            .py(px(6.0))
+            .pad_xy(10.0, 6.0)
             .rounded(px(8.0))
             .bg(theme.danger_soft),
         );

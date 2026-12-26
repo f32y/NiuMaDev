@@ -25,8 +25,9 @@ use nmd_storage::mcp::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, FilterChipBar, FilterChipItem, Icon, IconButton,
-    IconName, SelectOption, SettingGroup, SettingRow, Spinner, TextAreaView, TextInputEvent,
-    TextInputView, ToggleSwitch, UiSize, UiTone, h_between, h_stack, tooltip_text, v_stack,
+    IconName, SelectOption, SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView,
+    TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone, h_between_gap, h_stack, h_wrap,
+    text_el, tooltip_text, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -874,7 +875,7 @@ impl McpSettingsPanel {
             }
         }
 
-        let footer = div().px(px(16.0)).py(px(10.0)).child(inline_drawer_footer(
+        let footer = div().pad_xy(16.0, 10.0).child(inline_drawer_footer(
             self.editor_error.as_deref(),
             "mcp-editor-cancel",
             tr!(cx, "common.cancel"),
@@ -909,12 +910,11 @@ impl McpSettingsPanel {
         let mut discovered_col = v_stack(6.0);
 
         if self.discovered.is_empty() {
-            discovered_col = discovered_col.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "mcp.discovered_empty")),
-            );
+            discovered_col = discovered_col.child(text_el(
+                12.0,
+                theme.fg_muted,
+                tr!(cx, "mcp.discovered_empty"),
+            ));
         } else {
             for (idx, item) in self.discovered.iter().enumerate() {
                 let item_clone = item.clone();
@@ -922,36 +922,25 @@ impl McpSettingsPanel {
                 let count = item.servers.len();
 
                 discovered_col = discovered_col.child(
-                    h_between()
-                        .gap(px(10.0))
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_frame)
+                    h_between_gap(10.0)
+                        .pad_xy(10.0, 8.0)
+                        .surface(8.0, theme.border_subtle, theme.bg_frame)
                         .child(
                             v_stack(2.0)
                                 .min_w_0()
                                 .child(
                                     h_stack(6.0)
                                         .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.fg_primary)
-                                                .child(source_label),
+                                            text_el(12.5, theme.fg_primary, source_label)
+                                                .font_weight(FontWeight::MEDIUM),
                                         )
                                         .child(
                                             Badge::new(format!("{count}")).tone(UiTone::Neutral),
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.fg_muted)
-                                        .truncate()
-                                        .child(item.path.display().to_string()),
+                                    text_el(11.5, theme.fg_muted, item.path.display().to_string())
+                                        .truncate(),
                                 ),
                         )
                         .child(
@@ -1070,11 +1059,8 @@ impl McpSettingsPanel {
         let theme = cx.theme();
 
         let mut heading_row = h_stack(6.0).child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(tr!(cx, "mcp.approvals_title")),
+            text_el(13.0, theme.fg_primary, tr!(cx, "mcp.approvals_title"))
+                .font_weight(FontWeight::SEMIBOLD),
         );
 
         if !approvals.is_empty() {
@@ -1082,13 +1068,11 @@ impl McpSettingsPanel {
                 heading_row.child(Badge::new(approvals.len().to_string()).tone(UiTone::Ok));
         }
 
-        let mut section_header = h_between().flex_wrap().gap(px(8.0)).child(
-            v_stack(2.0).min_w_0().flex_1().child(heading_row).child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "mcp.approvals_desc")),
-            ),
+        let mut section_header = h_between_gap(8.0).flex_wrap().child(
+            v_stack(2.0)
+                .flex_min_w_0()
+                .child(heading_row)
+                .child(text_el(12.0, theme.fg_muted, tr!(cx, "mcp.approvals_desc"))),
         );
 
         if !approvals.is_empty() {
@@ -1126,8 +1110,7 @@ impl McpSettingsPanel {
         if approvals.is_empty() {
             group = group.row(
                 div()
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .pad_xy(16.0, 12.0)
                     .text_size(px(12.5))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "mcp.approvals_empty")),
@@ -1138,22 +1121,16 @@ impl McpSettingsPanel {
                 let dbg_server = entry.server_name.clone();
 
                 group = group.row(
-                    h_between()
-                        .gap(px(12.0))
-                        .px(px(16.0))
-                        .py(px(10.0))
+                    h_between_gap(12.0)
+                        .pad_xy(16.0, 10.0)
                         .child(
                             h_stack(8.0)
-                                .min_w_0()
-                                .flex_1()
+                                .flex_min_w_0()
                                 .child(Icon::new(IconName::Shield).size(px(14.0)).color(theme.ok))
                                 .child(
-                                    div()
-                                        .text_size(px(13.0))
+                                    text_el(13.0, theme.fg_primary, entry.server_name.clone())
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_primary)
-                                        .truncate()
-                                        .child(entry.server_name.clone()),
+                                        .truncate(),
                                 )
                                 .child(Badge::new(tr!(cx, "mcp.approvals_badge")).tone(UiTone::Ok)),
                         )
@@ -1317,40 +1294,36 @@ impl Render for McpSettingsPanel {
             }),
         );
 
-        let header = h_between()
-            .flex_wrap()
-            .gap(px(10.0))
-            .child(scope_pills)
-            .child(
-                h_stack(8.0)
-                    .child(
-                        Button::new("mcp-open-import", tr!(cx, "mcp.import_button"))
-                            .size(UiSize::Sm)
-                            .secondary()
-                            .icon(IconName::FolderOpen)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.editor_open = false;
-                                this.import_open = !this.import_open;
-                                this.import_error = None;
+        let header = h_between_gap(10.0).flex_wrap().child(scope_pills).child(
+            h_stack(8.0)
+                .child(
+                    Button::new("mcp-open-import", tr!(cx, "mcp.import_button"))
+                        .size(UiSize::Sm)
+                        .secondary()
+                        .icon(IconName::FolderOpen)
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.editor_open = false;
+                            this.import_open = !this.import_open;
+                            this.import_error = None;
 
-                                if this.import_open {
-                                    this.refresh_discovered(cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("mcp-add-server", tr!(cx, "mcp.add_server"))
-                            .debug_selector(|| "mcp-add-server".to_string())
-                            .size(UiSize::Sm)
-                            .primary()
-                            .icon(IconName::Plus)
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.open_editor(None, window, cx);
-                            })),
-                    ),
-            );
+                            if this.import_open {
+                                this.refresh_discovered(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("mcp-add-server", tr!(cx, "mcp.add_server"))
+                        .debug_selector(|| "mcp-add-server".to_string())
+                        .size(UiSize::Sm)
+                        .primary()
+                        .icon(IconName::Plus)
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.open_editor(None, window, cx);
+                        })),
+                ),
+        );
 
         let mut col = v_stack(14.0).child(header).child(idle_group);
 
@@ -1452,14 +1425,10 @@ impl Render for McpSettingsPanel {
                 })
             });
 
-            let mut title_row = h_stack(6.0)
-                .flex_wrap()
+            let mut title_row = h_wrap(6.0)
                 .child(
-                    div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(server.name.clone()),
+                    text_el(13.5, theme.fg_primary, server.name.clone())
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(Badge::new(transport_label).tone(UiTone::Neutral))
                 .child(Badge::new(scope_label).tone(UiTone::Accent));
@@ -1532,13 +1501,10 @@ impl Render for McpSettingsPanel {
                 title_row = title_row.child(badge);
             }
 
-            let mut left = v_stack(3.0).min_w_0().flex_1().child(title_row).child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .truncate()
-                    .child(summary),
-            );
+            let mut left = v_stack(3.0)
+                .flex_min_w_0()
+                .child(title_row)
+                .child(text_el(12.0, theme.fg_muted, summary).truncate());
 
             let error_detail = runtime_status
                 .filter(|st| st.state == SharedMcpState::Failed)
@@ -1546,13 +1512,7 @@ impl Render for McpSettingsPanel {
                 .or_else(|| verify_outcome.filter(|o| !o.ok).map(|o| o.detail.as_str()));
 
             if let Some(detail) = error_detail {
-                left = left.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.danger)
-                        .truncate()
-                        .child(detail.to_string()),
-                );
+                left = left.child(text_el(11.5, theme.danger, detail.to_string()).truncate());
             }
 
             let server_for_verify = server.clone();
@@ -1664,10 +1624,8 @@ impl Render for McpSettingsPanel {
                 );
 
             list_group = list_group.row(
-                h_between()
-                    .gap(px(12.0))
-                    .px(px(16.0))
-                    .py(px(12.0))
+                h_between_gap(12.0)
+                    .pad_xy(16.0, 12.0)
                     .child(left)
                     .child(right),
             );

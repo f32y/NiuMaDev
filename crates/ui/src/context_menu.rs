@@ -14,7 +14,7 @@ use crate::overlay_host::{
     OVERLAY_PRIORITY_CONTEXT_MENU, OverlayAction, OverlayPlacement, anchored_overlay,
     menu_option_row, menu_pill_badge, menu_popover_surface, menu_section_header,
 };
-use crate::styled_ext::h_stack;
+use crate::styled_ext::{h_stack, text_el};
 use crate::theme::ActiveTheme;
 
 /// Returns `true` when `os`'s primary shortcut modifier is held
@@ -329,7 +329,7 @@ impl RenderOnce for ContextMenu {
                         .when_some(icon, |l, ContextMenuIcon::Lucide(name)| {
                             l.child(Icon::new(name).size(px(14.0)).color(icon_color))
                         })
-                        .child(div().text_size(px(13.0)).text_color(fg).child(label));
+                        .child(text_el(13.0, fg, label));
 
                     let trailing = (badge.is_some() || shortcut.is_some()).then(|| {
                         h_stack(6.0)
@@ -340,14 +340,7 @@ impl RenderOnce for ContextMenu {
                                         .font_weight(FontWeight::MEDIUM),
                                 )
                             })
-                            .when_some(shortcut, |t, s| {
-                                t.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.fg_muted)
-                                        .child(s),
-                                )
-                            })
+                            .when_some(shortcut, |t, s| t.child(text_el(11.5, theme.fg_muted, s)))
                     });
 
                     let interactive = !disabled && self.open;

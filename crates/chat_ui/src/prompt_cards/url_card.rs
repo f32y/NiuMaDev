@@ -104,8 +104,7 @@ pub fn render_url_card(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(6.0))
+                .pad_xy(10.0, 6.0)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.5))
                 .child(

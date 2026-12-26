@@ -10,7 +10,7 @@ use nmd_ui::{
     ActiveTheme, HeatmapCell, IntensityHeatmapCard, ProportionBarCard, ProportionLegendLayout,
     ProportionSegment, SegmentOption, SegmentedControl, StackedBarChartCard, StackedBarColumn,
     StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow,
-    compute_heatmap_intensity, h_stack,
+    compute_heatmap_intensity, h_stack, h_wrap,
 };
 
 use super::helpers::format_peak_bucket_label;
@@ -221,7 +221,7 @@ pub(super) fn render_activity_chart(
         ],
     };
 
-    let mut legend = h_stack(12.0).flex_wrap().mt(px(10.0));
+    let mut legend = h_wrap(12.0).mt(px(10.0));
 
     for (color, label) in legend_items {
         legend = legend.child(

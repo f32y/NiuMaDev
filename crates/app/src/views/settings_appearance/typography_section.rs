@@ -17,8 +17,8 @@ use nmd_storage::preferences::{
 };
 use nmd_ui::{
     ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,
-    SettingRow, TextInputEvent, TextInputView, UiSize, ValueStepper, h_between, h_stack,
-    ui_font_display_name, v_flex,
+    SettingRow, StyledExt, TextInputEvent, TextInputView, UiSize, ValueStepper, h_between_gap,
+    h_stack, shrink0_text, text_el, ui_font_display_name, v_flex,
 };
 
 use super::super::ShellOverlayState;
@@ -533,8 +533,7 @@ impl TypographySection {
         if is_live_preview {
             preview_caption_left = preview_caption_left.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(1.0))
+                    .pad_xy(6.0, 1.0)
                     .rounded_full()
                     .bg(theme.accent_soft)
                     .text_size(px(10.0))
@@ -545,32 +544,33 @@ impl TypographySection {
         }
 
         preview_caption_left = preview_caption_left.child(
-            div()
-                .truncate()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_live_preview {
+            text_el(
+                11.0,
+                if is_live_preview {
                     theme.fg_primary
                 } else {
                     theme.fg_muted
-                })
-                .child(preview_font_label),
+                },
+                preview_font_label,
+            )
+            .truncate()
+            .font_weight(FontWeight::MEDIUM),
         );
 
-        let preview_sample = div()
-            .w_full()
-            .font_family(effective_preview_font)
-            .text_size(px(theme.typography.body_font_size))
-            .line_height(px(
-                theme.typography.body_font_size * theme.typography.body_line_height
-            ))
-            .text_color(theme.fg_primary)
-            .child(tr!(cx, "settings.typography_preview_sample"));
+        let preview_sample = text_el(
+            theme.typography.body_font_size,
+            theme.fg_primary,
+            tr!(cx, "settings.typography_preview_sample"),
+        )
+        .w_full()
+        .font_family(effective_preview_font)
+        .line_height(px(
+            theme.typography.body_font_size * theme.typography.body_line_height
+        ));
 
         let mono_preview_sample = div()
             .w_full()
-            .px(px(8.0))
-            .py(px(5.0))
+            .pad_xy(8.0, 5.0)
             .rounded(px(6.0))
             .bg(theme.bg_code)
             .font_family(effective_mono_preview_font)
@@ -581,30 +581,27 @@ impl TypographySection {
 
         let preview_box = div()
             .w_full()
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if is_live_preview {
-                theme.accent_border
-            } else {
-                theme.border_subtle
-            })
-            .bg(theme.bg_frame)
+            .pad_xy(12.0, 10.0)
+            .surface(
+                8.0,
+                if is_live_preview {
+                    theme.accent_border
+                } else {
+                    theme.border_subtle
+                },
+                theme.bg_frame,
+            )
             .flex()
             .flex_col()
             .gap(px(6.0))
             .child(
-                h_between().gap(px(8.0)).child(preview_caption_left).child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .flex_shrink_0()
-                        .child(format!(
-                            "{} px",
-                            format_font_size(FontSizeSlot::Chat, font_size)
-                        )),
-                ),
+                h_between_gap(8.0)
+                    .child(preview_caption_left)
+                    .child(shrink0_text(
+                        11.0,
+                        theme.fg_muted,
+                        format!("{} px", format_font_size(FontSizeSlot::Chat, font_size)),
+                    )),
             )
             .child(preview_sample)
             .child(mono_preview_sample);

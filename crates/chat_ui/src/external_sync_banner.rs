@@ -10,7 +10,9 @@ use gpui::{
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncStatus};
-use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize, h_stack, v_stack};
+use nmd_ui::{
+    ActiveTheme, Button, Disableable, Icon, IconName, StyledExt, UiSize, h_stack, text_el, v_stack,
+};
 
 /// Callback invoked when the user clicks Dismiss or Reload on the external sync banner.
 pub type ExternalSyncActionFn = Rc<dyn Fn(ChatId, &mut Window, &mut App)>;
@@ -61,15 +63,13 @@ pub fn render_external_sync_banner(
         .justify_between()
         .gap(px(12.0))
         .w_full()
-        .px(px(16.0))
-        .py(px(8.0))
+        .pad_xy(16.0, 8.0)
         .border_b_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_control)
         .child(
             h_stack(10.0)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .child(
                     Icon::new(IconName::RefreshCw)
                         .size(px(14.0))
@@ -79,22 +79,14 @@ pub fn render_external_sync_banner(
                     v_stack(1.0)
                         .min_w_0()
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_primary)
-                                .child(tr!(
-                                    cx,
-                                    "external_sessions.banner_title",
-                                    source = source_name
-                                )),
+                            text_el(
+                                12.0,
+                                theme.fg_primary,
+                                tr!(cx, "external_sessions.banner_title", source = source_name),
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_secondary)
-                                .child(detail),
-                        ),
+                        .child(text_el(11.5, theme.fg_secondary, detail)),
                 ),
         )
         .child(

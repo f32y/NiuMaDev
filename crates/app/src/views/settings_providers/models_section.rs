@@ -14,8 +14,8 @@ use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
-    ActiveTheme, Banner, Button, Disableable, IconName, Select, SelectAlign, SelectOption, UiSize,
-    UiTone, h_stack, v_flex, v_stack,
+    ActiveTheme, Banner, Button, Disableable, IconName, Select, SelectAlign, SelectOption,
+    StyledExt, UiSize, UiTone, h_stack, text_el, trunc_text, v_flex, v_stack,
 };
 
 use super::super::settings_helpers::{
@@ -105,28 +105,17 @@ impl Render for DraggedModelPreview {
             .flex()
             .items_baseline()
             .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.accent_border)
-            .bg(theme.bg_popover)
+            .pad_xy(10.0, 5.0)
+            .surface(8.0, theme.accent_border, theme.bg_popover)
             .shadow(theme.shadow_popover.clone())
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.name.clone()),
+                text_el(12.0, theme.fg_primary, self.name.clone()).font_weight(FontWeight::MEDIUM),
             );
 
         if !self.name.eq_ignore_ascii_case(&self.slug) {
             pill = pill.child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(10.5))
-                    .text_color(theme.fg_muted)
-                    .child(self.slug.clone()),
+                text_el(10.5, theme.fg_muted, self.slug.clone())
+                    .font_family(theme.mono_font_family.clone()),
             );
         }
 
@@ -406,13 +395,7 @@ impl ProvidersSettingsPanel {
 
         let labeled_select = |label: SharedString, select: Select| {
             v_stack(5.0)
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(label),
-                )
+                .child(text_el(12.0, theme.fg_primary, label).font_weight(FontWeight::MEDIUM))
                 .child(select)
         };
 
@@ -460,16 +443,11 @@ impl ProvidersSettingsPanel {
             .items_center()
             .gap(px(14.0))
             .w_full()
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
+            .pad_xy(14.0, 10.0)
+            .surface(12.0, theme.border_subtle, theme.bg_panel)
             .child(
                 labeled_select(tr!(cx, "providers_page.default_model"), model_select)
-                    .flex_1()
-                    .min_w_0(),
+                    .flex_min_w_0(),
             )
             .child(
                 labeled_select(tr!(cx, "providers_page.default_effort"), effort_select)
@@ -594,10 +572,7 @@ impl ProvidersSettingsPanel {
 
         let mut group_card = v_flex()
             .w_full()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
+            .surface(10.0, theme.border_subtle, theme.bg_panel)
             .overflow_hidden();
 
         let row_hover_bg = theme.bg_canvas;
@@ -607,8 +582,7 @@ impl ProvidersSettingsPanel {
         let mini_pill = |bg: Hsla, fg: Hsla, label: SharedString| {
             div()
                 .flex_shrink_0()
-                .px(px(5.0))
-                .py(px(0.5))
+                .pad_xy(5.0, 0.5)
                 .rounded(px(4.0))
                 .bg(bg)
                 .text_size(px(9.5))
@@ -626,34 +600,25 @@ impl ProvidersSettingsPanel {
                 .flex()
                 .items_baseline()
                 .gap(px(6.0))
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if row.is_hidden {
+                    text_el(
+                        12.0,
+                        if row.is_hidden {
                             theme.fg_muted
                         } else {
                             theme.fg_primary
-                        })
-                        .child(row.name.clone()),
+                        },
+                        row.name.clone(),
+                    )
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM),
                 );
 
             if !row.name.eq_ignore_ascii_case(&row.slug) {
                 name_and_id = name_and_id.child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.5))
-                        .text_color(theme.fg_muted)
-                        .child(slug.clone()),
+                    trunc_text(10.5, theme.fg_muted, slug.clone())
+                        .font_family(theme.mono_font_family.clone()),
                 );
             }
 
@@ -723,8 +688,7 @@ impl ProvidersSettingsPanel {
             let slug_fav = slug.clone();
 
             let mut left = h_stack(6.0)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .child(
                     div()
                         .flex_shrink_0()
@@ -894,13 +858,7 @@ impl ProvidersSettingsPanel {
 
         v_stack(4.0)
             .w_full()
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
-                    .child(label),
-            )
+            .child(text_el(11.0, theme.fg_muted, label).font_weight(FontWeight::MEDIUM))
             .child(group_card)
             .into_any_element()
     }

@@ -22,7 +22,7 @@ use crate::overlay_host::{
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion};
 use crate::scrollbar::Scrollbar;
 use crate::select::SelectAlign;
-use crate::styled_ext::{Disableable, StyledExt, UiSize, h_flex, h_stack};
+use crate::styled_ext::{Disableable, StyledExt, UiSize, h_flex, h_stack, text_el};
 use crate::text_buffer::TextInputEvent;
 use crate::text_input::TextInputView;
 use crate::theme::{ActiveTheme, Theme};
@@ -700,7 +700,7 @@ impl Render for FontSelect {
         let header = h_stack(6.0)
             .px(px(2.0))
             .pb(px(6.0))
-            .child(div().flex_1().min_w_0().child(self.search_input.clone()))
+            .child(div().flex_min_w_0().child(self.search_input.clone()))
             .child(refresh_slot);
 
         let row_count = self.rows.len();
@@ -840,12 +840,9 @@ fn render_font_row(
             menu_option_row(
                 (view.id.clone(), index),
                 px(8.0),
-                div()
+                text_el(13.0, theme.fg_primary, label.clone())
                     .ellipsis()
-                    .text_size(px(13.0))
-                    .font_weight(weight)
-                    .text_color(theme.fg_primary)
-                    .child(label.clone()),
+                    .font_weight(weight),
                 Some(trailing),
                 bg,
                 Some(theme.bg_control),

@@ -1,9 +1,10 @@
 use gpui::{
     AnyView, App, AppContext, Context, Div, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, px,
+    SharedString, Styled, Window, px,
 };
 
 use crate::popover_menu::popover_surface_div;
+use crate::styled_ext::{StyledExt, text_el};
 use crate::theme::{ActiveTheme, Theme};
 
 /// Builds the themed floating surface container shared by standard and custom tooltips.
@@ -42,19 +43,14 @@ impl Render for TooltipView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .px(px(9.0))
-            .py(px(5.0))
+            .pad_xy(9.0, 5.0)
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .child(self.label.clone());
 
         if let Some(shortcut) = &self.shortcut {
             pill = pill.child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(theme.fg_muted)
-                    .child(shortcut.clone()),
+                text_el(11.0, theme.fg_muted, shortcut.clone()).font_weight(FontWeight::NORMAL),
             );
         }
 

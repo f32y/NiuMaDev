@@ -6,7 +6,7 @@ use gpui::{
 use super::tooltip::StructuredTooltipData;
 use super::{analytics_card_header, compute_stacked_bar_heights};
 use crate::card::Card;
-use crate::styled_ext::v_flex;
+use crate::styled_ext::{StyledExt, text_el, v_flex};
 use crate::theme::ActiveTheme;
 
 /// Single vertical bar column inside a `StackedBarChartCard`.
@@ -117,20 +117,17 @@ impl RenderOnce for StackedBarChartCard {
                 .tooltip(move |_window, cx| tooltip_data.clone().into_tooltip_view(cx))
                 .child(bar_fill);
 
-            let mut col = v_flex()
-                .items_center()
-                .flex_1()
-                .min_w_0()
-                .gap(px(if compact { 5.0 } else { 6.0 }));
+            let mut col =
+                v_flex()
+                    .items_center()
+                    .flex_min_w_0()
+                    .gap(px(if compact { 5.0 } else { 6.0 }));
 
             if let Some(top_label) = column.top_label {
                 col = col.child(
-                    div()
+                    text_el(10.0, theme.fg_muted, top_label)
                         .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.0))
-                        .text_color(theme.fg_muted)
-                        .truncate()
-                        .child(top_label),
+                        .truncate(),
                 );
             }
 
@@ -140,11 +137,12 @@ impl RenderOnce for StackedBarChartCard {
                 div().w_full().max_w(self.max_bar_width).child(stack)
             };
 
-            let mut x_axis = div()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(if compact { 9.5 } else { 10.0 }))
-                .text_color(theme.fg_muted)
-                .child(column.x_label);
+            let mut x_axis = text_el(
+                if compact { 9.5 } else { 10.0 },
+                theme.fg_muted,
+                column.x_label,
+            )
+            .font_family(theme.mono_font_family.clone());
 
             if compact {
                 x_axis = x_axis.h(px(13.0)).whitespace_nowrap();

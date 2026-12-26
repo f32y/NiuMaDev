@@ -3,7 +3,9 @@ use gpui::{
     Window, div, px,
 };
 
-use crate::styled_ext::{UiSize, h_between, h_stack, v_flex, v_stack};
+use crate::styled_ext::{
+    StyledExt, UiSize, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
+};
 use crate::theme::ActiveTheme;
 
 /// Grouped setting card stacking rows separated by delicate 1px hairlines.
@@ -65,13 +67,11 @@ impl RenderOnce for SettingGroup {
         let theme = cx.theme();
         let row_count = self.rows.len();
 
-        let mut card = v_flex()
-            .w_full()
-            .min_w_0()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel);
+        let mut card =
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .surface(12.0, theme.border_subtle, theme.bg_panel);
 
         for (index, row) in self.rows.into_iter().enumerate() {
             let mut wrapper = div().w_full().min_w_0();
@@ -89,22 +89,12 @@ impl RenderOnce for SettingGroup {
         let mut header = v_stack(3.0);
 
         if let Some(title) = self.title {
-            header = header.child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(title),
-            );
+            header = header
+                .child(text_el(14.0, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD));
         }
 
         if let Some(subtitle) = self.subtitle {
-            header = header.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(theme.fg_muted)
-                    .child(subtitle),
-            );
+            header = header.child(text_el(12.5, theme.fg_muted, subtitle));
         }
 
         section = section.child(header).child(card);
@@ -205,12 +195,13 @@ impl RenderOnce for SettingRow {
             (16.0, 13.0)
         };
 
-        let title_line = h_stack(6.0).flex_wrap().child(
-            div()
-                .text_size(px(if self.compact { 13.0 } else { 13.5 }))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(self.title),
+        let title_line = h_wrap(6.0).child(
+            text_el(
+                if self.compact { 13.0 } else { 13.5 },
+                theme.fg_primary,
+                self.title,
+            )
+            .font_weight(FontWeight::MEDIUM),
         );
 
         let mut labels = v_stack(3.0)
@@ -219,12 +210,11 @@ impl RenderOnce for SettingRow {
             .child(title_line);
 
         if let Some(description) = self.description {
-            labels = labels.child(
-                div()
-                    .text_size(px(if self.compact { 12.0 } else { 12.5 }))
-                    .text_color(theme.fg_muted)
-                    .child(description),
-            );
+            labels = labels.child(text_el(
+                if self.compact { 12.0 } else { 12.5 },
+                theme.fg_muted,
+                description,
+            ));
         }
 
         let label_block = if let Some(icon) = self.leading_icon {
@@ -238,8 +228,7 @@ impl RenderOnce for SettingRow {
         };
 
         if self.stacked {
-            let mut header = h_between()
-                .gap(px(12.0))
+            let mut header = h_between_gap(12.0)
                 .w_full()
                 .min_h(UiSize::Xs.height())
                 .child(label_block);
@@ -248,11 +237,7 @@ impl RenderOnce for SettingRow {
                 header = header.child(div().flex_shrink_0().child(action));
             }
 
-            let mut row = v_stack(10.0)
-                .w_full()
-                .px(px(pad_x))
-                .py(px(pad_y))
-                .child(header);
+            let mut row = v_stack(10.0).w_full().pad_xy(pad_x, pad_y).child(header);
 
             if let Some(control) = self.control {
                 row = row.child(div().w_full().min_w_0().child(control));
@@ -261,11 +246,9 @@ impl RenderOnce for SettingRow {
             return row;
         }
 
-        let mut row = h_between()
-            .gap(px(16.0))
+        let mut row = h_between_gap(16.0)
             .w_full()
-            .px(px(pad_x))
-            .py(px(pad_y))
+            .pad_xy(pad_x, pad_y)
             .child(label_block);
 
         if let Some(control) = self.control {

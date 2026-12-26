@@ -10,8 +10,8 @@ use gpui::{
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
     ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_POPOVER, OverlayMotion, StyledExt, Theme, UiSize, h_between, h_stack,
-    overlay_surface_transition, primary_shortcut_label, v_stack,
+    OVERLAY_PRIORITY_POPOVER, OverlayMotion, StyledExt, Theme, UiSize, h_between_gap, h_stack,
+    overlay_surface_transition, primary_shortcut_label, text_el, v_stack,
 };
 
 use crate::image_cache::ImageLightboxRequest;
@@ -85,10 +85,7 @@ fn popover_surface(
         .id(id)
         .debug_selector(move || selector.to_string())
         .occlude()
-        .rounded(px(radius_px))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.elevated_surface())
+        .surface(radius_px, theme.border_subtle, theme.elevated_surface())
         .shadow(theme.shadow_card.clone())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -422,19 +419,11 @@ pub fn render_link_menu(
     let shortcut_hint = primary_shortcut_label("Click", cx.platform_info().os);
     let copy_header = Rc::clone(&cb.on_copy_primary);
 
-    let header = h_between()
-        .gap(px(8.0))
-        .px(px(10.0))
-        .py(px(8.0))
+    let header = h_between_gap(8.0)
+        .pad_xy(10.0, 8.0)
         .border_b_1()
         .border_color(theme.border_subtle)
-        .child(
-            div()
-                .ellipsis()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(header_text),
-        )
+        .child(text_el(11.5, theme.fg_muted, header_text).ellipsis())
         .child(
             IconButton::new("link-menu-header-copy", IconName::Copy)
                 .size(UiSize::Xxs)

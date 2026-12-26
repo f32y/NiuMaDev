@@ -20,8 +20,9 @@ use nmd_protocol::quota::{
 };
 use nmd_ui::{
     ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
-    Spinner, Theme, h_between, h_stack, hover_popover_frame, popover_empty_state,
-    popover_loading_row, tooltip_text, v_stack, wrap_hover_popover,
+    Spinner, StyledExt, Theme, h_between_gap, h_stack, hover_popover_frame, popover_empty_state,
+    popover_loading_row, shrink0_text, text_el, tooltip_text, trunc_text, v_stack,
+    wrap_hover_popover,
 };
 
 use crate::app_runtime::now_ms;
@@ -241,11 +242,8 @@ impl SidebarQuotaButton {
                     .color(theme.fg_muted),
             )
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "quota.popover_title")),
+                text_el(12.0, theme.fg_primary, tr!(cx, "quota.popover_title"))
+                    .font_weight(FontWeight::SEMIBOLD),
             );
 
         let header_right = cache.any_fetching.then(|| {
@@ -259,8 +257,7 @@ impl SidebarQuotaButton {
             .id("sidebar-quota-popover-body")
             .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
             .overflow_y_scroll()
-            .px(px(12.0))
-            .py(px(10.0));
+            .pad_xy(12.0, 10.0);
 
         if !cache.entries.is_empty() {
             for entry in &cache.entries {
@@ -273,15 +270,8 @@ impl SidebarQuotaButton {
                             .accent_css(entry.accent_color.as_deref()),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(entry.provider_name.clone()),
+                        trunc_text(12.0, theme.fg_primary, entry.provider_name.clone())
+                            .font_weight(FontWeight::MEDIUM),
                     );
 
                 if let Some(plan) = entry.plan_label.clone() {
@@ -290,8 +280,7 @@ impl SidebarQuotaButton {
                             .flex_shrink_0()
                             .rounded(px(4.0))
                             .bg(theme.bg_control)
-                            .px(px(5.0))
-                            .py(px(1.0))
+                            .pad_xy(5.0, 1.0)
                             .text_size(px(10.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg_muted)
@@ -299,7 +288,7 @@ impl SidebarQuotaButton {
                     );
                 }
 
-                let mut provider_header = h_between().gap(px(8.0)).child(title_row);
+                let mut provider_header = h_between_gap(8.0).child(title_row);
 
                 if let Some(stale_id) = entry.stale_id.clone() {
                     provider_header = provider_header.child(
@@ -322,14 +311,9 @@ impl SidebarQuotaButton {
 
                     if let Some(title) = group.title.clone() {
                         group_box = group_box.child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_muted)
-                                .child(title),
+                            text_el(10.5, theme.fg_muted, title)
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM),
                         );
                     }
 
@@ -359,24 +343,11 @@ impl SidebarQuotaButton {
                                     .items_baseline()
                                     .justify_between()
                                     .gap(px(8.0))
+                                    .child(trunc_text(11.0, theme.fg_muted, window.label.clone()))
                                     .child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .text_size(px(11.0))
-                                            .text_color(theme.fg_muted)
-                                            .child(window.label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
+                                        shrink0_text(11.0, value_color, window.value_text.clone())
                                             .font_family(theme.mono_font_family.clone())
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(value_color)
-                                            .child(window.value_text.clone()),
+                                            .font_weight(FontWeight::MEDIUM),
                                     ),
                             )
                             .child(build_quota_progress_bar(
@@ -387,12 +358,7 @@ impl SidebarQuotaButton {
                             ));
 
                         if let Some(reset) = reset_text {
-                            row = row.child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(reset),
-                            );
+                            row = row.child(text_el(10.0, theme.fg_muted, reset));
                         }
 
                         list = list.child(row);
@@ -404,21 +370,12 @@ impl SidebarQuotaButton {
 
                 if let Some(extra) = entry.extra_text.clone() {
                     windows_col = windows_col.child(
-                        h_between()
-                            .gap(px(8.0))
+                        h_between_gap(8.0)
                             .pt(px(2.0))
+                            .child(text_el(11.0, theme.fg_muted, tr!(cx, "quota.extra_usage")))
                             .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "quota.extra_usage")),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_primary)
-                                    .child(extra),
+                                text_el(11.0, theme.fg_primary, extra)
+                                    .font_family(theme.mono_font_family.clone()),
                             ),
                     );
                 }

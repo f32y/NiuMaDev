@@ -22,7 +22,8 @@ use nmd_protocol::quota::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, Spinner, UiSize, UiTone, h_between, h_flex, h_stack, tooltip_text, v_flex, v_stack,
+    Memoized, Spinner, StyledExt, UiSize, UiTone, center_box, h_between_gap, h_stack, h_wrap,
+    shrink0_text, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -387,14 +388,10 @@ impl UsageSettingsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let mut title_line = h_stack(6.0)
-            .flex_wrap()
+        let mut title_line = h_wrap(6.0)
             .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(card_data.provider_name.clone()),
+                text_el(13.5, theme.fg_primary, card_data.provider_name.clone())
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 Badge::new(card_data.driver_name)
@@ -409,16 +406,8 @@ impl UsageSettingsPanel {
         let mut identity_col = v_flex().min_w_0().child(title_line);
 
         if let Some(email) = card_data.email.clone() {
-            identity_col = identity_col.child(
-                div()
-                    .mt(px(2.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(email),
-            );
+            identity_col =
+                identity_col.child(text_el(11.0, theme.fg_muted, email).mt(px(2.0)).truncate());
         }
 
         let mut right_actions = h_stack(8.0).flex_shrink_0();
@@ -463,14 +452,10 @@ impl UsageSettingsPanel {
                 h_stack(10.0)
                     .min_w_0()
                     .child(
-                        h_flex()
-                            .justify_center()
+                        center_box()
                             .size(px(32.0))
                             .flex_shrink_0()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .bg(theme.bg_panel)
+                            .surface(8.0, theme.border_subtle, theme.bg_panel)
                             .child(
                                 ProviderIcon::new(card_data.logo)
                                     .size(px(16.0))
@@ -505,43 +490,28 @@ impl UsageSettingsPanel {
             h_stack(8.0)
                 .py(px(6.0))
                 .child(Spinner::new().size(px(14.0)).color(theme.fg_muted))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "quota.status_checking")),
-                )
+                .child(text_el(
+                    12.0,
+                    theme.fg_muted,
+                    tr!(cx, "quota.status_checking"),
+                ))
                 .into_any_element()
         } else if card_data.status == Some(ProviderQuotaStatus::Error) {
             let pid_retry = card_data.provider_id.clone();
             let store_retry = self.store.clone();
 
             let mut msg_col = v_flex().min_w_0().child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "quota.status_error_title")),
+                text_el(12.0, theme.fg_primary, tr!(cx, "quota.status_error_title"))
+                    .font_weight(FontWeight::MEDIUM),
             );
 
             if let Some(err) = card_data.error.clone() {
-                msg_col = msg_col.child(
-                    div()
-                        .mt(px(2.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(err),
-                );
+                msg_col = msg_col.child(text_el(11.0, theme.fg_muted, err).mt(px(2.0)));
             }
 
-            h_between()
-                .gap(px(12.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.danger.opacity(0.28))
-                .bg(theme.danger.opacity(0.08))
-                .px(px(12.0))
-                .py(px(10.0))
+            h_between_gap(12.0)
+                .surface(8.0, theme.danger.opacity(0.28), theme.danger.opacity(0.08))
+                .pad_xy(12.0, 10.0)
                 .child(
                     div()
                         .flex()
@@ -579,15 +549,13 @@ impl UsageSettingsPanel {
             let pid_check = card_data.provider_id.clone();
             let store_check = self.store.clone();
 
-            h_between()
-                .gap(px(12.0))
+            h_between_gap(12.0)
                 .py(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "quota.status_not_checked")),
-                )
+                .child(text_el(
+                    12.0,
+                    theme.fg_muted,
+                    tr!(cx, "quota.status_not_checked"),
+                ))
                 .child(
                     Button::new(
                         SharedString::from(format!(
@@ -641,14 +609,9 @@ impl UsageSettingsPanel {
                 };
 
                 let mut left_label = h_stack(8.0).min_w_0().child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(cached_win.label.clone()),
+                    text_el(12.0, theme.fg_primary, cached_win.label.clone())
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM),
                 );
 
                 if let Some(pace_info) = pace {
@@ -666,13 +629,9 @@ impl UsageSettingsPanel {
                     );
 
                     left_label = left_label.child(
-                        div()
+                        shrink0_text(11.0, pace_color, pace_label)
                             .id(cached_win.pace_id.clone())
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(pace_color)
-                            .tooltip(tooltip_text(tip))
-                            .child(pace_label),
+                            .tooltip(tooltip_text(tip)),
                     );
                 }
 
@@ -685,13 +644,9 @@ impl UsageSettingsPanel {
                             .gap(px(8.0))
                             .child(left_label)
                             .child(
-                                div()
-                                    .flex_shrink_0()
+                                shrink0_text(12.0, value_color, cached_win.value_text.clone())
                                     .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(value_color)
-                                    .child(cached_win.value_text.clone()),
+                                    .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
                     .child(build_quota_progress_bar(
@@ -702,8 +657,7 @@ impl UsageSettingsPanel {
                     ));
 
                 if reset_duration.is_some() || exact_reset.is_some() {
-                    let mut reset_row = h_between()
-                        .gap(px(8.0))
+                    let mut reset_row = h_between_gap(8.0)
                         .text_size(px(11.0))
                         .text_color(theme.fg_muted)
                         .child(reset_duration.unwrap_or_default());
@@ -724,28 +678,16 @@ impl UsageSettingsPanel {
 
             if let Some(title) = group.title.clone() {
                 let mut group_header = v_stack(2.0).child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(title),
+                    text_el(12.0, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD),
                 );
 
                 if let Some(desc) = group.description.clone() {
-                    group_header = group_header.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(desc),
-                    );
+                    group_header = group_header.child(text_el(11.0, theme.fg_muted, desc));
                 }
 
                 container = container.child(
                     v_stack(10.0)
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
+                        .surface(8.0, theme.border_subtle, theme.bg_panel)
                         .p(px(12.0))
                         .child(group_header)
                         .child(rows),
@@ -768,26 +710,20 @@ impl UsageSettingsPanel {
             })
             .compact();
 
-            let mut top_row = h_between().gap(px(8.0)).child(
+            let mut top_row = h_between_gap(8.0).child(
                 h_stack(8.0)
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "quota.extra_usage")),
+                        text_el(12.0, theme.fg_primary, tr!(cx, "quota.extra_usage"))
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(status_badge),
             );
 
             if let Some(detail) = extra.detail_text.clone() {
                 top_row = top_row.child(
-                    div()
+                    text_el(12.0, theme.fg_primary, detail)
                         .font_family(theme.mono_font_family.clone())
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(detail),
+                        .font_weight(FontWeight::MEDIUM),
                 );
             }
 
@@ -891,14 +827,9 @@ impl UsageSettingsPanel {
             })
         };
 
-        h_between()
-            .gap(px(12.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
-            .px(px(12.0))
-            .py(px(10.0))
+        h_between_gap(12.0)
+            .surface(8.0, theme.border_subtle, theme.bg_panel)
+            .pad_xy(12.0, 10.0)
             .child(
                 div()
                     .flex()
@@ -910,19 +841,10 @@ impl UsageSettingsPanel {
                         v_flex()
                             .min_w_0()
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(title),
+                                text_el(12.0, theme.fg_primary, title)
+                                    .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(
-                                div()
-                                    .mt(px(2.0))
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(desc),
-                            ),
+                            .child(text_el(11.0, theme.fg_muted, desc).mt(px(2.0))),
                     ),
             )
             .child(action_btn)
@@ -974,9 +896,8 @@ impl Render for UsageSettingsPanel {
             });
         });
 
-        let toolbar = h_between()
+        let toolbar = h_between_gap(12.0)
             .flex_wrap()
-            .gap(px(12.0))
             .child(
                 h_stack(8.0)
                     .text_size(px(11.5))

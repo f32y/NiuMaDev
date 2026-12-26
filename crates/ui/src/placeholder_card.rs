@@ -9,7 +9,7 @@ use crate::assets::IconName;
 use crate::badge::Badge;
 use crate::card::Card;
 use crate::icon::Icon;
-use crate::styled_ext::{UiTone, h_flex, h_stack, v_flex, v_stack};
+use crate::styled_ext::{UiTone, center_box, h_stack, text_el, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 /// Centered placeholder card featuring a circular icon badge, heading stack, optional neutral
@@ -83,37 +83,22 @@ impl RenderOnce for StatusPlaceholderCard {
             UiTone::Neutral => (theme.bg_control, theme.fg_secondary),
         };
 
-        let mut text_stack = v_stack(4.0).items_center().child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(self.title),
-        );
+        let mut text_stack = v_stack(4.0)
+            .items_center()
+            .child(text_el(16.0, theme.fg_primary, self.title).font_weight(FontWeight::SEMIBOLD));
 
         if let Some(display_title) = self.display_title {
-            text_stack = text_stack.child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_secondary)
-                    .child(display_title),
-            );
+            text_stack = text_stack.child(text_el(13.0, theme.fg_secondary, display_title));
         }
 
         if let Some(subtitle) = self.subtitle {
-            text_stack = text_stack.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(subtitle),
-            );
+            text_stack = text_stack.child(text_el(12.0, theme.fg_muted, subtitle));
         }
 
         let mut content = v_stack(14.0)
             .items_center()
             .child(
-                h_flex()
-                    .justify_center()
+                center_box()
                     .size(px(44.0))
                     .rounded_full()
                     .bg(icon_bg)

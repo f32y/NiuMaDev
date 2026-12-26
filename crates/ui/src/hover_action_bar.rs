@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
-use crate::styled_ext::{h_flex, h_stack};
+use crate::styled_ext::{h_flex, h_stack, text_el};
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
 
@@ -187,12 +187,9 @@ impl RenderOnce for HoverActionBar {
                 for item in resolved_items {
                     match item {
                         HoverActionItem::Label { text, margin_left } => {
-                            let mut label = div()
-                                .text_size(px(12.0))
-                                .text_color(fg_muted)
+                            let mut label = text_el(12.0, fg_muted, text.clone())
                                 .opacity(0.65)
-                                .whitespace_nowrap()
-                                .child(text.clone());
+                                .whitespace_nowrap();
 
                             if *margin_left > px(0.0) {
                                 label = label.ml(*margin_left);

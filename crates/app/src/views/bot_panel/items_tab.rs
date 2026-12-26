@@ -16,8 +16,8 @@ use nmd_bot::{BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequ
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotItemEventType, BotItemRecord, BotItemStatus};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, TextInputView, UiSize,
-    UiTone, h_between, h_stack, tooltip_text, v_stack,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, StyledExt, TextInputView,
+    UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, tooltip_text, v_stack,
 };
 use serde_json::Value;
 
@@ -210,22 +210,16 @@ impl BotItemsTab {
 
         let mut card = v_stack(8.0)
             .p(px(10.0))
-            .rounded(px(7.0))
-            .bg(theme.bg_canvas)
-            .border_1()
-            .border_color(theme.border_subtle)
+            .surface(7.0, theme.border_subtle, theme.bg_canvas)
             .child(
-                h_between()
-                    .gap(px(6.0))
+                h_between_gap(6.0)
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(SharedString::from(format!(
-                                "#{} {}",
-                                item.number, item.title
-                            ))),
+                        text_el(
+                            12.0,
+                            theme.fg_primary,
+                            SharedString::from(format!("#{} {}", item.number, item.title)),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when_some(item.origin_chat_id.clone(), |el, chat_id| {
                         el.child(bot_open_chat_button(
@@ -237,15 +231,12 @@ impl BotItemsTab {
                     }),
             )
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(theme.fg_secondary)
-                    .child(SharedString::from(ask_text)),
+                text_el(12.0, theme.fg_secondary, SharedString::from(ask_text))
+                    .line_height(px(17.0)),
             );
 
         if !options.is_empty() {
-            let mut option_row = h_stack(6.0).flex_wrap();
+            let mut option_row = h_wrap(6.0);
 
             for (idx, option_text) in options.iter().enumerate() {
                 let target_id = item_id.clone();
@@ -279,7 +270,7 @@ impl BotItemsTab {
 
             card = card.child(
                 h_stack(6.0)
-                    .child(div().flex_1().min_w_0().child(self.answer_input.clone()))
+                    .child(div().flex_min_w_0().child(self.answer_input.clone()))
                     .child(
                         Button::new(
                             SharedString::from(format!("bot-item-send-{}", item.id.as_str())),
@@ -361,16 +352,14 @@ impl BotItemsTab {
         let current_ms = now_ms();
 
         let mut card = bot_card(6.0, cx).child(
-            h_between()
-                .gap(px(6.0))
+            h_between_gap(6.0)
                 .child(
                     h_stack(6.0)
                         .id(SharedString::from(format!(
                             "bot-item-header-{}",
                             item.id.as_str()
                         )))
-                        .flex_1()
-                        .min_w_0()
+                        .flex_min_w_0()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _ev, _window, cx| {
                             this.toggle_item_expanded(item_id_expand.clone(), cx);
@@ -379,32 +368,29 @@ impl BotItemsTab {
                             Badge::new(item_status_label(item.status, cx))
                                 .tone(item_status_tone(item.status)),
                         )
+                        .child(text_el(
+                            11.5,
+                            theme.fg_muted,
+                            SharedString::from(format!("#{}", item.number)),
+                        ))
                         .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_muted)
-                                .child(SharedString::from(format!("#{}", item.number))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .truncate()
-                                .child(SharedString::from(item.title.clone())),
+                            text_el(
+                                12.5,
+                                theme.fg_primary,
+                                SharedString::from(item.title.clone()),
+                            )
+                            .ellipsis()
+                            .font_weight(FontWeight::MEDIUM),
                         ),
                 )
                 .child(
                     h_stack(4.0)
                         .flex_shrink_0()
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(theme.fg_muted)
-                                .child(format_relative_time(item.last_activity_at_ms, current_ms)),
-                        )
+                        .child(text_el(
+                            10.5,
+                            theme.fg_muted,
+                            format_relative_time(item.last_activity_at_ms, current_ms),
+                        ))
                         .child(
                             IconButton::new(
                                 SharedString::from(format!(
@@ -440,11 +426,12 @@ impl BotItemsTab {
 
         if !item.description.trim().is_empty() {
             card = card.child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(px(16.0))
-                    .text_color(theme.fg_secondary)
-                    .child(SharedString::from(item.description.clone())),
+                text_el(
+                    11.5,
+                    theme.fg_secondary,
+                    SharedString::from(item.description.clone()),
+                )
+                .line_height(px(16.0)),
             );
         }
 
@@ -454,12 +441,11 @@ impl BotItemsTab {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            card = card.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(SharedString::from(note.to_string())),
-            );
+            card = card.child(text_el(
+                11.0,
+                theme.fg_muted,
+                SharedString::from(note.to_string()),
+            ));
         }
 
         if is_expanded {
@@ -470,13 +456,11 @@ impl BotItemsTab {
                     let summary = format_item_event_summary(ev.event_type, &ev.payload);
 
                     timeline = timeline.child(
-                        h_between()
-                            .gap(px(6.0))
+                        h_between_gap(6.0)
                             .text_size(px(11.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .flex_min_w_0()
                                     .text_color(theme.fg_secondary)
                                     .truncate()
                                     .child(SharedString::from(summary)),
@@ -490,12 +474,7 @@ impl BotItemsTab {
                     );
                 }
             } else if self.loading_item_details.contains(&item.id) {
-                timeline = timeline.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child("..."),
-                );
+                timeline = timeline.child(text_el(11.0, theme.fg_muted, "..."));
             }
 
             card = card.child(timeline);
@@ -681,10 +660,7 @@ impl Render for BotItemsTab {
 
             let mut pinned = v_stack(8.0)
                 .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(bg_panel)
-                .border_1()
-                .border_color(accent.opacity(0.45))
+                .surface(8.0, accent.opacity(0.45), bg_panel)
                 .child(
                     h_stack(6.0)
                         .child(
@@ -693,11 +669,8 @@ impl Render for BotItemsTab {
                                 .color(accent),
                         )
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg_primary)
-                                .child(tr!(cx, "bot.item_needs_you_header")),
+                            text_el(12.0, fg_primary, tr!(cx, "bot.item_needs_you_header"))
+                                .font_weight(FontWeight::SEMIBOLD),
                         ),
                 );
 
@@ -709,9 +682,9 @@ impl Render for BotItemsTab {
         }
 
         // Filter chips + New Item toggle row.
-        let mut filter_bar = h_between().gap(px(6.0)).flex_wrap();
+        let mut filter_bar = h_between_gap(6.0).flex_wrap();
 
-        let mut chips = h_stack(4.0).flex_wrap();
+        let mut chips = h_wrap(4.0);
 
         for filter in ITEM_FILTERS {
             let is_selected = self.item_filter == filter;
@@ -723,8 +696,7 @@ impl Render for BotItemsTab {
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!("bot-item-filter-{dom_key}")))
-                    .px(px(8.0))
-                    .py(px(3.0))
+                    .pad_xy(8.0, 3.0)
                     .rounded_full()
                     .bg(bg)
                     .text_size(px(11.0))

@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Task, Window, canvas, div, point, px,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, point, px,
 };
 
 use crate::assets::IconName;
@@ -17,7 +17,7 @@ use crate::overlay_host::{
     OVERLAY_PRIORITY_POPOVER, OverlayPlacement, anchored_overlay, popover_surface,
 };
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion};
-use crate::styled_ext::{h_between, h_flex, h_stack, v_stack};
+use crate::styled_ext::{StyledExt, h_between, h_between_gap, h_flex, h_stack, text_el, v_stack};
 use crate::theme::Theme;
 
 /// Copyable mount snapshot produced by `HoverPopoverController::mount_state`.
@@ -318,10 +318,8 @@ pub fn hover_popover_frame(
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
-    let header = h_between()
-        .gap(px(8.0))
-        .px(px(12.0))
-        .py(px(8.0))
+    let header = h_between_gap(8.0)
+        .pad_xy(12.0, 8.0)
         .border_b_1()
         .border_color(theme.border_subtle)
         .child(header_left)
@@ -338,8 +336,7 @@ pub fn hover_popover_frame(
                 h_between()
                     .id(footer_id)
                     .w_full()
-                    .px(px(12.0))
-                    .py(px(8.0))
+                    .pad_xy(12.0, 8.0)
                     .border_t_1()
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_frame)
@@ -372,17 +369,6 @@ pub fn popover_empty_state(
 ) -> Div {
     v_stack(4.0)
         .py(px(3.0))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(description.into()),
-        )
+        .child(text_el(12.0, theme.fg_primary, title.into()).font_weight(FontWeight::MEDIUM))
+        .child(text_el(11.0, theme.fg_muted, description.into()))
 }

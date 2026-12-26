@@ -7,7 +7,7 @@
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, Task, Window, px};
 use nmd_base::now_ms;
 use nmd_protocol::chat::SubagentSummary;
-use nmd_ui::{ActiveTheme, h_stack};
+use nmd_ui::{ActiveTheme, StyledExt, h_wrap};
 
 use crate::subagent_card::{
     append_subagent_meta_chips, format_subagent_elapsed, subagent_status_colors,
@@ -68,11 +68,9 @@ impl Render for SubagentMetadataBar {
         let theme = cx.theme();
         let (status_fg, status_bg) = subagent_status_colors(self.summary.status, theme);
 
-        let row = h_stack(6.0)
-            .flex_wrap()
+        let row = h_wrap(6.0)
             .w_full()
-            .px(px(14.0))
-            .py(px(7.0))
+            .pad_xy(14.0, 7.0)
             .border_b_1()
             .border_color(theme.border_subtle)
             .bg(theme.bg_control.opacity(0.45))

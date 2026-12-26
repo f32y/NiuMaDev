@@ -27,7 +27,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
-use crate::styled_ext::v_flex;
+use crate::styled_ext::{StyledExt, text_el, v_flex};
 use crate::theme::Theme;
 
 /// Key-checked single-slot cache for derived dashboard and popover view models.
@@ -79,20 +79,8 @@ pub fn analytics_card_header(
 ) -> Div {
     let title_col = v_flex()
         .min_w_0()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .mt(px(2.0))
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(subtitle.into()),
-        );
+        .child(text_el(12.0, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD))
+        .child(text_el(11.0, theme.fg_muted, subtitle.into()).mt(px(2.0)));
 
     let mut header = div()
         .flex()
@@ -126,12 +114,8 @@ pub fn proportion_track(ratio: f32, height: Pixels, color: Hsla, theme: &Theme) 
 pub fn mono_pill(text: impl Into<SharedString>, text_color: Hsla, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
+        .pad_xy(7.0, 2.0)
+        .surface(6.0, theme.border_subtle, theme.bg_panel)
         .font_family(theme.mono_font_family.clone())
         .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
@@ -160,12 +144,8 @@ pub fn table_expand_toggle(
     div().flex().justify_center().mt(px(8.0)).child(
         div()
             .id(id.into())
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
+            .pad_xy(10.0, 4.0)
+            .surface(6.0, theme.border_subtle, theme.bg_panel)
             .font_family(theme.mono_font_family.clone())
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)

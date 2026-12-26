@@ -26,8 +26,8 @@ use nmd_storage::preferences::SendShortcut;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
-    TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, h_between, h_flex, h_stack,
-    tooltip_text, v_flex, v_stack,
+    StyledExt, TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, center_box,
+    h_between_gap, h_flex, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -963,12 +963,9 @@ impl SideChatPane {
                     .color(theme.fg_muted),
             )
             .child(
-                div()
-                    .text_size(px(11.5))
+                text_el(11.5, theme.fg_muted, context_label)
                     .line_height(px(16.0))
-                    .text_color(theme.fg_muted)
-                    .truncate()
-                    .child(context_label),
+                    .truncate(),
             )
             .when(is_working, |el| {
                 el.child(
@@ -1098,8 +1095,7 @@ impl SideChatPane {
                 ));
         }
 
-        h_between()
-            .gap(px(8.0))
+        h_between_gap(8.0)
             .h(px(32.0))
             .px(px(10.0))
             .flex_shrink_0()
@@ -1155,8 +1151,7 @@ impl SideChatPane {
             .when_some(self.last_error.clone(), |el, err| {
                 el.child(
                     div()
-                        .px(px(8.0))
-                        .py(px(5.0))
+                        .pad_xy(8.0, 5.0)
                         .rounded(px(6.0))
                         .bg(theme.danger_soft)
                         .text_size(px(11.5))
@@ -1174,17 +1169,13 @@ impl SideChatPane {
                     .pl(px(8.0))
                     .pr(px(6.0))
                     .py(px(6.0))
-                    .rounded(px(10.0))
-                    .bg(theme.bg_panel)
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .surface(10.0, theme.border_subtle, theme.bg_panel)
+                    .child(div().flex_min_w_0().child(self.input.clone()))
                     .child(action_btn),
             );
 
         v_flex()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .flex_shrink_0()
             .border_t_1()
             .border_color(theme.border_subtle)
@@ -1201,13 +1192,9 @@ impl SideChatPane {
             .justify_center()
             .px(px(20.0))
             .child(
-                h_flex()
-                    .justify_center()
+                center_box()
                     .size(px(36.0))
-                    .rounded(px(10.0))
-                    .bg(theme.bg_control)
-                    .border_1()
-                    .border_color(theme.border_subtle)
+                    .surface(10.0, theme.border_subtle, theme.bg_control)
                     .child(
                         Icon::new(IconName::Sparkles)
                             .size(px(16.0))
@@ -1215,13 +1202,14 @@ impl SideChatPane {
                     ),
             )
             .child(
-                div()
-                    .text_size(px(12.5))
-                    .line_height(px(18.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
-                    .text_center()
-                    .child(tr!(cx, "side_chat.empty_transcript_hint")),
+                text_el(
+                    12.5,
+                    theme.fg_muted,
+                    tr!(cx, "side_chat.empty_transcript_hint"),
+                )
+                .line_height(px(18.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_center(),
             )
     }
 }

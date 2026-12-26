@@ -35,7 +35,7 @@ use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, ListScrollbarView,
     PaneSlot, RenderCounter, SCROLLBAR_TRACK_WIDTH, STREAM_FADE_SETTLE_GRACE_MS, Scrollbar,
-    Spinner, StreamFadeItemState, StreamFadeStateStore, Theme, h_stack, v_flex,
+    Spinner, StreamFadeItemState, StreamFadeStateStore, StyledExt, Theme, h_stack, text_el, v_flex,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -1713,18 +1713,17 @@ impl ChatView {
         }
 
         if !self.suppress_empty_hint {
-            empty = empty.child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(
-                            cx,
-                            "chat.empty_prompt_hint",
-                            workspace = self.workspace_name.as_ref()
-                        )),
+            empty = empty.child(div().flex_1().flex().items_center().justify_center().child(
+                text_el(
+                    13.5,
+                    theme.fg_muted,
+                    tr!(
+                        cx,
+                        "chat.empty_prompt_hint",
+                        workspace = self.workspace_name.as_ref()
+                    ),
                 ),
-            );
+            ));
         }
 
         if let Some(find_bar) = self.render_find_bar_overlay(cx) {
@@ -2270,8 +2269,7 @@ impl Render for ChatView {
                     .justify_center()
                     .child(
                         h_stack(6.0)
-                            .px(px(10.0))
-                            .py(px(4.0))
+                            .pad_xy(10.0, 4.0)
                             .rounded_full()
                             .border_1()
                             .border_color(theme.border_subtle)

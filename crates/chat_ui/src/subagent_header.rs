@@ -11,12 +11,12 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, Icon, IconButton, IconName, UiSize, blend_hsla, h_between,
-    h_stack, tooltip_text,
+    ActiveTheme, Button, Disableable, Icon, IconButton, IconName, StyledExt, UiSize, blend_hsla,
+    h_between, h_stack, tooltip_text, trunc_text,
 };
 
 use crate::subagent_card::subagent_status_icon_for;
-use crate::utils::{sheet_header_bar, trunc_text};
+use crate::utils::sheet_header_bar;
 
 pub type SubagentActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -54,7 +54,7 @@ pub fn render_subagent_sheet_header(
     let theme = cx.theme();
     let current_label = display_subagent_label(props.summary, cx);
     let hover_bg = theme.bg_control_hover;
-    let mut left = h_stack(6.0).min_w_0().flex_1();
+    let mut left = h_stack(6.0).flex_min_w_0();
 
     if let Some(parent_id) = props.summary.parent_subagent_id.clone() {
         let parent_label = props
@@ -76,10 +76,7 @@ pub fn render_subagent_sheet_header(
                 .flex_shrink_0()
                 .h(px(28.0))
                 .px(px(8.0))
-                .rounded(px(7.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
+                .surface(7.0, theme.border_subtle, theme.bg_control)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .text_size(px(12.0))
@@ -110,18 +107,19 @@ pub fn render_subagent_sheet_header(
             .min_w_0()
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if props.switcher_open {
-                theme.accent_border
-            } else {
-                theme.border_subtle
-            })
-            .bg(if props.switcher_open {
-                hover_bg
-            } else {
-                theme.bg_control
-            })
+            .surface(
+                8.0,
+                if props.switcher_open {
+                    theme.accent_border
+                } else {
+                    theme.border_subtle
+                },
+                if props.switcher_open {
+                    hover_bg
+                } else {
+                    theme.bg_control
+                },
+            )
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .tooltip(tooltip_text(tr!(cx, "subagent.switch_agent")))
@@ -197,15 +195,13 @@ pub fn render_cross_agent_needs_you_banner(
         .debug_selector(|| "subagent-sheet-needs-you-banner".to_string())
         .gap(px(10.0))
         .w_full()
-        .px(px(14.0))
-        .py(px(7.0))
+        .pad_xy(14.0, 7.0)
         .border_b_1()
         .border_color(blend_hsla(theme.border_subtle, theme.warn, 0.45))
         .bg(theme.warn_soft)
         .child(
             h_stack(7.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(
                     Icon::new(IconName::TriangleAlert)
                         .size(px(13.5))

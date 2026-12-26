@@ -13,8 +13,9 @@ use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
-    RailSectionLabel, SelectOption, SettingGroup, SettingRow, TextInputEvent, TextInputView,
-    UiSize, UiTone, dismiss_active_select, h_between, h_stack, tooltip_text, v_stack,
+    RailSectionLabel, SelectOption, SettingGroup, SettingRow, StyledExt, TextInputEvent,
+    TextInputView, UiSize, UiTone, dismiss_active_select, h_between_gap, h_stack, text_el,
+    tooltip_text, trunc_text, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -326,8 +327,7 @@ impl WorkspacesSettingsPanel {
         if workspaces.is_empty() {
             list = list.child(
                 div()
-                    .px(px(8.0))
-                    .py(px(10.0))
+                    .pad_xy(8.0, 10.0)
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "settings.workspaces_empty")),
@@ -357,14 +357,7 @@ impl WorkspacesSettingsPanel {
                             theme.fg_muted
                         }),
                     )
-                    .subtitle(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(ws.root_path.clone()),
-                    )
+                    .subtitle(trunc_text(11.0, theme.fg_muted, ws.root_path.clone()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.select_workspace(ws_id_select.clone(), cx);
                     }));
@@ -428,9 +421,8 @@ impl WorkspacesSettingsPanel {
 
         let header_left: AnyElement = if self.renaming {
             h_stack(8.0)
-                .flex_1()
-                .min_w_0()
-                .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
+                .flex_min_w_0()
+                .child(div().flex_min_w_0().child(self.rename_input.clone()))
                 .child(
                     Button::new("settings-ws-rename-save", tr!(cx, "common.save"))
                         .size(UiSize::Sm)
@@ -458,14 +450,9 @@ impl WorkspacesSettingsPanel {
                         .color(theme.fg_primary),
                 )
                 .child(
-                    div()
+                    trunc_text(16.0, theme.fg_primary, ws.name.clone())
                         .debug_selector(|| "workspace-detail-title".to_string())
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(ws.name.clone()),
+                        .font_weight(FontWeight::SEMIBOLD),
                 );
 
             if is_active {
@@ -475,16 +462,9 @@ impl WorkspacesSettingsPanel {
             }
 
             v_stack(3.0)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .child(title_row)
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .truncate()
-                        .child(ws.root_path.clone()),
-                )
+                .child(text_el(12.0, theme.fg_muted, ws.root_path.clone()).truncate())
                 .into_any_element()
         };
 
@@ -589,26 +569,20 @@ impl WorkspacesSettingsPanel {
         let mut dirs_body = v_stack(6.0);
 
         if ws.additional_dirs.is_empty() {
-            dirs_body = dirs_body.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.workspace_additional_dirs_empty")),
-            );
+            dirs_body = dirs_body.child(text_el(
+                12.0,
+                theme.fg_muted,
+                tr!(cx, "settings.workspace_additional_dirs_empty"),
+            ));
         } else {
             for (dir_idx, dir_path) in ws.additional_dirs.iter().enumerate() {
                 let ws_for_rm = ws_id.clone();
                 let dir_to_rm = dir_path.clone();
 
                 dirs_body = dirs_body.child(
-                    h_between()
-                        .gap(px(8.0))
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_frame)
+                    h_between_gap(8.0)
+                        .pad_xy(10.0, 5.0)
+                        .surface(8.0, theme.border_subtle, theme.bg_frame)
                         .child(
                             h_stack(6.0)
                                 .min_w_0()
@@ -618,11 +592,7 @@ impl WorkspacesSettingsPanel {
                                         .color(theme.fg_muted),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.fg_secondary)
-                                        .truncate()
-                                        .child(dir_path.clone()),
+                                    text_el(12.0, theme.fg_secondary, dir_path.clone()).truncate(),
                                 ),
                         )
                         .child(
@@ -770,12 +740,13 @@ impl WorkspacesSettingsPanel {
                             .color(theme.fg_primary),
                     )
                     .child(
-                        div()
-                            .debug_selector(|| "workspace-detail-title".to_string())
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "settings.workspace_global_defaults")),
+                        text_el(
+                            16.0,
+                            theme.fg_primary,
+                            tr!(cx, "settings.workspace_global_defaults"),
+                        )
+                        .debug_selector(|| "workspace-detail-title".to_string())
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             );
 
@@ -792,20 +763,14 @@ impl WorkspacesSettingsPanel {
 
         if !has_workspaces {
             col = col.child(
-                h_between()
-                    .gap(px(12.0))
-                    .px(px(16.0))
-                    .py(px(14.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_frame)
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "settings.workspaces_empty")),
-                    )
+                h_between_gap(12.0)
+                    .pad_xy(16.0, 14.0)
+                    .surface(12.0, theme.border_subtle, theme.bg_frame)
+                    .child(text_el(
+                        12.5,
+                        theme.fg_muted,
+                        tr!(cx, "settings.workspaces_empty"),
+                    ))
                     .child(
                         Button::new("settings-ws-empty-add", tr!(cx, "workspace.add"))
                             .size(UiSize::Sm)

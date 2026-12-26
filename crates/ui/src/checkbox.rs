@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::overlay_transition::TransformSurface;
-use crate::styled_ext::{Disableable, h_stack};
+use crate::styled_ext::{Disableable, StyledExt, h_stack, text_el};
 use crate::theme::{ActiveTheme, blend_hsla};
 
 const CHECKBOX_SPRING: SpringConfig = SpringConfig::new(680.0, 42.0, 1.0);
@@ -99,10 +99,7 @@ impl RenderOnce for Checkbox {
                         .items_center()
                         .justify_center()
                         .size(px(CHECKBOX_SIZE_PX))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .bg(bg)
-                        .border_color(border);
+                        .surface(5.0, border, bg);
 
                     if draw_progress > 0.01 {
                         box_el = box_el.child(
@@ -136,12 +133,7 @@ impl RenderOnce for Checkbox {
         let mut container = h_stack(8.0).id(self.id).child(animated_box);
 
         if let Some(label) = self.label {
-            container = container.child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_primary)
-                    .child(label),
-            );
+            container = container.child(text_el(13.0, theme.fg_primary, label));
         }
 
         if self.disabled {

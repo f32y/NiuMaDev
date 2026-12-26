@@ -12,8 +12,8 @@ use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceType, SlashCommand, SlashCommandType};
 use nmd_ui::{
-    ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, Scrollbar, StyledExt, Theme, h_between,
-    h_stack, v_flex, v_stack,
+    ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, Scrollbar, StyledExt, Theme, h_between_gap,
+    h_stack, shrink0_text, text_el, v_flex, v_stack,
 };
 
 use crate::client_commands::MergedSlashCommand;
@@ -376,25 +376,12 @@ pub fn render_completion_popup(
         tr!(cx, "composer.slash_heading")
     };
 
-    let header = h_between()
-        .gap(px(8.0))
-        .px(px(10.0))
-        .py(px(6.0))
+    let header = h_between_gap(8.0)
+        .pad_xy(10.0, 6.0)
         .border_b_1()
         .border_color(theme.border_subtle)
-        .child(
-            div()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_secondary)
-                .child(heading),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child("↑↓  ↵ / Tab  Esc"),
-        );
+        .child(text_el(11.5, theme.fg_secondary, heading).font_weight(FontWeight::SEMIBOLD))
+        .child(text_el(11.0, theme.fg_muted, "↑↓  ↵ / Tab  Esc"));
 
     let mut list = v_stack(2.0)
         .id("composer-completion-list")
@@ -441,8 +428,7 @@ pub fn render_completion_popup(
                 .id(SharedString::from(format!("completion-row-{idx}")))
                 .debug_selector(move || format!("completion-item:{idx}"))
                 .w_full()
-                .px(px(9.0))
-                .py(px(6.0))
+                .pad_xy(9.0, 6.0)
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -467,10 +453,7 @@ pub fn render_completion_popup(
     let sheet = v_flex()
         .debug_selector(|| "composer-completion-popup".to_string())
         .w(px(440.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.bg_popover)
+        .surface(14.0, theme.border_strong, theme.bg_popover)
         .shadow(theme.shadow_popover.clone())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -509,26 +492,14 @@ fn render_file_row(file_ref: &FileReference, theme: &Theme) -> AnyElement {
     };
 
     let mut row = h_stack(8.0)
-        .flex_1()
-        .min_w_0()
+        .flex_min_w_0()
         .child(FileIcon::from_path(&file_ref.relative_path, is_dir, false).size(px(14.0)))
         .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(base.to_string()),
+            shrink0_text(12.5, theme.fg_primary, base.to_string()).font_weight(FontWeight::MEDIUM),
         );
 
     if !dir.is_empty() {
-        row = row.child(
-            div()
-                .ellipsis()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(dir.to_string()),
-        );
+        row = row.child(text_el(11.5, theme.fg_muted, dir.to_string()).ellipsis());
     }
 
     row.into_any_element()
@@ -547,16 +518,17 @@ fn render_command_row(
     let is_skill = !is_builtin && cmd.command_type == SlashCommandType::Skill;
 
     let mut name_group = h_stack(6.0).flex_shrink_0().child(
-        div()
-            .font_family(theme.mono_font_family.clone())
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if selected {
+        text_el(
+            12.0,
+            if selected {
                 theme.accent
             } else {
                 theme.fg_primary
-            })
-            .child(format!("{prefix}{trimmed_name}")),
+            },
+            format!("{prefix}{trimmed_name}"),
+        )
+        .font_family(theme.mono_font_family.clone())
+        .font_weight(FontWeight::MEDIUM),
     );
 
     if let Some(hint) = cmd
@@ -568,25 +540,16 @@ fn render_command_row(
         let hint_name = name_lower.clone();
 
         name_group = name_group.child(
-            div()
+            text_el(11.0, theme.fg_muted, hint.to_string())
                 .debug_selector(move || format!("completion-arg-hint:{hint_name}"))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(hint.to_string()),
+                .font_family(theme.mono_font_family.clone()),
         );
     }
 
-    let mut row = h_stack(10.0).flex_1().min_w_0().child(name_group);
+    let mut row = h_stack(10.0).flex_min_w_0().child(name_group);
 
     if !cmd.description.trim().is_empty() {
-        row = row.child(
-            div()
-                .ellipsis()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(cmd.description.clone()),
-        );
+        row = row.child(text_el(11.5, theme.fg_muted, cmd.description.clone()).ellipsis());
     } else if is_builtin || is_skill {
         row = row.child(div().flex_1());
     }
@@ -607,8 +570,7 @@ fn render_command_row(
         let badge = div()
             .debug_selector(move || sel.clone())
             .flex_shrink_0()
-            .px(px(5.0))
-            .py(px(1.0))
+            .pad_xy(5.0, 1.0)
             .rounded(px(4.0))
             .text_size(px(10.0))
             .font_weight(FontWeight::MEDIUM)

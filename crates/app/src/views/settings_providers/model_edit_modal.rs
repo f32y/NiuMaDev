@@ -12,8 +12,8 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
-    Select, SelectAlign, SelectOption, TextInputEvent, TextInputView, UiSize, h_between, h_stack,
-    v_flex, v_stack,
+    Select, SelectAlign, SelectOption, StyledExt, TextInputEvent, TextInputView, UiSize,
+    h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
 use super::helpers::{extract_discovered_thought_levels, note_box, replace_slug_in_vec};
@@ -357,14 +357,14 @@ impl ProvidersSettingsPanel {
         );
 
         let mut thought_section = v_stack(8.0).w_full().child(
-            h_between()
-                .gap(px(8.0))
+            h_between_gap(8.0)
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "providers_page.model_thought_levels_label")),
+                    text_el(
+                        12.0,
+                        theme.fg_primary,
+                        tr!(cx, "providers_page.model_thought_levels_label"),
+                    )
+                    .font_weight(FontWeight::MEDIUM),
                 )
                 .child(policy_control),
         );
@@ -384,12 +384,8 @@ impl ProvidersSettingsPanel {
                     for level in &dialog.discovered_efforts {
                         chips = chips.child(
                             div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(theme.border_subtle)
-                                .bg(theme.bg_control)
+                                .pad_xy(8.0, 3.0)
+                                .surface(6.0, theme.border_subtle, theme.bg_control)
                                 .text_size(px(11.5))
                                 .text_color(theme.fg_secondary)
                                 .child(level.display_label()),
@@ -424,20 +420,20 @@ impl ProvidersSettingsPanel {
                                 std_level.value
                             )))
                             .cursor_pointer()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(if active {
-                                theme.accent
-                            } else {
-                                theme.border_subtle
-                            })
-                            .bg(if active {
-                                theme.accent_soft
-                            } else {
-                                theme.bg_control
-                            })
+                            .pad_xy(8.0, 3.0)
+                            .surface(
+                                6.0,
+                                if active {
+                                    theme.accent
+                                } else {
+                                    theme.border_subtle
+                                },
+                                if active {
+                                    theme.accent_soft
+                                } else {
+                                    theme.bg_control
+                                },
+                            )
                             .text_size(px(11.5))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
@@ -475,7 +471,7 @@ impl ProvidersSettingsPanel {
                     );
                 }
 
-                let mut quick_row = h_between().gap(px(8.0)).w_full().child(std_chips);
+                let mut quick_row = h_between_gap(8.0).w_full().child(std_chips);
 
                 if !dialog.discovered_efforts.is_empty() {
                     quick_row = quick_row.child(
@@ -505,14 +501,12 @@ impl ProvidersSettingsPanel {
                     .w_full()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(dialog.custom_value_input.clone()),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(dialog.custom_label_input.clone()),
                     )
                     .child(
@@ -534,12 +528,8 @@ impl ProvidersSettingsPanel {
                 thought_section = thought_section.child(quick_row).child(add_row);
 
                 if let Some(error_msg) = &dialog.custom_add_error {
-                    thought_section = thought_section.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.danger)
-                            .child(error_msg.clone()),
-                    );
+                    thought_section =
+                        thought_section.child(text_el(11.0, theme.danger, error_msg.clone()));
                 }
 
                 if dialog.custom_levels.is_empty() {
@@ -554,10 +544,7 @@ impl ProvidersSettingsPanel {
 
                     let mut list = v_flex()
                         .w_full()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_canvas)
+                        .surface(8.0, theme.border_subtle, theme.bg_canvas)
                         .overflow_hidden();
 
                     for (idx, level) in dialog.custom_levels.iter().enumerate() {
@@ -578,29 +565,22 @@ impl ProvidersSettingsPanel {
                                     }))
                             };
 
-                        let mut row = h_between()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
+                        let mut row = h_between_gap(8.0)
+                            .pad_xy(10.0, 6.0)
                             .w_full()
                             .child(
                                 div()
                                     .flex()
                                     .items_baseline()
                                     .gap(px(8.0))
-                                    .min_w_0()
-                                    .flex_1()
+                                    .flex_min_w_0()
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.fg_primary)
-                                            .child(level.display_label()),
+                                        text_el(12.0, theme.fg_primary, level.display_label())
+                                            .font_weight(FontWeight::MEDIUM),
                                     )
                                     .child(
                                         div()
-                                            .px(px(5.0))
-                                            .py(px(1.0))
+                                            .pad_xy(5.0, 1.0)
                                             .rounded(px(4.0))
                                             .bg(theme.bg_control)
                                             .font_family(theme.mono_font_family.clone())

@@ -17,14 +17,14 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
-    IconButton, IconName, ScrollArea, Scrollbar, Theme, UiSize, UiTone, h_between, h_flex, h_stack,
-    tooltip_text, v_stack,
+    IconButton, IconName, ScrollArea, Scrollbar, StyledExt, Theme, UiSize, UiTone, center_box,
+    h_between_gap, h_stack, shrink0_text, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use crate::highlight::{
     HighlightRequest, HighlightedCode, dispatch_highlight_requests, peek_or_queue_code_highlight,
 };
-use crate::utils::{sheet_header_bar, shrink0_text, trunc_text};
+use crate::utils::sheet_header_bar;
 use crate::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
     is_background_task_active,
@@ -421,8 +421,7 @@ impl BackgroundTaskSheet {
         };
 
         let mut header_left = h_stack(8.0)
-            .min_w_0()
-            .flex_1()
+            .flex_min_w_0()
             .child(background_task_status_icon(
                 SharedString::from(format!("bgtask-sheet-icon-{}", self.task.task_id.as_str())),
                 self.task.status,
@@ -535,14 +534,13 @@ impl BackgroundTaskSheet {
 
         let mut cmd_box = v_stack(6.0)
             .w_full()
-            .px(px(14.0))
-            .py(px(10.0))
+            .pad_xy(14.0, 10.0)
             .border_b_1()
             .border_color(border_subtle)
             .bg(bg_code);
 
         if self.task.cwd.is_some() || is_multiline {
-            let mut meta_bar = h_between().gap(px(8.0));
+            let mut meta_bar = h_between_gap(8.0);
 
             if let Some(cwd) = self
                 .task
@@ -553,8 +551,7 @@ impl BackgroundTaskSheet {
             {
                 meta_bar = meta_bar.child(
                     h_stack(5.0)
-                        .min_w_0()
-                        .flex_1()
+                        .flex_min_w_0()
                         .text_size(px(11.0))
                         .font_family(mono_family.clone())
                         .text_color(fg_muted)
@@ -584,14 +581,11 @@ impl BackgroundTaskSheet {
             cmd_box = cmd_box.child(meta_bar);
         }
 
-        let code_content = div()
+        let code_content = text_el(12.0, fg_primary, styled_cmd)
             .w_full()
             .min_w_0()
             .font_family(mono_family)
-            .text_size(px(12.0))
-            .line_height(px(18.0))
-            .text_color(fg_primary)
-            .child(styled_cmd);
+            .line_height(px(18.0));
 
         let code_body: AnyElement = if expanded {
             ScrollArea::keyed("bgtask-sheet-cmd-scroll")
@@ -643,8 +637,7 @@ impl Render for BackgroundTaskSheet {
         let lines = Rc::clone(&self.lines);
 
         let log_body: AnyElement = if lines.is_empty() {
-            h_flex()
-                .justify_center()
+            center_box()
                 .flex_1()
                 .size_full()
                 .text_size(px(12.5))
@@ -668,8 +661,7 @@ impl Render for BackgroundTaskSheet {
                     .items_start()
                     .gap(px(12.0))
                     .w_full()
-                    .px(px(14.0))
-                    .py(px(1.5))
+                    .pad_xy(14.0, 1.5)
                     .font_family(mono_family.clone())
                     .text_size(px(12.0))
                     .line_height(px(18.0))
@@ -683,8 +675,7 @@ impl Render for BackgroundTaskSheet {
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .text_color(text_color)
                             .child(line.text.clone()),
                     )

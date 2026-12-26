@@ -22,8 +22,9 @@ use nmd_protocol::chat::{
     TokenUsageBreakdown,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, RenderCounter, ScrollArea, Theme, h_between, h_flex,
-    h_stack, hover_popover_card, v_stack, wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, RenderCounter, ScrollArea, StyledExt, Theme,
+    h_between_gap, h_flex, h_stack, hover_popover_card, shrink0_text, text_el, v_stack,
+    wrap_hover_popover,
 };
 
 const POPOVER_WIDTH_PX: f32 = 264.0;
@@ -199,37 +200,33 @@ impl ContextUsagePopover {
 
         let header = v_stack(6.0)
             .flex_shrink_0()
-            .px(px(12.0))
-            .py(px(10.0))
+            .pad_xy(12.0, 10.0)
             .child(
-                h_between()
-                    .gap(px(8.0))
+                h_between_gap(8.0)
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "composer.context_panel_title")),
+                        text_el(
+                            11.0,
+                            theme.fg_muted,
+                            tr!(cx, "composer.context_panel_title"),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when_some(usage.used_percent(), |el, percent| {
                         el.child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(accent_tone)
-                                .child(tr!(cx, "composer.context_percent_used", percent = percent)),
+                            shrink0_text(
+                                11.0,
+                                accent_tone,
+                                tr!(cx, "composer.context_percent_used", percent = percent),
+                            )
+                            .font_family(theme.mono_font_family.clone())
+                            .font_weight(FontWeight::SEMIBOLD),
                         )
                     }),
             )
             .child(
-                div()
+                text_el(13.0, theme.fg_primary, capacity_label)
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(capacity_label),
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .when_some(ratio, |el, ratio| {
                 el.child(
@@ -527,17 +524,10 @@ fn push_section(
         v_stack(4.0)
             .debug_selector(move || debug_name.to_string())
             .flex_shrink_0()
-            .px(px(12.0))
-            .py(px(8.0))
+            .pad_xy(12.0, 8.0)
             .border_t_1()
             .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_muted)
-                    .child(heading),
-            )
+            .child(text_el(10.0, theme.fg_muted, heading).font_weight(FontWeight::SEMIBOLD))
             .children(rows),
     )
 }
@@ -549,8 +539,7 @@ fn render_kv_row(
     trailing: AnyElement,
     theme: &Theme,
 ) -> AnyElement {
-    h_between()
-        .gap(px(8.0))
+    h_between_gap(8.0)
         .text_size(px(11.0))
         .when(indented, |el| el.pl(px(10.0)))
         .child(

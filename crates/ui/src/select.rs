@@ -16,7 +16,7 @@ use crate::overlay_host::{
     menu_trailing_with_check, open_presence_overlay,
 };
 use crate::overlay_transition::AnimatedPresence;
-use crate::styled_ext::{Disableable, h_stack, v_stack};
+use crate::styled_ext::{Disableable, StyledExt, h_stack, text_el, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -413,39 +413,22 @@ impl RenderOnce for Select {
             };
 
             let text_col = v_stack(2.0)
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(label_color)
-                        .child(option.label),
-                )
+                .flex_min_w_0()
+                .child(text_el(13.0, label_color, option.label).font_weight(FontWeight::MEDIUM))
                 .when_some(option.description, |col, desc| {
-                    col.child(
-                        div()
-                            .text_size(px(12.0))
-                            .line_height(px(16.0))
-                            .text_color(theme.fg_muted)
-                            .child(desc),
-                    )
+                    col.child(text_el(12.0, theme.fg_muted, desc).line_height(px(16.0)))
                 });
 
             let content = h_stack(8.0)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .when_some(option.leading, |el, l| {
                     el.child(l.render((14.0, 15.0), option.warn_highlight, false, theme))
                 })
                 .child(text_col);
 
             let mono_el = option.trailing_mono.map(|mono| {
-                div()
+                text_el(11.0, theme.fg_muted, mono)
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(mono)
                     .into_any_element()
             });
             let trailing =

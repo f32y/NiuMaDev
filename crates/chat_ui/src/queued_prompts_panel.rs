@@ -12,7 +12,8 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{QueuePauseReason, QueuedPromptItem};
 use nmd_ui::{
     ActiveTheme, Badge, Disableable, DragGrip, DragPreviewPill, Icon, IconButton, IconName,
-    ScrollArea, StyledExt, Theme, UiSize, UiTone, h_between, h_stack, tooltip_text, v_stack,
+    ScrollArea, StyledExt, Theme, UiSize, UiTone, h_between_gap, h_stack, shrink0_text, text_el,
+    tooltip_text, v_stack,
 };
 
 pub const VISIBLE_QUEUE_ROWS: usize = 4;
@@ -70,12 +71,8 @@ impl Render for DraggedQueuedPreview {
             .strong_accent_border()
             .max_width(px(320.0))
             .leading(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .child(format!("#{}", self.index + 1)),
+                shrink0_text(11.0, theme.accent, format!("#{}", self.index + 1))
+                    .font_weight(FontWeight::SEMIBOLD),
             )
     }
 }
@@ -281,17 +278,17 @@ impl Render for QueuedPromptsPanel {
             header_actions = header_actions.child(pill.child(label));
         }
 
-        let header = h_between()
-            .gap(px(8.0))
+        let header = h_between_gap(8.0)
             .child(
                 h_stack(6.0)
                     .min_w_0()
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "composer.queued_heading", count = count)),
+                        text_el(
+                            12.0,
+                            theme.fg_secondary,
+                            tr!(cx, "composer.queued_heading", count = count),
+                        )
+                        .font_weight(FontWeight::MEDIUM),
                     )
                     .children(paused_badge),
             )
@@ -342,7 +339,7 @@ impl Render for QueuedPromptsPanel {
             let att_count = item.attachments.len();
             let ref_count = item.references.as_ref().map_or(0, Vec::len);
 
-            let mut row_left = h_stack(6.0).min_w_0().flex_1();
+            let mut row_left = h_stack(6.0).flex_min_w_0();
 
             if count > 1 {
                 let grip = h_stack(0.0)
@@ -362,20 +359,10 @@ impl Render for QueuedPromptsPanel {
 
             row_left = row_left
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(format!("#{}", idx + 1)),
+                    shrink0_text(11.0, theme.fg_muted, format!("#{}", idx + 1))
+                        .font_weight(FontWeight::MEDIUM),
                 )
-                .child(
-                    div()
-                        .ellipsis()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg_primary)
-                        .child(prepared.preview.clone()),
-                );
+                .child(text_el(12.5, theme.fg_primary, prepared.preview.clone()).ellipsis());
 
             if is_editing {
                 row_left = row_left
@@ -500,29 +487,16 @@ impl Render for QueuedPromptsPanel {
             let mut row = v_stack(4.0)
                 .id(SharedString::from(format!("queued-row-{}", item.id)))
                 .debug_selector(move || format!("queued-row:{idx}"))
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(row_border)
-                .bg(row_bg)
-                .child(
-                    h_between()
-                        .gap(px(6.0))
-                        .w_full()
-                        .child(row_left)
-                        .child(actions),
-                );
+                .pad_xy(8.0, 5.0)
+                .surface(8.0, row_border, row_bg)
+                .child(h_between_gap(6.0).w_full().child(row_left).child(actions));
 
             if is_expanded {
                 row = row.child(
                     div()
                         .debug_selector(move || format!("queued-expanded-body:{idx}"))
                         .w_full()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_panel)
+                        .surface(6.0, theme.border_subtle, theme.bg_panel)
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
@@ -531,16 +505,12 @@ impl Render for QueuedPromptsPanel {
                                 item.id
                             )))
                             .max_h(px(140.0))
-                            .px(px(8.0))
-                            .py(px(6.0))
+                            .pad_xy(8.0, 6.0)
                             .child(
-                                div()
+                                text_el(12.0, theme.fg_primary, item.text.clone())
                                     .w_full()
                                     .min_w_0()
-                                    .text_size(px(12.0))
-                                    .line_height(px(17.0))
-                                    .text_color(theme.fg_primary)
-                                    .child(item.text.clone()),
+                                    .line_height(px(17.0)),
                             ),
                         ),
                 );
@@ -586,12 +556,8 @@ impl Render for QueuedPromptsPanel {
         let mut panel = v_stack(6.0)
             .w_full()
             .mb(px(8.0))
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
+            .pad_xy(12.0, 9.0)
+            .surface(12.0, theme.border_subtle, theme.bg_panel)
             .child(header)
             .child(list);
 

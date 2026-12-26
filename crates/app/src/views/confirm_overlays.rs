@@ -14,7 +14,7 @@ use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_CONFIRM, Selectable, ToastTone, h_stack, v_stack,
+    OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, ToastTone, h_stack, text_el, v_stack,
 };
 
 use super::app_actions::{
@@ -613,11 +613,12 @@ fn render_delete_workspace_modal(
             .child(delete_with_data_slot)
     };
 
-    let body = div()
-        .text_size(px(13.0))
-        .line_height(px(19.0))
-        .text_color(theme.fg_secondary)
-        .child(tr!(cx, "confirm.delete_workspace_message"));
+    let body = text_el(
+        13.0,
+        theme.fg_secondary,
+        tr!(cx, "confirm.delete_workspace_message"),
+    )
+    .line_height(px(19.0));
 
     let overlays_close = overlays.clone();
     let overlays_enter = overlays;
@@ -675,27 +676,20 @@ fn render_rewind_scope_modal(
     let overlays_close = overlays_cancel.clone();
 
     let mut body = v_stack(10.0).child(
-        div()
-            .text_size(px(13.0))
-            .line_height(px(19.0))
-            .text_color(theme.fg_secondary)
-            .child(tr!(
-                cx,
-                "confirm.rewind_turn_choose_scope_message",
-                turn = turn
-            )),
+        text_el(
+            13.0,
+            theme.fg_secondary,
+            tr!(cx, "confirm.rewind_turn_choose_scope_message", turn = turn),
+        )
+        .line_height(px(19.0)),
     );
 
     if let Some(snippet) = preview {
         body = body.child(
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
+                .pad_xy(10.0, 8.0)
+                .surface(8.0, theme.border_subtle, theme.bg_control)
                 .text_size(px(12.0))
                 .line_height(px(17.0))
                 .text_color(theme.fg_primary)
@@ -762,12 +756,13 @@ fn render_rewind_scope_modal(
                     ),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(11.5))
-                        .line_height(px(16.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "confirm.rewind_files_bash_note")),
+                    text_el(
+                        11.5,
+                        theme.fg_muted,
+                        tr!(cx, "confirm.rewind_files_bash_note"),
+                    )
+                    .flex_1()
+                    .line_height(px(16.0)),
                 ),
         );
     }

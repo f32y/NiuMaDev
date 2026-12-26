@@ -10,7 +10,7 @@ use nmd_base::id::TerminalId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_ui::{
     ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, PromptCaretIndicator, RenderCounter,
-    Theme, UiSize, UiTone, tooltip_text,
+    StyledExt, Theme, UiSize, UiTone, tooltip_text, trunc_text,
 };
 
 use crate::config::{TerminalDrawerLabels, terminal_profile_icon};
@@ -189,19 +189,11 @@ impl Render for TerminalDrawerHeaderView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .min_w_0()
-            .flex_1()
+            .flex_min_w_0()
             .child(Icon::new(icon_name).size(px(13.5)).color(theme.fg_muted))
             .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(header_state.display_title.clone()),
+                trunc_text(12.0, theme.fg_primary, header_state.display_title.clone())
+                    .font_weight(FontWeight::MEDIUM),
             );
 
         for badge in render_terminal_status_badges(

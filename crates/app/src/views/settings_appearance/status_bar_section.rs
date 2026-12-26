@@ -12,8 +12,8 @@ use nmd_app_core::status_bar::{
 use nmd_i18n::tr;
 use nmd_storage::preferences::{DEFAULT_STATUS_BAR_ITEMS, StatusBarItemId};
 use nmd_ui::{
-    ActiveTheme, Button, DragGrip, DragPreviewPill, Icon, IconName, SettingGroup, UiSize,
-    h_between, h_flex, h_stack, v_stack,
+    ActiveTheme, Button, DragGrip, DragPreviewPill, Icon, IconName, SettingGroup, StyledExt,
+    UiSize, center_box, h_between_gap, h_flex, h_stack, text_el, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -171,11 +171,9 @@ impl StatusBarEditorSection {
         });
         let lane_hovered = active_target.is_some();
 
-        let badge = h_flex()
-            .justify_center()
+        let badge = center_box()
             .min_w(px(20.0))
-            .px(px(7.0))
-            .py(px(1.0))
+            .pad_xy(7.0, 1.0)
             .rounded_full()
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
@@ -191,25 +189,13 @@ impl StatusBarEditorSection {
             })
             .child(lane_len.to_string());
 
-        let header = h_between()
-            .gap(px(8.0))
+        let header = h_between_gap(8.0)
             .child(
                 h_stack(7.0)
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(title),
-                    )
+                    .child(text_el(12.5, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD))
                     .child(badge),
             )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_muted)
-                    .child(hint),
-            );
+            .child(text_el(11.5, theme.fg_muted, hint));
 
         let (tray_bg, tray_border) = if lane_hovered {
             (theme.accent_soft, theme.accent)
@@ -228,12 +214,8 @@ impl StatusBarEditorSection {
             .content_start()
             .w_full()
             .min_h(px(48.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(tray_border)
-            .bg(tray_bg)
+            .pad_xy(8.0, 6.0)
+            .surface(10.0, tray_border, tray_bg)
             .can_drop(|value, _window, _cx| value.is::<DraggedStatusBarItem>())
             .on_drag_move(cx.listener(
                 move |this, event: &DragMoveEvent<DraggedStatusBarItem>, _window, cx| {
@@ -267,8 +249,7 @@ impl StatusBarEditorSection {
             tray = tray.child(
                 div()
                     .w_full()
-                    .px(px(4.0))
-                    .py(px(8.0))
+                    .pad_xy(4.0, 8.0)
                     .text_center()
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
@@ -448,8 +429,7 @@ impl StatusBarEditorSection {
 
         v_stack(8.0)
             .w_full()
-            .px(px(16.0))
-            .py(px(13.0))
+            .pad_xy(16.0, 13.0)
             .child(header)
             .child(tray)
             .into_any_element()
@@ -472,7 +452,7 @@ impl StatusBarEditorSection {
             .row(self.render_status_bar_lane(StatusBarLane::Available, &available, active_drag, cx))
             .row(self.render_status_bar_lane(StatusBarLane::Active, &active, active_drag, cx))
             .row(
-                h_flex().justify_end().px(px(16.0)).py(px(10.0)).child(
+                h_flex().justify_end().pad_xy(16.0, 10.0).child(
                     Button::new(
                         "settings-status-bar-reset",
                         tr!(cx, "settings.reset_default"),

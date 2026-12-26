@@ -7,7 +7,7 @@ use gpui::{
     Styled, Window, div, px, svg,
 };
 
-use crate::styled_ext::h_flex;
+use crate::styled_ext::center_box;
 use crate::{ActiveTheme, IconName, parse_css_color};
 
 macro_rules! define_provider_logos {
@@ -174,9 +174,8 @@ impl RenderOnce for ProviderIcon {
             return glyph.into_any_element();
         };
 
-        h_flex()
+        center_box()
             .relative()
-            .justify_center()
             .flex_shrink_0()
             .child(glyph)
             .child(

@@ -3,7 +3,7 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::{Selectable, h_stack};
+use crate::styled_ext::{Selectable, StyledExt, h_stack, text_el};
 use crate::theme::{ActiveTheme, parse_css_color};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -71,18 +71,12 @@ impl RenderOnce for ColorSwatchPill {
             .child(
                 div()
                     .size(px(12.0))
-                    .rounded(px(4.0))
-                    .bg(self.color)
-                    .border_1()
-                    .border_color(theme.border_subtle),
+                    .surface(4.0, theme.border_subtle, self.color),
             )
             .child(
-                div()
+                text_el(11.5, theme.fg_primary, self.hex_label)
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.hex_label),
+                    .font_weight(FontWeight::MEDIUM),
             );
 
         if let Some(handler) = self.on_click {

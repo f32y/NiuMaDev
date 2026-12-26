@@ -22,8 +22,8 @@ use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_user_message_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::OutlineEntry;
 use nmd_ui::{
-    ActiveTheme, OVERLAY_PRIORITY_POPOVER, RenderCounter, Spinner, Theme, blend_hsla, h_between,
-    h_flex, h_stack, v_stack,
+    ActiveTheme, OVERLAY_PRIORITY_POPOVER, RenderCounter, Spinner, StyledExt, Theme, blend_hsla,
+    h_between_gap, h_flex, h_stack, text_el, v_stack,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -964,21 +964,22 @@ impl MinimapView {
 
         let card_window_x = geom.rail_left_x + bar_peak_w + 12.0;
 
-        let mut header = h_between().gap(px(8.0)).child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_active {
+        let mut header = h_between_gap(8.0).child(
+            text_el(
+                11.0,
+                if is_active {
                     theme.accent
                 } else {
                     theme.fg_muted
-                })
-                .child(tr!(
+                },
+                tr!(
                     cx,
                     "chat.minimap_turn_counter",
                     index = hovered_idx + 1,
                     total = total
-                )),
+                ),
+            )
+            .font_weight(FontWeight::MEDIUM),
         );
 
         if is_loading {
@@ -996,34 +997,24 @@ impl MinimapView {
         let mut card = v_stack(4.0)
             .debug_selector(|| "transcript-minimap-preview".to_string())
             .w(px(300.0))
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.elevated_surface())
+            .pad_xy(12.0, 9.0)
+            .surface(12.0, theme.border_subtle, theme.elevated_surface())
             .shadow(theme.shadow_card.clone())
             .child(header)
             .child(
-                div()
+                text_el(12.5, theme.fg_primary, turn.user_preview.clone())
                     .w_full()
                     .truncate()
-                    .text_size(px(12.5))
                     .line_height(px(18.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(turn.user_preview.clone()),
+                    .font_weight(FontWeight::MEDIUM),
             );
 
         if let Some(reply) = &turn.assistant_preview {
             card = card.child(
-                div()
+                text_el(11.5, theme.fg_secondary, reply.clone())
                     .w_full()
                     .truncate()
-                    .text_size(px(11.5))
-                    .line_height(px(16.0))
-                    .text_color(theme.fg_secondary)
-                    .child(reply.clone()),
+                    .line_height(px(16.0)),
             );
         }
 

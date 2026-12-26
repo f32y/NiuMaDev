@@ -37,8 +37,8 @@ use nmd_base::utils::{image_media_type_from_ext, looks_like_svg};
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_ui::{
-    ActiveTheme, DotPulseSpinner, Icon, IconName, Theme, h_between, h_flex, h_stack, tooltip_text,
-    v_stack,
+    ActiveTheme, DotPulseSpinner, Icon, IconName, StyledExt, Theme, h_between, h_flex, h_stack,
+    h_wrap, text_el, tooltip_text, trunc_text, v_stack,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -49,7 +49,7 @@ use crate::cache_util::{
     TwoGenCache, bgra_frame_to_render_image, drop_retired_gpu_images, fnv_mix, push_unique_pending,
     render_image_pixel_size, spawn_bounded_batches,
 };
-use crate::utils::{on_stop_click, text_el, trunc_text};
+use crate::utils::on_stop_click;
 
 pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 pub const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -1723,10 +1723,7 @@ fn image_tile_shell(
         .debug_selector(move || debug_id.to_string())
         .w(px(width))
         .h(px(height))
-        .rounded(px(radius))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(bg)
+        .surface(radius, theme.border_subtle, bg)
 }
 
 /// Renders the inner visual body and tooltip label for a cached, failed, or loading image tile.
@@ -1837,7 +1834,7 @@ pub fn render_image_thumbnail_strip_with_epoch(
 ) -> AnyElement {
     let theme = cx.theme();
     let gallery: Rc<[ImageGalleryItem]> = Rc::from(items);
-    let mut strip = h_stack(8.0).flex_wrap().min_w_0();
+    let mut strip = h_wrap(8.0).min_w_0();
 
     for (index, item) in items.iter().enumerate() {
         let cached = peek_or_queue_image(
@@ -2127,17 +2124,12 @@ pub fn render_inline_image_gallery(
                     .id(card_id)
                     .debug_selector(move || debug_id.to_string())
                     .gap(px(10.0))
-                    .px(px(12.0))
-                    .py(px(9.0))
+                    .pad_xy(12.0, 9.0)
                     .max_w(px(max_width))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_panel)
+                    .surface(10.0, theme.border_subtle, theme.bg_panel)
                     .child(
                         h_stack(8.0)
-                            .min_w_0()
-                            .flex_1()
+                            .flex_min_w_0()
                             .child(
                                 Icon::new(IconName::CircleAlert)
                                     .size(px(14.0))
@@ -2172,12 +2164,8 @@ pub fn render_inline_image_gallery(
                             .id(open_btn_id)
                             .debug_selector(move || open_debug_id.to_string())
                             .flex_shrink_0()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .bg(theme.bg_control)
+                            .pad_xy(8.0, 3.0)
+                            .surface(6.0, theme.border_subtle, theme.bg_control)
                             .cursor_pointer()
                             .text_size(px(11.5))
                             .text_color(theme.fg_secondary)

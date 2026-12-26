@@ -14,7 +14,8 @@ use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, Quest
 use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ScrollArea, StyledExt, TextInputView, Theme, UiSize, UiTone, blend_hsla,
-    h_between, h_flex, h_stack, v_flex, v_stack,
+    center_box, h_between_gap, h_flex, h_stack, h_wrap, shrink0_text, text_el, trunc_text, v_flex,
+    v_stack,
 };
 
 use super::question_state::{
@@ -218,8 +219,7 @@ impl QuestionCardCtx<'_> {
             .gap(px(8.0))
             .w_full()
             .min_w_0()
-            .px(px(12.0))
-            .py(px(8.0))
+            .pad_xy(12.0, 8.0)
             .cursor_pointer()
             .hover(move |s| s.bg(header_hover))
             .on_click(move |_, window, cx| on_toggle(open, window, cx))
@@ -255,16 +255,11 @@ impl QuestionCardCtx<'_> {
 
         if !self.disclosure.open {
             let mut row = h_stack(6.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(Icon::new(IconName::Info).size(px(14.0)).color(theme.accent))
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "prompt.question_title")),
+                    shrink0_text(12.5, theme.fg_primary, tr!(cx, "prompt.question_title"))
+                        .font_weight(FontWeight::SEMIBOLD),
                 );
 
             if self.prompt.is_async() {
@@ -286,15 +281,14 @@ impl QuestionCardCtx<'_> {
 
             return row
                 .child(
-                    div()
-                        .ellipsis()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .child(
-                            field_header
-                                .unwrap_or(self.active_field.prompt.as_str())
-                                .to_string(),
-                        ),
+                    text_el(
+                        12.0,
+                        theme.fg_muted,
+                        field_header
+                            .unwrap_or(self.active_field.prompt.as_str())
+                            .to_string(),
+                    )
+                    .ellipsis(),
                 )
                 .into_any_element();
         }
@@ -303,16 +297,13 @@ impl QuestionCardCtx<'_> {
             .map(SharedString::from)
             .unwrap_or_else(|| tr!(cx, "prompt.question_title"));
 
-        let mut content = h_stack(6.0).flex_wrap().min_w_0().flex_1().child(
-            div()
+        let mut content = h_wrap(6.0).flex_min_w_0().child(
+            text_el(12.5, theme.fg_primary, title)
                 .debug_selector(|| "question-header-title".to_string())
                 .min_w_0()
                 .max_w_full()
-                .text_size(px(12.5))
                 .line_height(px(18.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(title),
+                .font_weight(FontWeight::SEMIBOLD),
         );
 
         if let Some(subagent_label) = &self.prompt.subagent_label
@@ -360,7 +351,9 @@ impl QuestionCardCtx<'_> {
         }
 
         if self.pending_count > 1 && self.handlers.on_switch_batch.is_none() {
-            content = content.child(div().text_size(px(11.0)).text_color(theme.fg_muted).child(
+            content = content.child(text_el(
+                11.0,
+                theme.fg_muted,
                 tr!(cx, "prompt.more_pending", count = self.pending_count - 1),
             ));
         }
@@ -369,8 +362,7 @@ impl QuestionCardCtx<'_> {
             .flex()
             .items_start()
             .gap(px(6.0))
-            .min_w_0()
-            .flex_1()
+            .flex_min_w_0()
             .child(
                 div()
                     .pt(px(2.0))
@@ -422,16 +414,17 @@ impl QuestionCardCtx<'_> {
 
         if self.disclosure.open && self.total > 1 {
             header_right = header_right.child(
-                div()
-                    .mr(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(
+                text_el(
+                    11.0,
+                    theme.fg_muted,
+                    tr!(
                         cx,
                         "prompt.answered_progress",
                         answered = self.answered_count,
                         total = self.total
-                    )),
+                    ),
+                )
+                .mr(px(4.0)),
             );
         }
 
@@ -478,8 +471,7 @@ impl QuestionCardCtx<'_> {
         .debug_selector(|| "question-form-body".to_string())
         .gap(px(8.0))
         .max_h(px(260.0))
-        .px(px(14.0))
-        .py(px(10.0));
+        .pad_xy(14.0, 10.0);
 
         if self.safe_index == 0
             && let Some(message) = self
@@ -490,13 +482,10 @@ impl QuestionCardCtx<'_> {
                 .filter(|s| !s.is_empty())
         {
             body = body.child(
-                div()
+                text_el(12.0, cx.theme().fg_muted, message.to_string())
                     .w_full()
                     .min_w_0()
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(cx.theme().fg_muted)
-                    .child(message.to_string()),
+                    .line_height(px(17.0)),
             );
         }
 
@@ -506,13 +495,10 @@ impl QuestionCardCtx<'_> {
 
         if let Some(error_text) = &self.validation.error {
             body = body.child(
-                div()
+                text_el(11.5, cx.theme().danger, error_text.clone())
                     .debug_selector(|| "question-validation-error".to_string())
                     .w_full()
-                    .min_w_0()
-                    .text_size(px(11.5))
-                    .text_color(cx.theme().danger)
-                    .child(error_text.clone()),
+                    .min_w_0(),
             );
         }
 
@@ -550,14 +536,7 @@ impl QuestionCardCtx<'_> {
             ));
         }
 
-        footer_left = footer_left.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(shortcut_hint),
-        );
+        footer_left = footer_left.child(trunc_text(11.0, theme.fg_muted, shortcut_hint));
 
         let ghost_btn =
             |sel: &'static str, id: &'static str, label: SharedString, on_click: WindowActionFn| {
@@ -630,10 +609,8 @@ impl QuestionCardCtx<'_> {
             primary_btn.on_click(move |_, window, cx| on_confirm(window, cx)),
         ));
 
-        h_between()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(8.0))
+        h_between_gap(8.0)
+            .pad_xy(12.0, 8.0)
             .rounded_b(px(13.0))
             .border_t_1()
             .border_color(theme.border_subtle)
@@ -650,15 +627,16 @@ impl QuestionCardCtx<'_> {
             .get(&self.active_field.id)
             .filter(|b| !b.is_empty())
         else {
-            return div()
-                .w_full()
-                .min_w_0()
-                .text_size(px(13.0))
-                .line_height(px(19.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(cx.theme().fg_primary)
-                .child(self.active_field.prompt.clone())
-                .into_any_element();
+            return text_el(
+                13.0,
+                cx.theme().fg_primary,
+                self.active_field.prompt.clone(),
+            )
+            .w_full()
+            .min_w_0()
+            .line_height(px(19.0))
+            .font_weight(FontWeight::MEDIUM)
+            .into_any_element();
         };
 
         let row_key = format!(
@@ -743,12 +721,7 @@ impl QuestionCardCtx<'_> {
                 hint.push_str(&tr!(cx, "prompt.max_constraint", count = max_items));
             }
 
-            section = section.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(hint),
-            );
+            section = section.child(text_el(11.0, theme.fg_muted, hint));
         }
 
         match (field.input_type, field_draft) {
@@ -840,7 +813,7 @@ impl QuestionCardCtx<'_> {
         let (dbg_field_lbl, dbg_opt_lbl) = (field.id.clone(), option.id.clone());
         let (dbg_field_kbd, dbg_opt_kbd) = (field.id.clone(), option.id.clone());
 
-        let mut label_row = h_stack(6.0).flex_wrap().w_full().min_w_0().child(
+        let mut label_row = h_wrap(6.0).w_full().min_w_0().child(
             choice_title_div(option.label.clone(), theme).debug_selector(move || {
                 format!("question-opt-label:{dbg_field_lbl}:{dbg_opt_lbl}")
             }),
@@ -851,7 +824,7 @@ impl QuestionCardCtx<'_> {
                 label_row.child(Badge::new(tr!(cx, "prompt.recommended")).tone(UiTone::Accent));
         }
 
-        let mut text_col = v_stack(2.0).min_w_0().flex_1().child(label_row);
+        let mut text_col = v_stack(2.0).flex_min_w_0().child(label_row);
 
         if let Some(desc) = option
             .description
@@ -860,13 +833,10 @@ impl QuestionCardCtx<'_> {
             .filter(|s| !s.is_empty())
         {
             text_col = text_col.child(
-                div()
+                text_el(11.5, theme.fg_muted, desc.to_string())
                     .w_full()
                     .min_w_0()
-                    .text_size(px(11.5))
-                    .line_height(px(16.0))
-                    .text_color(theme.fg_muted)
-                    .child(desc.to_string()),
+                    .line_height(px(16.0)),
             );
         }
 
@@ -909,11 +879,9 @@ impl QuestionCardCtx<'_> {
         }
 
         let content_col = v_stack(5.0)
-            .min_w_0()
-            .flex_1()
+            .flex_min_w_0()
             .child(
-                h_stack(6.0)
-                    .flex_wrap()
+                h_wrap(6.0)
                     .w_full()
                     .min_w_0()
                     .child(choice_title_div(
@@ -969,8 +937,7 @@ impl QuestionCardCtx<'_> {
             .gap(px(10.0))
             .w_full()
             .min_w_0()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .rounded(px(8.0))
             .border_1()
             .child(
@@ -995,16 +962,12 @@ impl QuestionCardCtx<'_> {
         };
 
         if spec.idx < 9 {
-            let mut kbd = h_flex()
-                .justify_center()
+            let mut kbd = center_box()
                 .flex_shrink_0()
                 .min_w(px(20.0))
                 .h(px(20.0))
                 .px(px(4.0))
-                .rounded(px(5.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
+                .surface(5.0, theme.border_subtle, theme.bg_panel)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(10.5))
                 .text_color(theme.fg_muted)
@@ -1028,14 +991,11 @@ impl QuestionCardCtx<'_> {
 }
 
 fn choice_title_div(label: impl Into<SharedString>, theme: &Theme) -> Div {
-    div()
+    text_el(12.5, theme.fg_primary, label.into())
         .min_w_0()
         .max_w_full()
-        .text_size(px(12.5))
         .line_height(px(18.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.fg_primary)
-        .child(label.into())
 }
 
 fn wrap_text_input(input: impl IntoElement, submitting: bool) -> AnyElement {
@@ -1044,7 +1004,7 @@ fn wrap_text_input(input: impl IntoElement, submitting: bool) -> AnyElement {
 }
 
 fn render_choice_indicator(is_multi: bool, is_selected: bool, theme: &Theme) -> AnyElement {
-    let mut el = h_flex().justify_center().size(px(16.0)).border_1();
+    let mut el = center_box().size(px(16.0)).border_1();
 
     el = if is_multi {
         el.rounded(px(4.0))

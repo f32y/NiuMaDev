@@ -11,7 +11,7 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::BotRecordPatch;
 use nmd_ui::{
     Button, Disableable, FormField, IconName, ModalDialog, ModalFooter, Select, SelectAlign,
-    SelectOption, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone,
+    SelectOption, StyledExt, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone,
     dismiss_active_select, h_stack, v_stack,
 };
 
@@ -394,7 +394,7 @@ impl Render for BotFormDialog {
         let mut body = v_stack(12.0)
             .child(
                 h_stack(10.0)
-                    .child(div().flex_1().min_w_0().child(FormField::new(
+                    .child(div().flex_min_w_0().child(FormField::new(
                         tr!(cx, "bot.name_label"),
                         self.name_input.clone(),
                     )))

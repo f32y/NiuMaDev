@@ -11,7 +11,7 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, IconButton, IconName, UiSize, h_flex, render_rotating_chevron, tooltip_text,
+    ActiveTheme, IconButton, IconName, UiSize, center_box, render_rotating_chevron, tooltip_text,
 };
 
 use super::super::ShellOverlayState;
@@ -93,8 +93,7 @@ impl Render for WorkspacesSectionHeader {
         let section_fg = theme.fg_primary.opacity(0.50);
         let section_hover_fg = theme.fg_secondary;
 
-        let mut chevron_wrap = h_flex()
-            .justify_center()
+        let mut chevron_wrap = center_box()
             .flex_shrink_0()
             .group_hover(section_group.clone(), |style| style.opacity(1.0))
             .child(render_rotating_chevron(
@@ -108,8 +107,7 @@ impl Render for WorkspacesSectionHeader {
             chevron_wrap = chevron_wrap.opacity(0.0);
         }
 
-        let add_workspace_slot = h_flex()
-            .justify_center()
+        let add_workspace_slot = center_box()
             .size(add_button_size)
             .flex_shrink_0()
             .with_spring(

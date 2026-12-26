@@ -18,8 +18,8 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, FormField, IconName, ModalFooter, ProviderIcon, ProviderLogo,
-    Scrollbar, SecretInputField, TextInputEvent, TextInputView, Theme, UiSize, h_between, h_stack,
-    v_flex, v_stack,
+    Scrollbar, SecretInputField, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
+    h_between, h_stack, text_el, v_flex, v_stack,
 };
 use uuid::Uuid;
 
@@ -103,12 +103,8 @@ fn template_card(
     h_stack(8.0)
         .id(id)
         .w(px(142.0))
-        .px(px(10.0))
-        .py(px(9.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
+        .pad_xy(10.0, 9.0)
+        .surface(10.0, theme.border_subtle, theme.bg_panel)
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg))
         .on_click(on_click)
@@ -117,22 +113,14 @@ fn template_card(
             v_flex()
                 .min_w_0()
                 .child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(label),
+                    text_el(12.5, theme.fg_primary, label)
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM),
                 )
                 .when_some(subtitle, |el, cmd| {
                     el.child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(10.5))
-                            .text_color(theme.fg_muted)
-                            .child(cmd),
+                        text_el(10.5, theme.fg_muted, cmd)
+                            .font_family(theme.mono_font_family.clone()),
                     )
                 }),
         )
@@ -141,13 +129,7 @@ fn template_card(
 
 fn template_group(title: SharedString, grid: impl IntoElement, theme: &Theme) -> AnyElement {
     v_stack(8.0)
-        .child(
-            div()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_muted)
-                .child(title),
-        )
+        .child(text_el(11.5, theme.fg_muted, title).font_weight(FontWeight::SEMIBOLD))
         .child(grid)
         .into_any_element()
 }

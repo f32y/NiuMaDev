@@ -14,15 +14,15 @@ use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator, Theme,
-    UiSize, h_between, h_stack, render_rotating_chevron, tooltip_text, v_flex, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator,
+    StyledExt, Theme, UiSize, h_between_gap, h_stack, render_rotating_chevron, shrink0_text,
+    text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{BackgroundTaskEntry, BackgroundTaskGroupRow, format_elapsed_duration};
 use crate::utils::{
     disclosure_reveal_box, hover_stop_action_btn, inset_card, on_stop_click, scrollable_mono_box,
-    shrink0_text, text_el,
 };
 
 pub type BackgroundTaskActionHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
@@ -402,8 +402,7 @@ fn render_inline_terminal_box(
     let prompt_prefix = display_cwd.map_or_else(|| "$".to_string(), |cwd| format!("{cwd} $"));
 
     let mut prompt_bar_left = h_stack(4.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .overflow_hidden()
         .font_family(theme.mono_font_family.clone())
         .text_size(px(11.5))
@@ -465,11 +464,9 @@ fn render_inline_terminal_box(
 
     if command_text.is_some() || ctx.on_open_task.is_some() {
         box_el = box_el.child(
-            h_between()
-                .gap(px(8.0))
+            h_between_gap(8.0)
                 .w_full()
-                .px(px(10.0))
-                .py(px(6.0))
+                .pad_xy(10.0, 6.0)
                 .border_b_1()
                 .border_color(theme.border_subtle)
                 .bg(theme.bg_panel)
@@ -489,8 +486,7 @@ fn render_inline_terminal_box(
     } else if active && !is_loading {
         h_stack(6.0)
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .text_size(px(11.5))
             .text_color(theme.fg_muted)
             .child(
@@ -509,8 +505,7 @@ fn render_inline_terminal_box(
 
         text_el(11.5, theme.fg_muted, placeholder)
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .into_any_element()
     };
 

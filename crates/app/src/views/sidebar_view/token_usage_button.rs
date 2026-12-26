@@ -19,8 +19,9 @@ use nmd_protocol::token_usage::{
 };
 use nmd_ui::{
     ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
-    Spinner, Theme, h_between, h_flex, h_stack, hover_popover_frame, popover_empty_state,
-    popover_loading_row, tooltip_text, v_flex, v_stack, wrap_hover_popover,
+    Spinner, StyledExt, Theme, h_between_gap, h_flex, h_stack, hover_popover_frame,
+    popover_empty_state, popover_loading_row, shrink0_text, text_el, tooltip_text, v_flex, v_stack,
+    wrap_hover_popover,
 };
 
 use crate::app_state::AppState;
@@ -200,28 +201,20 @@ impl SidebarTokenUsageButton {
         let header_left = h_stack(8.0)
             .min_w_0()
             .child(
-                div()
-                    .text_size(px(12.0))
+                text_el(12.0, theme.fg_primary, tr!(cx, "token_usage.popover_title"))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .truncate()
-                    .child(tr!(cx, "token_usage.popover_title")),
+                    .truncate(),
             )
             .child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(10.0))
-                    .text_color(theme.fg_muted)
-                    .child(today_key),
+                shrink0_text(10.0, theme.fg_muted, today_key)
+                    .font_family(theme.mono_font_family.clone()),
             );
 
         let mut body = v_stack(10.0)
             .id("sidebar-token-usage-popover-body")
             .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
             .overflow_y_scroll()
-            .px(px(12.0))
-            .py(px(10.0));
+            .pad_xy(12.0, 10.0);
 
         if let Some(today) = &cache.today {
             let cache_tokens = today.cache_tokens;
@@ -238,22 +231,21 @@ impl SidebarTokenUsageButton {
                         v_flex()
                             .min_w_0()
                             .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(format_compact_token_count(today.total_tokens)),
+                                text_el(
+                                    16.0,
+                                    theme.fg_primary,
+                                    format_compact_token_count(today.total_tokens),
+                                )
+                                .font_family(theme.mono_font_family.clone())
+                                .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(10.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(format!(
-                                        "{} tokens",
-                                        format_integer_tokens(today.total_tokens)
-                                    )),
+                                text_el(
+                                    10.0,
+                                    theme.fg_muted,
+                                    format!("{} tokens", format_integer_tokens(today.total_tokens)),
+                                )
+                                .font_family(theme.mono_font_family.clone()),
                             ),
                     )
                     .child(
@@ -261,19 +253,15 @@ impl SidebarTokenUsageButton {
                             .items_end()
                             .flex_shrink_0()
                             .child(
-                                div()
+                                text_el(12.0, theme.fg_primary, format_usd_cost(today.total_cost))
                                     .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(format_usd_cost(today.total_cost)),
+                                    .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "token_usage.est_cost_label")),
-                            ),
+                            .child(text_el(
+                                10.0,
+                                theme.fg_muted,
+                                tr!(cx, "token_usage.est_cost_label"),
+                            )),
                     ),
             );
 
@@ -322,8 +310,7 @@ impl SidebarTokenUsageButton {
                 );
             }
 
-            let legend = h_between()
-                .gap(px(6.0))
+            let legend = h_between_gap(6.0)
                 .child(render_popover_mix_legend_item(
                     theme.accent,
                     tr!(cx, "token_usage.input_label"),
@@ -351,19 +338,15 @@ impl SidebarTokenUsageButton {
                     .border_t_1()
                     .border_color(theme.border_subtle)
                     .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "token_usage.by_agent_title")),
+                        text_el(10.0, theme.fg_muted, tr!(cx, "token_usage.by_agent_title"))
+                            .font_weight(FontWeight::MEDIUM),
                     );
 
                 for entry in &today.sorted_agents {
                     let logo = ProviderLogo::from_icon_key(&entry.agent);
 
                     agents_box = agents_box.child(
-                        h_between()
-                            .gap(px(8.0))
+                        h_between_gap(8.0)
                             .text_size(px(11.0))
                             .child(
                                 h_stack(6.0)
@@ -399,17 +382,13 @@ impl SidebarTokenUsageButton {
                     .border_t_1()
                     .border_color(theme.border_subtle)
                     .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "token_usage.by_model_title")),
+                        text_el(10.0, theme.fg_muted, tr!(cx, "token_usage.by_model_title"))
+                            .font_weight(FontWeight::MEDIUM),
                     );
 
                 for model in &today.top_models {
                     models_box = models_box.child(
-                        h_between()
-                            .gap(px(8.0))
+                        h_between_gap(8.0)
                             .text_size(px(11.0))
                             .child(
                                 div()

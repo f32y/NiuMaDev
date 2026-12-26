@@ -12,8 +12,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, DotPulseSpinner, FileIcon, FileIconId, Icon, IconName,
-    ShimmerText, StreamFadeLookup, StreamFadeSpec, Theme, h_between, h_flex, h_stack,
-    render_rotating_chevron, v_flex, v_stack,
+    ShimmerText, StreamFadeLookup, StreamFadeSpec, StyledExt, Theme, h_between, h_flex, h_stack,
+    h_wrap, render_rotating_chevron, shrink0_text, text_el, trunc_text, v_flex, v_stack,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -42,7 +42,7 @@ use crate::image_cache::{
 };
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
 use crate::selection::{FindSegmentLookup, SelectionRenderContext};
-use crate::utils::{disclosure_reveal_box, inset_card, shrink0_text, text_el, trunc_text};
+use crate::utils::{disclosure_reveal_box, inset_card};
 
 const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
@@ -217,7 +217,7 @@ pub fn render_work_group(
         DisclosureState::default()
     };
 
-    let mut header_row = h_stack(8.0).flex_wrap().w_full().child(header);
+    let mut header_row = h_wrap(8.0).w_full().child(header);
 
     if show_plan_chip {
         header_row = header_row.child(render_plan_progress_chip(
@@ -869,8 +869,7 @@ fn render_edit_step(
         };
 
     let left = h_stack(6.0)
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .child(step_verb_el(verb, env))
         .child(file_icon)
         .child(step_target_el(summary.display_name.clone(), env))
@@ -1072,8 +1071,7 @@ fn render_io_copy_button(
     let mut copy_btn = h_stack(4.0)
         .id(button_id)
         .min_h(px(20.0))
-        .px(px(6.0))
-        .py(px(2.0))
+        .pad_xy(6.0, 2.0)
         .rounded(px(5.0))
         .text_size(px(env.typo.meta))
         .text_color(env.theme.fg_muted)
@@ -1135,8 +1133,7 @@ fn append_io_section(
 
     let mut header = h_flex()
         .min_h(px(26.0))
-        .px(px(10.0))
-        .py(px(3.0))
+        .pad_xy(10.0, 3.0)
         .border_b_1()
         .border_color(env.theme.border_subtle);
 
@@ -1157,8 +1154,7 @@ fn append_io_section(
     card.child(header).child(
         div()
             .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
+            .pad_xy(10.0, 8.0)
             .font_family(env.theme.mono_font_family.clone())
             .text_size(px(env.typo.io_code))
             .line_height(px(env.typo.io_line_height))
@@ -1208,8 +1204,7 @@ fn render_tool_io_box(
             tr!(env.cx, "chat.no_output"),
         )
         .w_full()
-        .px(px(10.0))
-        .py(px(8.0));
+        .pad_xy(10.0, 8.0);
 
         if io.input.is_some() {
             placeholder = placeholder

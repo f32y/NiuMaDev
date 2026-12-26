@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::button::IconButton;
-use crate::styled_ext::{UiSize, h_flex};
+use crate::styled_ext::{StyledExt, UiSize, center_box};
 use crate::text_input::TextInputView;
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
@@ -121,9 +121,8 @@ impl RenderOnce for FindBar {
         let active_fg = theme.accent;
         let muted = theme.fg_muted;
 
-        let mut case_btn = h_flex()
+        let mut case_btn = center_box()
             .id((self.id.clone(), 1usize))
-            .justify_center()
             .px(px(6.0))
             .h(px(24.0))
             .rounded(px(6.0))
@@ -184,12 +183,8 @@ impl RenderOnce for FindBar {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .px(px(8.0))
-            .py(px(5.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
+            .pad_xy(8.0, 5.0)
+            .surface(10.0, theme.border_strong, theme.bg_popover)
             .shadow(theme.shadow_popover.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 

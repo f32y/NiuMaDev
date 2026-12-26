@@ -16,7 +16,7 @@ use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, StyledExt,
-    h_stack, tooltip_text, v_flex, v_stack,
+    h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use super::super::app_actions::emit_err_toast;
@@ -51,10 +51,7 @@ impl SidebarView {
             .h(px(32.0))
             .pl(px(pl_px))
             .pr(px(8.0))
-            .rounded(px(8.0))
-            .bg(palette.selected_surface)
-            .border_1()
-            .border_color(palette.selected_border)
+            .surface(8.0, palette.selected_border, palette.selected_surface)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
                 this.cancel_rename(window, cx);
@@ -75,7 +72,7 @@ impl SidebarView {
                         .flex_shrink_0()
                         .text_color(color),
                 )
-                .child(div().flex_1().min_w_0().child(self.rename_input.clone()));
+                .child(div().flex_min_w_0().child(self.rename_input.clone()));
         } else {
             row = row.child(self.rename_input.clone());
         }
@@ -232,8 +229,7 @@ impl SidebarView {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .h_full()
                 .pl(px(8.0))
                 .pr(px(8.0))
@@ -252,9 +248,7 @@ impl SidebarView {
                             move || format!("ws-name:{}", ws_id.as_str())
                         })
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(13.0))
                         .line_height(px(18.0))
                         .font_weight(FontWeight::NORMAL)
@@ -294,8 +288,7 @@ impl SidebarView {
                             move || format!("ws-temp-badge:{}", ws_id.as_str())
                         })
                         .flex_shrink_0()
-                        .px(px(5.0))
-                        .py(px(1.0))
+                        .pad_xy(5.0, 1.0)
                         .rounded_full()
                         .bg(temp_badge_bg)
                         .border_1()
@@ -589,10 +582,7 @@ impl SidebarView {
             .h(px(32.0))
             .pl(px(9.0))
             .pr(px(8.0))
-            .rounded(px(8.0))
-            .bg(row_bg)
-            .border_1()
-            .border_color(row_border)
+            .surface(8.0, row_border, row_bg)
             .cursor_pointer();
 
         if !is_selected {
@@ -734,7 +724,7 @@ impl SidebarView {
             pinned: chat.pinned,
         };
 
-        let mut title_cluster = h_stack(4.0).flex_1().min_w_0();
+        let mut title_cluster = h_stack(4.0).flex_min_w_0();
 
         if chat.pinned {
             let pin_id = chat.chat_id.clone();
@@ -933,8 +923,7 @@ impl SidebarView {
         };
 
         let title_cluster = h_stack(6.0)
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .child(
                 Icon::new(icon_name)
                     .size(px(13.0))
@@ -1196,14 +1185,11 @@ fn render_chat_trailing_status(
                 .into_any_element(),
         ),
         ChatTrailingStatus::RelativeTime => relative_time.map(|relative_time| {
-            div()
+            text_el(11.5, theme.fg_muted.opacity(0.75), relative_time)
                 .debug_selector({
                     let chat_id = chat.chat_id.clone();
                     move || format!("chat-row-time:{}", chat_id.as_str())
                 })
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted.opacity(0.75))
-                .child(relative_time)
                 .into_any_element()
         }),
     }
@@ -1225,12 +1211,7 @@ fn render_terminal_trailing_status(
         return Some(
             h_stack(4.0)
                 .child(div().size(px(6.0)).rounded_full().bg(theme.warn))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.warn)
-                        .child(label),
-                )
+                .child(text_el(11.0, theme.warn, label))
                 .into_any_element(),
         );
     }

@@ -2,7 +2,9 @@ use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nmd_ui::{ActiveTheme, ContextMenu, ContextMenuItem, FindBar, Icon, IconName, TextInputView};
+use nmd_ui::{
+    ActiveTheme, ContextMenu, ContextMenuItem, FindBar, Icon, IconName, StyledExt, TextInputView,
+};
 
 use crate::config::TerminalActionLabels;
 use crate::pane::TerminalPane;
@@ -46,12 +48,8 @@ pub fn render_block_action_pill(
         .flex()
         .items_center()
         .gap(px(2.0))
-        .px(px(4.0))
-        .py(px(3.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(border_strong)
-        .bg(bg_popover)
+        .pad_xy(4.0, 3.0)
+        .surface(8.0, border_strong, bg_popover)
         .shadow(shadow_popover)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -62,8 +60,7 @@ pub fn render_block_action_pill(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .px(px(6.0))
-                .py(px(3.0))
+                .pad_xy(6.0, 3.0)
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .text_size(px(11.0))

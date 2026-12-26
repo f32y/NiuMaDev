@@ -12,7 +12,7 @@ use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
 use crate::select::SelectAlign;
-use crate::styled_ext::{h_between, h_stack, v_flex};
+use crate::styled_ext::{StyledExt, h_between, h_stack, v_flex};
 use crate::theme::Theme;
 
 pub const OVERLAY_PRIORITY_SELECT: usize = 20;
@@ -263,10 +263,7 @@ pub(crate) enum OverlayPlacement {
 
 pub(crate) fn popover_surface(theme: &Theme) -> Div {
     div()
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.bg_popover)
+        .surface(12.0, theme.border_strong, theme.bg_popover)
         .shadow(theme.shadow_popover.clone())
 }
 

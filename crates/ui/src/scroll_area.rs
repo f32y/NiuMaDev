@@ -144,6 +144,10 @@ impl ScrollArea {
         self
     }
 
+    pub fn pad_xy(self, x_px: f32, y_px: f32) -> Self {
+        self.px(px(x_px)).py(px(y_px))
+    }
+
     pub fn gap(mut self, gap: Pixels) -> Self {
         self.gap = Some(gap);
         self

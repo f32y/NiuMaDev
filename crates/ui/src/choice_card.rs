@@ -3,7 +3,7 @@ use gpui::{
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::{Disableable, Selectable, h_flex, v_stack};
+use crate::styled_ext::{Disableable, Selectable, StyledExt, center_box, text_el, v_stack};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -93,8 +93,7 @@ impl RenderOnce for ChoiceCard {
             theme.bg_control
         };
 
-        let mut indicator = h_flex()
-            .justify_center()
+        let mut indicator = center_box()
             .flex_shrink_0()
             .mt(px(1.5))
             .size(px(15.0))
@@ -110,22 +109,13 @@ impl RenderOnce for ChoiceCard {
             indicator = indicator.child(div().size(px(7.0)).rounded_full().bg(theme.accent));
         }
 
-        let mut text_col = v_stack(2.0).flex_1().min_w_0().child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(self.title),
-        );
+        let mut text_col = v_stack(2.0)
+            .flex_min_w_0()
+            .child(text_el(13.0, theme.fg_primary, self.title).font_weight(FontWeight::MEDIUM));
 
         if let Some(description) = self.description {
-            text_col = text_col.child(
-                div()
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(theme.fg_muted)
-                    .child(description),
-            );
+            text_col =
+                text_col.child(text_el(12.0, theme.fg_muted, description).line_height(px(17.0)));
         }
 
         let header = div()
@@ -139,12 +129,8 @@ impl RenderOnce for ChoiceCard {
         let mut card = v_stack(8.0)
             .id(self.id)
             .w_full()
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
+            .pad_xy(12.0, 10.0)
+            .surface(10.0, border, bg)
             .child(header);
 
         if let Some(selector) = self.debug_selector {

@@ -9,8 +9,8 @@ use nmd_base::id::BotId;
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, IconName, TextAreaView, UiSize, UiTone, h_between,
-    h_stack, v_stack,
+    ActiveTheme, Badge, Button, Disableable, IconName, StyledExt, TextAreaView, UiSize, UiTone,
+    h_between, h_between_gap, h_stack, text_el, v_stack,
 };
 
 use super::{bot_card, push_bot_mutation_toast, spawn_bot_mutation};
@@ -249,11 +249,8 @@ impl BotMemoryTab {
             .child(
                 h_between()
                     .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(spec.title),
+                        text_el(12.5, theme.fg_primary, spec.title)
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         Button::new(spec.save_id, spec.save_label)
@@ -265,12 +262,7 @@ impl BotMemoryTab {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(spec.desc),
-            )
+            .child(text_el(11.0, theme.fg_muted, spec.desc))
             .child(editor)
     }
 }
@@ -291,8 +283,7 @@ impl Render for BotMemoryTab {
         let mut container = v_stack(12.0).w_full();
 
         container = container.child(
-            h_between()
-                .gap(px(8.0))
+            h_between_gap(8.0)
                 .child(
                     Button::new("bot-memory-open-home", tr!(cx, "bot.open_home_folder"))
                         .size(UiSize::Xs)
@@ -365,20 +356,16 @@ impl Render for BotMemoryTab {
 
         // Audit history with one-click Undo.
         let mut history_box = bot_card(6.0, cx).child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(tr!(cx, "bot.memory_history_title")),
+            text_el(12.0, theme.fg_primary, tr!(cx, "bot.memory_history_title"))
+                .font_weight(FontWeight::SEMIBOLD),
         );
 
         if self.history.is_empty() {
-            history_box = history_box.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "bot.memory_history_empty")),
-            );
+            history_box = history_box.child(text_el(
+                11.5,
+                theme.fg_muted,
+                tr!(cx, "bot.memory_history_empty"),
+            ));
         } else {
             for entry in &self.history {
                 let history_id = entry.id;
@@ -396,34 +383,29 @@ impl Render for BotMemoryTab {
                 };
 
                 history_box = history_box.child(
-                    h_between()
-                        .gap(px(6.0))
+                    h_between_gap(6.0)
                         .py(px(4.0))
                         .border_t_1()
                         .border_color(theme.border_subtle)
                         .child(
                             v_stack(2.0)
-                                .flex_1()
-                                .min_w_0()
+                                .flex_min_w_0()
                                 .child(
                                     h_stack(6.0)
                                         .child(Badge::new(actor_label).tone(actor_tone))
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(theme.fg_muted)
-                                                .child(format_relative_time(
-                                                    entry.created_at_ms,
-                                                    current_ms,
-                                                )),
-                                        ),
+                                        .child(text_el(
+                                            10.5,
+                                            theme.fg_muted,
+                                            format_relative_time(entry.created_at_ms, current_ms),
+                                        )),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.fg_secondary)
-                                        .truncate()
-                                        .child(SharedString::from(entry.summary.clone())),
+                                    text_el(
+                                        11.5,
+                                        theme.fg_secondary,
+                                        SharedString::from(entry.summary.clone()),
+                                    )
+                                    .truncate(),
                                 ),
                         )
                         .child(

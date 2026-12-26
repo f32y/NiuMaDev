@@ -12,8 +12,8 @@ use nmd_base::id::SubagentId;
 #[cfg(test)]
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_ui::{
-    Badge, Button, Icon, IconName, ScrollArea, SurfaceRim, Theme, UiTone, h_between, h_flex,
-    h_stack, tooltip_text, v_flex,
+    Badge, Button, Icon, IconName, ScrollArea, StyledExt, SurfaceRim, Theme, UiTone, center_box,
+    h_between, h_between_gap, h_stack, text_el, tooltip_text, v_flex,
 };
 
 use crate::disclosures::DisclosureState;
@@ -56,21 +56,6 @@ pub(crate) fn sync_elapsed_ticker<T: 'static>(
     }));
 }
 
-/// Single-style text container with explicit font size and foreground color.
-pub(crate) fn text_el(size_px: f32, color: Hsla, text: impl IntoElement) -> Div {
-    div().text_size(px(size_px)).text_color(color).child(text)
-}
-
-/// Single-line truncating text element (`min_w_0 + truncate`) with font size and color.
-pub(crate) fn trunc_text(size_px: f32, color: Hsla, text: impl IntoElement) -> Div {
-    text_el(size_px, color, text).min_w_0().truncate()
-}
-
-/// Non-shrinking label element (`flex_shrink_0`) with font size and color.
-pub(crate) fn shrink0_text(size_px: f32, color: Hsla, text: impl IntoElement) -> Div {
-    text_el(size_px, color, text).flex_shrink_0()
-}
-
 /// Attaches a left-click handler that stops event propagation on mouse-down and click.
 pub(crate) fn on_stop_click(
     el: Stateful<Div>,
@@ -95,11 +80,9 @@ pub(crate) fn sheet_header_bar(
     right: impl IntoElement,
     theme: &Theme,
 ) -> Div {
-    h_between()
-        .gap(px(10.0))
+    h_between_gap(10.0)
         .w_full()
-        .px(px(14.0))
-        .py(px(10.0))
+        .pad_xy(14.0, 10.0)
         .border_b_1()
         .border_color(theme.border_subtle)
         .child(left)
@@ -111,10 +94,7 @@ pub(crate) fn card_shell(radius_px: f32, border_color: Hsla, bg: Hsla, theme: &T
     v_flex()
         .relative()
         .w_full()
-        .rounded(px(radius_px))
-        .border_1()
-        .border_color(border_color)
-        .bg(bg)
+        .surface(radius_px, border_color, bg)
         .shadow(theme.shadow_card.clone())
         .overflow_hidden()
         .child(SurfaceRim::inset_hairline(
@@ -127,10 +107,7 @@ pub(crate) fn card_shell(radius_px: f32, border_color: Hsla, bg: Hsla, theme: &T
 pub(crate) fn inset_card(radius_px: f32, border_color: Hsla, bg: Hsla) -> Div {
     v_flex()
         .w_full()
-        .rounded(px(radius_px))
-        .border_1()
-        .border_color(border_color)
-        .bg(bg)
+        .surface(radius_px, border_color, bg)
         .overflow_hidden()
 }
 
@@ -138,8 +115,7 @@ pub(crate) fn inset_card(radius_px: f32, border_color: Hsla, bg: Hsla) -> Div {
 pub(crate) fn pill_chip(label: SharedString, fg: Hsla, bg: Hsla) -> Div {
     div()
         .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.5))
+        .pad_xy(6.0, 1.5)
         .rounded_full()
         .bg(bg)
         .text_size(px(11.0))
@@ -153,12 +129,8 @@ pub(crate) fn pill_chip(label: SharedString, fg: Hsla, bg: Hsla) -> Div {
 pub(crate) fn meta_pill(label: SharedString, mono: bool, theme: &Theme) -> Div {
     let mut el = div()
         .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.5))
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
+        .pad_xy(6.0, 1.5)
+        .surface(5.0, theme.border_subtle, theme.bg_panel)
         .line_height(px(14.0))
         .text_color(theme.fg_secondary)
         .child(label);
@@ -183,8 +155,7 @@ pub(crate) fn icon_badge_box(
     icon_size: f32,
     fg: Hsla,
 ) -> Div {
-    h_flex()
-        .justify_center()
+    center_box()
         .size(px(box_size))
         .rounded(px(radius))
         .bg(bg)
@@ -202,8 +173,7 @@ pub(crate) fn section_count_header(
     theme: &Theme,
 ) -> Div {
     h_between()
-        .px(px(pad_x))
-        .py(px(pad_y))
+        .pad_xy(pad_x, pad_y)
         .child(text_el(11.0, theme.fg_muted, title).font_weight(FontWeight::SEMIBOLD))
         .child(Badge::new(count.to_string()).tone(tone))
 }
@@ -223,9 +193,8 @@ pub(crate) fn card_icon_action_btn(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let mut btn = on_stop_click(
-        h_flex()
+        center_box()
             .id(id)
-            .justify_center()
             .size(px(box_size))
             .rounded(px(radius))
             .cursor_pointer()
@@ -339,17 +308,13 @@ pub(crate) fn scrollable_mono_box(
 ) -> AnyElement {
     ScrollArea::keyed(scroll_id.into())
         .max_h(px(max_height))
-        .px(px(10.0))
-        .py(px(8.0))
+        .pad_xy(10.0, 8.0)
         .child(
-            div()
+            text_el(11.5, color, text)
                 .w_full()
                 .min_w_0()
                 .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .line_height(px(17.0))
-                .text_color(color)
-                .child(text),
+                .line_height(px(17.0)),
         )
         .into_any_element()
 }

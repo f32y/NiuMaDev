@@ -10,7 +10,7 @@ use gpui::{
 use super::{CollapsiblePane, CollapsiblePaneMotion, PaneEdge};
 use crate::pane_slot::PaneSlot;
 use crate::resizable_split::ResizableSplit;
-use crate::styled_ext::v_flex;
+use crate::styled_ext::{StyledExt, v_flex};
 
 struct CountingPaneView {
     label: &'static str,
@@ -84,7 +84,7 @@ impl Render for LeftDrawerHost {
                             .into_any_element()
                     }),
             )
-            .child(div().flex_1().min_w_0().h_full())
+            .child(div().flex_min_w_0().h_full())
     }
 }
 
@@ -233,8 +233,7 @@ impl Render for RightAndBottomHost {
             .size_full()
             .child(
                 v_flex()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .h_full()
                     .child(div().flex_1().min_h_0().w_full())
                     .child(

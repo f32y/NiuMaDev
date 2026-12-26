@@ -23,8 +23,9 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconName,
-    MasterDetailLayout, PathInputField, RailItem, SelectOption, TextInputView, Theme, ToggleSwitch,
-    UiSize, UiTone, dismiss_active_select, h_between, h_flex, h_stack, parse_css_color, v_stack,
+    MasterDetailLayout, PathInputField, RailItem, SelectOption, StyledExt, TextInputView, Theme,
+    ToggleSwitch, UiSize, UiTone, center_box, dismiss_active_select, h_between_gap, h_stack,
+    h_wrap, parse_css_color, text_el, v_stack,
 };
 use uuid::Uuid;
 
@@ -622,11 +623,12 @@ impl TerminalSettingsPanel {
                 .any(|p| &p.id == id && p.source == TerminalProfileSource::Detected)
         });
 
-        let toolbar_left = div()
-            .text_size(px(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.fg_primary)
-            .child(tr!(cx, "terminal_settings.profiles_group"));
+        let toolbar_left = text_el(
+            13.0,
+            theme.fg_primary,
+            tr!(cx, "terminal_settings.profiles_group"),
+        )
+        .font_weight(FontWeight::SEMIBOLD);
 
         let toolbar_right = h_stack(6.0)
             .flex_shrink_0()
@@ -665,8 +667,7 @@ impl TerminalSettingsPanel {
         if merged.is_empty() {
             rail_items = rail_items.child(
                 div()
-                    .px(px(8.0))
-                    .py(px(12.0))
+                    .pad_xy(8.0, 12.0)
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "terminal_settings.empty_profiles")),
@@ -719,14 +720,13 @@ impl TerminalSettingsPanel {
             let is_default = effective_default_id.as_ref() == Some(&draft.profile_id);
             let is_custom = draft.source == TerminalProfileSource::Custom;
 
-            let mut action_bar = h_between()
-                .gap(px(6.0))
+            let mut action_bar = h_between_gap(6.0)
                 .flex_wrap()
                 .pb(px(10.0))
                 .border_b_1()
                 .border_color(theme.border_subtle);
 
-            let mut left_actions = h_stack(6.0).flex_wrap();
+            let mut left_actions = h_wrap(6.0);
 
             if !is_default {
                 left_actions = left_actions.child(
@@ -793,7 +793,7 @@ impl TerminalSettingsPanel {
                 .tone(UiTone::Neutral),
             );
 
-            let mut icon_row = h_stack(6.0).flex_wrap();
+            let mut icon_row = h_wrap(6.0);
 
             for &icon_opt in ALL_PROFILE_ICONS {
                 let active = draft.icon == icon_opt;
@@ -850,7 +850,7 @@ impl TerminalSettingsPanel {
                 env_list = env_list.child(
                     h_stack(6.0)
                         .child(div().w(px(150.0)).child(row.key_input.clone()))
-                        .child(div().flex_1().min_w_0().child(row.value_input.clone()))
+                        .child(div().flex_min_w_0().child(row.value_input.clone()))
                         .child(
                             IconButton::new(("terminal-env-remove", row_id as usize), IconName::X)
                                 .size(UiSize::Sm)
@@ -944,12 +944,7 @@ impl TerminalSettingsPanel {
                 ));
 
             if let Some(err) = &draft.validation_error {
-                form = form.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.danger)
-                        .child(err.clone()),
-                );
+                form = form.child(text_el(12.0, theme.danger, err.clone()));
             }
 
             form = form.child(
@@ -969,8 +964,7 @@ impl TerminalSettingsPanel {
 
             form.into_any_element()
         } else {
-            h_flex()
-                .justify_center()
+            center_box()
                 .size_full()
                 .p(px(20.0))
                 .text_size(px(12.5))
@@ -1073,25 +1067,14 @@ fn inline_form_row(
     control: impl IntoElement,
     theme: &Theme,
 ) -> AnyElement {
-    let mut title = v_stack(1.0).child(
-        div()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_primary)
-            .child(label),
-    );
+    let mut title =
+        v_stack(1.0).child(text_el(12.5, theme.fg_primary, label).font_weight(FontWeight::MEDIUM));
 
     if let Some(desc) = description {
-        title = title.child(
-            div()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(desc),
-        );
+        title = title.child(text_el(11.5, theme.fg_muted, desc));
     }
 
-    h_between()
-        .gap(px(10.0))
+    h_between_gap(10.0)
         .child(title)
         .child(control)
         .into_any_element()

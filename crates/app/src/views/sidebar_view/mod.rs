@@ -30,9 +30,9 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
-    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, TextInputEvent,
-    TextInputView, Theme, UiTone, blend_hsla, h_between, h_stack, hex_hsla, tooltip_text, v_flex,
-    v_stack,
+    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, StyledExt,
+    TextInputEvent, TextInputView, Theme, UiTone, blend_hsla, h_between, h_stack, hex_hsla,
+    tooltip_text, v_flex, v_stack,
 };
 
 use self::bots_section::SidebarBotsSection;
@@ -624,8 +624,7 @@ impl Render for SidebarView {
             if self.last_slice.workspaces.is_empty() {
                 section_body = section_body.child(
                     div()
-                        .px(px(8.0))
-                        .py(px(6.0))
+                        .pad_xy(8.0, 6.0)
                         .text_size(px(12.0))
                         .text_color(theme.fg_muted.opacity(0.65))
                         .child(tr!(cx, "settings.workspaces_empty")),
@@ -821,10 +820,7 @@ impl Render for SidebarView {
                             .w_full()
                             .h(px(32.0))
                             .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(new_chat_bg)
-                            .border_1()
-                            .border_color(theme.border_subtle)
+                            .surface(8.0, theme.border_subtle, new_chat_bg)
                             .shadow(theme.shadow_button.clone())
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)

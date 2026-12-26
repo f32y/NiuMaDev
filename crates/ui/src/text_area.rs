@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
+use crate::styled_ext::StyledExt;
 use crate::text_buffer::{
     CmdEnterKey, CmdShiftEnterKey, Down, EditableTextView, EnterKey, PageDown, PageUp, SelectDown,
     SelectUp, ShiftEnterKey, SubmitShortcut, TabKey, TextBufferSnapshot, TextEditorCore,
@@ -1154,11 +1155,7 @@ impl Render for TextAreaView {
         .on_action(cx.listener(Self::tab_key));
 
         if !self.frameless {
-            container = container
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_panel);
+            container = container.surface(12.0, theme.border_strong, theme.bg_panel);
         }
 
         if self.core.disabled {

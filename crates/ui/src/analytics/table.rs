@@ -8,7 +8,7 @@ use gpui::{
 use super::{analytics_card_header, table_expand_toggle};
 use crate::card::Card;
 use crate::icon::Spinner;
-use crate::styled_ext::{h_stack, v_flex};
+use crate::styled_ext::{StyledExt, h_stack, v_flex};
 use crate::theme::{ActiveTheme, Theme};
 
 type ExpandHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -178,7 +178,7 @@ impl RenderOnce for AnalyticsTableCard {
 
                 cell = match col.width {
                     Some(w) => cell.w(w).flex_shrink_0(),
-                    None => cell.flex_1().min_w_0(),
+                    None => cell.flex_min_w_0(),
                 };
 
                 if col.align_right {

@@ -1331,8 +1331,7 @@ impl Render for PromptCardsPanel {
                         ScrollArea::keyed("subagent-sheet-prompts-scroll")
                             .gap(px(8.0))
                             .max_h(px(300.0))
-                            .px(px(14.0))
-                            .py(px(10.0))
+                            .pad_xy(14.0, 10.0)
                             .children(cards),
                     )
                     .into_any_element()

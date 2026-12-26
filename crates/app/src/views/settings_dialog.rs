@@ -26,8 +26,9 @@ use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::BusySubmitBehavior;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, ScrollArea, SelectOption, SettingGroup, SettingRow, UiSize, UiTone,
-    dismiss_active_select, ensure_system_fonts_loaded, h_between, h_stack, v_flex, v_stack,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, SelectOption, SettingGroup, SettingRow, StyledExt, UiSize,
+    UiTone, dismiss_active_select, ensure_system_fonts_loaded, h_between, h_between_gap, h_stack,
+    text_el, trunc_text, v_flex, v_stack,
 };
 #[cfg(windows)]
 use nmd_ui::{Disableable, ToggleSwitch};
@@ -896,8 +897,7 @@ impl SettingsDialog {
         let maintenance_bar = h_stack(8.0)
             .justify_end()
             .flex_wrap()
-            .px(px(16.0))
-            .py(px(10.0))
+            .pad_xy(16.0, 10.0)
             .child(
                 Button::new(
                     "settings-clear-transcript-cache",
@@ -1003,8 +1003,7 @@ impl Render for SettingsDialog {
                 .map_or_else(|| div().into_any_element(), SettingsPanelHandle::render);
 
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .min_h_0()
                 .child(full_bleed_panel)
                 .into_any_element()
@@ -1018,8 +1017,7 @@ impl Render for SettingsDialog {
             };
 
             ScrollArea::new("settings-modal-scroll", self.scroll_handle.clone())
-                .px(px(24.0))
-                .py(px(20.0))
+                .pad_xy(24.0, 20.0)
                 .child(section_body)
                 .into_any_element()
         };
@@ -1065,19 +1063,12 @@ impl Render for SettingsDialog {
                         .color(fg),
                 )
                 .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(if compact { 12.5 } else { 13.0 }))
+                    trunc_text(if compact { 12.5 } else { 13.0 }, fg, section.label(cx))
                         .font_weight(if active {
                             FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
-                        })
-                        .text_color(fg)
-                        .child(section.label(cx)),
+                        }),
                 );
 
             if active {
@@ -1127,11 +1118,8 @@ impl Render for SettingsDialog {
                                 .color(agent_header_fg),
                         )
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(agent_header_fg)
-                                .child(tr!(cx, "settings.agent")),
+                            text_el(12.5, agent_header_fg, tr!(cx, "settings.agent"))
+                                .font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
                 .child(agent_children),
@@ -1142,16 +1130,10 @@ impl Render for SettingsDialog {
         }
 
         let mut sidebar_footer = h_between()
-            .px(px(14.0))
-            .py(px(12.0))
+            .pad_xy(14.0, 12.0)
             .border_t_1()
             .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "nav.settings")),
-            );
+            .child(text_el(11.0, theme.fg_muted, tr!(cx, "nav.settings")));
 
         if let Some(key_label) = shortcut_key {
             sidebar_footer = sidebar_footer.child(Kbd::new(key_label));
@@ -1176,35 +1158,26 @@ impl Render for SettingsDialog {
                             .color(theme.fg_muted),
                     )
                     .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "nav.settings")),
+                        text_el(14.0, theme.fg_primary, tr!(cx, "nav.settings"))
+                            .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .child(nav_list)
             .child(sidebar_footer);
 
         let content = v_flex()
-            .flex_1()
-            .min_w_0()
+            .flex_min_w_0()
             .h_full()
             .rounded_r(px(15.0))
             .bg(theme.bg_panel)
             .child(
-                h_between()
-                    .gap(px(12.0))
-                    .px(px(24.0))
-                    .py(px(14.0))
+                h_between_gap(12.0)
+                    .pad_xy(24.0, 14.0)
                     .border_b_1()
                     .border_color(theme.border_subtle)
                     .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(self.section.label(cx)),
+                        text_el(16.0, theme.fg_primary, self.section.label(cx))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         IconButton::new("settings-modal-close", IconName::X)

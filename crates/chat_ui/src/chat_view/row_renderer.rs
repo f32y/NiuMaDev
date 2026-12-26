@@ -14,8 +14,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{NoticeLevel, NoticeType, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, StreamFadeLookup, UiSize,
-    UiTone, h_between, h_flex, h_stack, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, StreamFadeLookup, StyledExt,
+    UiSize, UiTone, h_between, h_flex, h_stack, text_el, v_flex, v_stack,
 };
 
 use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
@@ -500,12 +500,8 @@ impl ChatView {
             })
             .gap(px(8.0))
             .w_full()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control.opacity(0.45))
+            .pad_xy(10.0, 6.0)
+            .surface(10.0, theme.border_subtle, theme.bg_control.opacity(0.45))
             .child(
                 h_stack(6.0)
                     .min_w_0()
@@ -515,11 +511,8 @@ impl ChatView {
                             .color(theme.accent),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(count_label),
+                        text_el(12.0, theme.fg_primary, count_label)
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(status_badge),
             );
@@ -752,8 +745,7 @@ fn render_notice_row(
         .gap(px(8.0))
         .w_full()
         .my(px(6.0))
-        .px(px(12.0))
-        .py(px(8.0))
+        .pad_xy(12.0, 8.0)
         .rounded(px(10.0))
         .bg(bg)
         .text_size(px(12.5))
@@ -764,7 +756,7 @@ fn render_notice_row(
                 .pt(px(2.0))
                 .child(Icon::new(icon).size(px(14.0)).color(fg)),
         )
-        .child(div().flex_1().min_w_0().child(msg_el))
+        .child(div().flex_min_w_0().child(msg_el))
         .into_any_element()
 }
 
@@ -806,21 +798,19 @@ fn render_question_answer_row(
         .gap(px(8.0))
         .w_full()
         .min_w_0()
-        .px(px(8.0))
-        .py(px(6.0))
+        .pad_xy(8.0, 6.0)
         .text_size(px(12.0))
         .line_height(px(16.0))
         .text_color(theme.fg_secondary)
         .child(
             h_stack(6.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(
                     Icon::new(IconName::LiveHelp)
                         .size(px(14.0))
                         .color(theme.fg_secondary.opacity(0.70)),
                 )
-                .child(div().min_w_0().flex_1().child(header_title)),
+                .child(div().flex_min_w_0().child(header_title)),
         );
 
     if !has_entries || qa.outcome != QuestionAnswerOutcome::Answered {
@@ -843,10 +833,7 @@ fn render_question_answer_row(
         .overflow_hidden()
         .mt(px(2.0))
         .mb(px(6.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
+        .surface(12.0, theme.border_subtle, theme.bg_panel)
         .child(header);
 
     if has_entries {
@@ -865,19 +852,20 @@ fn render_question_answer_row(
 
             if !entry.question.is_empty() {
                 row = row.child(
-                    div()
-                        .debug_selector(qa_sel("q", Some(idx)))
-                        .w_full()
-                        .min_w_0()
-                        .text_size(px(chat_size))
-                        .line_height(chat_line_height)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(wrap_selectable_plain(
+                    text_el(
+                        chat_size,
+                        theme.fg_primary,
+                        wrap_selectable_plain(
                             &entry.question,
                             selection,
                             FindSegmentKey::qa_question(idx),
-                        )),
+                        ),
+                    )
+                    .debug_selector(qa_sel("q", Some(idx)))
+                    .w_full()
+                    .min_w_0()
+                    .line_height(chat_line_height)
+                    .font_weight(FontWeight::MEDIUM),
                 );
             }
 
@@ -899,14 +887,11 @@ fn render_question_answer_row(
             };
 
             row = row.child(
-                div()
+                text_el(chat_size, answer_fg, answer_el)
                     .debug_selector(qa_sel("a", Some(idx)))
                     .w_full()
                     .min_w_0()
-                    .text_size(px(chat_size))
-                    .line_height(chat_line_height)
-                    .text_color(answer_fg)
-                    .child(answer_el),
+                    .line_height(chat_line_height),
             );
 
             list = list.child(row);
@@ -936,8 +921,7 @@ pub(super) fn render_fork_banner(
     };
 
     let mut summary_text = h_flex()
-        .min_w_0()
-        .flex_1()
+        .flex_min_w_0()
         .text_size(px(12.0))
         .line_height(px(18.0))
         .child(
@@ -973,16 +957,11 @@ pub(super) fn render_fork_banner(
         .gap(px(12.0))
         .w_full()
         .mb(px(10.0))
-        .px(px(12.0))
-        .py(px(7.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_control.opacity(0.65))
+        .pad_xy(12.0, 7.0)
+        .surface(10.0, theme.border_subtle, theme.bg_control.opacity(0.65))
         .child(
             h_stack(6.0)
-                .min_w_0()
-                .flex_1()
+                .flex_min_w_0()
                 .child(
                     Icon::new(IconName::GitFork)
                         .size(px(13.5))
@@ -999,8 +978,7 @@ pub(super) fn render_fork_banner(
                 .id("fork-open-parent-btn")
                 .debug_selector(|| "fork-open-parent-btn".to_owned())
                 .flex_shrink_0()
-                .px(px(8.0))
-                .py(px(3.0))
+                .pad_xy(8.0, 3.0)
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .text_size(px(11.5))

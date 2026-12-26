@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use crate::overlay_transition::TransformSurface;
-use crate::styled_ext::{Disableable, Selectable, h_flex, h_stack, v_stack};
+use crate::styled_ext::{Disableable, Selectable, center_box, h_stack, text_el, v_stack};
 use crate::theme::{ActiveTheme, blend_hsla};
 
 const RADIO_SPRING: SpringConfig = SpringConfig::new(660.0, 38.0, 1.0);
@@ -75,8 +75,7 @@ impl RenderOnce for Radio {
         let dot_color = theme.accent_fg;
         let spring_id = (self.id.clone(), "spring");
 
-        let circle = h_flex()
-            .justify_center()
+        let circle = center_box()
             .size(px(RADIO_SIZE_PX))
             .rounded_full()
             .border_1()
@@ -114,24 +113,15 @@ impl RenderOnce for Radio {
             );
 
         let mut text_col = v_stack(2.0).child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(if self.selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(theme.fg_primary)
-                .child(self.label),
+            text_el(13.0, theme.fg_primary, self.label).font_weight(if self.selected {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            }),
         );
 
         if let Some(description) = self.description {
-            text_col = text_col.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(description),
-            );
+            text_col = text_col.child(text_el(12.0, theme.fg_muted, description));
         }
 
         let mut row = h_stack(8.0).id(self.id).child(circle).child(text_col);

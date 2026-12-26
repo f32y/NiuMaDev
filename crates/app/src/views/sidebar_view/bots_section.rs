@@ -15,8 +15,8 @@ use nmd_i18n::tr;
 use nmd_protocol::bot::{BotCatalogSnapshot, BotRecordPatch, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, CollapsibleReveal, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
-    IconName, PopoverMenu, ToastTone, UiSize, UiTone, h_flex, h_stack, render_rotating_chevron,
-    tooltip_text, v_flex, v_stack,
+    IconName, PopoverMenu, StyledExt, ToastTone, UiSize, UiTone, center_box, h_stack,
+    render_rotating_chevron, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use super::super::ShellOverlayState;
@@ -354,8 +354,7 @@ impl SidebarBotsSection {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            h_flex()
-                .justify_center()
+            center_box()
                 .size(px(18.0))
                 .text_size(px(13.0))
                 .flex_shrink_0()
@@ -511,11 +510,10 @@ impl SidebarBotsSection {
 
         if !chats.is_empty() {
             row = row.child(
-                h_flex()
+                center_box()
                     .id(SharedString::from(format!(
                         "sidebar-bot-expand-{bot_dom_id}"
                     )))
-                    .justify_center()
                     .size(px(16.0))
                     .rounded(px(4.0))
                     .flex_shrink_0()
@@ -538,22 +536,21 @@ impl SidebarBotsSection {
         }
 
         row = row.child(avatar_el).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.5))
-                .font_weight(if is_bot_active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if bot.paused {
+            text_el(
+                12.5,
+                if bot.paused {
                     theme.fg_muted
                 } else {
                     theme.fg_primary
-                })
-                .truncate()
-                .child(SharedString::from(bot.name.clone())),
+                },
+                SharedString::from(bot.name.clone()),
+            )
+            .ellipsis()
+            .font_weight(if is_bot_active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            }),
         );
 
         if summary.active_run_count > 0 {
@@ -614,17 +611,16 @@ impl SidebarBotsSection {
                             )
                         })
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.0))
-                                .text_color(if is_selected {
+                            text_el(
+                                12.0,
+                                if is_selected {
                                     theme.fg_primary
                                 } else {
                                     theme.fg_secondary
-                                })
-                                .truncate()
-                                .child(title),
+                                },
+                                title,
+                            )
+                            .ellipsis(),
                         ),
                 );
             }
@@ -659,8 +655,7 @@ impl Render for SidebarBotsSection {
             .child(
                 h_stack(4.0)
                     .id("sidebar-bots-toggle")
-                    .flex_1()
-                    .min_w_0()
+                    .flex_min_w_0()
                     .h_full()
                     .cursor_pointer()
                     .hover(move |s| s.text_color(section_hover_fg))
@@ -675,11 +670,8 @@ impl Render for SidebarBotsSection {
                         section_fg,
                     ))
                     .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(section_fg)
-                            .child(tr!(cx, "bot.section_title")),
+                        text_el(11.5, section_fg, tr!(cx, "bot.section_title"))
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .when(total_needs_you > 0, |el| {
                         el.child(Badge::new(total_needs_you.to_string()).tone(UiTone::Warn))
@@ -721,12 +713,7 @@ impl Render for SidebarBotsSection {
                             .size(px(13.0))
                             .color(theme.fg_muted),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "bot.empty")),
-                    ),
+                    .child(text_el(12.0, theme.fg_muted, tr!(cx, "bot.empty"))),
             );
         } else {
             for summary in bots {

@@ -12,7 +12,8 @@ use nmd_app_core::{LifecycleRequest, TabCloseScope, WorkspaceTabRef};
 use nmd_base::format::format_iec_bytes;
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, UiSize, UiTone, h_between, h_stack, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Icon, IconName, StyledExt, UiSize, UiTone, h_between_gap, h_stack,
+    h_wrap, text_el, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -244,33 +245,24 @@ impl MemoryDiagnosticsPanel {
             v_stack(2.0)
                 .flex_1()
                 .min_w(px(120.0))
-                .px(px(12.0))
-                .py(px(10.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_canvas)
+                .pad_xy(12.0, 10.0)
+                .surface(8.0, theme.border_subtle, theme.bg_canvas)
+                .child(text_el(11.0, theme.fg_muted, label))
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if accent {
+                    text_el(
+                        14.0,
+                        if accent {
                             theme.accent
                         } else {
                             theme.fg_primary
-                        })
-                        .child(value),
+                        },
+                        value,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
                 )
         };
 
-        let mut breakdown = h_stack(12.0)
-            .flex_wrap()
+        let mut breakdown = h_wrap(12.0)
             .text_size(px(11.5))
             .text_color(theme.fg_muted)
             .child(format!(
@@ -293,8 +285,7 @@ impl MemoryDiagnosticsPanel {
         }
 
         v_stack(8.0)
-            .px(px(14.0))
-            .py(px(12.0))
+            .pad_xy(14.0, 12.0)
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
@@ -341,16 +332,13 @@ impl MemoryDiagnosticsPanel {
             ))
         };
 
-        h_between()
+        h_between_gap(8.0)
             .flex_wrap()
-            .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(8.0))
+            .pad_xy(14.0, 8.0)
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                h_stack(4.0)
-                    .flex_wrap()
+                h_wrap(4.0)
                     .child(filter_btn(
                         "mem-filter-all",
                         TabMemoryFilter::All,
@@ -408,19 +396,15 @@ impl MemoryDiagnosticsPanel {
         };
 
         h_stack(6.0)
-            .px(px(14.0))
-            .py(px(7.0))
+            .pad_xy(14.0, 7.0)
             .bg(theme.bg_canvas)
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
+                text_el(11.0, theme.fg_muted, tr!(cx, "settings.memory_col_tab"))
                     .flex_1()
                     .min_w(px(130.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.memory_col_tab")),
+                    .font_weight(FontWeight::MEDIUM),
             )
             .child(sort_col(
                 "mem-sort-internal",
@@ -505,34 +489,20 @@ impl MemoryDiagnosticsPanel {
                 .flex()
                 .flex_col()
                 .items_end()
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(if bold {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(color)
-                        .child(formatted),
-                );
+                .child(text_el(11.5, color, formatted).font_weight(if bold {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                }));
 
             if let Some(sub_text) = sub {
-                col = col.child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(theme.fg_muted)
-                        .child(sub_text),
-                );
+                col = col.child(text_el(10.0, theme.fg_muted, sub_text));
             }
 
             col
         };
 
-        let mut meta_line = h_stack(4.0)
-            .flex_wrap()
-            .text_size(px(10.5))
-            .text_color(theme.fg_muted);
+        let mut meta_line = h_wrap(4.0).text_size(px(10.5)).text_color(theme.fg_muted);
 
         if !row.workspace_name.is_empty() {
             meta_line = meta_line.child(row.workspace_name.clone());
@@ -590,8 +560,7 @@ impl MemoryDiagnosticsPanel {
 
         let header = h_stack(6.0)
             .id(("mem-tab-row", index))
-            .px(px(14.0))
-            .py(px(8.0))
+            .pad_xy(14.0, 8.0)
             .cursor_pointer()
             .hover(|style| style.bg(theme.bg_control_hover))
             .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -612,15 +581,11 @@ impl MemoryDiagnosticsPanel {
                     )
                     .child(
                         v_stack(2.0)
-                            .min_w_0()
-                            .flex_1()
+                            .flex_min_w_0()
                             .child(
-                                div()
-                                    .text_size(px(12.5))
+                                text_el(12.5, theme.fg_primary, row.title.clone())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .truncate()
-                                    .child(row.title.clone()),
+                                    .truncate(),
                             )
                             .child(meta_line),
                     ),
@@ -671,25 +636,24 @@ impl MemoryDiagnosticsPanel {
         let title_close = row.title.clone();
 
         let mut proc_section = v_stack(4.0).flex_1().min_w(px(220.0)).child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_secondary)
-                .child(tr!(cx, "settings.memory_detail_processes")),
+            text_el(
+                11.0,
+                theme.fg_secondary,
+                tr!(cx, "settings.memory_detail_processes"),
+            )
+            .font_weight(FontWeight::MEDIUM),
         );
 
         if row.external_processes.is_empty() {
-            proc_section = proc_section.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.memory_detail_no_processes")),
-            );
+            proc_section = proc_section.child(text_el(
+                11.0,
+                theme.fg_muted,
+                tr!(cx, "settings.memory_detail_no_processes"),
+            ));
         } else {
             for proc_entry in &row.external_processes {
                 proc_section = proc_section.child(
-                    h_between()
-                        .gap(px(8.0))
+                    h_between_gap(8.0)
                         .text_size(px(11.0))
                         .child(
                             div()
@@ -710,14 +674,15 @@ impl MemoryDiagnosticsPanel {
         if !row.shared_pool_labels.is_empty() {
             let pools_joined = row.shared_pool_labels.join(", ");
 
-            proc_section =
-                proc_section.child(div().text_size(px(10.5)).text_color(theme.fg_muted).child(
-                    tr!(
-                        cx,
-                        "settings.memory_detail_shared_note",
-                        pools = pools_joined.as_str()
-                    ),
-                ));
+            proc_section = proc_section.child(text_el(
+                10.5,
+                theme.fg_muted,
+                tr!(
+                    cx,
+                    "settings.memory_detail_shared_note",
+                    pools = pools_joined.as_str()
+                ),
+            ));
         }
 
         let mut actions = h_stack(6.0).flex_shrink_0().child(
@@ -767,8 +732,7 @@ impl MemoryDiagnosticsPanel {
             .justify_between()
             .flex_wrap()
             .gap(px(12.0))
-            .px(px(28.0))
-            .py(px(10.0))
+            .pad_xy(28.0, 10.0)
             .bg(theme.bg_canvas)
             .border_t_1()
             .border_color(theme.border_subtle)
@@ -785,16 +749,16 @@ impl MemoryDiagnosticsPanel {
         let theme = cx.theme();
 
         let mut list = v_stack(6.0)
-            .px(px(14.0))
-            .py(px(10.0))
+            .pad_xy(14.0, 10.0)
             .border_t_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_secondary)
-                    .child(tr!(cx, "settings.memory_shared_pools_title")),
+                text_el(
+                    11.5,
+                    theme.fg_secondary,
+                    tr!(cx, "settings.memory_shared_pools_title"),
+                )
+                .font_weight(FontWeight::MEDIUM),
             );
 
         for pool in pools {
@@ -813,20 +777,15 @@ impl MemoryDiagnosticsPanel {
                 .join(" · ");
 
             list = list.child(
-                h_between()
-                    .gap(px(8.0))
+                h_between_gap(8.0)
                     .child(
                         v_stack(1.0)
-                            .min_w_0()
-                            .flex_1()
+                            .flex_min_w_0()
                             .child(
                                 h_stack(6.0)
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.fg_primary)
-                                            .child(pool.label.clone()),
+                                        text_el(12.0, theme.fg_primary, pool.label.clone())
+                                            .font_weight(FontWeight::MEDIUM),
                                     )
                                     .child(
                                         Badge::new(tr!(
@@ -838,13 +797,7 @@ impl MemoryDiagnosticsPanel {
                                         .compact(),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.fg_muted)
-                                    .truncate()
-                                    .child(procs_desc),
-                            ),
+                            .child(text_el(10.5, theme.fg_muted, procs_desc).truncate()),
                     )
                     .child(Badge::new(format_iec_bytes(pool.total_bytes)).tone(UiTone::Accent)),
             );
@@ -861,23 +814,21 @@ impl MemoryDiagnosticsPanel {
         let theme = cx.theme();
         let caches = snapshot.shared_ui_caches;
 
-        h_between()
+        h_between_gap(8.0)
             .flex_wrap()
-            .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(10.0))
+            .pad_xy(14.0, 10.0)
             .border_t_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_secondary)
-                    .child(tr!(cx, "settings.memory_shared_caches_title")),
+                text_el(
+                    11.5,
+                    theme.fg_secondary,
+                    tr!(cx, "settings.memory_shared_caches_title"),
+                )
+                .font_weight(FontWeight::MEDIUM),
             )
             .child(
-                h_stack(6.0)
-                    .flex_wrap()
+                h_wrap(6.0)
                     .child(
                         Badge::new(format!(
                             "{}: {}",
@@ -916,33 +867,29 @@ impl Render for MemoryDiagnosticsPanel {
 
         let header = v_stack(3.0)
             .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "settings.memory_panel_title")),
+                text_el(
+                    14.0,
+                    theme.fg_primary,
+                    tr!(cx, "settings.memory_panel_title"),
+                )
+                .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.memory_panel_subtitle")),
-            );
+            .child(text_el(
+                12.0,
+                theme.fg_muted,
+                tr!(cx, "settings.memory_panel_subtitle"),
+            ));
 
         let mut card = v_flex()
             .w_full()
             .min_w_0()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
+            .surface(12.0, theme.border_subtle, theme.bg_panel)
             .overflow_hidden();
 
         let Some(snapshot) = &self.snapshot else {
             card = card.child(
                 div()
-                    .px(px(16.0))
-                    .py(px(18.0))
+                    .pad_xy(16.0, 18.0)
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "settings.memory_sampling")),
@@ -979,8 +926,7 @@ impl Render for MemoryDiagnosticsPanel {
         if visible_rows.is_empty() {
             card = card.child(
                 div()
-                    .px(px(16.0))
-                    .py(px(16.0))
+                    .pad_xy(16.0, 16.0)
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "settings.memory_no_tabs")),

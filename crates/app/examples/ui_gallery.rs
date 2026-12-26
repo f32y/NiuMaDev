@@ -25,10 +25,10 @@ use nmd_ui::{
     IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
     PromptCaretIndicator, ProviderAssets, Radio, ScrollArea, SegmentOption, SegmentedControl,
     Select, SelectAlign, SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner,
-    StatusDot, SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView, Theme,
-    ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiAssets, UiTone, dismiss_active_select,
-    h_between, h_stack, primary_shortcut_label, tooltip_text, tooltip_with_shortcut, v_flex,
-    v_stack,
+    StatusDot, StyledExt, SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView,
+    Theme, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiAssets, UiTone,
+    dismiss_active_select, h_between, h_between_gap, h_stack, h_wrap, primary_shortcut_label,
+    text_el, tooltip_text, tooltip_with_shortcut, v_flex, v_stack,
 };
 
 const ACCENT_SWATCHES: &[(&str, &str)] = &[
@@ -233,8 +233,7 @@ impl GalleryView {
 
             provider_grid = provider_grid.child(
                 h_stack(8.0)
-                    .px(px(10.0))
-                    .py(px(6.0))
+                    .pad_xy(10.0, 6.0)
                     .rounded(px(8.0))
                     .bg(theme.bg_control)
                     .child(
@@ -243,11 +242,8 @@ impl GalleryView {
                             .accent_css(Some(dot_hex)),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(provider_logo_label(logo)),
+                        text_el(12.0, theme.fg_primary, provider_logo_label(logo))
+                            .font_weight(FontWeight::MEDIUM),
                     ),
             );
         }
@@ -256,14 +252,9 @@ impl GalleryView {
             .child(
                 v_stack(6.0)
                     .child(
-                        h_between()
-                            .gap(px(12.0))
+                        h_between_gap(12.0)
                             .child(
-                                div()
-                                    .text_size(px(20.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "nav.gallery")),
+                                text_el(20.0, theme.fg_primary, tr!(cx, "nav.gallery")).font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
                                 h_stack(6.0)
@@ -291,12 +282,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg_muted)
-                            .child(
-                                "Onyx design primitives, Chinese IME inputs, modals, menus, toasts, and overlay scrollbars.",
-                            ),
+                        text_el(13.0, theme.fg_muted, "Onyx design primitives, Chinese IME inputs, modals, menus, toasts, and overlay scrollbars.",),
                     ),
             )
             .child(
@@ -326,7 +312,7 @@ impl GalleryView {
                         theme,
                     ))
                     .child(
-                        h_stack(8.0).flex_wrap()
+                        h_wrap(8.0)
                             .pt(px(12.0))
                             .child(
                                 Button::new("gallery-open-modal", "Open Modal")
@@ -400,11 +386,7 @@ impl GalleryView {
                         h_between()
                             .pt(px(14.0))
                             .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child("Volume"),
+                                text_el(13.0, theme.fg_primary, "Volume").font_weight(FontWeight::MEDIUM),
                             )
                             .child(
                                 Slider::new("gallery-volume-slider", volume, 0.0, 100.0)
@@ -423,7 +405,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Buttons & Actions", theme))
                     .child(
-                        h_stack(8.0).flex_wrap()
+                        h_wrap(8.0)
                             .pt(px(12.0))
                             .child(Button::new("btn-primary", "Continue").primary())
                             .child(Button::new("btn-secondary", "Change").secondary())
@@ -486,7 +468,7 @@ impl GalleryView {
                         theme,
                     ))
                     .child(
-                        h_stack(14.0).flex_wrap()
+                        h_wrap(14.0)
                             .pt(px(12.0))
                             .child(
                                 h_stack(6.0)
@@ -517,10 +499,7 @@ impl GalleryView {
                                             .color(theme.accent),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(theme.fg_secondary)
-                                            .child("Background Caret (2800ms)"),
+                                        text_el(12.0, theme.fg_secondary, "Background Caret (2800ms)"),
                                     ),
                             )
                             .child(
@@ -542,8 +521,7 @@ impl GalleryView {
                             .child(
                                 div()
                                     .relative()
-                                    .px(px(10.0))
-                                    .py(px(4.0))
+                                    .pad_xy(10.0, 4.0)
                                     .rounded_full()
                                     .border_1()
                                     .border_color(theme.border_subtle)
@@ -668,7 +646,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Dropdowns, Segmented & Radio Controls", theme))
                     .child(
-                        h_stack(14.0).flex_wrap()
+                        h_wrap(14.0)
                             .pt(px(12.0))
                             .child(
                                 Select::auto(
@@ -735,7 +713,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        h_stack(18.0).flex_wrap()
+                        h_wrap(18.0)
                             .pt(px(14.0))
                             .child(
                                 Radio::new("gallery-radio-0", "Default approval", radio_idx == 0)
@@ -755,7 +733,7 @@ impl GalleryView {
                             ),
                     )
                     .child(
-                        h_stack(8.0).flex_wrap()
+                        h_wrap(8.0)
                             .pt(px(14.0))
                             .child(ColorSwatchPill::new("swatch-bg", "#FFFFFF"))
                             .child(ColorSwatchPill::new("swatch-fg", "#0A0A0C"))
@@ -767,7 +745,7 @@ impl GalleryView {
                     .padding(16.0)
                     .child(section_heading("Badges, Chips & Keycaps", theme))
                     .child(
-                        h_stack(8.0).flex_wrap()
+                        h_wrap(8.0)
                             .pt(px(12.0))
                             .child(Badge::new("Idle").tone(UiTone::Neutral))
                             .child(
@@ -1046,8 +1024,7 @@ impl Render for GalleryView {
             .child(
                 InsetCanvas::new().child(
                     ScrollArea::new("gallery-canvas-scroll", self.scroll_handle.clone())
-                        .px(px(28.0))
-                        .py(px(28.0))
+                        .pad_xy(28.0, 28.0)
                         .child(v_flex().items_center().w_full().child(inner)),
                 ),
             )
@@ -1074,11 +1051,7 @@ fn permission_options() -> Vec<SelectOption> {
 }
 
 fn section_heading(label: &'static str, theme: &Theme) -> impl IntoElement {
-    div()
-        .text_size(px(14.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.fg_primary)
-        .child(label)
+    text_el(14.0, theme.fg_primary, label).font_weight(FontWeight::SEMIBOLD)
 }
 
 const fn provider_logo_label(logo: ProviderLogo) -> &'static str {

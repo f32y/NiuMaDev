@@ -70,7 +70,8 @@ use nmd_base::id::ChatId;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
 use nmd_ui::{
-    ActiveTheme, CollapsiblePane, PaneEdge, PaneSlot, ResizableSplit, SCROLLBAR_TRACK_WIDTH, v_flex,
+    ActiveTheme, CollapsiblePane, PaneEdge, PaneSlot, ResizableSplit, SCROLLBAR_TRACK_WIDTH,
+    StyledExt, v_flex,
 };
 #[cfg(not(test))]
 use tracing::warn;
@@ -769,15 +770,13 @@ impl Render for MainView {
 
         let main_slot = match active_surface {
             ActiveSurface::Workspace => div()
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .min_h_0()
                 .size_full()
                 .child(self.workspace_view.clone())
                 .into_any_element(),
             ActiveSurface::Feed => v_flex()
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .min_h_0()
                 .size_full()
                 .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))

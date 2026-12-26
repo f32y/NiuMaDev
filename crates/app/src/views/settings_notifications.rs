@@ -16,8 +16,8 @@ use nmd_protocol::remote::{
 use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Selectable, SettingRow, TextInputEvent, TextInputView, UiSize,
-    UiTone, h_stack,
+    ActiveTheme, Badge, Button, Selectable, SettingRow, StyledExt, TextInputEvent, TextInputView,
+    UiSize, UiTone, h_stack, h_wrap, text_el,
 };
 
 use super::ShellOverlayState;
@@ -521,7 +521,7 @@ impl Render for NotificationsSettingsPanel {
 
             let time_control = h_stack(8.0)
                 .child(self.render_time_input_box(QuietTimeSlot::Start, cx))
-                .child(div().text_size(px(12.5)).text_color(fg_muted).child("–"))
+                .child(text_el(12.5, fg_muted, "–"))
                 .child(self.render_time_input_box(QuietTimeSlot::End, cx))
                 .when(quiet_hours.is_cross_midnight(), |el| {
                     el.child(
@@ -541,8 +541,7 @@ impl Render for NotificationsSettingsPanel {
                     div()
                         .w_full()
                         .min_w_0()
-                        .px(px(16.0))
-                        .py(px(8.0))
+                        .pad_xy(16.0, 8.0)
                         .text_size(px(12.0))
                         .text_color(danger)
                         .child(tr!(
@@ -600,7 +599,7 @@ impl Render for NotificationsSettingsPanel {
                 );
             }
 
-            let mut weekday_pills = h_stack(6.0).flex_wrap();
+            let mut weekday_pills = h_wrap(6.0);
 
             for (day_idx, btn_id, label_key) in WEEKDAY_KEYS {
                 let active = quiet_hours.has_weekday(day_idx);

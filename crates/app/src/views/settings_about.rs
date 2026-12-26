@@ -8,8 +8,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingRow, UiSize, UiTone, h_between,
-    h_stack, v_stack,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingRow, StyledExt, UiSize, UiTone,
+    h_between, h_stack, h_wrap, text_el, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -77,8 +77,7 @@ impl AboutSettingsPanel {
 
         let overlays_onboarding = self.overlays.clone();
 
-        let actions = h_stack(8.0)
-            .flex_wrap()
+        let actions = h_wrap(8.0)
             .child(
                 Button::new("about-view-releases-btn", tr!(cx, "about.view_releases"))
                     .size(UiSize::Sm)
@@ -125,26 +124,18 @@ impl AboutSettingsPanel {
             .flex_col()
             .gap(px(14.0))
             .p(px(18.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control)
+            .surface(12.0, theme.border_subtle, theme.bg_control)
             .child(
                 h_stack(12.0)
                     .child(img(APP_ICON_ASSET_PATH).size(px(40.0)).flex_shrink_0())
                     .child(
                         v_stack(4.0)
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(
-                                h_stack(8.0)
-                                    .flex_wrap()
+                                h_wrap(8.0)
                                     .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .child("NiuMaDev"),
+                                        text_el(16.0, theme.fg_primary, "NiuMaDev")
+                                            .font_weight(FontWeight::SEMIBOLD),
                                     )
                                     .child(
                                         Badge::new(format!("v{}", update_state.current_version))
@@ -152,12 +143,7 @@ impl AboutSettingsPanel {
                                     )
                                     .child(Badge::new(channel_label).tone(channel_tone)),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "about.subtitle")),
-                            ),
+                            .child(text_el(12.5, theme.fg_muted, tr!(cx, "about.subtitle"))),
                     ),
             )
             .child(actions)
@@ -186,7 +172,7 @@ impl AboutSettingsPanel {
             row(SettingRow::new(tr!(cx, "updates.status_row"))
                 .description(status_description)
                 .control(
-                    h_stack(8.0).flex_wrap().justify_end()
+                    h_wrap(8.0).justify_end()
                         .child(Badge::new(status_badge_label).tone(status_badge_tone))
                         .child(status_actions),
                 ));
@@ -199,8 +185,7 @@ impl AboutSettingsPanel {
                 render_download_progress(progress, 6.0, 11.5, 6.0, theme)
                     .debug_selector(|| "about-download-progress".to_string())
                     .w_full()
-                    .px(px(16.0))
-                    .py(px(12.0)),
+                    .pad_xy(16.0, 12.0),
             );
         }
 
@@ -214,8 +199,7 @@ impl AboutSettingsPanel {
                     .items_start()
                     .gap(px(10.0))
                     .w_full()
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .pad_xy(16.0, 12.0)
                     .bg(theme.warn.opacity(0.10))
                     .child(
                         div().pt(px(1.0)).child(
@@ -226,21 +210,22 @@ impl AboutSettingsPanel {
                     )
                     .child(
                         v_stack(8.0)
-                            .flex_1()
-                            .min_w_0()
+                            .flex_min_w_0()
                             .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "updates.not_writable_title")),
+                                text_el(
+                                    12.5,
+                                    theme.fg_primary,
+                                    tr!(cx, "updates.not_writable_title"),
+                                )
+                                .font_weight(FontWeight::MEDIUM),
                             )
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .line_height(px(17.0))
-                                    .text_color(theme.fg_secondary)
-                                    .child(tr!(cx, "updates.not_writable_desc")),
+                                text_el(
+                                    12.0,
+                                    theme.fg_secondary,
+                                    tr!(cx, "updates.not_writable_desc"),
+                                )
+                                .line_height(px(17.0)),
                             )
                             .child(h_stack(8.0).child(render_update_button(
                                 UpdateButtonSpec {
@@ -275,14 +260,11 @@ impl AboutSettingsPanel {
                 IconName::ChevronDown
             };
 
-            let mut notes_section = v_stack(8.0).w_full().px(px(16.0)).py(px(10.0)).child(
+            let mut notes_section = v_stack(8.0).w_full().pad_xy(16.0, 10.0).child(
                 h_between()
                     .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "updates.release_notes")),
+                        text_el(12.5, theme.fg_primary, tr!(cx, "updates.release_notes"))
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(
                         Button::new("about-toggle-release-notes", toggle_label)
@@ -301,10 +283,7 @@ impl AboutSettingsPanel {
                     div()
                         .w_full()
                         .p(px(10.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_control)
+                        .surface(8.0, theme.border_subtle, theme.bg_control)
                         .text_size(px(12.0))
                         .line_height(px(18.0))
                         .text_color(theme.fg_secondary)
@@ -341,7 +320,7 @@ impl AboutSettingsPanel {
         let btn = |spec: UpdateButtonSpec| render_update_button(spec, updater);
         let url = snapshot.release_page_url.clone();
 
-        let mut row = h_stack(6.0).flex_wrap().justify_end();
+        let mut row = h_wrap(6.0).justify_end();
 
         if snapshot.is_sparkle {
             if !snapshot.state.enabled {

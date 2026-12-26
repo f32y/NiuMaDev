@@ -9,7 +9,7 @@ use gpui::{
     Window, div, img, px,
 };
 use nmd_protocol::chat::{FileReference, FileReferenceType};
-use nmd_ui::{ActiveTheme, FileIcon, Icon, IconName, h_flex, tooltip_text};
+use nmd_ui::{ActiveTheme, FileIcon, Icon, IconName, StyledExt, center_box, text_el, tooltip_text};
 
 pub type AttachmentIndexFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -60,10 +60,7 @@ pub fn render_attachment_strip(
                 .relative()
                 .debug_selector(move || format!("composer-att-thumb:{idx}"))
                 .size(px(48.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
+                .surface(10.0, theme.border_subtle, theme.bg_control)
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover(move |s| s.border_color(hover_border))
@@ -78,8 +75,7 @@ pub fn render_attachment_strip(
                         .object_fit(ObjectFit::Contain)
                         .into_any_element()
                 } else {
-                    h_flex()
-                        .justify_center()
+                    center_box()
                         .size_full()
                         .child(
                             Icon::new(IconName::Image)
@@ -137,23 +133,17 @@ pub fn render_attachment_strip(
                 .h(px(26.0))
                 .pl(px(8.0))
                 .pr(px(5.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
+                .surface(8.0, theme.border_subtle, theme.bg_control)
                 .tooltip(tooltip_text(full_path_tooltip))
                 .child(FileIcon::from_path(&file_ref.relative_path, is_dir, false).size(px(13.0)))
                 .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_secondary)
-                        .child(format!("@{}", file_ref.relative_path)),
+                    text_el(
+                        12.0,
+                        theme.fg_secondary,
+                        format!("@{}", file_ref.relative_path),
+                    )
+                    .ellipsis()
+                    .font_weight(FontWeight::MEDIUM),
                 )
                 .child(
                     div()

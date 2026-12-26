@@ -18,7 +18,7 @@ use crate::overlay_host::{
 use crate::overlay_transition::{
     OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
-use crate::styled_ext::{UiSize, h_between, h_stack, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, UiSize, h_between, h_stack, text_el, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type CheckboxHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -165,10 +165,7 @@ impl RenderOnce for ModalDialog {
             .relative()
             .w(self.width)
             .max_w_full()
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_panel)
+            .surface(16.0, theme.border_strong, theme.bg_panel)
             .shadow(theme.shadow_dialog.clone())
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -181,32 +178,19 @@ impl RenderOnce for ModalDialog {
             || self.show_close_button
         {
             let title_col = v_stack(4.0)
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .when_some(self.title, |col, t| {
-                    col.child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(t),
-                    )
+                    col.child(text_el(17.0, theme.fg_primary, t).font_weight(FontWeight::SEMIBOLD))
                 })
                 .when_some(self.subtitle, |col, s| {
-                    col.child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg_muted)
-                            .child(s),
-                    )
+                    col.child(text_el(13.0, theme.fg_muted, s))
                 });
 
             let cluster = div()
                 .flex()
                 .items_start()
                 .gap(px(12.0))
-                .flex_1()
-                .min_w_0()
+                .flex_min_w_0()
                 .when_some(self.header_icon, |cl, icon| cl.child(icon))
                 .child(title_col);
 
@@ -252,8 +236,7 @@ impl RenderOnce for ModalDialog {
                 h_stack(8.0)
                     .flex_shrink_0()
                     .justify_end()
-                    .px(px(24.0))
-                    .py(px(16.0))
+                    .pad_xy(24.0, 16.0)
                     .bg(theme.bg_panel)
                     .border_t_1()
                     .border_color(theme.border_subtle)
@@ -487,13 +470,8 @@ impl RenderOnce for ConfirmDialog {
             .debug_selector(move || format!("confirm-ok:{confirm_id}"))
             .child(confirm_btn);
 
-        let mut body = v_stack(10.0).child(
-            div()
-                .text_size(px(13.0))
-                .line_height(px(19.0))
-                .text_color(theme.fg_secondary)
-                .child(self.message),
-        );
+        let mut body = v_stack(10.0)
+            .child(text_el(13.0, theme.fg_secondary, self.message).line_height(px(19.0)));
 
         if let Some(detail) = self.detail {
             let is_warn = self.tone == ConfirmTone::Warning;
@@ -510,12 +488,8 @@ impl RenderOnce for ConfirmDialog {
                     .items_start()
                     .gap(px(8.0))
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(border)
-                    .bg(bg)
+                    .pad_xy(10.0, 8.0)
+                    .surface(8.0, border, bg)
                     .text_size(px(12.0))
                     .line_height(px(17.0))
                     .text_color(theme.fg_primary)
@@ -528,7 +502,7 @@ impl RenderOnce for ConfirmDialog {
                             ),
                         )
                     })
-                    .child(div().flex_1().min_w_0().child(detail)),
+                    .child(div().flex_min_w_0().child(detail)),
             );
         }
 

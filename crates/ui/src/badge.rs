@@ -5,7 +5,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::{UiTone, h_flex, h_stack};
+use crate::styled_ext::{StyledExt, UiTone, center_box, h_stack};
 use crate::theme::ActiveTheme;
 
 /// Compact pill status badge using semantic surface tints.
@@ -71,8 +71,7 @@ impl RenderOnce for Badge {
         };
 
         let mut badge = h_stack(4.0)
-            .px(px(px_val))
-            .py(px(py_val))
+            .pad_xy(px_val, py_val)
             .rounded_full()
             .bg(bg)
             .text_size(px(text_sz))
@@ -142,8 +141,7 @@ impl RenderOnce for Chip {
         };
 
         let mut chip = h_stack(4.0)
-            .px(px(6.0))
-            .py(px(1.5))
+            .pad_xy(6.0, 1.5)
             .rounded(px(5.0))
             .bg(theme.bg_inline_code)
             .text_size(px(12.0))
@@ -206,14 +204,9 @@ impl RenderOnce for Kbd {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        h_flex()
-            .justify_center()
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(5.0))
-            .bg(theme.bg_control)
-            .border_1()
-            .border_color(theme.border_subtle)
+        center_box()
+            .pad_xy(6.0, 2.0)
+            .surface(5.0, theme.border_subtle, theme.bg_control)
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg_muted)

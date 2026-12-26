@@ -19,8 +19,8 @@ use nmd_i18n::tr;
 use nmd_protocol::bot::{BotRecordPatch, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, SegmentOption,
-    SegmentedControl, TextInputView, ToastTone, UiSize, UiTone, h_between, h_flex, h_stack,
-    tooltip_text, v_flex, v_stack,
+    SegmentedControl, StyledExt, TextInputView, ToastTone, UiSize, UiTone, center_box,
+    h_between_gap, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use self::automations_tab::BotAutomationsTab;
@@ -108,10 +108,7 @@ pub(super) fn bot_card(gap_px: f32, cx: &App) -> Div {
 
     v_stack(gap_px)
         .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(theme.bg_panel)
-        .border_1()
-        .border_color(theme.border_subtle)
+        .surface(8.0, theme.border_subtle, theme.bg_panel)
 }
 
 pub(super) fn bot_card_section(title: SharedString, cx: &App) -> Div {
@@ -122,13 +119,7 @@ pub(super) fn bot_card_section(title: SharedString, cx: &App) -> Div {
         .pt(px(6.0))
         .border_t_1()
         .border_color(theme.border_subtle)
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
-                .child(title),
-        )
+        .child(text_el(11.0, theme.fg_muted, title).font_weight(FontWeight::MEDIUM))
 }
 
 pub(super) fn bot_labeled_field(
@@ -378,8 +369,7 @@ impl BotPanelView {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            h_flex()
-                .justify_center()
+            center_box()
                 .size(px(24.0))
                 .rounded(px(6.0))
                 .bg(theme.bg_control)
@@ -387,8 +377,7 @@ impl BotPanelView {
                 .child(SharedString::from(emoji.to_string()))
                 .into_any_element()
         } else {
-            h_flex()
-                .justify_center()
+            center_box()
                 .size(px(24.0))
                 .rounded(px(6.0))
                 .bg(theme.accent_soft)
@@ -402,35 +391,31 @@ impl BotPanelView {
             Badge::new(tr!(cx, "bot.status_active")).tone(UiTone::Ok)
         };
 
-        h_between()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(10.0))
+        h_between_gap(8.0)
+            .pad_xy(12.0, 10.0)
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                h_stack(8.0).flex_1().min_w_0().child(avatar).child(
+                h_stack(8.0).flex_min_w_0().child(avatar).child(
                     v_flex()
                         .min_w_0()
                         .child(
                             h_stack(6.0)
                                 .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg_primary)
-                                        .truncate()
-                                        .child(SharedString::from(bot.name.clone())),
+                                    text_el(
+                                        13.0,
+                                        theme.fg_primary,
+                                        SharedString::from(bot.name.clone()),
+                                    )
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
                                 )
                                 .child(status_badge),
                         )
                         .when_some(summary.specialty_preview.clone(), |el, preview| {
                             el.child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .truncate()
-                                    .child(SharedString::from(preview)),
+                                text_el(11.0, theme.fg_muted, SharedString::from(preview))
+                                    .truncate(),
                             )
                         }),
                 ),
@@ -489,8 +474,7 @@ impl BotPanelView {
 impl Render for BotPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(summary) = self.summary.clone() else {
-            return h_flex()
-                .justify_center()
+            return center_box()
                 .size_full()
                 .p(px(16.0))
                 .child(EmptyState::new(IconName::Bot, tr!(cx, "bot.empty")))
@@ -521,8 +505,7 @@ impl Render for BotPanelView {
         ];
 
         let tab_bar = div()
-            .px(px(12.0))
-            .py(px(8.0))
+            .pad_xy(12.0, 8.0)
             .border_b_1()
             .border_color(border_subtle)
             .child(
