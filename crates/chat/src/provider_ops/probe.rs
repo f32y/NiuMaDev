@@ -14,8 +14,8 @@ use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use uuid::Uuid;
 
 use super::{
-    apply_driver_dir_env, apply_resolved_env, parse_shell_args, remove_env_key,
-    resolve_effective_provider_env, resolve_provider_command, set_env_key,
+    EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env, parse_shell_args,
+    resolve_effective_provider_env, resolve_provider_command,
 };
 use crate::drivers::{ACP_PRESETS, DSH_DEFAULT_COMMAND, driver_for_kind};
 use crate::normalize_common::{
@@ -434,22 +434,8 @@ pub async fn detect_onboarding_harnesses_with_env(
     }
 
     let mut global_only_env = (*base_env).clone();
-
-    for entry in global_env.iter() {
-        if entry.unreadable_secret || entry.name.trim().is_empty() {
-            continue;
-        }
-
-        if entry.unset {
-            remove_env_key(&mut global_only_env, &entry.name);
-        } else {
-            set_env_key(
-                &mut global_only_env,
-                entry.name.clone(),
-                entry.value.clone(),
-            );
-        }
-    }
+    let resolved_global = EffectiveProviderEnv::from_resolved_entries(&global_env);
+    apply_resolved_env(&mut global_only_env, &resolved_global);
 
     let global_only_env = Arc::new(global_only_env);
     let mut acp_handles = Vec::new();

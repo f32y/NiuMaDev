@@ -9,7 +9,6 @@ use nmd_agent_core::error::ChatError;
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_agent_core::utils::extract_http_host_port;
 use nmd_base::format::sanitize_ascii_ident;
-use nmd_platform::login_env::{LoginShellEnv, set_env_key};
 use nmd_platform::path::resolve_home_dir;
 use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
@@ -28,11 +27,11 @@ use super::{
     ActorInternalEvent, HostedHttpInstance, RunningBackend, SharedMcpState, StartedInstance,
 };
 use crate::http_rpc::generate_bearer_token;
+use crate::probe::{PORT_PLACEHOLDER, resolve_mcp_launch_env, uses_managed_port};
 
 const DEFAULT_HOSTED_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const EXTERNAL_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 const HOSTED_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const PORT_PLACEHOLDER: &str = "${PORT}";
 
 pub(super) async fn start_shared_instance(
     server: McpServerConfig,
@@ -150,8 +149,7 @@ async fn start_hosted_http_or_sse(
     generation: u64,
     internal_tx: mpsc::UnboundedSender<ActorInternalEvent>,
 ) -> Result<StartedInstance, String> {
-    let uses_dynamic_port = raw_url.contains(PORT_PLACEHOLDER)
-        || launch.args.iter().any(|arg| arg.contains(PORT_PLACEHOLDER));
+    let uses_dynamic_port = uses_managed_port(raw_url, Some(launch));
 
     let (resolved_url, resolved_args) = if uses_dynamic_port {
         let port = allocate_loopback_port()
@@ -363,14 +361,7 @@ pub(super) async fn spawn_mcp_process(
         return Err(ChatError::invalid_request(empty_command_error));
     }
 
-    let mut env = LoginShellEnv::resolve_async().await;
-
-    for entry in env_entries {
-        let name = entry.name.trim();
-        if !name.is_empty() {
-            set_env_key(&mut env, name.to_string(), entry.value.clone());
-        }
-    }
+    let env = resolve_mcp_launch_env(env_entries).await;
 
     let spec = ProcessLaunchSpec::prepare_cli(trimmed_cmd, args, env, cwd, Vec::new(), None);
     let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;

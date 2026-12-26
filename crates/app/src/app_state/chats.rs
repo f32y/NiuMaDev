@@ -4,6 +4,9 @@ use std::collections::HashSet;
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{App, Context, Task};
+use nmd_app_core::{
+    EmptyChatDisposition, EmptyChatDispositionInput, resolve_empty_chat_disposition,
+};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
@@ -16,8 +19,9 @@ use nmd_protocol::workspace::{
 use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
 use super::models::{
-    ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, WorkspaceTabRef,
-    apply_workspace_tab_order, chat_tab_order_key, display_chat_title,
+    ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, FallbackActiveTarget,
+    WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key, display_chat_title,
+    resolve_fallback_active_target,
 };
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
@@ -39,6 +43,16 @@ pub(super) enum ActiveTarget {
     Workspace(WorkspaceId),
     Chat(WorkspaceId, ChatId),
     Terminal(WorkspaceId, TerminalId),
+}
+
+impl From<FallbackActiveTarget> for ActiveTarget {
+    fn from(target: FallbackActiveTarget) -> Self {
+        match target {
+            FallbackActiveTarget::Workspace(ws_id) => Self::Workspace(ws_id),
+            FallbackActiveTarget::Chat(ws_id, chat_id) => Self::Chat(ws_id, chat_id),
+            FallbackActiveTarget::Terminal(ws_id, term_id) => Self::Terminal(ws_id, term_id),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +142,17 @@ impl AppState {
         persist: Option<PersistLayout>,
         cx: &App,
     ) {
+        self.activate_selection_inner(target, push_nav, unread_clear, persist, Some(cx));
+    }
+
+    pub(super) fn activate_selection_inner(
+        &mut self,
+        target: ActiveTarget,
+        push_nav: bool,
+        unread_clear: UnreadClear,
+        persist: Option<PersistLayout>,
+        cx: Option<&App>,
+    ) {
         self.sel.surface = ActiveSurface::Workspace;
 
         match target {
@@ -140,7 +165,10 @@ impl AppState {
                 self.sel.workspace_id = Some(ws_id);
                 self.sel.chat_id = Some(chat_id.clone());
                 self.sel.terminal_id = None;
-                self.sel.last_evicted_chat = self.sel.bg_views.touch(chat_id.clone());
+
+                if self.chat_ref(&chat_id).is_some_and(|c| !c.hibernated) {
+                    self.sel.last_evicted_chat = self.sel.bg_views.touch(chat_id.clone());
+                }
 
                 match unread_clear {
                     UnreadClear::Always => {
@@ -149,12 +177,17 @@ impl AppState {
                         }
 
                         #[cfg(not(test))]
-                        dismiss_os_notification(&chat_id, cx);
+                        if let Some(cx) = cx {
+                            dismiss_os_notification(&chat_id, cx);
+                        }
+
                         #[cfg(test)]
                         let _ = cx;
                     }
                     UnreadClear::IfForeground => {
-                        self.clear_foreground_chat_unread(cx);
+                        if let Some(cx) = cx {
+                            self.clear_foreground_chat_unread(cx);
+                        }
                     }
                     UnreadClear::None => {}
                 }
@@ -966,17 +999,33 @@ impl AppState {
         target_id: &ChatId,
         target_ws: &WorkspaceId,
     ) -> bool {
-        source_id != target_id
-            && self.chat_ref(source_id).is_some_and(|src| {
-                &src.workspace_id == target_ws && !src.has_content() && !src.phase.is_working()
-            })
-            && !self.runtime.chat_has_live_items(source_id)
-            && !self.drafts.get(source_id).is_some_and(|d| !d.is_empty())
-            && !self
+        if source_id == target_id {
+            return false;
+        }
+
+        let Some(src) = self.chat_ref(source_id) else {
+            return false;
+        };
+
+        if &src.workspace_id != target_ws {
+            return false;
+        }
+
+        let input = EmptyChatDispositionInput {
+            has_content: src.has_content(),
+            has_custom_title: src.has_custom_title,
+            pinned: src.pinned,
+            is_working: src.phase.is_working(),
+            has_live_items: self.runtime.chat_has_live_items(source_id),
+            has_draft: self.drafts.get(source_id).is_some_and(|d| !d.is_empty()),
+            has_side_chats: self
                 .rp
                 .panels
                 .get(source_id)
-                .is_some_and(|p| !p.side_chats.is_empty())
+                .is_some_and(|p| !p.side_chats.is_empty()),
+        };
+
+        resolve_empty_chat_disposition(input, true) == EmptyChatDisposition::ReplaceInPlace
     }
 
     fn retire_replaced_empty_chat(
@@ -1344,47 +1393,48 @@ impl AppState {
         }
     }
 
+    pub(super) fn apply_fallback_selection(
+        &mut self,
+        preferred_workspace: Option<&WorkspaceId>,
+        chat_unread_clear: UnreadClear,
+        cx: Option<&App>,
+    ) -> Option<FallbackActiveTarget> {
+        let fallback = resolve_fallback_active_target(
+            preferred_workspace,
+            &self.workspaces,
+            &self.bot_home_workspaces,
+            &self.layout.tab_order,
+            &self.chats,
+            &self.terminals,
+        );
+
+        match &fallback {
+            Some(target) => {
+                let unread_clear = match target {
+                    FallbackActiveTarget::Chat(_, _) => chat_unread_clear,
+                    FallbackActiveTarget::Workspace(_) | FallbackActiveTarget::Terminal(_, _) => {
+                        UnreadClear::None
+                    }
+                };
+
+                self.activate_selection_inner(target.clone().into(), false, unread_clear, None, cx);
+            }
+            None => {
+                self.sel.workspace_id = None;
+                self.sel.chat_id = None;
+                self.sel.terminal_id = None;
+            }
+        }
+
+        fallback
+    }
+
     pub(super) fn select_replacement_tab_after_close(
         &mut self,
         preferred_workspace: Option<&WorkspaceId>,
         cx: &App,
     ) {
-        let replacement = preferred_workspace
-            .and_then(|ws_id| {
-                self.workspace_tabs(ws_id)
-                    .into_iter()
-                    .next()
-                    .map(|tab| (ws_id.clone(), tab))
-            })
-            .or_else(|| {
-                self.workspaces.iter().find_map(|ws| {
-                    self.workspace_tabs(&ws.id)
-                        .into_iter()
-                        .next()
-                        .map(|tab| (ws.id.clone(), tab))
-                })
-            });
-
-        match replacement {
-            Some((ws_id, WorkspaceTabRef::Chat(chat_id))) => self.activate_selection(
-                ActiveTarget::Chat(ws_id, chat_id),
-                false,
-                UnreadClear::IfForeground,
-                None,
-                cx,
-            ),
-            Some((ws_id, WorkspaceTabRef::Terminal(term_id))) => self.activate_selection(
-                ActiveTarget::Terminal(ws_id, term_id),
-                false,
-                UnreadClear::None,
-                None,
-                cx,
-            ),
-            None => {
-                self.sel.chat_id = None;
-                self.sel.terminal_id = None;
-            }
-        }
+        self.apply_fallback_selection(preferred_workspace, UnreadClear::IfForeground, Some(cx));
     }
 
     /// Reorders any mixed Chat or Terminal tab within `workspace_id`.

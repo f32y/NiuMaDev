@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::provider_env::EffectiveProviderEnv;
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
@@ -112,14 +113,7 @@ pub fn file_uri_to_local_path(uri: &str) -> Option<String> {
 }
 
 fn provider_env_value<'a>(provider: &'a ProviderConfig, key: &str) -> Option<&'a str> {
-    provider.env.iter().find_map(|entry| {
-        if entry.enabled && entry.name.eq_ignore_ascii_case(key) {
-            let trimmed = entry.value.trim();
-            (!trimmed.is_empty()).then_some(trimmed)
-        } else {
-            None
-        }
-    })
+    EffectiveProviderEnv::resolve_env_value_in_layers(&[&provider.env], key)
 }
 
 fn push_root(

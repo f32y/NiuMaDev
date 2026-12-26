@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
 use std::mem;
 
 use nmd_storage::provider::{
     ProviderConfig, ProviderEnvVar, ProviderOptions, is_valid_provider_env_name,
 };
 
+use super::env::{PreviewEnvValue, resolve_preview_provider_env};
 use crate::drivers::driver_for_kind;
 
 /// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
@@ -47,57 +47,8 @@ fn build_command_preview_parts_for_platform(
     global_env: &[ProviderEnvVar],
     windows_shell: bool,
 ) -> String {
-    let mut env_entries: BTreeMap<String, PreviewEnvValue> = BTreeMap::new();
-
-    for entry in global_env {
-        let name = entry.name.trim();
-
-        if !entry.enabled || name.is_empty() {
-            continue;
-        }
-
-        if entry.unset == Some(true) {
-            env_entries.insert(name.to_string(), PreviewEnvValue::Unset);
-        } else if entry.sensitive {
-            env_entries.insert(name.to_string(), PreviewEnvValue::Masked);
-        } else {
-            env_entries.insert(
-                name.to_string(),
-                PreviewEnvValue::Plain(entry.value.clone()),
-            );
-        }
-    }
-
-    for entry in provider_env {
-        let name = entry.name.trim();
-
-        if !entry.enabled || name.is_empty() {
-            continue;
-        }
-
-        if entry.unset == Some(true) {
-            env_entries.insert(name.to_string(), PreviewEnvValue::Unset);
-        } else if entry.sensitive {
-            env_entries.insert(name.to_string(), PreviewEnvValue::Masked);
-        } else {
-            env_entries.insert(
-                name.to_string(),
-                PreviewEnvValue::Plain(entry.value.clone()),
-            );
-        }
-    }
-
-    if let Some(dir_spec) = driver_for_kind(options.ty()).metadata().dir_field
-        && let Some(dir) = options
-            .config_dir()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        env_entries.insert(
-            dir_spec.env_var.to_string(),
-            PreviewEnvValue::Plain(dir.to_string()),
-        );
-    }
+    let env_entries =
+        resolve_preview_provider_env(options, provider_env, global_env, windows_shell);
 
     let (command, args) = resolve_provider_command(options);
     let mut cmd_parts: Vec<String> = Vec::new();
@@ -159,12 +110,6 @@ fn build_command_preview_parts_for_platform(
     parts.extend(cmd_parts);
 
     parts.join(" ")
-}
-
-enum PreviewEnvValue {
-    Plain(String),
-    Masked,
-    Unset,
 }
 
 /// Splits a shell-style argument string supporting single quotes, double quotes, and escapes.
@@ -363,4 +308,159 @@ fn strip_inline_comment(raw: &str) -> &str {
     }
 
     raw
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_storage::provider::{
+        AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions,
+        CodexProviderOptions, DshProviderOptions, ProviderApiConfig, ProviderEnvVar,
+        ProviderOptions,
+    };
+
+    use super::build_command_preview_parts_for_platform;
+
+    fn plain_env(id: &str, name: &str, value: &str) -> ProviderEnvVar {
+        ProviderEnvVar {
+            id: id.to_string(),
+            name: name.to_string(),
+            value: value.to_string(),
+            enabled: true,
+            sensitive: false,
+            unset: None,
+            redacted: None,
+        }
+    }
+
+    fn unset_env(id: &str, name: &str) -> ProviderEnvVar {
+        ProviderEnvVar {
+            id: id.to_string(),
+            name: name.to_string(),
+            value: String::new(),
+            enabled: true,
+            sensitive: false,
+            unset: Some(true),
+            redacted: None,
+        }
+    }
+
+    #[test]
+    fn command_preview_includes_custom_api_endpoint_and_redacted_key() {
+        let claude_opts = ProviderOptions::Claude(ClaudeProviderOptions {
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://proxy.example/anthropic",
+                "sk-ant-super-secret",
+            )),
+            ..ClaudeProviderOptions::default()
+        });
+        let unix_preview = build_command_preview_parts_for_platform(&claude_opts, &[], &[], false);
+
+        assert!(
+            unix_preview.contains("ANTHROPIC_BASE_URL=https://proxy.example/anthropic"),
+            "preview={unix_preview}"
+        );
+        assert!(
+            unix_preview.contains("ANTHROPIC_API_KEY=***"),
+            "preview={unix_preview}"
+        );
+        assert!(
+            !unix_preview.contains("sk-ant-super-secret"),
+            "preview leaked secret: {unix_preview}"
+        );
+
+        let codex_opts = ProviderOptions::Codex(CodexProviderOptions {
+            custom_api: Some(ProviderApiConfig::redacted(
+                "https://proxy.example/openai/v1",
+                true,
+            )),
+            ..CodexProviderOptions::default()
+        });
+        let codex_preview = build_command_preview_parts_for_platform(&codex_opts, &[], &[], false);
+        assert!(codex_preview.contains("OPENAI_BASE_URL=https://proxy.example/openai/v1"));
+        assert!(codex_preview.contains("OPENAI_API_KEY=***"));
+
+        let dsh_opts = ProviderOptions::Dsh(DshProviderOptions {
+            custom_api: Some(ProviderApiConfig::redacted(
+                "https://proxy.example/deepseek",
+                true,
+            )),
+            ..DshProviderOptions::default()
+        });
+        let dsh_preview = build_command_preview_parts_for_platform(&dsh_opts, &[], &[], false);
+        assert!(dsh_preview.contains("DSH_BASE_URL=https://proxy.example/deepseek"));
+        assert!(dsh_preview.contains("DEEPSEEK_API_KEY=***"));
+
+        let agy_opts = ProviderOptions::Antigravity(AntigravityProviderOptions {
+            custom_api: Some(ProviderApiConfig::redacted(
+                "https://proxy.example/agy",
+                true,
+            )),
+            ..AntigravityProviderOptions::default()
+        });
+        let agy_preview = build_command_preview_parts_for_platform(&agy_opts, &[], &[], false);
+        assert!(agy_preview.contains("GEMINI_API_KEY=***"));
+
+        let gemini_acp = ProviderOptions::Acp(AcpProviderOptions {
+            preset: Some("gemini-cli".to_string()),
+            custom_api: Some(ProviderApiConfig::redacted(
+                "https://proxy.example/gemini",
+                true,
+            )),
+            ..AcpProviderOptions::default()
+        });
+        let gemini_preview = build_command_preview_parts_for_platform(&gemini_acp, &[], &[], false);
+        assert!(gemini_preview.contains("GOOGLE_GEMINI_BASE_URL=https://proxy.example/gemini"));
+        assert!(gemini_preview.contains("GEMINI_API_KEY=***"));
+    }
+
+    #[test]
+    fn command_preview_honors_case_insensitive_overrides_on_windows() {
+        let global = vec![
+            plain_env("g1", "anthropic_base_url", "https://stale.example"),
+            plain_env("g2", "drop_me", "from-global"),
+        ];
+        let provider_env = vec![unset_env("p1", "DROP_ME")];
+
+        let opts = ProviderOptions::Claude(ClaudeProviderOptions {
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://fresh.example",
+                "sk-secret-key",
+            )),
+            ..ClaudeProviderOptions::default()
+        });
+
+        let win_preview =
+            build_command_preview_parts_for_platform(&opts, &provider_env, &global, true);
+
+        assert!(
+            win_preview.contains("$env:ANTHROPIC_BASE_URL=https://fresh.example"),
+            "win_preview={win_preview}"
+        );
+        assert!(
+            win_preview.contains("$env:ANTHROPIC_API_KEY=***"),
+            "win_preview={win_preview}"
+        );
+        assert!(
+            win_preview.contains("Remove-Item Env:DROP_ME"),
+            "win_preview={win_preview}"
+        );
+        assert!(
+            !win_preview.contains("anthropic_base_url"),
+            "stale lowercase key remained: {win_preview}"
+        );
+        assert!(
+            !win_preview.contains("https://stale.example"),
+            "stale value remained: {win_preview}"
+        );
+        assert!(
+            !win_preview.contains("drop_me"),
+            "unset lowercase key remained: {win_preview}"
+        );
+        assert!(!win_preview.contains("sk-secret-key"));
+
+        let unix_preview =
+            build_command_preview_parts_for_platform(&opts, &provider_env, &global, false);
+        assert!(unix_preview.contains("anthropic_base_url=https://stale.example"));
+        assert!(unix_preview.contains("ANTHROPIC_BASE_URL=https://fresh.example"));
+    }
 }

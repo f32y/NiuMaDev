@@ -545,6 +545,101 @@ pub fn resolve_workspace_tab_slots(
     ordered
 }
 
+/// Resolved workspace and optional active tab returned by [`resolve_fallback_active_target`],
+/// pairing the workspace ID with any selected tab so workspace and tab selection stay aligned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FallbackActiveTarget {
+    Workspace(WorkspaceId),
+    Chat(WorkspaceId, ChatId),
+    Terminal(WorkspaceId, TerminalId),
+}
+
+impl FallbackActiveTarget {
+    pub fn workspace_id(&self) -> &WorkspaceId {
+        match self {
+            Self::Workspace(ws) | Self::Chat(ws, _) | Self::Terminal(ws, _) => ws,
+        }
+    }
+
+    pub fn chat_id(&self) -> Option<&ChatId> {
+        match self {
+            Self::Chat(_, id) => Some(id),
+            Self::Workspace(_) | Self::Terminal(_, _) => None,
+        }
+    }
+
+    pub fn terminal_id(&self) -> Option<&TerminalId> {
+        match self {
+            Self::Terminal(_, id) => Some(id),
+            Self::Workspace(_) | Self::Chat(_, _) => None,
+        }
+    }
+}
+
+fn first_tab_target_for_workspace(
+    workspace_id: &WorkspaceId,
+    tab_order: &BTreeMap<WorkspaceId, Vec<String>>,
+    chats: &[ChatSummary],
+    terminals: &[TerminalSummary],
+) -> Option<FallbackActiveTarget> {
+    let first = resolve_workspace_tabs(workspace_id, tab_order, chats, terminals)
+        .into_iter()
+        .next()?;
+
+    match first {
+        WorkspaceTabRef::Chat(chat_id) => {
+            Some(FallbackActiveTarget::Chat(workspace_id.clone(), chat_id))
+        }
+        WorkspaceTabRef::Terminal(terminal_id) => Some(FallbackActiveTarget::Terminal(
+            workspace_id.clone(),
+            terminal_id,
+        )),
+    }
+}
+
+/// Resolves a synchronized fallback active target across workspaces, chats, and standalone
+/// terminals while honoring per-workspace tab order.
+///
+/// Resolution order:
+/// 1. First tab (chat or standalone terminal) in `preferred_workspace`, when provided.
+/// 2. First tab in the first workspace in `workspaces` that has any tab.
+/// 3. `preferred_workspace` as an empty workspace when it exists in `workspaces` or
+///    `extra_valid_workspaces`.
+/// 4. First workspace in `workspaces` as an empty workspace.
+pub fn resolve_fallback_active_target(
+    preferred_workspace: Option<&WorkspaceId>,
+    workspaces: &[WorkspaceConfig],
+    extra_valid_workspaces: &[WorkspaceConfig],
+    tab_order: &BTreeMap<WorkspaceId, Vec<String>>,
+    chats: &[ChatSummary],
+    terminals: &[TerminalSummary],
+) -> Option<FallbackActiveTarget> {
+    if let Some(ws_id) = preferred_workspace
+        && let Some(target) = first_tab_target_for_workspace(ws_id, tab_order, chats, terminals)
+    {
+        return Some(target);
+    }
+
+    for ws in workspaces {
+        if let Some(target) = first_tab_target_for_workspace(&ws.id, tab_order, chats, terminals) {
+            return Some(target);
+        }
+    }
+
+    if let Some(ws_id) = preferred_workspace
+        && workspaces
+            .iter()
+            .chain(extra_valid_workspaces)
+            .any(|ws| &ws.id == ws_id)
+    {
+        return Some(FallbackActiveTarget::Workspace(ws_id.clone()));
+    }
+
+    workspaces
+        .first()
+        .map(|ws| FallbackActiveTarget::Workspace(ws.id.clone()))
+}
+
 pub fn resolve_workspace_tabs(
     workspace_id: &WorkspaceId,
     tab_order: &BTreeMap<WorkspaceId, Vec<String>>,
@@ -1235,5 +1330,172 @@ mod tests {
                 publisher_coalesce_ms_for_display(*variant, hz_144)
             );
         }
+    }
+
+    #[test]
+    fn fallback_active_target_respects_tab_order_and_syncs_workspace_on_cross_workspace_fallback() {
+        use std::collections::BTreeMap;
+
+        use nmd_base::id::{ProviderId, TerminalId};
+        use nmd_protocol::chat::ChatPhase;
+        use nmd_protocol::provider::ProviderType;
+        use nmd_protocol::workspace::WorkspaceType;
+        use nmd_storage::records::{TerminalPlacement, WorkspaceConfig};
+
+        use super::{
+            ChatActivitySummary, ChatSummary, FallbackActiveTarget, TerminalRuntimeState,
+            TerminalSummary, chat_tab_order_key, resolve_fallback_active_target,
+            terminal_tab_order_key,
+        };
+
+        let ws1 = WorkspaceConfig {
+            id: WorkspaceId::from("ws-1"),
+            name: "One".to_string(),
+            root_path: "/tmp/one".to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
+            pinned: false,
+            temporary: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        let ws2 = WorkspaceConfig {
+            id: WorkspaceId::from("ws-2"),
+            name: "Two".to_string(),
+            root_path: "/tmp/two".to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
+            pinned: false,
+            temporary: false,
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        };
+        let workspaces = vec![ws1.clone(), ws2.clone()];
+
+        let make_chat = |id: &str, ws: &str| ChatSummary {
+            chat_id: ChatId::from(id),
+            workspace_id: WorkspaceId::from(ws),
+            provider_id: ProviderId::from("claude"),
+            provider_type: ProviderType::Claude,
+            cwd: "/tmp".to_string(),
+            auto_title: id.to_string(),
+            title: id.to_string(),
+            has_custom_title: false,
+            phase: ChatPhase::Ready,
+            hibernated: false,
+            pinned: false,
+            has_external_update: false,
+            activity: ChatActivitySummary::default(),
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_activity_at_ms: None,
+            bot_id: None,
+            persisted: true,
+        };
+
+        let make_term = |id: &str, ws: &str| TerminalSummary {
+            id: TerminalId::from(id),
+            workspace_id: WorkspaceId::from(ws),
+            placement: TerminalPlacement::WorkspaceTab,
+            profile_id: None,
+            cwd: "/tmp".to_string(),
+            shell: "/bin/zsh".to_string(),
+            title: id.to_string(),
+            custom_title: None,
+            hibernated: false,
+            state: TerminalRuntimeState::Running,
+            busy: false,
+            uses_conpty: false,
+            cols: 80,
+            rows: 24,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        // 1. Respects workspace tab order when a terminal precedes a chat in the preferred workspace.
+        let chats = vec![make_chat("c-1", "ws-1"), make_chat("c-2", "ws-2")];
+        let terminals = vec![make_term("t-1", "ws-1")];
+        let mut tab_order = BTreeMap::new();
+
+        tab_order.insert(
+            ws1.id.clone(),
+            vec![
+                terminal_tab_order_key(&TerminalId::from("t-1")),
+                chat_tab_order_key(&ChatId::from("c-1")),
+            ],
+        );
+
+        assert_eq!(
+            resolve_fallback_active_target(
+                Some(&ws1.id),
+                &workspaces,
+                &[],
+                &tab_order,
+                &chats,
+                &terminals,
+            ),
+            Some(FallbackActiveTarget::Terminal(
+                ws1.id.clone(),
+                TerminalId::from("t-1")
+            ))
+        );
+
+        // 2. Deleting the last tab in ws-1 updates both workspace_id and target to ws-2.
+        let ws2_only_chats = vec![make_chat("c-2", "ws-2")];
+
+        let target = resolve_fallback_active_target(
+            Some(&ws1.id),
+            &workspaces,
+            &[],
+            &BTreeMap::new(),
+            &ws2_only_chats,
+            &[],
+        );
+
+        assert_eq!(
+            target,
+            Some(FallbackActiveTarget::Chat(
+                ws2.id.clone(),
+                ChatId::from("c-2")
+            ))
+        );
+
+        // 3. When no tabs exist anywhere, stays on preferred_workspace if it still exists.
+        assert_eq!(
+            resolve_fallback_active_target(
+                Some(&ws2.id),
+                &workspaces,
+                &[],
+                &BTreeMap::new(),
+                &[],
+                &[],
+            ),
+            Some(FallbackActiveTarget::Workspace(ws2.id.clone()))
+        );
+
+        // 4. After workspace removal with no preferred workspace, picks first remaining workspace.
+        assert_eq!(
+            resolve_fallback_active_target(None, &workspaces, &[], &BTreeMap::new(), &[], &[]),
+            Some(FallbackActiveTarget::Workspace(ws1.id))
+        );
+
+        // 5. No workspaces and no tabs returns None.
+        assert_eq!(
+            resolve_fallback_active_target(None, &[], &[], &BTreeMap::new(), &[], &[]),
+            None
+        );
     }
 }

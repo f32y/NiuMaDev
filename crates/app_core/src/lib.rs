@@ -7,11 +7,11 @@
 
 pub use self::actions::{
     ArtifactProceedPlan, CancelTurnTarget, ConfirmKind, ConfirmSpec, ConfirmToneSpec,
-    EmptyChatDisposition, InteractionSurface, LifecycleEffect, LifecyclePlan, LifecycleRequest,
-    OpenTargetPlan, PromptFailureInput, PromptFailureRollbackPlan, PromptResponseKind,
-    PromptStartPhase, PromptSubmitInput, PromptSubmitPlan, PromptSurface, RightSidebarFocusAction,
-    TabBusySummary, TabCloseEffect, TabClosePlan, TabClosePrefs, TabCloseScope, ToastMessage,
-    ToastSpec, ToastToneSpec, bound_drawer_is_busy_or_spawning,
+    EmptyChatDisposition, EmptyChatDispositionInput, InteractionSurface, LifecycleEffect,
+    LifecyclePlan, LifecycleRequest, OpenTargetPlan, PromptFailureInput, PromptFailureRollbackPlan,
+    PromptResponseKind, PromptStartPhase, PromptSubmitInput, PromptSubmitPlan, PromptSurface,
+    RightSidebarFocusAction, TabBusySummary, TabCloseEffect, TabClosePlan, TabClosePrefs,
+    TabCloseScope, ToastMessage, ToastSpec, ToastToneSpec, bound_drawer_is_busy_or_spawning,
     count_closable_other_workspace_tabs, plan_artifact_proceed, plan_cancel_turn_target,
     plan_invalid_url, plan_lifecycle, plan_open_target, plan_prompt_failure_rollback,
     plan_prompt_submit, plan_tab_close, resolve_empty_chat_disposition, summarize_busy_tabs,
@@ -31,9 +31,9 @@ pub use self::quick_search::{
 pub use self::right_panel::{AuxTab, AuxTabId, AuxTabType, ChatRightPanelState, SideChatEntry};
 pub use self::shell_models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
-    DesktopUiState, DesktopUiStatePatch, HIDDEN_PUBLISHER_COALESCE_MS, MAIN_COLUMN_MIN_WIDTH,
-    MAX_CACHED_BACKGROUND_VIEWS, MAX_NAV_HISTORY, NavHistory, NavTarget, PersistedAppState,
-    RIGHT_PANEL_DEFAULT_RATIO, RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_RATIO,
+    DesktopUiState, DesktopUiStatePatch, FallbackActiveTarget, HIDDEN_PUBLISHER_COALESCE_MS,
+    MAIN_COLUMN_MIN_WIDTH, MAX_CACHED_BACKGROUND_VIEWS, MAX_NAV_HISTORY, NavHistory, NavTarget,
+    PersistedAppState, RIGHT_PANEL_DEFAULT_RATIO, RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_RATIO,
     RIGHT_PANEL_MIN_RATIO, RIGHT_PANEL_MIN_WIDTH, RelativeTimeBucket, ResolvedTabSlot,
     RightPanelSizing, RightPanelSplitBounds, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
@@ -42,8 +42,9 @@ pub use self::shell_models::{
     format_relative_time, hydrate_right_panel_sizing, is_chat_busy,
     next_relative_time_refresh_delay_ms, normalize_workspace_path_key, parse_chat_tab_order_key,
     partition_pinned_first, publisher_coalesce_ms_for_display, relative_time_bucket,
-    resolve_right_panel_split_bounds, resolve_workspace_tab_slots, resolve_workspace_tabs,
-    right_panel_bps_to_ratio, right_panel_ratio_to_bps, terminal_tab_order_key,
+    resolve_fallback_active_target, resolve_right_panel_split_bounds, resolve_workspace_tab_slots,
+    resolve_workspace_tabs, right_panel_bps_to_ratio, right_panel_ratio_to_bps,
+    terminal_tab_order_key,
 };
 pub use self::status_bar::{
     StatusBarDropTarget, StatusBarLane, apply_status_bar_drop, is_noop_status_bar_drop,

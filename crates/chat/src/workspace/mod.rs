@@ -31,3 +31,45 @@ mod file_index;
 mod git_branch;
 mod singleflight_cache;
 mod trust;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Builds bracketed display prefixes (`[leaf]` or disambiguated `[leaf#1]`, `[leaf#2]`)
+/// for a workspace's `additional_dirs` slice in index order.
+pub fn build_additional_dir_labels(dirs: &[String]) -> Vec<String> {
+    let names: Vec<String> = dirs
+        .iter()
+        .map(|dir| {
+            let trimmed = dir.trim().trim_end_matches(['/', '\\']);
+
+            Path::new(trimmed)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(dir)
+                .to_string()
+        })
+        .collect();
+
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+
+    for name in &names {
+        *counts.entry(name.as_str()).or_insert(0) += 1;
+    }
+
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+
+    names
+        .iter()
+        .map(|name| {
+            if counts.get(name.as_str()).copied().unwrap_or(0) <= 1 {
+                format!("[{name}]")
+            } else {
+                let next = seen.entry(name.as_str()).or_insert(0);
+                *next += 1;
+                format!("[{name}#{next}]")
+            }
+        })
+        .collect()
+}

@@ -6,7 +6,7 @@ pub use nmd_platform::login_env::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::{ProviderConfig, ProviderEnvVar, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
 use url::Url;
@@ -161,7 +161,7 @@ pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
         .is_some()
 }
 
-fn apply_resolved_env_entries(
+pub fn apply_resolved_env_entries(
     entries: &[ResolvedEnvVar],
     overrides: &mut BTreeMap<String, String>,
     unset_set: &mut BTreeSet<String>,
@@ -190,11 +190,182 @@ fn insert_unset_key(unset_set: &mut BTreeSet<String>, key: String) {
     unset_set.insert(key);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PreviewEnvValue {
+    Plain(String),
+    Masked,
+    Unset,
+}
+
+fn remove_map_key<V>(map: &mut BTreeMap<String, V>, key: &str, case_insensitive: bool) {
+    if case_insensitive {
+        map.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    } else {
+        map.remove(key);
+    }
+}
+
+fn set_map_key<V>(map: &mut BTreeMap<String, V>, key: String, value: V, case_insensitive: bool) {
+    remove_map_key(map, &key, case_insensitive);
+    map.insert(key, value);
+}
+
+fn apply_preview_env_entries(
+    entries: &[ProviderEnvVar],
+    env_entries: &mut BTreeMap<String, PreviewEnvValue>,
+    case_insensitive: bool,
+) {
+    for entry in entries {
+        let name = entry.name.trim();
+
+        if !entry.enabled || name.is_empty() {
+            continue;
+        }
+
+        let value = if entry.unset == Some(true) {
+            PreviewEnvValue::Unset
+        } else if entry.sensitive || entry.redacted == Some(true) {
+            PreviewEnvValue::Masked
+        } else {
+            PreviewEnvValue::Plain(entry.value.clone())
+        };
+
+        set_map_key(env_entries, name.to_string(), value, case_insensitive);
+    }
+}
+
+/// Resolves preview environment entries in runtime precedence order:
+/// global env -> provider env -> Custom API endpoint & key -> driver config directory.
+pub(super) fn resolve_preview_provider_env(
+    options: &ProviderOptions,
+    provider_env: &[ProviderEnvVar],
+    global_env: &[ProviderEnvVar],
+    case_insensitive: bool,
+) -> BTreeMap<String, PreviewEnvValue> {
+    let mut env_entries = BTreeMap::new();
+
+    apply_preview_env_entries(global_env, &mut env_entries, case_insensitive);
+    apply_preview_env_entries(provider_env, &mut env_entries, case_insensitive);
+
+    let (endpoint_env_name, key_env_name) = provider_custom_api_env_names(options);
+    let custom_endpoint = options.custom_api_endpoint();
+
+    if !custom_endpoint.is_empty()
+        && let Some(var_name) = endpoint_env_name
+    {
+        set_map_key(
+            &mut env_entries,
+            var_name.to_string(),
+            PreviewEnvValue::Plain(custom_endpoint.to_string()),
+            case_insensitive,
+        );
+    }
+
+    if let Some(var_name) = key_env_name
+        && let Some(custom_api) = options.custom_api()
+        && (custom_api.is_redacted() || custom_api.plaintext_key().is_some())
+    {
+        set_map_key(
+            &mut env_entries,
+            var_name.to_string(),
+            PreviewEnvValue::Masked,
+            case_insensitive,
+        );
+    }
+
+    if let Some(dir_spec) = driver_for_kind(options.ty()).metadata().dir_field
+        && let Some(dir) = options
+            .config_dir()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        set_map_key(
+            &mut env_entries,
+            dir_spec.env_var.to_string(),
+            PreviewEnvValue::Plain(dir.to_string()),
+            case_insensitive,
+        );
+    }
+
+    env_entries
+}
+
 /// Resolved process environment overrides and unset variable names for spawning a provider CLI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EffectiveProviderEnv {
     pub overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
+}
+
+impl EffectiveProviderEnv {
+    /// Builds an [`EffectiveProviderEnv`] by folding a slice of resolved environment entries.
+    pub fn from_resolved_entries(entries: &[ResolvedEnvVar]) -> Self {
+        let mut overrides = BTreeMap::new();
+        let mut unset_set = BTreeSet::new();
+        apply_resolved_env_entries(entries, &mut overrides, &mut unset_set);
+
+        Self {
+            overrides,
+            unset_env: unset_set.into_iter().collect(),
+        }
+    }
+
+    /// Applies resolved environment entries onto `(overrides, unset_set)` using runtime
+    /// precedence, unset, and case-sensitivity rules.
+    pub fn apply_resolved_entries(
+        entries: &[ResolvedEnvVar],
+        overrides: &mut BTreeMap<String, String>,
+        unset_set: &mut BTreeSet<String>,
+    ) {
+        apply_resolved_env_entries(entries, overrides, unset_set);
+    }
+
+    /// Resolves the final effective non-empty value for `key` across ordered `ProviderEnvVar`
+    /// layers, honoring `enabled`, `unset`, last-match-wins, and platform key matching.
+    pub fn resolve_env_value_in_layers<'a>(
+        layers: &[&'a [ProviderEnvVar]],
+        key: &str,
+    ) -> Option<&'a str> {
+        let mut resolved: Option<&'a str> = None;
+
+        for layer in layers {
+            for entry in *layer {
+                let name = entry.name.trim();
+
+                if !entry.enabled || name.is_empty() || !env_key_eq(name, key) {
+                    continue;
+                }
+
+                if entry.unset == Some(true) {
+                    resolved = None;
+                } else {
+                    let trimmed = entry.value.trim();
+                    resolved = (!trimmed.is_empty()).then_some(trimmed);
+                }
+            }
+        }
+
+        resolved
+    }
+
+    /// Returns whether the last enabled entry matching `key` across `layers` unsets `key`.
+    pub fn is_env_unset_in_layers(layers: &[&[ProviderEnvVar]], key: &str) -> bool {
+        let mut is_unset = false;
+
+        for layer in layers {
+            for entry in *layer {
+                let name = entry.name.trim();
+
+                if !entry.enabled || name.is_empty() || !env_key_eq(name, key) {
+                    continue;
+                }
+
+                is_unset = entry.unset == Some(true);
+            }
+        }
+
+        is_unset
+    }
 }
 
 /// Resolves effective environment overrides and unsets in precedence order:

@@ -10,7 +10,7 @@ use anyhow::Result;
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{McpServerId, ProviderId};
-use nmd_chat::mcp::SharedMcpStatus;
+use nmd_chat::mcp::{PORT_PLACEHOLDER, SharedMcpStatus, resolve_mcp_executable, uses_managed_port};
 use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
 };
@@ -20,13 +20,13 @@ use nmd_chat::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
     discover_external_mcp_configs, extract_http_host_port, validate_mcp_http_url,
 };
-use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::provider::{ModelDiscoveryOutcome, ProviderStatus, ProviderStatusSnapshot};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_storage::mcp::{
-    McpManagedLaunch, McpServerApproval, McpServerConfig, McpSharedIdleShutdown, McpTransportConfig,
+    McpKeyValueEntry, McpManagedLaunch, McpServerApproval, McpServerConfig, McpSharedIdleShutdown,
+    McpTransportConfig,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
@@ -142,26 +142,28 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(McpVerifyOutcome, &mut AsyncApp) + 'static,
     ) {
-        match server.transport {
-            McpTransportConfig::Stdio { command, .. } => {
-                bridge_bg(cx, async move { probe_mcp_stdio(&command) }, on_result);
-            }
-            McpTransportConfig::Http { url, launch, .. }
-            | McpTransportConfig::Sse { url, launch, .. } => {
-                bridge_tokio(
-                    cx,
-                    async move { probe_mcp_http(&url, launch.as_ref()).await },
-                    |res| {
-                        res.unwrap_or_else(|err| McpVerifyOutcome {
-                            ok: false,
-                            detail: format!("Probe failed: {err}"),
-                            latency_ms: 0,
-                        })
-                    },
-                    on_result,
-                );
-            }
-        }
+        bridge_tokio(
+            cx,
+            async move {
+                match server.transport {
+                    McpTransportConfig::Stdio { command, env, .. } => {
+                        probe_mcp_stdio(&command, &env).await
+                    }
+                    McpTransportConfig::Http { url, launch, .. }
+                    | McpTransportConfig::Sse { url, launch, .. } => {
+                        probe_mcp_http(&url, launch.as_ref()).await
+                    }
+                }
+            },
+            |res| {
+                res.unwrap_or_else(|err| McpVerifyOutcome {
+                    ok: false,
+                    detail: format!("Probe failed: {err}"),
+                    latency_ms: 0,
+                })
+            },
+            on_result,
+        );
     }
 
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
@@ -398,7 +400,7 @@ fn verify_outcome(ok: bool, detail: impl Into<String>, started: Instant) -> McpV
     }
 }
 
-fn probe_mcp_stdio(command: &str) -> McpVerifyOutcome {
+async fn probe_mcp_stdio(command: &str, env_entries: &[McpKeyValueEntry]) -> McpVerifyOutcome {
     let started = Instant::now();
     let trimmed = command.trim();
 
@@ -406,9 +408,7 @@ fn probe_mcp_stdio(command: &str) -> McpVerifyOutcome {
         return verify_outcome(false, "Command is empty", started);
     }
 
-    let env_map = LoginShellEnv::resolve();
-
-    match LoginShellEnv::resolve_executable(trimmed, &env_map) {
+    match resolve_mcp_executable(trimmed, env_entries).await {
         Some(resolved) => verify_outcome(true, resolved.display().to_string(), started),
         None => verify_outcome(false, format!("Executable not found: {trimmed}"), started),
     }
@@ -422,12 +422,12 @@ async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVeri
         Err(err) => return verify_outcome(false, err.user_message(), started),
     };
 
-    if valid.contains("${PORT}") {
+    if uses_managed_port(&valid, launch) {
         return match launch {
-            Some(cfg) => probe_mcp_stdio(&cfg.command),
+            Some(cfg) => probe_mcp_stdio(&cfg.command, &cfg.env).await,
             None => verify_outcome(
                 false,
-                "Dynamic ${PORT} URL requires enabling managed process launch",
+                format!("Dynamic {PORT_PLACEHOLDER} URL requires enabling managed process launch"),
                 started,
             ),
         };
@@ -448,7 +448,7 @@ async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVeri
     };
 
     match launch {
-        Some(cfg) => probe_mcp_stdio(&cfg.command),
+        Some(cfg) => probe_mcp_stdio(&cfg.command, &cfg.env).await,
         None => verify_outcome(false, failure_msg, started),
     }
 }

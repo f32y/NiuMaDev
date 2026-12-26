@@ -28,6 +28,8 @@ use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 use tracing::warn;
 
+use super::build_additional_dir_labels;
+
 pub const WORKSPACE_PRETRUST_TARGET_KEY: &str = "workspace-pretrust-scripts";
 pub const MAX_APPROVED_SCRIPT_HASHES: usize = 20;
 pub const MAX_INSPECTED_FILE_BYTES: usize = 256 * 1024;
@@ -1145,43 +1147,6 @@ fn read_bounded_regular_file(path: &Path) -> Option<(String, u64, bool)> {
     file.take(to_read as u64).read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf).to_string();
     Some((text, byte_size, byte_size > MAX_INSPECTED_FILE_BYTES as u64))
-}
-
-fn build_additional_dir_labels(dirs: &[String]) -> Vec<String> {
-    let names: Vec<String> = dirs
-        .iter()
-        .map(|d| {
-            let trimmed = d.trim_end_matches(['/', '\\']);
-
-            Path::new(trimmed)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(d)
-                .to_string()
-        })
-        .collect();
-
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-
-    for name in &names {
-        *counts.entry(name.as_str()).or_insert(0) += 1;
-    }
-
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-
-    names
-        .iter()
-        .map(|name| {
-            if counts.get(name.as_str()).copied().unwrap_or(0) <= 1 {
-                format!("[{name}]")
-            } else {
-                let next = seen.entry(name.as_str()).or_insert(0);
-                *next += 1;
-                format!("[{name}#{next}]")
-            }
-        })
-        .collect()
 }
 
 fn with_path_lock<T, F>(path: &Path, operation: F) -> T

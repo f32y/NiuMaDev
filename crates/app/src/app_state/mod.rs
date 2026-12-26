@@ -88,8 +88,9 @@ use self::chats::{ActiveTarget, ChatTeardown, PersistLayout, UnreadClear};
 #[cfg(test)]
 use self::models::count_closable_workspace_tabs;
 use self::models::{
-    apply_workspace_tab_order, clamp_terminal_drawer_height, hydrate_right_panel_sizing,
-    normalize_workspace_path_key, partition_pinned_first,
+    FallbackActiveTarget, apply_workspace_tab_order, clamp_terminal_drawer_height,
+    hydrate_right_panel_sizing, normalize_workspace_path_key, partition_pinned_first,
+    resolve_fallback_active_target,
 };
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
@@ -570,57 +571,36 @@ impl AppState {
         let mut tab_order = ui.workspace_tab_order;
         apply_workspace_tab_order(&mut chats, &terminals, &workspaces, &mut tab_order);
 
-        let terminal_id = ui.active_terminal_id.filter(|id| {
-            terminals
-                .iter()
-                .any(|t| &t.id == id && t.is_workspace_tab())
-        });
-
-        let chat_id = if terminal_id.is_some() {
-            None
-        } else {
-            ui.active_chat_id
-                .filter(|id| chats.iter().any(|c| &c.chat_id == id))
-                .or_else(|| {
-                    chats
-                        .iter()
-                        .find(|c| workspaces.iter().any(|ws| ws.id == c.workspace_id))
-                        .or_else(|| chats.first())
-                        .map(|c| c.chat_id.clone())
-                })
-        };
-
-        let workspace_id = terminal_id
-            .as_ref()
+        let initial_target = ui
+            .active_terminal_id
             .and_then(|id| {
                 terminals
                     .iter()
-                    .find(|t| &t.id == id)
-                    .map(|t| t.workspace_id.clone())
+                    .find(|t| t.id == id && t.is_workspace_tab())
+                    .map(|t| FallbackActiveTarget::Terminal(t.workspace_id.clone(), t.id.clone()))
             })
             .or_else(|| {
-                chat_id.as_ref().and_then(|id| {
-                    chats
-                        .iter()
-                        .find(|c| &c.chat_id == id)
-                        .map(|c| c.workspace_id.clone())
+                ui.active_chat_id.and_then(|id| {
+                    chats.iter().find(|c| c.chat_id == id).map(|c| {
+                        FallbackActiveTarget::Chat(c.workspace_id.clone(), c.chat_id.clone())
+                    })
                 })
             })
             .or_else(|| {
-                ui.active_workspace_id.filter(|id| {
-                    workspaces.iter().any(|ws| &ws.id == id)
-                        || hydrated.bot_home_workspaces.iter().any(|ws| &ws.id == id)
-                })
+                resolve_fallback_active_target(
+                    ui.active_workspace_id.as_ref(),
+                    &workspaces,
+                    &hydrated.bot_home_workspaces,
+                    &tab_order,
+                    &chats,
+                    &terminals,
+                )
             })
-            .or_else(|| workspaces.first().map(|ws| ws.id.clone()));
-
-        let mut bg_views = BackgroundViewLru::default();
-
-        if let Some(id) = &chat_id
-            && chats.iter().any(|c| &c.chat_id == id && !c.hibernated)
-        {
-            bg_views.touch(id.clone());
-        }
+            .or_else(|| {
+                chats
+                    .first()
+                    .map(|c| FallbackActiveTarget::Chat(c.workspace_id.clone(), c.chat_id.clone()))
+            });
 
         let (ui_font, mono_font) = if let Some(d) = cx
             .try_global::<PlatformFontDefaults>()
@@ -661,14 +641,7 @@ impl AppState {
         let stores = DomainStores::new(&runtime, &prefs, cx);
         let contrast = contrast_from_preference(prefs.theme_contrast);
 
-        let initial_target = NavTarget {
-            surface: ActiveSurface::Workspace,
-            workspace_id: workspace_id.clone(),
-            chat_id: chat_id.clone(),
-            terminal_id: terminal_id.clone(),
-        };
-
-        let store = Self {
+        let mut store = Self {
             runtime,
             workspaces,
             bot_home_workspaces: hydrated.bot_home_workspaces,
@@ -690,11 +663,11 @@ impl AppState {
             },
             sel: SelectionState {
                 surface: ActiveSurface::Workspace,
-                workspace_id,
-                chat_id,
-                terminal_id,
-                nav: NavHistory::new(initial_target),
-                bg_views,
+                workspace_id: None,
+                chat_id: None,
+                terminal_id: None,
+                nav: NavHistory::default(),
+                bg_views: BackgroundViewLru::default(),
                 last_evicted_chat: None,
             },
             rp: RightPanelState {
@@ -730,6 +703,12 @@ impl AppState {
             #[cfg(test)]
             notification_sink: None,
         };
+
+        if let Some(target) = initial_target {
+            store.activate_selection(target.into(), false, UnreadClear::None, None, cx);
+        }
+
+        store.sel.nav = NavHistory::new(store.current_nav_target());
 
         store.apply_theme(cx);
         store.apply_locale(cx);
@@ -1473,33 +1452,26 @@ impl AppState {
             && self.sel.workspace_id.as_ref() == Some(&restored.workspace_id)
             && self.sel.chat_id.is_none()
             && self.sel.terminal_id.is_none()
+            && let Some(target) = resolve_fallback_active_target(
+                Some(&restored.workspace_id),
+                &self.workspaces,
+                &self.bot_home_workspaces,
+                &self.layout.tab_order,
+                &self.chats,
+                &self.terminals,
+            )
+            && target.workspace_id() == &restored.workspace_id
+            && !matches!(target, FallbackActiveTarget::Workspace(_))
         {
-            if let Some(chat) = self
-                .chats
-                .iter()
-                .find(|c| c.workspace_id == restored.workspace_id)
-            {
-                let (id, hibernated) = (chat.chat_id.clone(), chat.hibernated);
-                self.sel.chat_id = Some(id.clone());
+            self.activate_selection(
+                target.into(),
+                false,
+                UnreadClear::None,
+                Some(PersistLayout::Selection),
+                cx,
+            );
 
-                if !hibernated {
-                    self.sel.bg_views.touch(id);
-                }
-
-                selection_updated = true;
-            } else if let Some(term_id) = self
-                .terminals
-                .iter()
-                .find(|t| t.workspace_id == restored.workspace_id && t.is_workspace_tab())
-                .map(|t| t.id.clone())
-            {
-                self.sel.terminal_id = Some(term_id);
-                selection_updated = true;
-            }
-        }
-
-        if selection_updated {
-            self.persist_active_selection(PersistLayout::Selection);
+            selection_updated = true;
         }
 
         let mut changes = StateChange::EMPTY;
@@ -1522,24 +1494,7 @@ impl AppState {
     }
 
     pub(super) fn select_fallback_after_workspace_removal(&mut self) {
-        self.sel.workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
-        self.sel.terminal_id = None;
-
-        self.sel.chat_id = self.sel.workspace_id.as_ref().and_then(|ws_id| {
-            self.chats
-                .iter()
-                .find(|c| &c.workspace_id == ws_id)
-                .map(|c| c.chat_id.clone())
-        });
-
-        if self.sel.chat_id.is_none() {
-            self.sel.terminal_id = self.sel.workspace_id.as_ref().and_then(|ws_id| {
-                self.terminals
-                    .iter()
-                    .find(|t| &t.workspace_id == ws_id && t.is_workspace_tab())
-                    .map(|t| t.id.clone())
-            });
-        }
+        self.apply_fallback_selection(None, UnreadClear::None, None);
     }
 
     pub fn delete_workspace(

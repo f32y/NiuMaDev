@@ -207,6 +207,8 @@ impl AppState {
             }
         }
 
+        let has_terminal_patch = patch.terminal.is_some();
+
         if self.cfg.prefs.terminal != prev.terminal {
             bump(&mut self.revs.terminal_prefs);
         }
@@ -253,7 +255,13 @@ impl AppState {
                 .update(cx, |store, cx| store.set_display_mode(mode, cx));
         }
 
-        self.notify_if(!quota_only, StateChange::SETTINGS, cx);
+        let change = if has_terminal_patch {
+            StateChange::SETTINGS.union(StateChange::TERMINALS)
+        } else {
+            StateChange::SETTINGS
+        };
+
+        self.notify_if(!quota_only, change, cx);
 
         true
     }

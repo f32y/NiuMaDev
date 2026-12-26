@@ -16,7 +16,8 @@ use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
     ClaudeProviderOptions, CodexProviderOptions, DshProviderOptions, ProviderAuthGuidanceTemplate,
-    ProviderCapabilities, ProviderConfig, ProviderDirFieldSpec, ProviderMetadata, ProviderOptions,
+    ProviderCapabilities, ProviderConfig, ProviderDirFieldSpec, ProviderEnvVar, ProviderMetadata,
+    ProviderOptions,
 };
 
 use crate::agent_client::ClientSessionPolicy;
@@ -28,7 +29,8 @@ use crate::normalize_common::{
     parse_dsh_command_line,
 };
 use crate::provider_env::{
-    antigravity_args_have_endpoint, antigravity_endpoint_from_args, set_env_key,
+    EffectiveProviderEnv, antigravity_args_have_endpoint, antigravity_endpoint_from_args,
+    set_env_key,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,10 +229,22 @@ pub trait ProviderDriver: Sync {
     }
 
     /// Resolves the effective config/home directory for a specific `ProviderConfig`, honoring
-    /// explicit `config_dir` options, enabled provider env vars, and `fallback_default`.
+    /// `config_dir` options, enabled provider env vars (including `unset` and last-match-wins),
+    /// and `fallback_default`.
     fn resolve_provider_home_dir(
         &self,
         provider: &ProviderConfig,
+        fallback_default: Option<&Path>,
+    ) -> Option<PathBuf> {
+        self.resolve_provider_home_dir_with_global_env(provider, &[], fallback_default)
+    }
+
+    /// Resolves the effective config/home directory for a `ProviderConfig` layered over
+    /// `global_env`, honoring `config_dir`, `unset`, last-match-wins, and `fallback_default`.
+    fn resolve_provider_home_dir_with_global_env(
+        &self,
+        provider: &ProviderConfig,
+        global_env: &[ProviderEnvVar],
         fallback_default: Option<&Path>,
     ) -> Option<PathBuf> {
         if let Some(dir) = provider
@@ -242,17 +256,26 @@ pub trait ProviderDriver: Sync {
             return Some(PathBuf::from(dir));
         }
 
-        if let Some(spec) = self.metadata().dir_field
-            && let Some(dir) = provider.env.iter().find_map(|entry| {
-                if entry.enabled && entry.name.eq_ignore_ascii_case(spec.env_var) {
-                    let trimmed = entry.value.trim();
-                    (!trimmed.is_empty()).then_some(trimmed)
-                } else {
-                    None
-                }
-            })
-        {
-            return Some(PathBuf::from(dir));
+        let layers: [&[ProviderEnvVar]; 2] = [global_env, &provider.env];
+
+        if let Some(spec) = self.metadata().dir_field {
+            if let Some(dir) =
+                EffectiveProviderEnv::resolve_env_value_in_layers(&layers, spec.env_var)
+            {
+                return Some(PathBuf::from(dir));
+            }
+
+            if EffectiveProviderEnv::is_env_unset_in_layers(&layers, spec.env_var) {
+                let dot_dir = self.default_dot_dir()?;
+
+                let home = resolve_home_dir_from_lookup(|key| {
+                    EffectiveProviderEnv::resolve_env_value_in_layers(&layers, key)
+                        .map(str::to_string)
+                })
+                .or_else(resolve_home_dir)?;
+
+                return Some(home.join(dot_dir));
+            }
         }
 
         fallback_default
@@ -1341,5 +1364,68 @@ mod tests {
         assert_eq!(acp_guidance.provider_name, "Gemini CLI");
         assert_eq!(acp_guidance.login_command, None);
         assert_eq!(acp_guidance.env_var_hint, None);
+    }
+
+    #[test]
+    fn resolve_provider_home_dir_honors_last_match_wins_unset_and_global_env() {
+        let driver = driver_for_kind(ProviderType::Claude);
+        let mut provider = default_builtin_providers()
+            .into_iter()
+            .find(|p| p.ty() == ProviderType::Claude)
+            .expect("claude builtin");
+
+        let make_var = |id: &str, name: &str, value: &str, unset: Option<bool>| ProviderEnvVar {
+            id: id.to_string(),
+            name: name.to_string(),
+            value: value.to_string(),
+            enabled: true,
+            sensitive: false,
+            unset,
+            redacted: None,
+        };
+
+        let global = vec![make_var("g1", "CLAUDE_CONFIG_DIR", "/global/claude", None)];
+
+        assert_eq!(
+            driver.resolve_provider_home_dir_with_global_env(
+                &provider,
+                &global,
+                Some(Path::new("/fallback/claude")),
+            ),
+            Some(PathBuf::from("/global/claude"))
+        );
+
+        provider.env = vec![
+            make_var("p1", "CLAUDE_CONFIG_DIR", "/first/claude", None),
+            make_var("p2", "CLAUDE_CONFIG_DIR", "/second/claude", None),
+        ];
+
+        assert_eq!(
+            driver.resolve_provider_home_dir_with_global_env(
+                &provider,
+                &global,
+                Some(Path::new("/fallback/claude")),
+            ),
+            Some(PathBuf::from("/second/claude"))
+        );
+
+        provider
+            .env
+            .push(make_var("p3", "CLAUDE_CONFIG_DIR", "", Some(true)));
+        provider
+            .env
+            .push(make_var("p4", "HOME", "/virtual/home", None));
+        provider
+            .env
+            .push(make_var("p5", "USERPROFILE", "/virtual/home", None));
+
+        assert_eq!(
+            driver.resolve_provider_home_dir_with_global_env(
+                &provider,
+                &global,
+                Some(Path::new("/fallback/claude")),
+            ),
+            Some(PathBuf::from("/virtual/home").join(".claude"))
+        );
     }
 }

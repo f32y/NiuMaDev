@@ -664,20 +664,13 @@ impl AppState {
         patch: TerminalPreferencesPatch,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.cfg.prefs.terminal.clone();
-        next.apply_patch(patch.clone());
-
-        if next == self.cfg.prefs.terminal {
-            return;
-        }
-
-        self.cfg.prefs.terminal = next;
-        bump(&mut self.revs.terminal_prefs);
-        self.persist_preferences(AppPreferencesPatch {
-            terminal: Some(patch),
-            ..AppPreferencesPatch::default()
-        });
-        self.notify_changed(StateChange::SETTINGS.union(StateChange::TERMINALS), cx);
+        self.patch_preferences(
+            AppPreferencesPatch {
+                terminal: Some(patch),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
     }
 
     fn select_workspace_tab(&mut self, tab: &WorkspaceTabRef, cx: &mut Context<Self>) {

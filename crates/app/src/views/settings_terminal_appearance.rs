@@ -13,8 +13,9 @@ use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
-    TERMINAL_LINE_HEIGHT_MIN, TERMINAL_SCHEME_NAME_MAX_LEN, TerminalColorScheme,
-    TerminalColorSchemeSource, detect_terminal_scheme_appearance, normalize_hex_color,
+    TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_STEP, TERMINAL_SCHEME_NAME_MAX_LEN,
+    TerminalColorScheme, TerminalColorSchemeSource, detect_terminal_scheme_appearance,
+    normalize_hex_color,
 };
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal_ui::resolve_terminal_color_scheme;
@@ -41,7 +42,6 @@ use super::settings_helpers::{
 use crate::app_state::AppState;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
-const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
 
 const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
     min: TERMINAL_FONT_SIZE_MIN,
@@ -289,7 +289,7 @@ struct CachedCustomSchemeChip {
 }
 
 struct TerminalSchemesCache {
-    settings_revision: u64,
+    terminal_prefs_revision: u64,
     locale: ResolvedLocale,
     theme_key: TerminalSchemesThemeKey,
     scheme_ids: Vec<String>,
@@ -825,13 +825,13 @@ impl TerminalAppearanceSection {
     }
 
     fn ensure_schemes_cache(&mut self, cx: &App) {
-        let settings_revision = self.store.read(cx).settings_revision();
+        let terminal_prefs_revision = self.store.read(cx).terminal_prefs_revision();
         let locale = cx.ui_locale();
         let theme = cx.theme();
         let theme_key = TerminalSchemesThemeKey::from_theme(theme);
 
         if let Some(cache) = &self.schemes_cache
-            && cache.settings_revision == settings_revision
+            && cache.terminal_prefs_revision == terminal_prefs_revision
             && cache.locale == locale
             && cache.theme_key == theme_key
         {
@@ -882,7 +882,7 @@ impl TerminalAppearanceSection {
             .collect();
 
         self.schemes_cache = Some(TerminalSchemesCache {
-            settings_revision,
+            terminal_prefs_revision,
             locale,
             theme_key,
             scheme_ids,

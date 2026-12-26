@@ -13,9 +13,14 @@ pub use self::builtin::{
 pub use self::http_rpc::{
     MAX_MCP_REQUEST_BODY_BYTES, is_loopback_http_url, post_mcp_loopback_request,
 };
+pub use self::probe::{
+    PORT_PLACEHOLDER, apply_mcp_env_entries, resolve_mcp_executable, resolve_mcp_launch_env,
+    uses_managed_port,
+};
 pub use self::shared::{SharedMcpActorRunner, SharedMcpService, SharedMcpState, SharedMcpStatus};
 
 pub mod bridge;
 pub mod builtin;
 pub mod http_rpc;
+pub mod probe;
 pub mod shared;

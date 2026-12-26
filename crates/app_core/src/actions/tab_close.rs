@@ -83,6 +83,18 @@ pub enum EmptyChatDisposition {
     Discard,
 }
 
+/// Inputs describing whether an empty chat tab holds user state that prevents silent removal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmptyChatDispositionInput {
+    pub has_content: bool,
+    pub has_custom_title: bool,
+    pub pinned: bool,
+    pub is_working: bool,
+    pub has_live_items: bool,
+    pub has_draft: bool,
+    pub has_side_chats: bool,
+}
+
 /// Returns true when any terminal drawer bound to `chat_id` is busy or spawning.
 pub fn bound_drawer_is_busy_or_spawning(chat_id: &ChatId, terminals: &[TerminalSummary]) -> bool {
     terminals
@@ -406,12 +418,17 @@ fn plan_workspace_batch_close(
 
 /// Decides how an empty chat should be treated when closing or resuming another session.
 pub fn resolve_empty_chat_disposition(
-    has_content: bool,
-    has_custom_title: bool,
-    pinned: bool,
+    input: EmptyChatDispositionInput,
     is_replacing_via_resume: bool,
 ) -> EmptyChatDisposition {
-    if has_content || has_custom_title || pinned {
+    if input.has_content
+        || input.has_custom_title
+        || input.pinned
+        || input.is_working
+        || input.has_live_items
+        || input.has_draft
+        || input.has_side_chats
+    {
         return EmptyChatDisposition::Keep;
     }
 
@@ -767,25 +784,58 @@ mod tests {
 
     #[test]
     fn empty_chat_disposition_rules() {
+        let empty = EmptyChatDispositionInput::default();
         assert_eq!(
-            resolve_empty_chat_disposition(false, false, false, false),
+            resolve_empty_chat_disposition(empty, false),
             EmptyChatDisposition::Discard
         );
         assert_eq!(
-            resolve_empty_chat_disposition(false, false, false, true),
+            resolve_empty_chat_disposition(empty, true),
             EmptyChatDisposition::ReplaceInPlace
         );
-        assert_eq!(
-            resolve_empty_chat_disposition(true, false, false, true),
-            EmptyChatDisposition::Keep
-        );
-        assert_eq!(
-            resolve_empty_chat_disposition(false, true, false, false),
-            EmptyChatDisposition::Keep
-        );
-        assert_eq!(
-            resolve_empty_chat_disposition(false, false, true, false),
-            EmptyChatDisposition::Keep
-        );
+
+        let protected_cases = [
+            EmptyChatDispositionInput {
+                has_content: true,
+                ..empty
+            },
+            EmptyChatDispositionInput {
+                has_custom_title: true,
+                ..empty
+            },
+            EmptyChatDispositionInput {
+                pinned: true,
+                ..empty
+            },
+            EmptyChatDispositionInput {
+                is_working: true,
+                ..empty
+            },
+            EmptyChatDispositionInput {
+                has_live_items: true,
+                ..empty
+            },
+            EmptyChatDispositionInput {
+                has_draft: true,
+                ..empty
+            },
+            EmptyChatDispositionInput {
+                has_side_chats: true,
+                ..empty
+            },
+        ];
+
+        for case in protected_cases {
+            assert_eq!(
+                resolve_empty_chat_disposition(case, true),
+                EmptyChatDisposition::Keep,
+                "case={case:?} should be kept during resume"
+            );
+            assert_eq!(
+                resolve_empty_chat_disposition(case, false),
+                EmptyChatDisposition::Keep,
+                "case={case:?} should be kept during discard"
+            );
+        }
     }
 }

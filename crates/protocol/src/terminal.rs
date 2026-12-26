@@ -21,6 +21,7 @@ pub const TERMINAL_FONT_SIZE_DEFAULT: u8 = 13;
 pub const TERMINAL_LINE_HEIGHT_MIN: f32 = 1.0;
 pub const TERMINAL_LINE_HEIGHT_MAX: f32 = 2.0;
 pub const TERMINAL_LINE_HEIGHT_DEFAULT: f32 = 1.0;
+pub const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
 
 pub const DEFAULT_TERMINAL_DRAWER_HEIGHT: u32 = 280;
 pub const MIN_TERMINAL_DRAWER_HEIGHT: u32 = 140;
@@ -299,7 +300,7 @@ pub fn clamp_terminal_line_height(value: f32) -> f32 {
     if !value.is_finite() {
         return TERMINAL_LINE_HEIGHT_DEFAULT;
     }
-    ((value * 10.0).round() / 10.0).clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX)
+    ((value * 20.0).round() / 20.0).clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX)
 }
 
 pub fn normalize_terminal_custom_title(raw: Option<&str>) -> Option<String> {
@@ -426,12 +427,30 @@ mod tests {
             Some("JetBrains Mono, Cascadia Mono")
         );
         assert_eq!(prefs.font_size, TERMINAL_FONT_SIZE_MAX);
-        assert_eq!(prefs.line_height, 1.4);
+        assert_eq!(prefs.line_height, 1.35);
         assert_eq!(prefs.prompt_position, TerminalPromptPosition::Top);
         assert!(!prefs.command_blocks);
         assert!(!prefs.shell_integration);
         assert!(prefs.option_as_meta);
         assert_eq!(prefs.light_scheme_id, TERMINAL_COLOR_SCHEME_FOLLOW_APP);
         assert_eq!(prefs.dark_scheme_id, "builtin:dracula");
+    }
+
+    #[test]
+    fn clamp_terminal_line_height_preserves_stepper_increments() {
+        assert_eq!(
+            clamp_terminal_line_height(1.10 - TERMINAL_LINE_HEIGHT_STEP),
+            1.05
+        );
+        assert_eq!(
+            clamp_terminal_line_height(1.05 + TERMINAL_LINE_HEIGHT_STEP),
+            1.10
+        );
+        assert_eq!(
+            clamp_terminal_line_height(f32::NAN),
+            TERMINAL_LINE_HEIGHT_DEFAULT
+        );
+        assert_eq!(clamp_terminal_line_height(0.5), TERMINAL_LINE_HEIGHT_MIN);
+        assert_eq!(clamp_terminal_line_height(3.0), TERMINAL_LINE_HEIGHT_MAX);
     }
 }

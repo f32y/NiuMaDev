@@ -16,9 +16,9 @@ use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::models::{ChatSummary, partition_pinned_first};
+use super::models::{ActiveSurface, ChatSummary, partition_pinned_first};
 use super::right_panel::{AuxTabId, SideChatEntry};
-use super::{AppState, ChatTeardown, StateChange};
+use super::{AppState, ChatTeardown, StateChange, UnreadClear};
 
 fn merge_main_chat(existing: &mut ChatSummary, incoming: ChatSummary) -> bool {
     let same = existing.persisted
@@ -308,13 +308,16 @@ impl AppState {
             self.sync_workspace_tab_order_for(&workspace_id);
 
             if self.sel.chat_id.as_ref() == Some(chat_id) {
-                self.sel.chat_id = self
-                    .sel
-                    .workspace_id
-                    .as_ref()
-                    .and_then(|ws_id| self.chats.iter().find(|c| &c.workspace_id == ws_id))
-                    .or_else(|| self.chats.first())
-                    .map(|c| c.chat_id.clone());
+                let prev_surface = self.sel.surface;
+
+                let unread_clear = if prev_surface == ActiveSurface::Workspace {
+                    UnreadClear::IfForeground
+                } else {
+                    UnreadClear::None
+                };
+
+                self.apply_fallback_selection(Some(&workspace_id), unread_clear, Some(cx));
+                self.sel.surface = prev_surface;
             }
 
             main_removed = true;

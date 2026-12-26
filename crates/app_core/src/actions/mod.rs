@@ -13,10 +13,10 @@ pub use self::prompt_submission::{
     PromptSubmitPlan, PromptSurface, plan_prompt_failure_rollback, plan_prompt_submit,
 };
 pub use self::tab_close::{
-    EmptyChatDisposition, TabBusySummary, TabCloseEffect, TabClosePlan, TabClosePrefs,
-    TabCloseScope, bound_drawer_is_busy_or_spawning, count_closable_other_workspace_tabs,
-    plan_tab_close, resolve_empty_chat_disposition, summarize_busy_tabs,
-    summarize_busy_tabs_excluding,
+    EmptyChatDisposition, EmptyChatDispositionInput, TabBusySummary, TabCloseEffect, TabClosePlan,
+    TabClosePrefs, TabCloseScope, bound_drawer_is_busy_or_spawning,
+    count_closable_other_workspace_tabs, plan_tab_close, resolve_empty_chat_disposition,
+    summarize_busy_tabs, summarize_busy_tabs_excluding,
 };
 
 pub mod interactions;
