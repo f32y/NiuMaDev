@@ -88,7 +88,22 @@ def main() -> int:
 
     run_in_login_shell(
         root,
-        ["cargo", "build", "-p", "nmd_mobile", "--lib", "--profile", profile, "--target", target],
+        [
+            "cargo",
+            "rustc",
+            # Keep iOS isolated from desktop workspace features (such as nmd_remote/host).
+            "--config",
+            'resolver.feature-unification="selected"',
+            "-p",
+            "nmd_mobile",
+            "--lib",
+            "--crate-type",
+            "staticlib",
+            "--profile",
+            profile,
+            "--target",
+            target,
+        ],
     )
 
     target_root = (

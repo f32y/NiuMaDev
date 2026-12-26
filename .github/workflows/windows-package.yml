@@ -123,6 +123,7 @@ jobs:
         name: Build and package Windows zip
         shell: pwsh
         env:
+          CARGO_RESOLVER_FEATURE_UNIFICATION: selected
           TAG: ${{ inputs.tag }}
           VERSION: ${{ inputs.version }}
           SCCACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}

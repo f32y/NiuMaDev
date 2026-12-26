@@ -8,10 +8,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[lib]
-name = "nmd_mobile"
-crate-type = ["lib", "staticlib"]
-
 [dependencies]
 nmd_base.workspace = true
 nmd_protocol.workspace = true

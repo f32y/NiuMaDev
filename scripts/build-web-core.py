@@ -41,6 +41,9 @@ def main() -> int:
         [
             "cargo",
             "build",
+            # Keep WASM isolated from desktop workspace features to avoid extra crates and bloat.
+            "--config",
+            'resolver.feature-unification="selected"',
             "--manifest-path",
             str(root_dir / "Cargo.toml"),
             "-p",

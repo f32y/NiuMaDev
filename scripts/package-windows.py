@@ -93,7 +93,17 @@ def main() -> int:
             profile_args.append("--offline")
 
         run_cargo(
-            ["build", "-p", "nmd_app", "-p", "nmd_shell_extension", *profile_args],
+            [
+                "build",
+                # Keep Windows release packaging limited to the selected package feature graph.
+                "--config",
+                'resolver.feature-unification="selected"',
+                "-p",
+                "nmd_app",
+                "-p",
+                "nmd_shell_extension",
+                *profile_args,
+            ],
             repo_root,
             build_env,
         )

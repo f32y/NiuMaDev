@@ -162,6 +162,7 @@ jobs:
 
       - name: Build release binary
         env:
+          CARGO_RESOLVER_FEATURE_UNIFICATION: selected
           NIUMADEV_VERSION: ${{ inputs.version }}
           NMD_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
           SCCACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}

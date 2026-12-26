@@ -1,3 +1,12 @@
+[unstable]
+feature-unification = true
+
+[resolver]
+# Unify workspace features across per-crate dev/test commands so shared proc-macro
+# and core dependencies (such as syn, serde, and tokio) compile once per profile.
+# Packaging and mobile/wasm scripts override this back to "selected".
+feature-unification = "workspace"
+
 [target.aarch64-apple-darwin]
 rustflags = [
     # Every Apple Silicon Mac supports at least the M1 instruction set.
