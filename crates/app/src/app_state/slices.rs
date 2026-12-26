@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
 use nmd_protocol::workspace::ExternalChatSyncStatus;
 use nmd_storage::preferences::{
@@ -112,7 +112,6 @@ pub struct ActiveContentSlice {
     pub provider_name: Option<String>,
     pub providers_revision: u64,
     pub chat_width: ChatWidthPreference,
-    pub frame_rate_limit: FrameRateLimit,
     pub runtime_ready: bool,
     pub runtime_error: Option<String>,
     pub cached_background_views: usize,
@@ -293,7 +292,6 @@ impl AppState {
             provider_name,
             providers_revision: self.providers_revision,
             chat_width: self.preferences.chat_width,
-            frame_rate_limit: self.preferences.frame_rate_limit,
             runtime_ready: self.runtime_ready,
             runtime_error: self.runtime_error.clone(),
             cached_background_views: self.background_views.len(),

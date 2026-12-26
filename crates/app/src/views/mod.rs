@@ -44,6 +44,7 @@ mod terminal_panes;
 mod token_stats_helpers;
 mod topbar_view;
 mod update_card;
+mod update_presenter;
 mod workspace_history_dialog;
 mod workspace_view;
 
@@ -259,37 +260,20 @@ impl MainView {
         });
 
         let store_for_visibility = store.clone();
-        let workspace_for_visibility = workspace_view.clone();
-        let sidebar_for_visibility = sidebar.clone();
-        let feed_for_visibility = feed_view.clone();
 
         let visibility_sub = window.observe_window_visibility(move |visibility, _window, cx| {
             let visible = visibility.is_visible();
             store_for_visibility.update(cx, |store, cx| {
                 store.set_window_visible(visible, cx);
             });
-            workspace_for_visibility.update(cx, |pane, cx| {
-                pane.set_window_visible(visible, cx);
-            });
-
-            sidebar_for_visibility.update(cx, |pane, cx| {
-                pane.set_window_visible(visible, cx);
-            });
-            feed_for_visibility.update(cx, |pane, cx| {
-                pane.set_window_visible(visible, cx);
-            });
         });
 
         let store_for_display = store.clone();
-        let workspace_for_display = workspace_view.clone();
 
         let display_sub = window.observe_window_display(move |window, cx| {
             let interval = window.refresh_interval(cx);
             store_for_display.update(cx, |store, cx| {
                 store.set_display_refresh_interval(interval, cx);
-            });
-            workspace_for_display.update(cx, |pane, cx| {
-                pane.set_display_refresh_interval(interval, cx);
             });
         });
 

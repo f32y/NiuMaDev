@@ -590,6 +590,11 @@ impl ComposerView {
             false,
         );
 
+        let window_runtime = store.read(cx).window_runtime().clone();
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            this.sync_window_visible(rt.read(cx).window_visible(), cx);
+        });
+
         let context_usage = cx.new(ContextUsagePopover::new);
         cx.on_release(|this, cx| {
             this.flush_pending_draft(cx);
@@ -643,6 +648,7 @@ impl ComposerView {
                 queued_panel_sub,
                 prompt_cards_sub,
                 store_sub,
+                window_runtime_sub,
                 theme_sub,
                 locale_sub,
             ],

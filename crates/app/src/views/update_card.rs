@@ -6,12 +6,12 @@ use gpui::{
     ParentElement, SharedString, Styled, deferred, div, px,
 };
 use nmd_i18n::tr;
-use nmd_ui::{
-    ActiveTheme, Button, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner,
-    UiSize,
-};
+use nmd_ui::{ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, Spinner, UiSize};
 
-use super::settings_about::format_progress_bytes;
+use super::update_presenter::{
+    UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView,
+    render_download_progress, render_update_button,
+};
 use crate::app_state::AppState;
 use crate::update::{AppUpdateStatus, UpdaterController};
 
@@ -21,34 +21,18 @@ pub(crate) fn render_update_notification_card(
     store: Entity<AppState>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let (state, waiting_for_idle, is_not_writable, release_page_url) = {
-        let controller = updater.read(cx);
+    if !updater.read(cx).should_show_floating_card() {
+        return None;
+    }
 
-        if !controller.should_show_floating_card() {
-            return None;
-        }
-
-        (
-            controller.state().clone(),
-            controller.waiting_for_idle(),
-            controller.is_not_writable_error(),
-            controller.release_page_url(),
-        )
-    };
-
-    let busy_count = store.read(cx).busy_chat_count();
+    let snapshot = UpdateSnapshotView::read(&updater, &store, cx);
     let theme = cx.theme();
+    let version = snapshot.version();
 
-    let version = state
-        .release
-        .as_ref()
-        .map(|release| release.version.as_str())
-        .unwrap_or("");
-
-    let (title, body_text, icon_element, dismissible) = match state.status {
+    let (title, body_text, icon_element, dismissible) = match snapshot.state.status {
         AppUpdateStatus::Available => (
             tr!(cx, "updates.available_title", version = version),
-            Some(tr!(cx, "updates.available_desc", version = version)),
+            Some(snapshot.status_description(cx)),
             Icon::new(IconName::Sparkles)
                 .size(px(15.0))
                 .color(theme.accent)
@@ -61,41 +45,33 @@ pub(crate) fn render_update_notification_card(
             Spinner::new().size(px(14.0)).into_any_element(),
             true,
         ),
-        AppUpdateStatus::Downloaded if waiting_for_idle => (
+        AppUpdateStatus::Downloaded if snapshot.waiting_for_idle => (
             tr!(cx, "updates.waiting_idle_title", version = version),
-            Some(tr!(cx, "updates.waiting_idle_desc", count = busy_count)),
+            Some(snapshot.status_description(cx)),
             Icon::new(IconName::Clock)
                 .size(px(15.0))
                 .color(theme.warn)
                 .into_any_element(),
             true,
         ),
-        AppUpdateStatus::Downloaded => {
-            let desc = if busy_count > 0 {
-                tr!(cx, "updates.downloaded_busy_desc", count = busy_count)
-            } else {
-                tr!(cx, "updates.downloaded_desc")
-            };
-
-            (
-                tr!(cx, "updates.downloaded_title", version = version),
-                Some(desc),
-                Icon::new(IconName::CircleCheck)
-                    .size(px(15.0))
-                    .color(theme.ok)
-                    .into_any_element(),
-                true,
-            )
-        }
+        AppUpdateStatus::Downloaded => (
+            tr!(cx, "updates.downloaded_title", version = version),
+            Some(snapshot.status_description(cx)),
+            Icon::new(IconName::CircleCheck)
+                .size(px(15.0))
+                .color(theme.ok)
+                .into_any_element(),
+            true,
+        ),
         AppUpdateStatus::Installing => (
             tr!(cx, "updates.installing_title", version = version),
-            Some(tr!(cx, "updates.installing_desc")),
+            Some(snapshot.status_description(cx)),
             Spinner::new().size(px(14.0)).into_any_element(),
             false,
         ),
-        AppUpdateStatus::Error if is_not_writable => (
+        AppUpdateStatus::Error if snapshot.is_not_writable => (
             tr!(cx, "updates.not_writable_title"),
-            Some(tr!(cx, "updates.not_writable_desc")),
+            Some(snapshot.status_description(cx)),
             Icon::new(IconName::TriangleAlert)
                 .size(px(15.0))
                 .color(theme.warn)
@@ -104,7 +80,7 @@ pub(crate) fn render_update_notification_card(
         ),
         AppUpdateStatus::Error => (
             tr!(cx, "updates.error_title"),
-            state.error_message.clone().map(SharedString::from),
+            snapshot.state.error_message.clone().map(SharedString::from),
             Icon::new(IconName::CircleAlert)
                 .size(px(15.0))
                 .color(theme.danger)
@@ -141,9 +117,7 @@ pub(crate) fn render_update_notification_card(
                 .stop_propagation()
                 .debug_selector(|| "update-card-dismiss".to_string())
                 .on_click(move |_event, _window, cx| {
-                    updater_dismiss.update(cx, |controller, cx| {
-                        controller.dismiss_floating_card(cx);
-                    });
+                    updater_dismiss.update(cx, UpdaterController::dismiss_floating_card);
                 }),
         );
     }
@@ -178,37 +152,13 @@ pub(crate) fn render_update_notification_card(
         );
     }
 
-    if state.status == AppUpdateStatus::Downloading
-        && let Some(progress) = state.progress
+    if snapshot.state.status == AppUpdateStatus::Downloading
+        && let Some(progress) = snapshot.state.progress
     {
-        card = card.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(ProgressBar::new((progress.percent / 100.0) as f32).height(5.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(format_progress_bytes(progress))
-                        .child(format!("{:.0}%", progress.percent.clamp(0.0, 100.0))),
-                ),
-        );
+        card = card.child(render_download_progress(progress, 5.0, 11.0, 5.0, theme));
     }
 
-    if let Some(actions) = render_card_actions(
-        updater,
-        state.status,
-        waiting_for_idle,
-        is_not_writable,
-        busy_count,
-        release_page_url,
-        cx,
-    ) {
+    if let Some(actions) = render_card_actions(&updater, &snapshot, cx) {
         card = card.child(actions);
     }
 
@@ -226,271 +176,142 @@ pub(crate) fn render_update_notification_card(
 }
 
 fn render_card_actions(
-    updater: Entity<UpdaterController>,
-    status: AppUpdateStatus,
-    waiting_for_idle: bool,
-    is_not_writable: bool,
-    busy_count: usize,
-    release_page_url: String,
+    updater: &Entity<UpdaterController>,
+    snapshot: &UpdateSnapshotView,
     cx: &App,
 ) -> Option<AnyElement> {
-    let row = match status {
-        AppUpdateStatus::Available => {
-            let page_url = release_page_url;
+    let url = snapshot.release_page_url.clone();
 
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    Button::new(
-                        "update-card-notes-btn",
-                        tr!(cx, "updates.view_release_page"),
-                    )
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .icon(IconName::ExternalLink)
-                    .on_click(move |_event, _window, cx| {
-                        cx.open_url(&page_url);
-                    }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-download".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-download-btn",
-                                tr!(cx, "updates.download_short"),
-                            )
-                            .size(UiSize::Xs)
-                            .primary()
-                            .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.download_update(cx);
-                                });
-                            }),
-                        ),
-                )
-        }
-        AppUpdateStatus::Downloading => div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .debug_selector(|| "update-card-cancel".to_string())
-                    .child(
-                        Button::new("update-card-cancel-btn", tr!(cx, "updates.cancel"))
-                            .size(UiSize::Xs)
-                            .secondary()
-                            .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.cancel_download(cx);
-                                });
-                            }),
-                    ),
-            ),
-        AppUpdateStatus::Downloaded if waiting_for_idle => {
-            let updater_now = updater.clone();
-
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-cancel-wait".to_string())
-                        .child(
-                            Button::new("update-card-cancel-wait-btn", tr!(cx, "updates.cancel"))
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .on_click(move |_event, _window, cx| {
-                                    updater.update(cx, |controller, cx| {
-                                        controller.cancel_waiting_for_idle(cx);
-                                    });
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-restart-now".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-restart-now-btn",
-                                tr!(cx, "updates.restart_now"),
-                            )
-                            .size(UiSize::Xs)
-                            .secondary()
-                            .on_click(move |_event, _window, cx| {
-                                updater_now.update(cx, |controller, cx| {
-                                    controller.install_and_restart(cx);
-                                });
-                            }),
-                        ),
-                )
-        }
-        AppUpdateStatus::Downloaded if busy_count > 0 => {
-            let updater_now = updater.clone();
-
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-restart-now".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-restart-now-btn",
-                                tr!(cx, "updates.restart_now"),
-                            )
-                            .size(UiSize::Xs)
-                            .secondary()
-                            .on_click(move |_event, _window, cx| {
-                                updater_now.update(cx, |controller, cx| {
-                                    controller.install_and_restart(cx);
-                                });
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-restart-after-turn".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-restart-after-turn-btn",
-                                tr!(cx, "updates.restart_after_turn"),
-                            )
-                            .size(UiSize::Xs)
-                            .primary()
-                            .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.schedule_install_when_idle(cx);
-                                });
-                            }),
-                        ),
-                )
-        }
-        AppUpdateStatus::Downloaded => {
-            let updater_later = updater.clone();
-
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    Button::new("update-card-later-btn", tr!(cx, "updates.later"))
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .on_click(move |_event, _window, cx| {
-                            updater_later.update(cx, |controller, cx| {
-                                controller.dismiss_floating_card(cx);
-                            });
-                        }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-restart".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-restart-btn",
-                                tr!(cx, "updates.restart_to_update"),
-                            )
-                            .size(UiSize::Xs)
-                            .primary()
-                            .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.install_and_restart(cx);
-                                });
-                            }),
-                        ),
-                )
-        }
-        AppUpdateStatus::Error if is_not_writable => {
-            let updater_dismiss = updater;
-            let manual_url = release_page_url;
-
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    Button::new(
-                        "update-card-not-writable-later-btn",
-                        tr!(cx, "updates.later"),
-                    )
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .on_click(move |_event, _window, cx| {
-                        updater_dismiss.update(cx, |controller, cx| {
-                            controller.dismiss_floating_card(cx);
-                        });
-                    }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-download-manually".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-download-manually-btn",
-                                tr!(cx, "updates.download_manually"),
-                            )
-                            .size(UiSize::Xs)
-                            .primary()
-                            .icon(IconName::ExternalLink)
-                            .on_click(move |_event, _window, cx| {
-                                cx.open_url(&manual_url);
-                            }),
-                        ),
-                )
-        }
-        AppUpdateStatus::Error => {
-            let manual_url = release_page_url;
-
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-download-manually".to_string())
-                        .child(
-                            Button::new(
-                                "update-card-error-manual-btn",
-                                tr!(cx, "updates.download_manually"),
-                            )
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .icon(IconName::ExternalLink)
-                            .on_click(move |_event, _window, cx| {
-                                cx.open_url(&manual_url);
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "update-card-retry".to_string())
-                        .child(
-                            Button::new("update-card-retry-btn", tr!(cx, "updates.retry"))
-                                .size(UiSize::Xs)
-                                .primary()
-                                .on_click(move |_event, _window, cx| {
-                                    updater.update(cx, |controller, cx| {
-                                        controller.check_for_updates(true, cx);
-                                    });
-                                }),
-                        ),
-                )
-        }
+    let specs: Vec<UpdateButtonSpec> = match snapshot.state.status {
+        AppUpdateStatus::Available => vec![
+            UpdateButtonSpec {
+                id: "update-card-notes-btn",
+                label: tr!(cx, "updates.view_release_page"),
+                selector: None,
+                icon: Some(IconName::ExternalLink),
+                style: UpdateButtonStyle::Ghost,
+                action: UpdateAction::OpenUrl(url),
+            },
+            UpdateButtonSpec {
+                id: "update-card-download-btn",
+                label: tr!(cx, "updates.download_short"),
+                selector: Some("update-card-download"),
+                icon: None,
+                style: UpdateButtonStyle::Primary,
+                action: UpdateAction::Download,
+            },
+        ],
+        AppUpdateStatus::Downloading => vec![UpdateButtonSpec {
+            id: "update-card-cancel-btn",
+            label: tr!(cx, "updates.cancel"),
+            selector: Some("update-card-cancel"),
+            icon: None,
+            style: UpdateButtonStyle::Secondary,
+            action: UpdateAction::CancelDownload,
+        }],
+        AppUpdateStatus::Downloaded if snapshot.waiting_for_idle => vec![
+            UpdateButtonSpec {
+                id: "update-card-cancel-wait-btn",
+                label: tr!(cx, "updates.cancel"),
+                selector: Some("update-card-cancel-wait"),
+                icon: None,
+                style: UpdateButtonStyle::Ghost,
+                action: UpdateAction::CancelWait,
+            },
+            UpdateButtonSpec {
+                id: "update-card-restart-now-btn",
+                label: tr!(cx, "updates.restart_now"),
+                selector: Some("update-card-restart-now"),
+                icon: None,
+                style: UpdateButtonStyle::Secondary,
+                action: UpdateAction::InstallAndRestart,
+            },
+        ],
+        AppUpdateStatus::Downloaded if snapshot.busy_count > 0 => vec![
+            UpdateButtonSpec {
+                id: "update-card-restart-now-btn",
+                label: tr!(cx, "updates.restart_now"),
+                selector: Some("update-card-restart-now"),
+                icon: None,
+                style: UpdateButtonStyle::Secondary,
+                action: UpdateAction::InstallAndRestart,
+            },
+            UpdateButtonSpec {
+                id: "update-card-restart-after-turn-btn",
+                label: tr!(cx, "updates.restart_after_turn"),
+                selector: Some("update-card-restart-after-turn"),
+                icon: None,
+                style: UpdateButtonStyle::Primary,
+                action: UpdateAction::ScheduleWhenIdle,
+            },
+        ],
+        AppUpdateStatus::Downloaded => vec![
+            UpdateButtonSpec {
+                id: "update-card-later-btn",
+                label: tr!(cx, "updates.later"),
+                selector: None,
+                icon: None,
+                style: UpdateButtonStyle::Ghost,
+                action: UpdateAction::DismissCard,
+            },
+            UpdateButtonSpec {
+                id: "update-card-restart-btn",
+                label: tr!(cx, "updates.restart_to_update"),
+                selector: Some("update-card-restart"),
+                icon: None,
+                style: UpdateButtonStyle::Primary,
+                action: UpdateAction::InstallAndRestart,
+            },
+        ],
+        AppUpdateStatus::Error if snapshot.is_not_writable => vec![
+            UpdateButtonSpec {
+                id: "update-card-not-writable-later-btn",
+                label: tr!(cx, "updates.later"),
+                selector: None,
+                icon: None,
+                style: UpdateButtonStyle::Ghost,
+                action: UpdateAction::DismissCard,
+            },
+            UpdateButtonSpec {
+                id: "update-card-download-manually-btn",
+                label: tr!(cx, "updates.download_manually"),
+                selector: Some("update-card-download-manually"),
+                icon: Some(IconName::ExternalLink),
+                style: UpdateButtonStyle::Primary,
+                action: UpdateAction::OpenUrl(url),
+            },
+        ],
+        AppUpdateStatus::Error => vec![
+            UpdateButtonSpec {
+                id: "update-card-error-manual-btn",
+                label: tr!(cx, "updates.download_manually"),
+                selector: Some("update-card-download-manually"),
+                icon: Some(IconName::ExternalLink),
+                style: UpdateButtonStyle::Ghost,
+                action: UpdateAction::OpenUrl(url),
+            },
+            UpdateButtonSpec {
+                id: "update-card-retry-btn",
+                label: tr!(cx, "updates.retry"),
+                selector: Some("update-card-retry"),
+                icon: None,
+                style: UpdateButtonStyle::Primary,
+                action: UpdateAction::CheckNow,
+            },
+        ],
         _ => return None,
     };
+
+    let row = div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(8.0))
+        .children(
+            specs
+                .into_iter()
+                .map(|spec| render_update_button(spec, updater)),
+        );
 
     Some(row.into_any_element())
 }

@@ -124,9 +124,15 @@ impl AppState {
         if locale_changed {
             self.apply_locale(cx);
         }
+
         if frame_rate_changed {
             self.sync_stream_coalesce();
+            let limit = self.preferences.frame_rate_limit;
+            self.window_runtime.update(cx, |rt, cx| {
+                rt.set_frame_rate_limit(limit, cx);
+            });
         }
+
         if mcp_idle_changed {
             self.runtime
                 .set_mcp_shared_idle_shutdown(self.preferences.mcp_shared_idle_shutdown);

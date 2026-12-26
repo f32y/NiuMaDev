@@ -171,6 +171,21 @@ impl SidebarBotsSection {
         });
 
         let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.window_visible);
+        let window_runtime = store.read(cx).window_runtime().clone();
+
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            let visible = rt.read(cx).window_visible();
+
+            if this.window_visible == visible {
+                return;
+            }
+
+            this.window_visible = visible;
+
+            if visible {
+                cx.notify();
+            }
+        });
 
         Self {
             store,
@@ -182,19 +197,7 @@ impl SidebarBotsSection {
             window_visible,
             section_open: true,
             expanded_bots: HashSet::new(),
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
-        }
-    }
-
-    pub(super) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        if visible {
-            cx.notify();
+            _subscriptions: vec![store_sub, window_runtime_sub, theme_sub, locale_sub],
         }
     }
 

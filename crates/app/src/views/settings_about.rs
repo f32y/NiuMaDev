@@ -1,27 +1,29 @@
 //! `Settings -> About` panel presenting app identity and software update controls backed by
 //! `UpdaterController`.
 
-use chrono::{Local, TimeZone};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, div, img, px,
+    Render, Styled, Subscription, Window, div, img, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SettingGroup, SettingRow,
-    UiSize, UiTone,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingGroup, SettingRow, UiSize,
+    UiTone,
 };
-use nmd_updater::UpdateDownloadProgress;
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{PrefsBinder, format_compact_byte_size, observe_settings_section};
+use super::settings_helpers::{PrefsBinder, observe_settings_section};
+use super::update_presenter::{
+    UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView,
+    render_download_progress, render_loading_update_button, render_update_button,
+};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
 use crate::app_state::AppState;
-use crate::update::{AppUpdateState, AppUpdateStatus, UpdaterController};
+use crate::update::{AppUpdateStatus, UpdaterController};
 
 pub(crate) struct AboutSettingsPanel {
     store: Entity<AppState>,
@@ -177,62 +179,23 @@ impl AboutSettingsPanel {
 
     fn render_updates_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let store = self.store.read(cx);
-        let prefs = store.preferences();
-        let auto_check = prefs.auto_check_updates;
-        let channel = prefs.update_channel;
-        let busy_count = store.busy_chat_count();
 
-        let (
-            update_state,
-            is_sparkle,
-            can_check,
-            waiting_for_idle,
-            is_not_writable,
-            release_page_url,
-        ) = {
-            let controller = self.updater.read(cx);
-
-            (
-                controller.state().clone(),
-                controller.is_sparkle_managed(),
-                controller.can_trigger_check(),
-                controller.waiting_for_idle(),
-                controller.is_not_writable_error(),
-                controller.release_page_url(),
-            )
+        let (auto_check, channel) = {
+            let prefs = self.store.read(cx).preferences();
+            (prefs.auto_check_updates, prefs.update_channel)
         };
 
+        let snapshot = UpdateSnapshotView::read(&self.updater, &self.store, cx);
         let bind = PrefsBinder::app(&self.store);
-
-        let (status_badge_label, status_badge_tone) =
-            status_badge_parts(&update_state, waiting_for_idle, cx);
-
-        let status_description = build_status_description(
-            &update_state,
-            is_sparkle,
-            waiting_for_idle,
-            is_not_writable,
-            busy_count,
-            cx,
-        );
-
-        let status_actions = self.render_status_actions(
-            &update_state,
-            is_sparkle,
-            can_check,
-            waiting_for_idle,
-            is_not_writable,
-            busy_count,
-            release_page_url.clone(),
-            cx,
-        );
+        let (status_badge_label, status_badge_tone) = snapshot.status_badge(cx);
+        let status_description = snapshot.status_description(cx);
+        let status_actions = self.render_status_actions(&snapshot, cx);
 
         let mut group =
             SettingGroup::new()
                 .title(tr!(cx, "updates.section_title"))
                 .row(SettingRow::new(tr!(cx, "about.version")).control(
-                    Badge::new(update_state.current_version.clone()).tone(UiTone::Neutral),
+                    Badge::new(snapshot.state.current_version.clone()).tone(UiTone::Neutral),
                 ))
                 .row(bind.toggle(
                     "settings-auto-check-updates",
@@ -270,34 +233,20 @@ impl AboutSettingsPanel {
                         ),
                 );
 
-        if update_state.status == AppUpdateStatus::Downloading
-            && let Some(progress) = update_state.progress
+        if snapshot.state.status == AppUpdateStatus::Downloading
+            && let Some(progress) = snapshot.state.progress
         {
             group = group.row(
-                div()
+                render_download_progress(progress, 6.0, 11.5, 6.0, theme)
                     .debug_selector(|| "about-download-progress".to_string())
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
                     .w_full()
                     .px(px(16.0))
-                    .py(px(12.0))
-                    .child(ProgressBar::new((progress.percent / 100.0) as f32).height(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_muted)
-                            .child(format_progress_bytes(progress))
-                            .child(format!("{:.0}%", progress.percent.clamp(0.0, 100.0))),
-                    ),
+                    .py(px(12.0)),
             );
         }
 
-        if update_state.status == AppUpdateStatus::Error && is_not_writable {
-            let manual_url = release_page_url.clone();
+        if snapshot.state.status == AppUpdateStatus::Error && snapshot.is_not_writable {
+            let manual_url = snapshot.release_page_url.clone();
 
             group = group.row(
                 div()
@@ -337,31 +286,24 @@ impl AboutSettingsPanel {
                                     .text_color(theme.fg_secondary)
                                     .child(tr!(cx, "updates.not_writable_desc")),
                             )
-                            .child(
-                                div().flex().items_center().gap(px(8.0)).child(
-                                    div()
-                                        .debug_selector(|| "about-download-manually".to_string())
-                                        .child(
-                                            Button::new(
-                                                "about-not-writable-manual-btn",
-                                                tr!(cx, "updates.download_manually"),
-                                            )
-                                            .size(UiSize::Xs)
-                                            .primary()
-                                            .icon(IconName::ExternalLink)
-                                            .on_click(
-                                                move |_event, _window, cx| {
-                                                    cx.open_url(&manual_url);
-                                                },
-                                            ),
-                                        ),
+                            .child(div().flex().items_center().gap(px(8.0)).child(
+                                render_update_button(
+                                    UpdateButtonSpec {
+                                        id: "about-not-writable-manual-btn",
+                                        label: tr!(cx, "updates.download_manually"),
+                                        selector: Some("about-download-manually"),
+                                        icon: Some(IconName::ExternalLink),
+                                        style: UpdateButtonStyle::Primary,
+                                        action: UpdateAction::OpenUrl(manual_url),
+                                    },
+                                    &self.updater,
                                 ),
-                            ),
+                            )),
                     ),
             );
         }
 
-        if let Some(release) = &update_state.release
+        if let Some(release) = &snapshot.state.release
             && !release.release_notes.trim().is_empty()
         {
             let expanded = self.release_notes_expanded;
@@ -432,83 +374,28 @@ impl AboutSettingsPanel {
         group.into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_status_actions(
-        &self,
-        update_state: &AppUpdateState,
-        is_sparkle: bool,
-        can_check: bool,
-        waiting_for_idle: bool,
-        is_not_writable: bool,
-        busy_count: usize,
-        release_page_url: String,
-        cx: &App,
-    ) -> AnyElement {
-        let updater = self.updater.clone();
+    fn render_status_actions(&self, snapshot: &UpdateSnapshotView, cx: &App) -> AnyElement {
+        let updater = &self.updater;
+        let is_checking =
+            !snapshot.is_sparkle && snapshot.state.status == AppUpdateStatus::Checking;
+        let updater_check = updater.clone();
 
-        let updater_btn = |id: &'static str,
-                           label: SharedString,
-                           selector: Option<&'static str>,
-                           primary: bool,
-                           action: fn(&mut UpdaterController, &mut Context<UpdaterController>)|
-         -> AnyElement {
-            let u = updater.clone();
-            let mut btn = Button::new(id, label).size(UiSize::Xs);
-
-            btn = if primary {
-                btn.primary()
-            } else {
-                btn.secondary()
-            };
-
-            if let Some(sel) = selector {
-                btn = btn.debug_selector(move || sel.to_string());
-            }
-
-            btn.on_click(move |_event, _window, cx| {
-                u.update(cx, action);
+        let check_btn = Button::new("about-check-updates-btn", tr!(cx, "updates.check_now"))
+            .size(UiSize::Xs)
+            .secondary()
+            .icon(IconName::RefreshCw)
+            .loading(is_checking)
+            .disabled(!snapshot.can_check)
+            .debug_selector(|| "about-check-updates".to_string())
+            .on_click(move |_event, _window, cx| {
+                updater_check.update(cx, |controller, cx| {
+                    controller.check_for_updates(true, cx);
+                });
             })
-            .into_any_element()
-        };
+            .into_any_element();
 
-        let url_btn =
-            |id: &'static str, label: SharedString, ghost: bool, url: String| -> AnyElement {
-                let btn = Button::new(id, label)
-                    .size(UiSize::Xs)
-                    .icon(IconName::ExternalLink);
-                let btn = if ghost { btn.ghost() } else { btn.secondary() };
-                btn.on_click(move |_event, _window, cx| cx.open_url(&url))
-                    .into_any_element()
-            };
-
-        let loading_btn = |id: &'static str, label: SharedString| -> AnyElement {
-            Button::new(id, label)
-                .size(UiSize::Xs)
-                .secondary()
-                .loading(true)
-                .disabled(true)
-                .into_any_element()
-        };
-
-        let is_checking = !is_sparkle && update_state.status == AppUpdateStatus::Checking;
-
-        let check_btn = {
-            let u = updater.clone();
-
-            Button::new("about-check-updates-btn", tr!(cx, "updates.check_now"))
-                .size(UiSize::Xs)
-                .secondary()
-                .icon(IconName::RefreshCw)
-                .loading(is_checking)
-                .disabled(!can_check)
-                .debug_selector(|| "about-check-updates".to_string())
-                .on_click(move |_event, _window, cx| {
-                    u.update(cx, |controller, cx| {
-                        controller.check_for_updates(true, cx);
-                    });
-                })
-                .into_any_element()
-        };
+        let btn = |spec: UpdateButtonSpec| render_update_button(spec, updater);
+        let url = snapshot.release_page_url.clone();
 
         let mut row = div()
             .flex()
@@ -517,121 +404,132 @@ impl AboutSettingsPanel {
             .justify_end()
             .gap(px(6.0));
 
-        if is_sparkle {
-            if !update_state.enabled {
-                row = row.child(url_btn(
-                    "about-disabled-releases-btn",
-                    tr!(cx, "about.view_releases"),
-                    false,
-                    release_page_url,
-                ));
+        if snapshot.is_sparkle {
+            if !snapshot.state.enabled {
+                row = row.child(btn(UpdateButtonSpec {
+                    id: "about-disabled-releases-btn",
+                    label: tr!(cx, "about.view_releases"),
+                    selector: None,
+                    icon: Some(IconName::ExternalLink),
+                    style: UpdateButtonStyle::Secondary,
+                    action: UpdateAction::OpenUrl(url),
+                }));
             }
 
             return row.child(check_btn).into_any_element();
         }
 
-        match update_state.status {
+        match snapshot.state.status {
             AppUpdateStatus::Disabled => row
-                .child(url_btn(
-                    "about-disabled-releases-btn",
-                    tr!(cx, "about.view_releases"),
-                    false,
-                    release_page_url,
-                ))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-disabled-releases-btn",
+                    label: tr!(cx, "about.view_releases"),
+                    selector: None,
+                    icon: Some(IconName::ExternalLink),
+                    style: UpdateButtonStyle::Secondary,
+                    action: UpdateAction::OpenUrl(url),
+                }))
                 .child(check_btn)
                 .into_any_element(),
             AppUpdateStatus::Idle | AppUpdateStatus::UpToDate | AppUpdateStatus::Checking => {
                 row.child(check_btn).into_any_element()
             }
             AppUpdateStatus::Available => row
-                .child(url_btn(
-                    "about-release-page-btn",
-                    tr!(cx, "updates.view_release_page"),
-                    true,
-                    release_page_url,
-                ))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-release-page-btn",
+                    label: tr!(cx, "updates.view_release_page"),
+                    selector: None,
+                    icon: Some(IconName::ExternalLink),
+                    style: UpdateButtonStyle::Ghost,
+                    action: UpdateAction::OpenUrl(url),
+                }))
                 .child(check_btn)
-                .child(updater_btn(
-                    "about-download-update-btn",
-                    tr!(cx, "updates.download_now"),
-                    Some("about-download-update"),
-                    true,
-                    UpdaterController::download_update,
-                ))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-download-update-btn",
+                    label: tr!(cx, "updates.download_now"),
+                    selector: Some("about-download-update"),
+                    icon: None,
+                    style: UpdateButtonStyle::Primary,
+                    action: UpdateAction::Download,
+                }))
                 .into_any_element(),
             AppUpdateStatus::Downloading => row
                 .child(check_btn)
-                .child(updater_btn(
-                    "about-cancel-download-btn",
-                    tr!(cx, "updates.cancel"),
-                    Some("about-cancel-download"),
-                    false,
-                    UpdaterController::cancel_download,
-                ))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-cancel-download-btn",
+                    label: tr!(cx, "updates.cancel"),
+                    selector: Some("about-cancel-download"),
+                    icon: None,
+                    style: UpdateButtonStyle::Secondary,
+                    action: UpdateAction::CancelDownload,
+                }))
                 .into_any_element(),
-            AppUpdateStatus::Downloaded if waiting_for_idle => {
-                let u_cancel = updater.clone();
-
-                row.child(
-                    Button::new("about-cancel-wait-btn", tr!(cx, "updates.cancel"))
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .on_click(move |_event, _window, cx| {
-                            u_cancel.update(cx, UpdaterController::cancel_waiting_for_idle);
-                        }),
-                )
+            AppUpdateStatus::Downloaded if snapshot.waiting_for_idle => row
+                .child(btn(UpdateButtonSpec {
+                    id: "about-cancel-wait-btn",
+                    label: tr!(cx, "updates.cancel"),
+                    selector: None,
+                    icon: None,
+                    style: UpdateButtonStyle::Ghost,
+                    action: UpdateAction::CancelWait,
+                }))
                 .child(check_btn)
-                .child(updater_btn(
-                    "about-restart-now-btn",
-                    tr!(cx, "updates.restart_now"),
-                    Some("about-restart-now"),
-                    false,
-                    UpdaterController::install_and_restart,
-                ))
-                .into_any_element()
-            }
-            AppUpdateStatus::Downloaded if busy_count > 0 => row
+                .child(btn(UpdateButtonSpec {
+                    id: "about-restart-now-btn",
+                    label: tr!(cx, "updates.restart_now"),
+                    selector: Some("about-restart-now"),
+                    icon: None,
+                    style: UpdateButtonStyle::Secondary,
+                    action: UpdateAction::InstallAndRestart,
+                }))
+                .into_any_element(),
+            AppUpdateStatus::Downloaded if snapshot.busy_count > 0 => row
                 .child(check_btn)
-                .child(updater_btn(
-                    "about-restart-now-btn",
-                    tr!(cx, "updates.restart_now"),
-                    Some("about-restart-now"),
-                    false,
-                    UpdaterController::install_and_restart,
-                ))
-                .child(updater_btn(
-                    "about-restart-after-turn-btn",
-                    tr!(cx, "updates.restart_after_turn"),
-                    Some("about-restart-after-turn"),
-                    true,
-                    UpdaterController::schedule_install_when_idle,
-                ))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-restart-now-btn",
+                    label: tr!(cx, "updates.restart_now"),
+                    selector: Some("about-restart-now"),
+                    icon: None,
+                    style: UpdateButtonStyle::Secondary,
+                    action: UpdateAction::InstallAndRestart,
+                }))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-restart-after-turn-btn",
+                    label: tr!(cx, "updates.restart_after_turn"),
+                    selector: Some("about-restart-after-turn"),
+                    icon: None,
+                    style: UpdateButtonStyle::Primary,
+                    action: UpdateAction::ScheduleWhenIdle,
+                }))
                 .into_any_element(),
             AppUpdateStatus::Downloaded => row
                 .child(check_btn)
-                .child(updater_btn(
-                    "about-restart-update-btn",
-                    tr!(cx, "updates.restart_to_update"),
-                    Some("about-restart-update"),
-                    true,
-                    UpdaterController::install_and_restart,
-                ))
+                .child(btn(UpdateButtonSpec {
+                    id: "about-restart-update-btn",
+                    label: tr!(cx, "updates.restart_to_update"),
+                    selector: Some("about-restart-update"),
+                    icon: None,
+                    style: UpdateButtonStyle::Primary,
+                    action: UpdateAction::InstallAndRestart,
+                }))
                 .into_any_element(),
             AppUpdateStatus::Installing => row
                 .child(check_btn)
-                .child(loading_btn(
+                .child(render_loading_update_button(
                     "about-installing-btn",
                     tr!(cx, "updates.status_installing"),
                 ))
                 .into_any_element(),
             AppUpdateStatus::Error => {
-                if !is_not_writable {
-                    row = row.child(url_btn(
-                        "about-error-manual-btn",
-                        tr!(cx, "updates.download_manually"),
-                        true,
-                        release_page_url,
-                    ));
+                if !snapshot.is_not_writable {
+                    row = row.child(btn(UpdateButtonSpec {
+                        id: "about-error-manual-btn",
+                        label: tr!(cx, "updates.download_manually"),
+                        selector: None,
+                        icon: Some(IconName::ExternalLink),
+                        style: UpdateButtonStyle::Ghost,
+                        action: UpdateAction::OpenUrl(url),
+                    }));
                 }
 
                 row.child(check_btn).into_any_element()
@@ -649,108 +547,5 @@ impl Render for AboutSettingsPanel {
             .gap(px(16.0))
             .child(self.render_identity_card(cx))
             .child(self.render_updates_group(cx))
-    }
-}
-
-fn status_badge_parts(
-    state: &AppUpdateState,
-    waiting_for_idle: bool,
-    cx: &App,
-) -> (SharedString, UiTone) {
-    match state.status {
-        AppUpdateStatus::Disabled => (tr!(cx, "updates.status_disabled"), UiTone::Neutral),
-        AppUpdateStatus::Idle => (tr!(cx, "updates.status_idle"), UiTone::Neutral),
-        AppUpdateStatus::Checking => (tr!(cx, "updates.status_checking"), UiTone::Accent),
-        AppUpdateStatus::UpToDate => (tr!(cx, "updates.status_up_to_date"), UiTone::Ok),
-        AppUpdateStatus::Available => (tr!(cx, "updates.status_available"), UiTone::Accent),
-        AppUpdateStatus::Downloading => (tr!(cx, "updates.status_downloading"), UiTone::Accent),
-        AppUpdateStatus::Downloaded if waiting_for_idle => {
-            (tr!(cx, "updates.status_waiting_idle"), UiTone::Warn)
-        }
-        AppUpdateStatus::Downloaded => (tr!(cx, "updates.status_downloaded"), UiTone::Ok),
-        AppUpdateStatus::Installing => (tr!(cx, "updates.status_installing"), UiTone::Accent),
-        AppUpdateStatus::Error => (tr!(cx, "updates.status_error"), UiTone::Danger),
-    }
-}
-
-fn build_status_description(
-    state: &AppUpdateState,
-    is_sparkle: bool,
-    waiting_for_idle: bool,
-    is_not_writable: bool,
-    busy_count: usize,
-    cx: &App,
-) -> SharedString {
-    if !state.enabled {
-        return state
-            .disabled_reason
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_else(|| tr!(cx, "updates.status_disabled"));
-    }
-    if is_sparkle {
-        return tr!(cx, "updates.sparkle_managed_desc");
-    }
-
-    let version = state
-        .release
-        .as_ref()
-        .map(|release| release.version.as_str())
-        .unwrap_or("");
-
-    match state.status {
-        AppUpdateStatus::Idle | AppUpdateStatus::UpToDate => match state.checked_at_ms {
-            Some(ts_ms) => tr!(cx, "updates.last_checked", time = format_timestamp(ts_ms)),
-            None => tr!(cx, "updates.never_checked"),
-        },
-        AppUpdateStatus::Checking => tr!(cx, "updates.status_checking"),
-        AppUpdateStatus::Available => tr!(cx, "updates.available_desc", version = version),
-        AppUpdateStatus::Downloading => tr!(cx, "updates.downloading_title", version = version),
-        AppUpdateStatus::Downloaded if waiting_for_idle => {
-            tr!(cx, "updates.waiting_idle_desc", count = busy_count)
-        }
-        AppUpdateStatus::Downloaded if busy_count > 0 => {
-            tr!(cx, "updates.downloaded_busy_desc", count = busy_count)
-        }
-        AppUpdateStatus::Downloaded => tr!(cx, "updates.downloaded_desc"),
-        AppUpdateStatus::Installing => tr!(cx, "updates.installing_desc"),
-        AppUpdateStatus::Error if is_not_writable => tr!(cx, "updates.not_writable_desc"),
-        AppUpdateStatus::Error => state
-            .error_message
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_else(|| tr!(cx, "updates.error_title")),
-        AppUpdateStatus::Disabled => tr!(cx, "updates.status_disabled"),
-    }
-}
-
-fn format_timestamp(ts_ms: u64) -> String {
-    let millis = i64::try_from(ts_ms).unwrap_or(0);
-    Local
-        .timestamp_millis_opt(millis)
-        .single()
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_else(|| "-".to_string())
-}
-
-pub(crate) fn format_progress_bytes(progress: UpdateDownloadProgress) -> String {
-    let transferred = format_compact_byte_size(progress.transferred);
-
-    let total_part = if progress.total > 0.0 {
-        format!(
-            "{transferred} / {}",
-            format_compact_byte_size(progress.total)
-        )
-    } else {
-        transferred
-    };
-
-    if progress.bytes_per_second >= 1024.0 {
-        format!(
-            "{total_part} · {}/s",
-            format_compact_byte_size(progress.bytes_per_second)
-        )
-    } else {
-        total_part
     }
 }

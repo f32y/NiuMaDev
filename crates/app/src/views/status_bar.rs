@@ -42,11 +42,17 @@ pub(crate) struct StatusBar {
 }
 
 impl StatusBar {
-    pub fn new(store: Entity<AppState>, window_visible: bool, cx: &mut Context<Self>) -> Self {
-        let (prefs, last_settings_revision) = {
+    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let (prefs, last_settings_revision, window_runtime) = {
             let s = store.read(cx);
-            (s.status_bar_prefs_slice(), s.settings_revision())
+            (
+                s.status_bar_prefs_slice(),
+                s.settings_revision(),
+                s.window_runtime().clone(),
+            )
         };
+
+        let window_visible = window_runtime.read(cx).window_visible();
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
@@ -65,6 +71,20 @@ impl StatusBar {
             }
         });
 
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            let visible = rt.read(cx).window_visible();
+
+            if this.window_visible == visible {
+                return;
+            }
+
+            this.window_visible = visible;
+
+            if this.is_ttft_pulsing() {
+                cx.notify();
+            }
+        });
+
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         Self {
@@ -77,7 +97,7 @@ impl StatusBar {
             metrics: None,
             window_visible,
             render_count: RenderCounter::new(),
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: vec![store_sub, window_runtime_sub, theme_sub, locale_sub],
         }
     }
 
@@ -102,18 +122,6 @@ impl StatusBar {
             .filter(|item| item.visible)
             .map(|item| (item.id, self.format_item_display(item.id, cx)))
             .collect()
-    }
-
-    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        if self.is_ttft_pulsing() {
-            cx.notify();
-        }
     }
 
     pub fn set_has_workspace(&mut self, has_workspace: bool, cx: &mut Context<Self>) {

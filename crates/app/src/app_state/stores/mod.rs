@@ -13,7 +13,76 @@ mod token_usage;
 use std::time::Duration;
 
 use gpui::{AsyncApp, Context, Task, WeakEntity};
+use nmd_protocol::state::FrameRateLimit;
 use tokio::sync::watch;
+
+/// Narrow GPUI entity broadcasting window visibility, display refresh interval, and frame-rate
+/// limit directly to leaf views without multi-hop forwarding chains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowRuntimeState {
+    window_visible: bool,
+    display_refresh_interval: Option<Duration>,
+    frame_rate_limit: FrameRateLimit,
+}
+
+impl WindowRuntimeState {
+    pub const fn new(frame_rate_limit: FrameRateLimit) -> Self {
+        Self {
+            window_visible: true,
+            display_refresh_interval: None,
+            frame_rate_limit,
+        }
+    }
+
+    pub const fn window_visible(&self) -> bool {
+        self.window_visible
+    }
+
+    pub const fn display_refresh_interval(&self) -> Option<Duration> {
+        self.display_refresh_interval
+    }
+
+    pub const fn frame_rate_limit(&self) -> FrameRateLimit {
+        self.frame_rate_limit
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) -> bool {
+        if self.window_visible == visible {
+            return false;
+        }
+
+        self.window_visible = visible;
+        cx.notify();
+
+        true
+    }
+
+    pub fn set_display_refresh_interval(
+        &mut self,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.display_refresh_interval == interval {
+            return false;
+        }
+
+        self.display_refresh_interval = interval;
+        cx.notify();
+
+        true
+    }
+
+    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) -> bool {
+        if self.frame_rate_limit == limit {
+            return false;
+        }
+
+        self.frame_rate_limit = limit;
+        cx.notify();
+
+        true
+    }
+}
 
 /// Defers `cx.notify()` calls while the host window is hidden and flushes once visible again.
 pub(super) struct VisibilityNotifier {

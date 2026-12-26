@@ -9,7 +9,6 @@ mod side_chat_pane;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -22,7 +21,6 @@ use gpui::{
 use nmd_base::id::{BotId, ChatId};
 use nmd_chat_ui::ChatViewEvent;
 use nmd_i18n::tr;
-use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
     DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
@@ -82,8 +80,6 @@ pub(crate) struct RightSidebarPane {
     window_visible: bool,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
-    display_refresh_interval: Option<Duration>,
-    frame_rate_limit: FrameRateLimit,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,7 +98,7 @@ impl RightSidebarPane {
             sidebar_open,
             sidebar_width_px,
             last_sidebar_width_revision,
-            frame_rate_limit,
+            window_runtime,
         ) = {
             let s = store.read(cx);
 
@@ -112,20 +108,34 @@ impl RightSidebarPane {
                 s.sidebar_open(),
                 s.sidebar_width().round() as u32,
                 s.sidebar_width_revision(),
-                s.preferences().frame_rate_limit,
+                s.window_runtime().clone(),
             )
         };
+
+        let window_visible = window_runtime.read(cx).window_visible();
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
             this.sync_from_store_if_needed(cx);
         });
+
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            let visible = rt.read(cx).window_visible();
+
+            if this.window_visible == visible {
+                return;
+            }
+
+            this.window_visible = visible;
+            this.sync_bot_panes_active(cx);
+        });
+
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         #[cfg_attr(
             not(any(target_os = "windows", target_os = "macos")),
             allow(unused_mut)
         )]
-        let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
+        let mut subscriptions = vec![store_sub, window_runtime_sub, theme_sub, locale_sub];
 
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         let is_fullscreen = {
@@ -173,11 +183,9 @@ impl RightSidebarPane {
             pending_prompts: HashMap::new(),
             pending_quotes: HashMap::new(),
             window_handle: window.window_handle(),
-            window_visible: window.is_visible(),
+            window_visible,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
-            display_refresh_interval: window.refresh_interval(cx),
-            frame_rate_limit,
             _subscriptions: subscriptions,
         }
     }
@@ -235,50 +243,6 @@ impl RightSidebarPane {
         for hosted in self.side_panes.values() {
             hosted.pane.update(cx, |pane, cx| {
                 pane.flush_pending_draft(cx);
-            });
-        }
-    }
-
-    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-
-        for hosted in self.side_panes.values() {
-            hosted.pane.update(cx, |pane, cx| {
-                pane.set_window_visible(visible, cx);
-            });
-        }
-
-        self.sync_bot_panes_active(cx);
-    }
-
-    pub(crate) fn set_display_refresh_interval(
-        &mut self,
-        interval: Option<Duration>,
-        cx: &mut Context<Self>,
-    ) {
-        self.display_refresh_interval = interval;
-
-        for hosted in self.side_panes.values() {
-            hosted.pane.update(cx, |pane, cx| {
-                pane.set_display_refresh_interval(interval, cx);
-            });
-        }
-    }
-
-    pub(crate) fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
-        if self.frame_rate_limit == limit {
-            return;
-        }
-
-        self.frame_rate_limit = limit;
-
-        for hosted in self.side_panes.values() {
-            hosted.pane.update(cx, |pane, cx| {
-                pane.set_frame_rate_limit(limit, cx);
             });
         }
     }
@@ -846,9 +810,6 @@ impl RightSidebarPane {
             workspace_name: parent.workspace_name,
             workspace_root: parent.workspace_root,
             window_handle: self.window_handle,
-            window_visible: self.window_visible,
-            display_refresh_interval: self.display_refresh_interval,
-            frame_rate_limit: self.frame_rate_limit,
         };
         let pane = cx.new(|cx| SideChatPane::new(store, overlays, init, cx));
         let sub = cx.subscribe(&pane, |this, _pane, event, cx| {

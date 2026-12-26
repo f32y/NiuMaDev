@@ -33,7 +33,7 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
-use nmd_protocol::state::ChatWidthPreference;
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::ExternalChatSyncState;
@@ -70,7 +70,7 @@ use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_RATIO,
-    RightPanelSizing, TerminalSummary, resolve_right_panel_split_bounds,
+    RightPanelSizing, TerminalSummary, WindowRuntimeState, resolve_right_panel_split_bounds,
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
@@ -169,6 +169,7 @@ pub(crate) struct WorkspaceView {
     window_visible: bool,
     window_active: bool,
     display_refresh_interval: Option<Duration>,
+    frame_rate_limit: FrameRateLimit,
     #[cfg(test)]
     allow_local_pty_spawn: bool,
     _subscriptions: Vec<Subscription>,
@@ -223,13 +224,22 @@ impl WorkspaceView {
 
         let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
         let window_handle = window.window_handle();
-        let window_visible = window.is_visible();
+        let window_runtime = store.read(cx).window_runtime().clone();
+
+        let (window_visible, display_refresh_interval, frame_rate_limit) = {
+            let rt = window_runtime.read(cx);
+            (
+                rt.window_visible(),
+                rt.display_refresh_interval(),
+                rt.frame_rate_limit(),
+            )
+        };
+
         let window_active = window.is_window_active();
-        let display_refresh_interval = window.refresh_interval(cx);
         let minimap = cx.new(MinimapView::new);
         let chat_host = ChatTranscriptHost::new(cx);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
-        let status_bar = cx.new(|cx| StatusBar::new(store.clone(), window_visible, cx));
+        let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
 
         let right_sidebar =
@@ -318,19 +328,12 @@ impl WorkspaceView {
             let mut synced_chat = false;
 
             if this.last_slice != next {
-                let frame_rate_changed = this.last_slice.frame_rate_limit != next.frame_rate_limit;
                 let external_images_changed =
                     this.last_slice.auto_load_external_images != next.auto_load_external_images;
                 let monitoring_enabled_now = !this.last_slice.monitor_external_session_changes
                     && next.monitor_external_session_changes;
                 let terminal_prefs_changed =
                     this.last_terminal_prefs_revision != next.terminal_prefs_revision;
-
-                let frame_rate_only = frame_rate_changed && {
-                    let mut normalized = next.clone();
-                    normalized.frame_rate_limit = this.last_slice.frame_rate_limit;
-                    this.last_slice == normalized
-                };
 
                 let external_images_only = external_images_changed && {
                     let mut normalized = next.clone();
@@ -369,9 +372,6 @@ impl WorkspaceView {
                 this.terminal_drawer_open = next_drawer_open;
                 this.last_slice = next;
 
-                if frame_rate_changed {
-                    this.propagate_frame_rate_limit(cx);
-                }
                 if external_images_changed {
                     this.propagate_auto_load_external_images(cx);
                 }
@@ -380,11 +380,7 @@ impl WorkspaceView {
                     this.propagate_terminal_preferences(cx);
                 }
 
-                if !frame_rate_only
-                    && !external_images_only
-                    && !terminal_prefs_only
-                    && !non_structural_metadata_only
-                {
+                if !external_images_only && !terminal_prefs_only && !non_structural_metadata_only {
                     this.sync_active_chat(entered_workspace, cx);
                     this.sync_active_terminals(cx);
                     synced_chat = true;
@@ -510,6 +506,10 @@ impl WorkspaceView {
             cx.notify();
         });
 
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            this.sync_window_runtime(*rt.read(cx), cx);
+        });
+
         let mut pane = Self {
             store,
             overlays,
@@ -559,10 +559,12 @@ impl WorkspaceView {
             window_visible,
             window_active,
             display_refresh_interval,
+            frame_rate_limit,
             #[cfg(test)]
             allow_local_pty_spawn: false,
             _subscriptions: vec![
                 store_sub,
+                window_runtime_sub,
                 provider_health_sub,
                 minimap_sub,
                 composer_sub,
@@ -640,18 +642,14 @@ impl WorkspaceView {
         self.sync_git_branch_polling(cx);
     }
 
-    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
+    fn sync_window_runtime(&mut self, rt: WindowRuntimeState, cx: &mut Context<Self>) {
+        let visible_changed = self.window_visible != rt.window_visible();
+        let interval_changed = self.display_refresh_interval != rt.display_refresh_interval();
+        let limit_changed = self.frame_rate_limit != rt.frame_rate_limit();
+
+        if !visible_changed && !interval_changed && !limit_changed {
             return;
         }
-
-        self.window_visible = visible;
-        self.composer.update(cx, |composer, cx| {
-            composer.set_window_visible(visible, cx);
-        });
-        self.status_bar.update(cx, |bar, cx| {
-            bar.set_window_visible(visible, cx);
-        });
 
         let panes: Vec<Entity<ChatView>> = self
             .cached_views
@@ -659,38 +657,47 @@ impl WorkspaceView {
             .map(|entry| entry.pane.clone())
             .collect();
 
-        for pane in panes {
-            pane.update(cx, |pane, cx| {
-                pane.set_window_visible(visible, cx);
-            });
+        if visible_changed {
+            let visible = rt.window_visible();
+            self.window_visible = visible;
+
+            for pane in &panes {
+                pane.update(cx, |pane, cx| pane.set_window_visible(visible, cx));
+            }
+
+            if let Some((_, sheet, _)) = &self.background_task_sheet {
+                let sheet = sheet.clone();
+                sheet.update(cx, |sheet, cx| sheet.set_window_visible(visible, cx));
+            }
+
+            self.sync_terminal_visibility(cx);
+
+            if visible {
+                self.sync_composer_for_active_chat(cx);
+                self.sync_status_bar_metrics_for_active_chat(cx);
+                self.refresh_active_git_branch(cx);
+            }
+
+            self.sync_git_branch_polling(cx);
         }
 
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
-            let sheet = sheet.clone();
-            sheet.update(cx, |sheet, cx| {
-                sheet.set_window_visible(visible, cx);
-            });
+        if interval_changed {
+            let interval = rt.display_refresh_interval();
+            self.display_refresh_interval = interval;
+
+            for pane in &panes {
+                pane.update(cx, |pane, _cx| pane.set_display_refresh_interval(interval));
+            }
         }
 
-        if let Some((_, sheet, _)) = &self.background_task_sheet {
-            let sheet = sheet.clone();
-            sheet.update(cx, |sheet, cx| {
-                sheet.set_window_visible(visible, cx);
-            });
+        if limit_changed {
+            let limit = rt.frame_rate_limit();
+            self.frame_rate_limit = limit;
+
+            for pane in &panes {
+                pane.update(cx, |pane, cx| pane.set_frame_rate_limit(limit, cx));
+            }
         }
-
-        self.right_sidebar.update(cx, |panel, cx| {
-            panel.set_window_visible(visible, cx);
-        });
-        self.sync_terminal_visibility(cx);
-
-        if visible {
-            self.sync_composer_for_active_chat(cx);
-            self.sync_status_bar_metrics_for_active_chat(cx);
-            self.refresh_active_git_branch(cx);
-        }
-
-        self.sync_git_branch_polling(cx);
     }
 
     fn should_poll_git_branch(&self, cx: &App) -> bool {
@@ -758,61 +765,6 @@ impl WorkspaceView {
                 }
             }
         }));
-    }
-
-    pub fn set_display_refresh_interval(
-        &mut self,
-        interval: Option<Duration>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.display_refresh_interval == interval {
-            return;
-        }
-
-        self.display_refresh_interval = interval;
-
-        let panes: Vec<Entity<ChatView>> = self
-            .cached_views
-            .values()
-            .map(|entry| entry.pane.clone())
-            .collect();
-
-        for pane in panes {
-            pane.update(cx, |pane, _cx| {
-                pane.set_display_refresh_interval(interval);
-            });
-        }
-
-        self.right_sidebar.update(cx, |panel, cx| {
-            panel.set_display_refresh_interval(interval, cx);
-        });
-    }
-
-    fn propagate_frame_rate_limit(&self, cx: &mut Context<Self>) {
-        let limit = self.last_slice.frame_rate_limit;
-
-        let panes: Vec<Entity<ChatView>> = self
-            .cached_views
-            .values()
-            .map(|entry| entry.pane.clone())
-            .collect();
-
-        for pane in panes {
-            pane.update(cx, |pane, cx| {
-                pane.set_frame_rate_limit(limit, cx);
-            });
-        }
-
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
-            let sheet = sheet.clone();
-            sheet.update(cx, |sheet, cx| {
-                sheet.set_frame_rate_limit(limit, cx);
-            });
-        }
-
-        self.right_sidebar.update(cx, |panel, cx| {
-            panel.set_frame_rate_limit(limit, cx);
-        });
     }
 
     fn propagate_auto_load_external_images(&self, cx: &mut Context<Self>) {
@@ -2234,7 +2186,7 @@ impl WorkspaceView {
             html_loader: None,
             render_window: Some(self.window_handle),
             display_refresh_interval: self.display_refresh_interval,
-            frame_rate_limit: self.last_slice.frame_rate_limit,
+            frame_rate_limit: self.frame_rate_limit,
             auto_load_external_images: self.last_slice.auto_load_external_images,
             window_visible: self.window_visible,
             side_chat_action_enabled: true,

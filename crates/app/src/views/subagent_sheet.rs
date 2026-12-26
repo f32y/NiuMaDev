@@ -31,6 +31,7 @@ use super::settings_helpers::observe_theme_locale;
 use crate::app_runtime::{
     AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
 };
+use crate::app_state::WindowRuntimeState;
 use crate::shortcuts::FindInChat;
 use crate::utils::{BroadcastBatch, fetch_background_task_output_into_pane, recv_broadcast_batch};
 
@@ -70,9 +71,8 @@ pub(crate) struct SubagentSheetInit {
     pub image_loader: Option<ImageByteLoader>,
     pub html_loader: Option<HtmlDocumentLoader>,
     pub chat_width: ChatWidthPreference,
-    pub frame_rate_limit: FrameRateLimit,
     pub auto_load_external_images: bool,
-    pub window_visible: bool,
+    pub window_runtime: Entity<WindowRuntimeState>,
     pub all_subagents: Vec<SubagentSummary>,
     pub pending_permissions: Vec<PermissionPrompt>,
     pub pending_questions: Vec<QuestionPrompt>,
@@ -111,6 +111,7 @@ pub(crate) struct SubagentSheet {
     switcher_open: bool,
     expanded_tree_sections: SubagentTreeGroupSet,
     window_visible: bool,
+    frame_rate_limit: FrameRateLimit,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -132,7 +133,10 @@ impl SubagentSheet {
             .cloned()
             .unwrap_or_else(|| placeholder_summary(init.subagent_id.clone()));
 
-        let window_visible = init.window_visible;
+        let (window_visible, frame_rate_limit) = {
+            let rt = init.window_runtime.read(cx);
+            (rt.window_visible(), rt.frame_rate_limit())
+        };
 
         let view_config = ChatViewHostConfig {
             workspace_root: init.workspace_root,
@@ -140,7 +144,7 @@ impl SubagentSheet {
             html_loader: init.html_loader,
             render_window: None,
             display_refresh_interval: None,
-            frame_rate_limit: init.frame_rate_limit,
+            frame_rate_limit,
             auto_load_external_images: init.auto_load_external_images,
             window_visible,
             side_chat_action_enabled: true,
@@ -198,6 +202,25 @@ impl SubagentSheet {
                 | PromptCardsPanelEvent::HeightChanged => {}
             });
 
+        let window_runtime_sub = cx.observe(&init.window_runtime, |this, rt, cx| {
+            let rt = *rt.read(cx);
+
+            if this.window_visible != rt.window_visible() {
+                this.window_visible = rt.window_visible();
+                this.chat_view.update(cx, |view, cx| {
+                    view.set_window_visible(this.window_visible, cx);
+                });
+                this.sync_metadata_bar(cx);
+            }
+
+            if this.frame_rate_limit != rt.frame_rate_limit() {
+                this.frame_rate_limit = rt.frame_rate_limit();
+                this.chat_view.update(cx, |view, cx| {
+                    view.set_frame_rate_limit(this.frame_rate_limit, cx);
+                });
+            }
+        });
+
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
         let focus_handle = cx.focus_handle();
 
@@ -222,8 +245,15 @@ impl SubagentSheet {
             switcher_open: false,
             expanded_tree_sections: SubagentTreeGroupSet::default(),
             window_visible,
+            frame_rate_limit,
             focus_handle,
-            _subscriptions: vec![chat_sub, prompt_cards_sub, theme_sub, locale_sub],
+            _subscriptions: vec![
+                chat_sub,
+                prompt_cards_sub,
+                window_runtime_sub,
+                theme_sub,
+                locale_sub,
+            ],
         };
         sheet.sync_prompt_cards(cx);
         sheet.open_target(init.subagent_id, false, cx);
@@ -261,27 +291,9 @@ impl SubagentSheet {
         true
     }
 
-    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-        self.chat_view.update(cx, |view, cx| {
-            view.set_window_visible(visible, cx);
-        });
-        self.sync_metadata_bar(cx);
-    }
-
     pub(crate) fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
         self.chat_view.update(cx, |view, cx| {
             view.set_chat_width(width, cx);
-        });
-    }
-
-    pub(crate) fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
-        self.chat_view.update(cx, |view, cx| {
-            view.set_frame_rate_limit(limit, cx);
         });
     }
 
@@ -1090,6 +1102,8 @@ mod tests {
             let async_subagent = async_subagent.clone();
 
             move |_window, cx| {
+                let window_runtime = cx.new(|_| WindowRuntimeState::new(FrameRateLimit::default()));
+
                 SubagentSheet::new(
                     SubagentSheetInit {
                         bridge: runtime,
@@ -1100,9 +1114,8 @@ mod tests {
                         image_loader: None,
                         html_loader: None,
                         chat_width: ChatWidthPreference::default(),
-                        frame_rate_limit: FrameRateLimit::default(),
                         auto_load_external_images: false,
-                        window_visible: true,
+                        window_runtime,
                         all_subagents: vec![summary],
                         pending_permissions: Vec::new(),
                         pending_questions: vec![async_main, async_subagent],

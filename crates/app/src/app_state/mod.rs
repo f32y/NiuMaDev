@@ -19,6 +19,7 @@ pub use self::slices::{
 };
 pub use self::stores::{
     BotAutomationsStore, BotItemsStore, ProviderHealthStore, QuotaStore, TokenUsageStore,
+    WindowRuntimeState,
 };
 #[cfg(test)]
 pub use self::theme_locale::parse_locale_tag;
@@ -315,6 +316,7 @@ pub struct AppState {
     token_usage_store: Entity<TokenUsageStore>,
     bot_items_store: Entity<BotItemsStore>,
     bot_automations_store: Entity<BotAutomationsStore>,
+    window_runtime: Entity<WindowRuntimeState>,
     last_quota_focus_check_ms: u64,
     bot_catalog: Arc<BotCatalogSnapshot>,
     bots_revision: u64,
@@ -583,6 +585,7 @@ impl AppState {
         let token_usage_store = cx.new(|_| TokenUsageStore::new(runtime.clone()));
         let bot_items_store = cx.new(|_| BotItemsStore::new());
         let bot_automations_store = cx.new(|_| BotAutomationsStore::new());
+        let window_runtime = cx.new(|_| WindowRuntimeState::new(preferences.frame_rate_limit));
 
         let store = Self {
             runtime,
@@ -598,6 +601,7 @@ impl AppState {
             token_usage_store,
             bot_items_store,
             bot_automations_store,
+            window_runtime,
             last_quota_focus_check_ms: 0,
             bot_catalog: Arc::new(BotCatalogSnapshot::default()),
             bots_revision: 0,
@@ -1143,6 +1147,10 @@ impl AppState {
         self.notify_changed(StateChange::ALL, cx);
     }
 
+    pub fn window_runtime(&self) -> &Entity<WindowRuntimeState> {
+        &self.window_runtime
+    }
+
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.window_visible == visible {
             return;
@@ -1150,6 +1158,10 @@ impl AppState {
 
         self.window_visible = visible;
         self.sync_stream_coalesce();
+        self.window_runtime.update(cx, |rt, cx| {
+            rt.set_window_visible(visible, cx);
+        });
+
         self.quota_store
             .update(cx, |store, cx| store.set_window_visible(visible, cx));
         self.token_usage_store
@@ -1237,9 +1249,12 @@ impl AppState {
         if self.display_refresh_interval == interval {
             return;
         }
+
         self.display_refresh_interval = interval;
         self.sync_stream_coalesce();
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.window_runtime.update(cx, |rt, cx| {
+            rt.set_display_refresh_interval(interval, cx);
+        });
     }
 
     fn sync_stream_coalesce(&self) {

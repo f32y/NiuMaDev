@@ -64,7 +64,7 @@ impl ComposerView {
                 .is_some_and(|eval| eval.expired)
     }
 
-    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+    pub(super) fn sync_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.window_visible == visible {
             return;
         }

@@ -354,6 +354,29 @@ impl SidebarView {
             disclosures.close_immediately(&workspace_disclosure_key(ws_id));
         }
 
+        let window_runtime = store.read(cx).window_runtime().clone();
+
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            let visible = rt.read(cx).window_visible();
+
+            if this.window_visible == visible {
+                return;
+            }
+
+            this.window_visible = visible;
+
+            if !visible {
+                this.workspaces_header
+                    .update(cx, |hdr, cx| hdr.clear_hover(cx));
+            }
+
+            this.sync_relative_time_timer(cx);
+
+            if visible {
+                cx.notify();
+            }
+        });
+
         let mut view = Self {
             store,
             overlays,
@@ -377,6 +400,7 @@ impl SidebarView {
             render_count: RenderCounter::new(),
             _subscriptions: vec![
                 store_sub,
+                window_runtime_sub,
                 theme_sub,
                 locale_sub,
                 rename_sub,
@@ -461,27 +485,6 @@ impl SidebarView {
                     .strip_prefix("ws:")
                     .is_some_and(|raw_id| next.workspaces.iter().any(|ws| ws.id.as_str() == raw_id))
         });
-    }
-
-    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-        self.bots_section
-            .update(cx, |section, cx| section.set_window_visible(visible, cx));
-
-        if !visible {
-            self.workspaces_header
-                .update(cx, |hdr, cx| hdr.clear_hover(cx));
-        }
-
-        self.sync_relative_time_timer(cx);
-
-        if visible {
-            cx.notify();
-        }
     }
 
     #[cfg(test)]

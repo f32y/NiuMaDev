@@ -116,7 +116,23 @@ impl FeedView {
         });
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
-        let window_visible = store.read(cx).is_window_visible();
+        let window_runtime = store.read(cx).window_runtime().clone();
+        let window_visible = window_runtime.read(cx).window_visible();
+
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            let visible = rt.read(cx).window_visible();
+
+            if this.window_visible == visible {
+                return;
+            }
+
+            this.window_visible = visible;
+            this.sync_relative_time_timer(cx);
+
+            if visible && this.store.read(cx).active_surface() == ActiveSurface::Feed {
+                cx.notify();
+            }
+        });
 
         let mut view = Self {
             store,
@@ -127,24 +143,11 @@ impl FeedView {
             window_visible,
             countdown_ticker: None,
             relative_time_task: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: vec![store_sub, window_runtime_sub, theme_sub, locale_sub],
         };
         view.sync_relative_time_timer(cx);
 
         view
-    }
-
-    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-        self.sync_relative_time_timer(cx);
-
-        if visible && self.store.read(cx).active_surface() == ActiveSurface::Feed {
-            cx.notify();
-        }
     }
 
     fn sync_relative_time_timer(&mut self, cx: &mut Context<Self>) {

@@ -47,9 +47,6 @@ pub(crate) struct SideChatPaneInit {
     pub workspace_name: String,
     pub workspace_root: Option<SharedString>,
     pub window_handle: AnyWindowHandle,
-    pub window_visible: bool,
-    pub display_refresh_interval: Option<Duration>,
-    pub frame_rate_limit: FrameRateLimit,
 }
 
 pub(crate) struct SideChatPane {
@@ -73,6 +70,8 @@ pub(crate) struct SideChatPane {
     last_settings_revision: u64,
     window_handle: AnyWindowHandle,
     window_visible: bool,
+    display_refresh_interval: Option<Duration>,
+    frame_rate_limit: FrameRateLimit,
     stream: ChatStreamAttachment,
     _subscriptions: Vec<Subscription>,
 }
@@ -93,6 +92,7 @@ impl SideChatPane {
             auto_load_external_images,
             last_settings_revision,
             initial_draft,
+            window_runtime,
         ) = {
             let s = store.read(cx);
 
@@ -105,6 +105,16 @@ impl SideChatPane {
                 s.draft_for_chat(&init.entry.chat_id)
                     .map(|draft| draft.text.clone())
                     .filter(|text| !text.is_empty()),
+                s.window_runtime().clone(),
+            )
+        };
+
+        let (window_visible, display_refresh_interval, frame_rate_limit) = {
+            let rt = window_runtime.read(cx);
+            (
+                rt.window_visible(),
+                rt.display_refresh_interval(),
+                rt.frame_rate_limit(),
             )
         };
 
@@ -117,10 +127,10 @@ impl SideChatPane {
             image_loader: Some(image_loader.clone()),
             html_loader: Some(html_loader),
             render_window: Some(init.window_handle),
-            display_refresh_interval: init.display_refresh_interval,
-            frame_rate_limit: init.frame_rate_limit,
+            display_refresh_interval,
+            frame_rate_limit,
             auto_load_external_images,
-            window_visible: init.window_visible,
+            window_visible,
             side_chat_action_enabled: false,
             compact_subagent_mode: false,
             suppress_empty_hint: true,
@@ -302,6 +312,31 @@ impl SideChatPane {
             });
         });
 
+        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
+            let rt = *rt.read(cx);
+
+            if this.window_visible != rt.window_visible() {
+                this.window_visible = rt.window_visible();
+                this.chat_view.update(cx, |view, cx| {
+                    view.set_window_visible(this.window_visible, cx);
+                });
+            }
+
+            if this.display_refresh_interval != rt.display_refresh_interval() {
+                this.display_refresh_interval = rt.display_refresh_interval();
+                this.chat_view.update(cx, |view, _cx| {
+                    view.set_display_refresh_interval(this.display_refresh_interval);
+                });
+            }
+
+            if this.frame_rate_limit != rt.frame_rate_limit() {
+                this.frame_rate_limit = rt.frame_rate_limit();
+                this.chat_view.update(cx, |view, cx| {
+                    view.set_frame_rate_limit(this.frame_rate_limit, cx);
+                });
+            }
+        });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
@@ -339,7 +374,9 @@ impl SideChatPane {
             chat_width,
             last_settings_revision,
             window_handle: init.window_handle,
-            window_visible: init.window_visible,
+            window_visible,
+            display_refresh_interval,
+            frame_rate_limit,
             stream: ChatStreamAttachment::detached(),
             _subscriptions: vec![
                 chat_sub,
@@ -347,6 +384,7 @@ impl SideChatPane {
                 input_sub,
                 area_sub,
                 store_sub,
+                window_runtime_sub,
                 theme_sub,
                 locale_sub,
             ],
@@ -500,33 +538,6 @@ impl SideChatPane {
             self.entry = next.clone();
             cx.notify();
         }
-    }
-
-    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
-            return;
-        }
-
-        self.window_visible = visible;
-        self.chat_view.update(cx, |view, cx| {
-            view.set_window_visible(visible, cx);
-        });
-    }
-
-    pub(crate) fn set_display_refresh_interval(
-        &mut self,
-        interval: Option<Duration>,
-        cx: &mut Context<Self>,
-    ) {
-        self.chat_view.update(cx, |view, _cx| {
-            view.set_display_refresh_interval(interval);
-        });
-    }
-
-    pub(crate) fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
-        self.chat_view.update(cx, |view, cx| {
-            view.set_frame_rate_limit(limit, cx);
-        });
     }
 
     pub(crate) fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
