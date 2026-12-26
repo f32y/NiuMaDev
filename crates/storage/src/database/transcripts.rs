@@ -3,8 +3,8 @@ use std::hash::Hash;
 
 use nmd_base::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
-    OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview, push_prompt_history_dedup,
-    truncate_preview_text,
+    OUTLINE_PREVIEW_MAX_CHARS, PersistencePlan, format_assistant_reply_preview,
+    push_prompt_history_dedup, truncate_preview_text,
 };
 use nmd_protocol::chat::{ConversationOutline, OutlineEntry, TranscriptItem};
 use rusqlite::{Connection, Params, params};
@@ -25,7 +25,9 @@ use super::search::{
 };
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
-use crate::records::{TranscriptPage, TranscriptSlice, TranscriptSliceFilter};
+use crate::records::{
+    TranscriptPage, TranscriptSlice, TranscriptSliceFilter, TranscriptStorageTarget,
+};
 
 pub(super) const MEDIA_SOURCE_TRANSCRIPT: &str = "transcript";
 pub(super) const MEDIA_KIND_BLOB: &str = "blob";
@@ -125,6 +127,20 @@ struct UserPromptRow {
     text: String,
 }
 
+pub(super) fn decode_transcript_payload_row(
+    seq: i64,
+    payload_json: &str,
+    on_corrupt: &mut impl FnMut(i64, serde_json::Error),
+) -> Option<TranscriptItem> {
+    match serde_json::from_str::<TranscriptItem>(payload_json) {
+        Ok(item) => Some(item),
+        Err(error) => {
+            on_corrupt(seq, error);
+            None
+        }
+    }
+}
+
 pub(super) fn decode_transcript_payload_rows(
     rows: &[(i64, String)],
     mut on_corrupt: impl FnMut(i64, serde_json::Error),
@@ -132,9 +148,8 @@ pub(super) fn decode_transcript_payload_rows(
     let mut items = Vec::with_capacity(rows.len());
 
     for (seq, payload_json) in rows {
-        match serde_json::from_str::<TranscriptItem>(payload_json) {
-            Ok(item) => items.push(item),
-            Err(error) => on_corrupt(*seq, error),
+        if let Some(item) = decode_transcript_payload_row(*seq, payload_json, &mut on_corrupt) {
+            items.push(item);
         }
     }
 
@@ -147,6 +162,17 @@ pub(super) fn query_seq_payload_rows(
     params: impl Params,
 ) -> Result<Vec<(i64, String)>, StorageError> {
     query_all(conn, sql, params, |row| Ok((row.get(0)?, row.get(1)?)))
+}
+
+fn decode_transcript_row(chat_id: &ChatId, seq: i64, payload_json: &str) -> Option<TranscriptItem> {
+    decode_transcript_payload_row(seq, payload_json, &mut |bad_seq, error| {
+        warn!(
+            chat_id = %chat_id,
+            seq = bad_seq,
+            %error,
+            "skipping corrupted transcript_items.payload_json"
+        );
+    })
 }
 
 fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<TranscriptItem> {
@@ -188,12 +214,13 @@ fn decode_outline_assistant_preview(payload_json: &str) -> Option<String> {
 }
 
 pub(super) fn build_keyset_page(
-    total_items: usize,
+    total_rows: usize,
+    initial_before_seq: Option<i64>,
     page_size: usize,
-    fetch_rows: impl FnOnce(i64) -> Result<Vec<(i64, String)>, StorageError>,
-    decode: impl FnOnce(&[(i64, String)]) -> Vec<TranscriptItem>,
+    mut fetch_rows: impl FnMut(Option<i64>, i64) -> Result<Vec<(i64, String)>, StorageError>,
+    mut decode_row: impl FnMut(i64, &str) -> Option<TranscriptItem>,
 ) -> Result<TranscriptPage, StorageError> {
-    if total_items == 0 {
+    if total_rows == 0 {
         return Ok(TranscriptPage {
             items: Vec::new(),
             first_seq: None,
@@ -204,17 +231,67 @@ pub(super) fn build_keyset_page(
     }
 
     let safe_limit = page_size.max(1);
-    let mut rows = fetch_rows((safe_limit + 1) as i64)?;
-    let has_more_before = rows.len() > safe_limit;
+    let mut cursor = initial_before_seq;
+    let mut decoded_desc: Vec<(i64, TranscriptItem)> = Vec::with_capacity(safe_limit);
+    let mut has_more_before = false;
+    let mut corrupt_skipped: usize = 0;
+    let mut is_first_batch = true;
 
-    if has_more_before {
-        rows.truncate(safe_limit);
+    loop {
+        let remaining_needed = safe_limit.saturating_sub(decoded_desc.len());
+
+        let fetch_limit = if is_first_batch {
+            remaining_needed + 1
+        } else {
+            (remaining_needed + 1).max(safe_limit.min(32))
+        } as i64;
+
+        is_first_batch = false;
+
+        let batch = fetch_rows(cursor, fetch_limit)?;
+
+        if batch.is_empty() {
+            break;
+        }
+
+        let exhausted = (batch.len() as i64) < fetch_limit;
+        let mut oldest_batch_seq: Option<i64> = None;
+
+        for (seq, payload_json) in &batch {
+            oldest_batch_seq = Some(*seq);
+
+            if let Some(item) = decode_row(*seq, payload_json) {
+                if decoded_desc.len() < safe_limit {
+                    decoded_desc.push((*seq, item));
+                } else {
+                    has_more_before = true;
+                    break;
+                }
+            } else {
+                corrupt_skipped += 1;
+            }
+        }
+
+        if has_more_before || exhausted {
+            break;
+        }
+
+        let Some(next_cursor) = oldest_batch_seq else {
+            break;
+        };
+
+        if cursor.is_some_and(|prev| next_cursor >= prev) {
+            break;
+        }
+
+        cursor = Some(next_cursor);
     }
 
-    rows.reverse();
-    let first_seq = rows.first().map(|(seq, _)| *seq);
-    let last_seq = rows.last().map(|(seq, _)| *seq);
-    let items = decode(&rows);
+    decoded_desc.reverse();
+    let first_seq = decoded_desc.first().map(|(seq, _)| *seq);
+    let last_seq = decoded_desc.last().map(|(seq, _)| *seq);
+    let items: Vec<TranscriptItem> = decoded_desc.into_iter().map(|(_, item)| item).collect();
+    let total_items = total_rows.saturating_sub(corrupt_skipped).max(items.len());
 
     Ok(TranscriptPage {
         items,
@@ -332,6 +409,39 @@ impl DbRead<'_> {
         self.list_referenced_media_ids(MEDIA_KIND_HTML_RENDER)
     }
 
+    pub fn load_transcript_page(
+        &self,
+        target: TranscriptStorageTarget<'_>,
+        before_seq: Option<i64>,
+        page_size: usize,
+    ) -> Result<TranscriptPage, StorageError> {
+        match target {
+            TranscriptStorageTarget::Main(chat_id) => {
+                self.get_transcript_page(chat_id, before_seq, page_size)
+            }
+            TranscriptStorageTarget::Subagent {
+                chat_id,
+                subagent_id,
+            } => self.get_subagent_page(chat_id, subagent_id, before_seq, page_size),
+        }
+    }
+
+    /// Returns the earliest `seq` in `transcript_items` belonging to `turn >= target_turn`.
+    pub fn find_first_seq_for_turn(
+        &self,
+        chat_id: &ChatId,
+        target_turn: u32,
+    ) -> Result<Option<usize>, StorageError> {
+        let seq: Option<i64> = query_scalar(
+            self.raw(),
+            "SELECT MIN(seq) FROM transcript_items
+             WHERE chat_id = ?1 AND turn >= ?2",
+            params![chat_id.as_str(), i64::from(target_turn)],
+        )?;
+
+        Ok(seq.map(|value| i64_to_u64(value) as usize))
+    }
+
     pub fn get_transcript_tail(
         &self,
         chat_id: &ChatId,
@@ -359,8 +469,9 @@ impl DbRead<'_> {
 
         build_keyset_page(
             total_items,
+            before_seq,
             page_size,
-            |fetch_limit| match before_seq {
+            |cursor, fetch_limit| match cursor {
                 Some(seq) => query_seq_payload_rows(
                     self.raw(),
                     "SELECT seq, payload_json FROM transcript_items
@@ -376,7 +487,7 @@ impl DbRead<'_> {
                     params![chat_id.as_str(), fetch_limit],
                 ),
             },
-            |rows| decode_transcript_rows(chat_id, rows),
+            |seq, payload_json| decode_transcript_row(chat_id, seq, payload_json),
         )
     }
 
@@ -630,6 +741,49 @@ impl DbWrite<'_> {
 
             replace_recap_stats_for_chat(tx.raw(), chat_id, items)
         })
+    }
+
+    /// Applies a [`PersistencePlan`] to either a main chat or a subagent transcript table.
+    pub fn apply_persistence_plan(
+        &mut self,
+        target: TranscriptStorageTarget<'_>,
+        plan: &PersistencePlan,
+    ) -> Result<(), StorageError> {
+        match (target, plan) {
+            (_, PersistencePlan::NoChange) => Ok(()),
+            (TranscriptStorageTarget::Main(chat_id), PersistencePlan::FullReplace(items)) => {
+                self.replace_transcript(chat_id, items)
+            }
+            (
+                TranscriptStorageTarget::Main(chat_id),
+                PersistencePlan::Incremental {
+                    truncate_from_seq,
+                    upserts,
+                },
+            ) => self.apply_transcript_delta(chat_id, *truncate_from_seq, upserts),
+            (
+                TranscriptStorageTarget::Subagent {
+                    chat_id,
+                    subagent_id,
+                },
+                PersistencePlan::FullReplace(items),
+            ) => self.replace_subagent_transcript(chat_id, subagent_id, items),
+            (
+                TranscriptStorageTarget::Subagent {
+                    chat_id,
+                    subagent_id,
+                },
+                PersistencePlan::Incremental {
+                    truncate_from_seq,
+                    upserts,
+                },
+            ) => self.apply_subagent_transcript_delta(
+                chat_id,
+                subagent_id,
+                *truncate_from_seq,
+                upserts,
+            ),
+        }
     }
 
     /// Atomically applies incremental transcript mutations (optional tail truncation followed by

@@ -3,6 +3,11 @@
 //! desktop, mobile, and web clients.
 
 pub use self::draft::ComposerDraftState;
+pub use self::history::{
+    InitialTranscriptWindow, PagePrependRequest, PatchApplyResult, PersistencePlan,
+    PersistenceTracker, PrependOutcome, PrependRejectReason, SlotKind, TranscriptStreamKey,
+    TranscriptWindow, TruncateResult, WindowItemEdit, WindowPatchDelta,
+};
 pub use self::interactions::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG,
     ASYNC_QUESTION_REQUEST_ID_PREFIX, ASYNC_QUESTION_TOOL_NAME, AnsweredAsyncQuestionIndex,
@@ -27,6 +32,7 @@ pub use self::transcript::{
 
 pub mod diff;
 pub mod draft;
+pub mod history;
 pub mod interactions;
 pub mod preview;
 pub mod transcript;

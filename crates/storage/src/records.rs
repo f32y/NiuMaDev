@@ -3,10 +3,11 @@ use std::path::PathBuf;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{
-    BotId, ChatId, DeviceId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId,
+    BotId, ChatId, DeviceId, ExternalChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId,
     TranscriptItemId, WorkspaceId,
 };
 use nmd_base::utils::is_false;
+use nmd_chat_core::TranscriptStreamKey;
 use nmd_protocol::chat::{
     BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
     effective_chat_title,
@@ -196,6 +197,57 @@ pub struct ChatDeleteOptions {
     pub deleted_at_ms: Option<u64>,
 }
 
+/// Identifies which SQLite transcript table and stream key a storage operation targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptStorageTarget<'a> {
+    Main(&'a ChatId),
+    Subagent {
+        chat_id: &'a ChatId,
+        subagent_id: &'a SubagentId,
+    },
+}
+
+impl<'a> TranscriptStorageTarget<'a> {
+    pub fn from_stream_key(stream: &'a TranscriptStreamKey) -> Self {
+        match stream {
+            TranscriptStreamKey::Main(chat_id) => Self::Main(chat_id),
+            TranscriptStreamKey::Subagent {
+                chat_id,
+                subagent_id,
+            } => Self::Subagent {
+                chat_id,
+                subagent_id,
+            },
+        }
+    }
+
+    pub fn to_stream_key(self) -> TranscriptStreamKey {
+        match self {
+            Self::Main(chat_id) => TranscriptStreamKey::Main(chat_id.clone()),
+            Self::Subagent {
+                chat_id,
+                subagent_id,
+            } => TranscriptStreamKey::Subagent {
+                chat_id: chat_id.clone(),
+                subagent_id: subagent_id.clone(),
+            },
+        }
+    }
+
+    pub fn chat_id(&self) -> &'a ChatId {
+        match self {
+            Self::Main(chat_id) | Self::Subagent { chat_id, .. } => chat_id,
+        }
+    }
+
+    pub fn subagent_id(&self) -> Option<&'a SubagentId> {
+        match self {
+            Self::Main(_) => None,
+            Self::Subagent { subagent_id, .. } => Some(subagent_id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptPage {
     pub items: Vec<TranscriptItem>,
@@ -214,6 +266,14 @@ impl TranscriptPage {
         } else {
             self.first_seq.unwrap_or(0).max(0) as usize
         }
+    }
+
+    /// Returns the next `seq` strictly after the newest decoded row in this page, or `0` when
+    /// empty.
+    pub fn next_seq(&self) -> usize {
+        self.last_seq
+            .and_then(|seq| seq.checked_add(1))
+            .map_or(0, |seq| seq.max(0) as usize)
     }
 }
 

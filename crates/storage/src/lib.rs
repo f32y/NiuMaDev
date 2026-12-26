@@ -5,6 +5,7 @@ pub use crate::database::{
 };
 pub use crate::error::{DatabaseErrorType, StorageError};
 pub use crate::migrations::CURRENT_SCHEMA_VERSION;
+pub use crate::records::TranscriptStorageTarget;
 
 pub mod blob_store;
 pub mod error;

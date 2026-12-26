@@ -10,7 +10,7 @@ use super::query_helpers::{
     RowCursor, exec_cached, exists_cached, query_all, query_opt_scalar, query_scalar,
 };
 use super::transcripts::{
-    build_keyset_page, decode_transcript_payload_rows, insert_media_refs_for_item,
+    build_keyset_page, decode_transcript_payload_row, insert_media_refs_for_item,
     query_seq_payload_rows, replace_media_refs_for_item,
 };
 use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
@@ -22,6 +22,17 @@ const MEDIA_SOURCE_SUBAGENT: &str = "subagent";
 const INSERT_SUBAGENT_ITEM_SQL: &str = "INSERT INTO subagent_transcript_items (
   chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+const UPSERT_SUBAGENT_ITEM_SQL: &str = "INSERT INTO subagent_transcript_items (
+   chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
+ )
+ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+ ON CONFLICT(chat_id, subagent_id, seq) DO UPDATE SET
+   item_id = excluded.item_id,
+   turn = excluded.turn,
+   kind = excluded.kind,
+   payload_json = excluded.payload_json,
+   created_at_ms = excluded.created_at_ms";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,12 +48,81 @@ struct RawSubagentItem {
     created_at_ms: i64,
 }
 
+fn subagent_media_prefix(subagent_id: &SubagentId) -> String {
+    format!("{}:", subagent_id.as_str())
+}
+
 fn subagent_media_source_key(subagent_id: &SubagentId, seq: usize) -> String {
     format!("{}:{seq}", subagent_id.as_str())
 }
 
 fn subagent_media_prefix_pattern(subagent_id: &SubagentId) -> String {
     format!("{}:%", subagent_id.as_str())
+}
+
+fn upsert_subagent_item_tx(
+    conn: &Connection,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+    seq: usize,
+    raw_item: &TranscriptItem,
+) -> Result<(), StorageError> {
+    let sanitized = raw_item.without_streaming();
+    let payload_json = serde_json::to_string(&sanitized)?;
+    let source_key = subagent_media_source_key(subagent_id, seq);
+
+    exec_cached(
+        conn,
+        UPSERT_SUBAGENT_ITEM_SQL,
+        params![
+            chat_id.as_str(),
+            subagent_id.as_str(),
+            seq as i64,
+            sanitized.id().as_str(),
+            i64::from(sanitized.turn()),
+            sanitized.kind_str(),
+            payload_json,
+            u64_to_i64(sanitized.created_at_ms()),
+        ],
+    )?;
+
+    replace_media_refs_for_item(
+        conn,
+        chat_id,
+        MEDIA_SOURCE_SUBAGENT,
+        &source_key,
+        &sanitized,
+    )
+}
+
+fn delete_subagent_from_seq_tx(
+    conn: &Connection,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+    from_seq: i64,
+) -> Result<usize, StorageError> {
+    let deleted = exec_cached(
+        conn,
+        "DELETE FROM subagent_transcript_items
+         WHERE chat_id = ?1 AND subagent_id = ?2 AND seq >= ?3",
+        params![chat_id.as_str(), subagent_id.as_str(), from_seq],
+    )?;
+
+    let prefix = subagent_media_prefix(subagent_id);
+
+    exec_cached(
+        conn,
+        "DELETE FROM transcript_media_refs
+         WHERE chat_id = ?1
+           AND source_kind = ?2
+           AND substr(source_key, 1, length(?3)) = ?3
+           AND length(substr(source_key, length(?3) + 1)) > 0
+           AND substr(source_key, length(?3) + 1) NOT GLOB '*[^0-9]*'
+           AND CAST(substr(source_key, length(?3) + 1) AS INTEGER) >= ?4",
+        params![chat_id.as_str(), MEDIA_SOURCE_SUBAGENT, prefix, from_seq],
+    )?;
+
+    Ok(deleted)
 }
 
 fn delete_subagent_items(
@@ -88,16 +168,17 @@ fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
     })
 }
 
-fn decode_subagent_items(
+fn decode_subagent_row_payload(
     chat_id: &ChatId,
     subagent_id: &SubagentId,
-    rows: &[(i64, String)],
-) -> Vec<TranscriptItem> {
-    decode_transcript_payload_rows(rows, |seq, error| {
+    seq: i64,
+    payload_json: &str,
+) -> Option<TranscriptItem> {
+    decode_transcript_payload_row(seq, payload_json, &mut |bad_seq, error| {
         warn!(
             chat_id = %chat_id,
             subagent_id = %subagent_id,
-            seq,
+            seq = bad_seq,
             %error,
             "skipping corrupted subagent_transcript_items.payload_json"
         );
@@ -139,7 +220,7 @@ impl DbRead<'_> {
         self.get_subagent_page(chat_id, subagent_id, Some(before_seq), page_size)
     }
 
-    fn get_subagent_page(
+    pub(super) fn get_subagent_page(
         &self,
         chat_id: &ChatId,
         subagent_id: &SubagentId,
@@ -150,8 +231,9 @@ impl DbRead<'_> {
 
         build_keyset_page(
             total_items,
+            before_seq,
             page_size,
-            |fetch_limit| match before_seq {
+            |cursor, fetch_limit| match cursor {
                 Some(seq) => query_seq_payload_rows(
                     self.raw(),
                     "SELECT seq, payload_json FROM subagent_transcript_items
@@ -167,7 +249,9 @@ impl DbRead<'_> {
                     params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
                 ),
             },
-            |rows| decode_subagent_items(chat_id, subagent_id, rows),
+            |seq, payload_json| {
+                decode_subagent_row_payload(chat_id, subagent_id, seq, payload_json)
+            },
         )
     }
 
@@ -272,42 +356,32 @@ impl DbWrite<'_> {
         seq: usize,
         item: &TranscriptItem,
     ) -> Result<(), StorageError> {
-        let sanitized = item.without_streaming();
-        let payload_json = serde_json::to_string(&sanitized)?;
-        let source_key = subagent_media_source_key(subagent_id, seq);
+        self.transaction(|tx| upsert_subagent_item_tx(tx.raw(), chat_id, subagent_id, seq, item))
+    }
+
+    /// Atomically applies incremental subagent transcript mutations (optional tail truncation
+    /// followed by targeted `seq` upserts) in a single savepoint.
+    pub fn apply_subagent_transcript_delta(
+        &mut self,
+        chat_id: &ChatId,
+        subagent_id: &SubagentId,
+        truncate_from_seq: Option<usize>,
+        upserts: &[(usize, TranscriptItem)],
+    ) -> Result<(), StorageError> {
+        if truncate_from_seq.is_none() && upserts.is_empty() {
+            return Ok(());
+        }
 
         self.transaction(|tx| {
-            exec_cached(
-                tx.raw(),
-                "INSERT INTO subagent_transcript_items (
-                   chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(chat_id, subagent_id, seq) DO UPDATE SET
-                   item_id = excluded.item_id,
-                   turn = excluded.turn,
-                   kind = excluded.kind,
-                   payload_json = excluded.payload_json,
-                   created_at_ms = excluded.created_at_ms",
-                params![
-                    chat_id.as_str(),
-                    subagent_id.as_str(),
-                    seq as i64,
-                    sanitized.id().as_str(),
-                    i64::from(sanitized.turn()),
-                    sanitized.kind_str(),
-                    payload_json,
-                    u64_to_i64(sanitized.created_at_ms()),
-                ],
-            )?;
+            if let Some(from_seq) = truncate_from_seq {
+                delete_subagent_from_seq_tx(tx.raw(), chat_id, subagent_id, from_seq as i64)?;
+            }
 
-            replace_media_refs_for_item(
-                tx.raw(),
-                chat_id,
-                MEDIA_SOURCE_SUBAGENT,
-                &source_key,
-                &sanitized,
-            )
+            for (seq, raw_item) in upserts {
+                upsert_subagent_item_tx(tx.raw(), chat_id, subagent_id, *seq, raw_item)?;
+            }
+
+            Ok(())
         })
     }
 

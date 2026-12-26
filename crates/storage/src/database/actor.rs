@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
 use nmd_base::id::{ChatId, ProviderId, TerminalId};
+use nmd_chat_core::PersistencePlan;
 use parking_lot::{Condvar, Mutex};
 use rusqlite::InterruptHandle;
 use tokio::sync::oneshot;
@@ -14,7 +15,10 @@ use tracing::{error, warn};
 
 use super::{DbRead, DbWrite, SqliteConn};
 use crate::error::{DatabaseErrorType, StorageError};
-use crate::records::{EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse};
+use crate::records::{
+    EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse, TranscriptPage,
+    TranscriptStorageTarget,
+};
 
 const WAL_READER_THREADS: usize = 2;
 const WRITER_ORDERED_BATCH_LIMIT: usize = 64;
@@ -393,6 +397,60 @@ impl Database {
         case_sensitive: bool,
     ) -> Result<EarlierChatFindSummary, StorageError> {
         self.read(move |db| db.find_earlier_in_chat(&chat_id, before_seq, &query, case_sensitive))
+            .await
+    }
+
+    /// Applies a [`PersistencePlan`] to either a main chat or subagent transcript on the writer
+    /// thread.
+    pub async fn apply_persistence_plan(
+        &self,
+        target: TranscriptStorageTarget<'_>,
+        plan: &PersistencePlan,
+    ) -> Result<(), StorageError> {
+        if plan.is_no_change() {
+            return Ok(());
+        }
+
+        let stream = target.to_stream_key();
+        let owned_plan = plan.clone();
+
+        self.write(move |db| {
+            db.apply_persistence_plan(
+                TranscriptStorageTarget::from_stream_key(&stream),
+                &owned_plan,
+            )
+        })
+        .await
+    }
+
+    /// Loads a keyset-paginated transcript page for either a main chat or a subagent stream.
+    pub async fn load_transcript_page(
+        &self,
+        target: TranscriptStorageTarget<'_>,
+        before_seq: Option<i64>,
+        page_size: usize,
+    ) -> Result<TranscriptPage, StorageError> {
+        let stream = target.to_stream_key();
+
+        self.read(move |db| {
+            db.load_transcript_page(
+                TranscriptStorageTarget::from_stream_key(&stream),
+                before_seq,
+                page_size,
+            )
+        })
+        .await
+    }
+
+    /// Returns the earliest `seq` in `transcript_items` belonging to `turn >= target_turn`.
+    pub async fn find_first_seq_for_turn(
+        &self,
+        chat_id: &ChatId,
+        target_turn: u32,
+    ) -> Result<Option<usize>, StorageError> {
+        let owned_chat_id = chat_id.clone();
+
+        self.read(move |db| db.find_first_seq_for_turn(&owned_chat_id, target_turn))
             .await
     }
 
