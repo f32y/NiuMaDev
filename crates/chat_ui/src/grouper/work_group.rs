@@ -1,14 +1,13 @@
 //! Semantic work-group construction, step categorization, and tool summary builders.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 use gpui::SharedString;
 use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
 use nmd_base::path::short_display_path as protocol_short_display_path;
 use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
-    HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
+    BlobRef, HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
     TranscriptItem, TurnOutcome, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
@@ -19,7 +18,9 @@ use super::rows::{
     PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImage, WorkGroupViewedImageSource,
     WorkStep,
 };
-use super::{CachedRow, PrevRowsByKey, reuse_or_build};
+use super::{
+    CachedRow, PrevRowsByKey, fingerprint_of, hash_plan_steps, hash_versioned_slice, reuse_or_build,
+};
 use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
 use crate::image_cache::is_previewable_image_path;
 use crate::work_group::{format_command_output_display, format_tool_input_display};
@@ -32,6 +33,14 @@ const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
     "view_file",
     "read_media",
 ];
+
+fn is_active_tool_status(status: ToolCallStatus) -> bool {
+    matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress)
+}
+
+fn is_failed_or_cancelled(status: ToolCallStatus) -> bool {
+    matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_or_reuse_work_group(
@@ -50,83 +59,74 @@ pub(super) fn build_or_reuse_work_group(
 ) -> CachedRow {
     let first_id = slice.first().map_or("empty", |item| item.id().as_str());
     let key = SharedString::from(format!("work-{turn}-{first_id}"));
-    let mut hasher = DefaultHasher::new();
-    turn.hash(&mut hasher);
-    next_item_ts.hash(&mut hasher);
-    is_active_tail.hash(&mut hasher);
-    waiting_approval.hash(&mut hasher);
-    outcome.map(|status| status as u8).hash(&mut hasher);
-    plan_completed.hash(&mut hasher);
-    plan_total.hash(&mut hasher);
-    plan_steps.len().hash(&mut hasher);
 
-    for step in plan_steps {
-        step.content.hash(&mut hasher);
-        step.status.hash(&mut hasher);
-        step.priority.hash(&mut hasher);
-    }
+    let fp = fingerprint_of(|hasher| {
+        turn.hash(hasher);
+        next_item_ts.hash(hasher);
+        is_active_tail.hash(hasher);
+        waiting_approval.hash(hasher);
+        outcome.map(|status| status as u8).hash(hasher);
+        plan_completed.hash(hasher);
+        plan_total.hash(hasher);
+        plan_steps.len().hash(hasher);
+        hash_plan_steps(plan_steps, hasher);
+        active_plan_step.hash(hasher);
+        slice.len().hash(hasher);
 
-    active_plan_step.hash(&mut hasher);
-    slice.len().hash(&mut hasher);
+        hash_versioned_slice(hasher, versions, |h| {
+            for item in slice {
+                match item {
+                    TranscriptItem::Thought(thought) => {
+                        1u8.hash(h);
+                        thought.id.hash(h);
+                        thought.text.hash(h);
+                        thought.streaming.hash(h);
+                        thought.created_at_ms.hash(h);
+                    }
+                    TranscriptItem::ToolCall(tool) => {
+                        2u8.hash(h);
+                        tool.id.hash(h);
+                        tool.title.hash(h);
+                        tool.name.hash(h);
+                        tool.tool_type.hash(h);
 
-    if let Some(vers) = versions {
-        1u8.hash(&mut hasher);
-        vers.hash(&mut hasher);
-    } else {
-        0u8.hash(&mut hasher);
-
-        for item in slice {
-            match item {
-                TranscriptItem::Thought(thought) => {
-                    1u8.hash(&mut hasher);
-                    thought.id.hash(&mut hasher);
-                    thought.text.hash(&mut hasher);
-                    thought.streaming.hash(&mut hasher);
-                    thought.created_at_ms.hash(&mut hasher);
-                }
-                TranscriptItem::ToolCall(tool) => {
-                    2u8.hash(&mut hasher);
-                    tool.id.hash(&mut hasher);
-                    tool.title.hash(&mut hasher);
-                    tool.name.hash(&mut hasher);
-                    tool.tool_type.hash(&mut hasher);
-
-                    if let Some(images) = &tool.images {
-                        images.len().hash(&mut hasher);
-                        for blob in images {
-                            blob.blob_id.hash(&mut hasher);
+                        if let Some(images) = &tool.images {
+                            images.len().hash(h);
+                            for blob in images {
+                                blob.blob_id.hash(h);
+                            }
                         }
+
+                        if let Some(render) = &tool.html_render {
+                            1u8.hash(h);
+                            render.render_id.hash(h);
+                            render.title.hash(h);
+                            render.height.hash(h);
+                            render.byte_length.hash(h);
+                        } else {
+                            0u8.hash(h);
+                        }
+
+                        tool.status.hash(h);
+                        tool.exit_code.hash(h);
+                        tool.input_text.hash(h);
+                        tool.output_text.hash(h);
+                        tool.locations.len().hash(h);
+
+                        for loc in &tool.locations {
+                            loc.path.hash(h);
+                        }
+
+                        tool.diffs.as_ref().map_or(0, Vec::len).hash(h);
+                        tool.created_at_ms.hash(h);
                     }
-
-                    if let Some(render) = &tool.html_render {
-                        1u8.hash(&mut hasher);
-                        render.render_id.hash(&mut hasher);
-                        render.title.hash(&mut hasher);
-                        render.height.hash(&mut hasher);
-                        render.byte_length.hash(&mut hasher);
-                    } else {
-                        0u8.hash(&mut hasher);
-                    }
-
-                    tool.status.hash(&mut hasher);
-                    tool.exit_code.hash(&mut hasher);
-                    tool.input_text.hash(&mut hasher);
-                    tool.output_text.hash(&mut hasher);
-                    tool.locations.len().hash(&mut hasher);
-
-                    for loc in &tool.locations {
-                        loc.path.hash(&mut hasher);
-                    }
-
-                    tool.diffs.as_ref().map_or(0, Vec::len).hash(&mut hasher);
-                    tool.created_at_ms.hash(&mut hasher);
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-    }
+        });
+    });
 
-    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+    reuse_or_build(key, fp, prev_by_key, |key| {
         let started_at_ms = slice.first().map_or(0, TranscriptItem::created_at_ms);
         let last_item_ts = slice
             .last()
@@ -134,24 +134,13 @@ pub(super) fn build_or_reuse_work_group(
 
         let has_streaming_item = slice.iter().any(|item| match item {
             TranscriptItem::Thought(thought) => thought.streaming,
-            TranscriptItem::ToolCall(tool) => {
-                matches!(
-                    tool.status,
-                    ToolCallStatus::Pending | ToolCallStatus::InProgress
-                )
-            }
+            TranscriptItem::ToolCall(tool) => is_active_tool_status(tool.status),
             _ => false,
         });
         let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
-
-        let ended_at_ms = if streaming {
-            None
-        } else {
-            Some(next_item_ts.unwrap_or(last_item_ts).max(started_at_ms))
-        };
-
+        let ended_at_ms =
+            (!streaming).then(|| next_item_ts.unwrap_or(last_item_ts).max(started_at_ms));
         let focus_label = derive_focus_label(slice, streaming, active_plan_step);
-
         let semantic_groups = build_semantic_groups(key, slice);
         let viewed_images = collect_work_group_viewed_images(&semantic_groups);
         let html_renders = collect_work_group_html_renders(slice);
@@ -200,12 +189,7 @@ fn derive_focus_label(
                     continue;
                 }
 
-                if latest_active_tool.is_none()
-                    && matches!(
-                        tool.status,
-                        ToolCallStatus::Pending | ToolCallStatus::InProgress
-                    )
-                {
+                if latest_active_tool.is_none() && is_active_tool_status(tool.status) {
                     latest_active_tool = Some(tool);
                 }
             }
@@ -354,20 +338,15 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
         return;
     }
 
+    let non_empty = |opt: &Option<String>| {
+        opt.as_ref()
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| SharedString::from(text.clone()))
+    };
+
     let tool_images = tool.images.clone().unwrap_or_default();
-
-    let tool_input = tool
-        .input_text
-        .as_ref()
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| SharedString::from(text.clone()));
-
-    let tool_output = tool
-        .output_text
-        .as_ref()
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| SharedString::from(text.clone()));
-
+    let tool_input = non_empty(&tool.input_text);
+    let tool_output = non_empty(&tool.output_text);
     let tool_input_display = tool_input.as_ref().map(format_tool_input_display);
     let tool_output_display = tool_output.as_ref().map(format_command_output_display);
 
@@ -385,31 +364,16 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 images: tool_images,
             });
         }
-        ToolCallType::Read => {
-            if tool.locations.is_empty() || !tool_images.is_empty() {
-                out.push(WorkStep::GenericTool {
-                    id: SharedString::from(base_id),
-                    ty: tool.tool_type,
-                    label: SharedString::from(compact_tool_label(tool)),
+        ToolCallType::Read if !tool.locations.is_empty() && tool_images.is_empty() => {
+            for (idx, loc) in tool.locations.iter().enumerate() {
+                out.push(WorkStep::Read {
+                    id: SharedString::from(format!("{base_id}-read-{idx}")),
+                    path: SharedString::from(loc.path.clone()),
+                    display_name: short_display_path(&loc.path),
+                    line_hint: loc.line.map(|line| SharedString::from(format!("#L{line}"))),
+                    icon: FileIconId::from_file_path(&loc.path),
                     status: tool.status,
-                    input: tool_input,
-                    input_display: tool_input_display,
-                    output: tool_output,
-                    output_display: tool_output_display,
-                    images: tool_images,
-                    local_image_paths: Vec::new(),
                 });
-            } else {
-                for (idx, loc) in tool.locations.iter().enumerate() {
-                    out.push(WorkStep::Read {
-                        id: SharedString::from(format!("{base_id}-read-{idx}")),
-                        path: SharedString::from(loc.path.clone()),
-                        display_name: short_display_path(&loc.path),
-                        line_hint: loc.line.map(|line| SharedString::from(format!("#L{line}"))),
-                        icon: FileIconId::from_file_path(&loc.path),
-                        status: tool.status,
-                    });
-                }
             }
         }
         _ => {
@@ -484,6 +448,21 @@ fn push_local_viewed_image(
     }
 }
 
+fn push_blob_viewed_images(
+    out: &mut Vec<WorkGroupViewedImage>,
+    seen_blobs: &mut FxHashSet<String>,
+    images: &[BlobRef],
+) {
+    for blob in images {
+        if seen_blobs.insert(blob.blob_id.as_str().to_string()) {
+            out.push(WorkGroupViewedImage {
+                source: WorkGroupViewedImageSource::Blob(blob.clone()),
+                pending: false,
+            });
+        }
+    }
+}
+
 fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGroupViewedImage> {
     let mut out: Vec<WorkGroupViewedImage> = Vec::new();
     let mut seen_blobs: FxHashSet<String> = FxHashSet::default();
@@ -492,39 +471,21 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
     for group in groups {
         for step in &group.steps {
             match step {
-                WorkStep::Command { images, status, .. } => {
-                    if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                        continue;
-                    }
-
-                    for blob in images {
-                        if seen_blobs.insert(blob.blob_id.as_str().to_string()) {
-                            out.push(WorkGroupViewedImage {
-                                source: WorkGroupViewedImageSource::Blob(blob.clone()),
-                                pending: false,
-                            });
-                        }
-                    }
+                WorkStep::Command { images, status, .. } if !is_failed_or_cancelled(*status) => {
+                    push_blob_viewed_images(&mut out, &mut seen_blobs, images);
                 }
                 WorkStep::Read {
                     path,
                     display_name,
                     status,
                     ..
-                } => {
-                    if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                        continue;
-                    }
-
-                    let pending =
-                        matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
-
+                } if !is_failed_or_cancelled(*status) => {
                     push_local_viewed_image(
                         &mut out,
                         &mut path_index,
                         path,
                         display_name.clone(),
-                        pending,
+                        is_active_tool_status(*status),
                     );
                 }
                 WorkStep::GenericTool {
@@ -532,22 +493,9 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
                     local_image_paths,
                     status,
                     ..
-                } => {
-                    if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-                        continue;
-                    }
-
-                    for blob in images {
-                        if seen_blobs.insert(blob.blob_id.as_str().to_string()) {
-                            out.push(WorkGroupViewedImage {
-                                source: WorkGroupViewedImageSource::Blob(blob.clone()),
-                                pending: false,
-                            });
-                        }
-                    }
-
-                    let pending =
-                        matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
+                } if !is_failed_or_cancelled(*status) => {
+                    push_blob_viewed_images(&mut out, &mut seen_blobs, images);
+                    let pending = is_active_tool_status(*status);
 
                     for path in local_image_paths {
                         push_local_viewed_image(
@@ -559,7 +507,7 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
                         );
                     }
                 }
-                WorkStep::Thought { .. } | WorkStep::Edit { .. } => {}
+                _ => {}
             }
         }
     }
@@ -574,10 +522,7 @@ fn collect_work_group_html_renders(slice: &[TranscriptItem]) -> Vec<HtmlRenderRe
         let TranscriptItem::ToolCall(tool) = item else {
             continue;
         };
-        if matches!(
-            tool.status,
-            ToolCallStatus::Failed | ToolCallStatus::Cancelled
-        ) {
+        if is_failed_or_cancelled(tool.status) {
             continue;
         }
 
@@ -605,6 +550,16 @@ fn collect_work_group_html_renders(slice: &[TranscriptItem]) -> Vec<HtmlRenderRe
     out
 }
 
+fn plural_count(count: usize, prefix: &str, singular: &str, plural: &str) -> String {
+    let noun = if count == 1 { singular } else { plural };
+
+    if prefix.is_empty() {
+        format!("{count} {noun}")
+    } else {
+        format!("{prefix} {count} {noun}")
+    }
+}
+
 fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> String {
     match category {
         SemanticCategory::Think => {
@@ -614,17 +569,9 @@ fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> S
                 format!("{} reasoning notes", steps.len())
             }
         }
-        SemanticCategory::Edit => {
-            if steps.len() == 1 {
-                "Edited 1 file".to_string()
-            } else {
-                format!("Edited {} files", steps.len())
-            }
-        }
+        SemanticCategory::Edit => plural_count(steps.len(), "Edited", "file", "files"),
         SemanticCategory::Explore => {
-            let mut reads = 0usize;
-            let mut commands = 0usize;
-            let mut others = 0usize;
+            let (mut reads, mut commands, mut others) = (0usize, 0usize, 0usize);
 
             for step in steps {
                 match step {
@@ -637,27 +584,13 @@ fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> S
             let mut parts = Vec::new();
 
             if reads > 0 {
-                parts.push(if reads == 1 {
-                    "Analyzed 1 file".to_string()
-                } else {
-                    format!("Analyzed {reads} files")
-                });
+                parts.push(plural_count(reads, "Analyzed", "file", "files"));
             }
-
             if commands > 0 {
-                parts.push(if commands == 1 {
-                    "ran 1 command".to_string()
-                } else {
-                    format!("ran {commands} commands")
-                });
+                parts.push(plural_count(commands, "ran", "command", "commands"));
             }
-
             if others > 0 {
-                parts.push(if others == 1 {
-                    "1 tool step".to_string()
-                } else {
-                    format!("{others} tool steps")
-                });
+                parts.push(plural_count(others, "", "tool step", "tool steps"));
             }
 
             if parts.is_empty() {

@@ -3,25 +3,25 @@ use std::slice::from_ref;
 use std::sync::Arc;
 
 use gpui::SharedString;
-use nmd_base::id::{ChatId, HtmlRenderId, ToolCallId, TranscriptItemId};
+use nmd_base::id::{ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
     AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, async_question_item_id,
     format_assistant_reply_preview, format_async_question_reply_message,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, HtmlRenderRef, PlanStep, PlanStepStatus,
-    QuestionAnswerOutcome, QuestionField, QuestionFieldType, ThoughtItem, ToolCallItem,
-    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnOutcome,
-    UserMessageItem,
+    QuestionAnswerOutcome, QuestionField, ThoughtItem, ToolCallStatus, ToolCallType, ToolDiff,
+    ToolDiffChangeType, TranscriptItem, TurnOutcome, UserMessageItem,
 };
 use nmd_protocol::fixtures::{
-    assistant_msg_at, html_tool_call_at, thought_msg_at, tool_call_at,
-    turn_status_span as protocol_turn_status_span, user_msg_at,
+    assistant_msg_at, html_tool_call_at, question_field_text, thought_msg_at, tool_call,
+    tool_call_at, turn_status_span as protocol_turn_status_span, user_msg_at,
 };
 
 use super::{
     AssistantParseJob, AssistantRow, ForkBannerInfo, GrouperUpdate, PreparedRow,
-    PreparsedHistoryItems, TranscriptGrouper, WorkGroupRow, WorkStep, preparse_transcript_markdown,
+    PreparsedHistoryItems, PreparsedTranscriptMarkdown, TranscriptGrouper, WorkGroupRow, WorkStep,
+    preparse_transcript_markdown,
 };
 use crate::diff_stats::compute_tool_diff_summary;
 use crate::markdown::MarkdownBlock;
@@ -40,10 +40,6 @@ pub(crate) fn assistant_item(
     assistant_msg_at(id, turn, text, streaming, ts)
 }
 
-fn thought_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> TranscriptItem {
-    thought_msg_at(id, turn, text, streaming, ts)
-}
-
 pub(crate) fn tool_item(
     id: &str,
     turn: u32,
@@ -56,69 +52,68 @@ pub(crate) fn tool_item(
     tool_call_at(id, turn, ty, status, title, diffs, ts)
 }
 
-fn meta_tool_item(id: &str, turn: u32, name: &str, title: &str, ts: u64) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(id),
-        name: name.to_string(),
-        title: title.to_string(),
-        tool_type: ToolCallType::Other,
-        status: ToolCallStatus::Completed,
-        locations: Vec::new(),
-        diffs: None,
-        images: None,
-        html_render: None,
-        input_text: None,
-        output_text: None,
-        exit_code: None,
-        created_at_ms: ts,
-    }))
+fn done_tool(id: &str, turn: u32, ty: ToolCallType, title: &str, ts: u64) -> TranscriptItem {
+    tool_call_at(id, turn, ty, ToolCallStatus::Completed, title, None, ts)
 }
 
-fn html_tool_item(
-    id: &str,
-    turn: u32,
-    status: ToolCallStatus,
-    name: &str,
-    html_render: Option<HtmlRenderRef>,
-    output_text: Option<String>,
-    ts: u64,
-) -> TranscriptItem {
-    html_tool_call_at(id, turn, status, name, html_render, output_text, ts)
+fn live_tool(id: &str, turn: u32, ty: ToolCallType, title: &str, ts: u64) -> TranscriptItem {
+    tool_call_at(id, turn, ty, ToolCallStatus::InProgress, title, None, ts)
 }
 
-fn turn_status_with_plan(
+fn turn_done(
     id: &str,
     turn: u32,
-    status: TurnOutcome,
-    started_at_ms: u64,
-    ended_at_ms: u64,
+    start: u64,
+    end: u64,
     plan: Option<Vec<PlanStep>>,
 ) -> TranscriptItem {
-    protocol_turn_status_span(id, turn, status, started_at_ms, ended_at_ms, plan)
+    protocol_turn_status_span(id, turn, TurnOutcome::Completed, start, end, plan)
 }
 
-fn turn_status_span(
-    id: &str,
-    turn: u32,
-    status: TurnOutcome,
-    started_at_ms: u64,
-    ended_at_ms: u64,
-) -> TranscriptItem {
-    turn_status_with_plan(id, turn, status, started_at_ms, ended_at_ms, None)
+fn meta_tool_item(id: &str, turn: u32, name: &str, title: &str, ts: u64) -> TranscriptItem {
+    let mut item = tool_call(id, turn, name, ToolCallStatus::Completed);
+    if let TranscriptItem::ToolCall(tc) = &mut item {
+        tc.title = title.to_string();
+        tc.created_at_ms = ts;
+    }
+    item
 }
 
 fn turn_status_item(id: &str, turn: u32, status: TurnOutcome, ts: u64) -> TranscriptItem {
-    turn_status_with_plan(id, turn, status, ts.saturating_sub(1_000), ts, None)
+    protocol_turn_status_span(id, turn, status, ts.saturating_sub(1_000), ts, None)
 }
 
-fn plan_step(content: &str, status: PlanStepStatus) -> PlanStep {
-    PlanStep {
-        content: content.to_string(),
-        status,
-        priority: None,
+fn make_plan(specs: &[(&str, PlanStepStatus)]) -> Vec<PlanStep> {
+    specs
+        .iter()
+        .map(|(content, status)| PlanStep {
+            content: (*content).to_string(),
+            status: *status,
+            priority: None,
+        })
+        .collect()
+}
+
+fn make_assistant_msg(
+    id: &str,
+    turn: u32,
+    text: &str,
+    streaming: bool,
+    ts: u64,
+) -> AssistantMessageItem {
+    AssistantMessageItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        images: None,
+        async_questions: None,
+        streaming,
+        created_at_ms: ts,
     }
+}
+
+fn has_row(grouper: &TranscriptGrouper, pred: impl Fn(&PreparedRow) -> bool) -> bool {
+    grouper.rows().iter().any(|row| pred(row.as_ref()))
 }
 
 fn async_reply_item(
@@ -169,12 +164,53 @@ fn find_assistant(grouper: &TranscriptGrouper) -> &AssistantRow {
         .expect("AssistantMarkdown row present")
 }
 
-fn row_pos(grouper: &TranscriptGrouper, pred: impl Fn(&PreparedRow) -> bool, label: &str) -> usize {
+fn row_pos(grouper: &TranscriptGrouper, pred: impl Fn(&PreparedRow) -> bool) -> usize {
     grouper
         .rows()
         .iter()
         .position(|row| pred(row.as_ref()))
-        .unwrap_or_else(|| panic!("missing row: {label}"))
+        .expect("matching row present")
+}
+
+fn reconcile_versioned(
+    grouper: &mut TranscriptGrouper,
+    items: &[TranscriptItem],
+    versions: &[u64],
+    preparsed: Option<&mut PreparsedTranscriptMarkdown>,
+) {
+    let _ = grouper.reconcile_with_versions_and_preparsed(
+        items,
+        Some(versions),
+        preparsed,
+        &[],
+        None,
+        &[],
+        false,
+        None,
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    User,
+    PlanCard,
+    WorkGroup,
+    Assistant,
+}
+
+fn assert_row_kinds(grouper: &TranscriptGrouper, expected: &[RowKind]) {
+    let actual: Vec<RowKind> = grouper
+        .rows()
+        .iter()
+        .filter_map(|row| match row.as_ref() {
+            PreparedRow::UserMessage(_) => Some(RowKind::User),
+            PreparedRow::PlanCard(_) => Some(RowKind::PlanCard),
+            PreparedRow::WorkGroup(_) => Some(RowKind::WorkGroup),
+            PreparedRow::AssistantMarkdown(_) => Some(RowKind::Assistant),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -241,17 +277,7 @@ fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
 
     let mut versions = vec![10u64, 20u64];
     let mut grouper = TranscriptGrouper::new();
-
-    let _ = grouper.reconcile_with_versions_and_preparsed(
-        &items,
-        Some(&versions),
-        Some(&mut preparsed),
-        &[],
-        None,
-        &[],
-        false,
-        None,
-    );
+    reconcile_versioned(&mut grouper, &items, &versions, Some(&mut preparsed));
 
     assert!(
         preparsed.is_empty(),
@@ -262,17 +288,7 @@ fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
 
     items.push(user_item("u-2", 2, "Follow up", 2_000));
     versions.push(30u64);
-
-    let _ = grouper.reconcile_with_versions_and_preparsed(
-        &items,
-        Some(&versions),
-        None,
-        &[],
-        None,
-        &[],
-        false,
-        None,
-    );
+    reconcile_versioned(&mut grouper, &items, &versions, None);
 
     assert!(Rc::ptr_eq(&first_user_row, &grouper.rows()[0]));
     assert!(Rc::ptr_eq(&first_assistant_row, &grouper.rows()[1]));
@@ -318,19 +334,8 @@ fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered()
         async_questions: Some(AsyncQuestionAttachment {
             message_id: "codex-call-1".to_string(),
             questions: vec![QuestionField {
-                id: "q_0".to_string(),
-                header: None,
-                prompt: "Which environment?".to_string(),
-                input_type: QuestionFieldType::Text,
-                options: Vec::new(),
-                required: true,
                 allow_other: true,
-                other_field_id: None,
-                other_placeholder: None,
-                default_value: None,
-                min_length: None,
-                min_items: None,
-                max_items: None,
+                ..question_field_text("q_0", "Which environment?", true)
             }],
         }),
         streaming: false,
@@ -381,15 +386,13 @@ fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered()
 
 #[test]
 fn assistant_parse_job_reuses_stable_prefix_and_handles_preview_and_footnotes() {
-    let mut msg = AssistantMessageItem {
-        id: TranscriptItemId::from("a-stream"),
-        turn: 1,
-        text: "First paragraph intro.\n\n```rust\nfn part_one() {}\n".to_string(),
-        images: None,
-        async_questions: None,
-        streaming: true,
-        created_at_ms: 1_000,
-    };
+    let mut msg = make_assistant_msg(
+        "a-stream",
+        1,
+        "First paragraph intro.\n\n```rust\nfn part_one() {}\n",
+        true,
+        1_000,
+    );
     let first = AssistantParseJob::prepare(&msg, 1, None).run();
 
     assert_eq!(first.stable_block_count, 1);
@@ -433,15 +436,8 @@ fn assistant_parse_job_reuses_stable_prefix_and_handles_preview_and_footnotes() 
     );
 
     // Finalizing with a footnote marker in the stabilized prefix reparses the full text.
-    let mut fn_msg = AssistantMessageItem {
-        id: TranscriptItemId::from("a-fn"),
-        turn: 2,
-        text: "Reference[^1] here.\n\nDraft tail".to_string(),
-        images: None,
-        async_questions: None,
-        streaming: true,
-        created_at_ms: 2_000,
-    };
+    let mut fn_msg =
+        make_assistant_msg("a-fn", 2, "Reference[^1] here.\n\nDraft tail", true, 2_000);
     let fn_stream = AssistantParseJob::prepare(&fn_msg, 1, None).run();
     let fn_prefix = fn_stream.next_prefix.expect("footnote streaming prefix");
     assert!(fn_prefix.prefix_has_footnote_marker);
@@ -512,17 +508,7 @@ fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok
 
     let versions = vec![10u64, 20u64];
     let mut grouper = TranscriptGrouper::new();
-
-    let _ = grouper.reconcile_with_versions_and_preparsed(
-        &items,
-        Some(&versions),
-        Some(&mut preparsed),
-        &[],
-        None,
-        &[],
-        false,
-        None,
-    );
+    reconcile_versioned(&mut grouper, &items, &versions, Some(&mut preparsed));
 
     assert!(
         preparsed.is_empty(),
@@ -539,16 +525,7 @@ fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok
     );
 
     // Removing r-2 evicts it from both async_reply_cache and answered_async_index.
-    let _ = grouper.reconcile_with_versions_and_preparsed(
-        &items[..1],
-        Some(&versions[..1]),
-        None,
-        &[],
-        None,
-        &[],
-        false,
-        None,
-    );
+    reconcile_versioned(&mut grouper, &items[..1], &versions[..1], None);
 
     assert_eq!(grouper.async_reply_cache.len(), 1);
     assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
@@ -562,7 +539,7 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
     let mut items = vec![
         user_item("u1", 1, "First question", 1000),
         assistant_item("a1", 1, "First answer", false, 1500),
-        turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2000),
+        protocol_turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2000, None),
         user_item("u2", 2, "Second question", 3000),
         assistant_item("a2", 2, "Streaming start", true, 3200),
     ];
@@ -603,23 +580,15 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
     assert_eq!(stats.added, 2);
     assert_eq!(stats.deleted, 1);
 
-    let plan = vec![
-        plan_step("Inspect files", PlanStepStatus::Completed),
-        plan_step("Apply patch", PlanStepStatus::InProgress),
-    ];
+    let plan = make_plan(&[
+        ("Inspect files", PlanStepStatus::Completed),
+        ("Apply patch", PlanStepStatus::InProgress),
+    ]);
 
     let items = vec![
         user_item("u1", 1, "Update lib.rs", 1000),
-        thought_item("th1", 1, "Inspecting workspace structure", false, 1100),
-        tool_item(
-            "t1",
-            1,
-            ToolCallType::Read,
-            ToolCallStatus::Completed,
-            "Read src/main.rs",
-            None,
-            1200,
-        ),
+        thought_msg_at("th1", 1, "Inspecting workspace structure", false, 1100),
+        done_tool("t1", 1, ToolCallType::Read, "Read src/main.rs", 1200),
         tool_item(
             "t2",
             1,
@@ -630,7 +599,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
             1500,
         ),
         assistant_item("a1", 1, "Updated `lib.rs` cleanly.", false, 2000),
-        turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2100),
+        turn_done("ts1", 1, 1000, 2100, None),
     ];
     grouper.reconcile(&items, &plan, false);
     assert_eq!(grouper.len(), 4);
@@ -667,11 +636,11 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
 fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus() {
     let mut grouper = TranscriptGrouper::new();
 
-    let plan = vec![
-        plan_step("Build approval cards", PlanStepStatus::Completed),
-        plan_step("Add inline task card", PlanStepStatus::InProgress),
-        plan_step("Run verification suite", PlanStepStatus::Pending),
-    ];
+    let plan = make_plan(&[
+        ("Build approval cards", PlanStepStatus::Completed),
+        ("Add inline task card", PlanStepStatus::InProgress),
+        ("Run verification suite", PlanStepStatus::Pending),
+    ]);
 
     let items = vec![
         user_item("u1", 1, "First prompt", 1000),
@@ -685,15 +654,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
             2100,
         ),
         meta_tool_item("tc-steps", 2, "update_steps", "Update steps", 2150),
-        tool_item(
-            "t-read",
-            2,
-            ToolCallType::Read,
-            ToolCallStatus::InProgress,
-            "Read chat_view.rs",
-            None,
-            2200,
-        ),
+        live_tool("t-read", 2, ToolCallType::Read, "Read chat_view.rs", 2200),
     ];
     grouper.reconcile(&items, &plan, true);
 
@@ -711,8 +672,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
 
     let user2_idx = row_pos(
         &grouper,
-        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
-        "turn 2 user row",
+        |r| matches!(r, PreparedRow::UserMessage(u) if u.turn == 2),
     );
 
     assert_eq!(
@@ -737,15 +697,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         user_item("u1", 1, "First prompt", 1000),
         assistant_item("a1", 1, "First reply", false, 1200),
         user_item("u2", 2, "Second prompt", 2000),
-        tool_item(
-            "t-done",
-            2,
-            ToolCallType::Read,
-            ToolCallStatus::Completed,
-            "Read lib.rs",
-            None,
-            2100,
-        ),
+        done_tool("t-done", 2, ToolCallType::Read, "Read lib.rs", 2100),
     ];
     grouper.reconcile(&fallback_items, &plan, true);
     assert_eq!(
@@ -754,84 +706,60 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
     );
 
     // While the turn is still active, all-Completed steps keep the live PlanCard mounted.
-    let all_done_plan = vec![
-        plan_step("Build approval cards", PlanStepStatus::Completed),
-        plan_step("Add inline task card", PlanStepStatus::Completed),
-    ];
+    let all_done_plan = make_plan(&[
+        ("Build approval cards", PlanStepStatus::Completed),
+        ("Add inline task card", PlanStepStatus::Completed),
+    ]);
     grouper.reconcile(&fallback_items, &all_done_plan, true);
 
     assert!(
-        grouper
-            .rows()
-            .iter()
-            .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(card) if card.turn == 2)),
+        has_row(
+            &grouper,
+            |r| matches!(r, PreparedRow::PlanCard(c) if c.turn == 2)
+        ),
         "live PlanCard must remain mounted until the active turn settles"
     );
 
     // Once the turn settles, the live PlanCard collapses into the turn's final WorkGroup chip.
     let mut settled_items = fallback_items;
     settled_items.push(assistant_item("a2-final", 2, "Done!", false, 2300));
-
-    settled_items.push(turn_status_with_plan(
-        "ts2",
-        2,
-        TurnOutcome::Completed,
-        2000,
-        2400,
-        Some(all_done_plan.clone()),
-    ));
+    settled_items.push(turn_done("ts2", 2, 2000, 2400, Some(all_done_plan.clone())));
 
     grouper.reconcile(&settled_items, &all_done_plan, false);
-
     assert!(
-        !grouper
-            .rows()
-            .iter()
-            .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_))),
+        !has_row(&grouper, |r| matches!(r, PreparedRow::PlanCard(_))),
         "live PlanCard must collapse once the turn settles"
     );
 
     let done_work = find_work_group(&grouper, 2);
-    assert_eq!(done_work.plan_total, 2);
-    assert_eq!(done_work.plan_completed, 2);
-    assert_eq!(done_work.plan_steps.len(), 2);
+
+    assert_eq!(
+        (
+            done_work.plan_total,
+            done_work.plan_completed,
+            done_work.plan_steps.len()
+        ),
+        (2, 2, 2)
+    );
 }
 
 #[test]
 fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_last_work_chip() {
+    use RowKind::{Assistant, PlanCard, User, WorkGroup};
+
     let mut grouper = TranscriptGrouper::new();
-    let plan = vec![
-        plan_step("Inspect code", PlanStepStatus::Completed),
-        plan_step("Apply fix", PlanStepStatus::InProgress),
-    ];
+    let plan = make_plan(&[
+        ("Inspect code", PlanStepStatus::Completed),
+        ("Apply fix", PlanStepStatus::InProgress),
+    ]);
 
     // Stage 1: [User, WorkGroup_1] -> PlanCard sits above active WorkGroup_1.
     let mut items = vec![
         user_item("u1", 1, "Fix issue", 1000),
-        tool_item(
-            "t1",
-            1,
-            ToolCallType::Read,
-            ToolCallStatus::InProgress,
-            "Read a.rs",
-            None,
-            1100,
-        ),
+        live_tool("t1", 1, ToolCallType::Read, "Read a.rs", 1100),
     ];
     grouper.reconcile(&items, &plan, true);
-
-    assert!(matches!(
-        grouper.rows()[0].as_ref(),
-        PreparedRow::UserMessage(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[1].as_ref(),
-        PreparedRow::PlanCard(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[2].as_ref(),
-        PreparedRow::WorkGroup(_)
-    ));
+    assert_row_kinds(&grouper, &[User, PlanCard, WorkGroup]);
 
     // Stage 2: WorkGroup_1 finishes and Assistant_1 streams -> PlanCard moves between them.
     if let TranscriptItem::ToolCall(tc) = &mut items[1] {
@@ -841,59 +769,22 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
     items.push(assistant_item(
         "a1",
         1,
-        "Found the root cause, applying fix next.",
+        "Found root cause, fixing.",
         true,
         1200,
     ));
 
     grouper.reconcile(&items, &plan, true);
-
-    assert!(matches!(
-        grouper.rows()[1].as_ref(),
-        PreparedRow::WorkGroup(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[2].as_ref(),
-        PreparedRow::PlanCard(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[3].as_ref(),
-        PreparedRow::AssistantMarkdown(_)
-    ));
+    assert_row_kinds(&grouper, &[User, WorkGroup, PlanCard, Assistant]);
 
     // Stage 3: Assistant_1 finishes and WorkGroup_2 starts -> PlanCard advances above WorkGroup_2.
     if let TranscriptItem::AssistantMessage(msg) = &mut items[2] {
         msg.streaming = false;
     }
 
-    items.push(tool_item(
-        "t2",
-        1,
-        ToolCallType::Edit,
-        ToolCallStatus::InProgress,
-        "Edit a.rs",
-        None,
-        1300,
-    ));
-
+    items.push(live_tool("t2", 1, ToolCallType::Edit, "Edit a.rs", 1300));
     grouper.reconcile(&items, &plan, true);
-
-    assert!(matches!(
-        grouper.rows()[1].as_ref(),
-        PreparedRow::WorkGroup(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[2].as_ref(),
-        PreparedRow::AssistantMarkdown(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[3].as_ref(),
-        PreparedRow::PlanCard(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[4].as_ref(),
-        PreparedRow::WorkGroup(_)
-    ));
+    assert_row_kinds(&grouper, &[User, WorkGroup, Assistant, PlanCard, WorkGroup]);
 
     // Stage 4: WorkGroup_2 finishes and final Assistant_2 streams with all steps Completed.
     if let TranscriptItem::ToolCall(tc) = &mut items[3] {
@@ -903,51 +794,30 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
     items.push(assistant_item(
         "a2",
         1,
-        "Applied the fix and verified.",
+        "Applied fix and verified.",
         true,
         1400,
     ));
 
-    let done_plan = vec![
-        plan_step("Inspect code", PlanStepStatus::Completed),
-        plan_step("Apply fix", PlanStepStatus::Completed),
-    ];
+    let done_plan = make_plan(&[
+        ("Inspect code", PlanStepStatus::Completed),
+        ("Apply fix", PlanStepStatus::Completed),
+    ]);
     grouper.reconcile(&items, &done_plan, true);
-
-    assert!(matches!(
-        grouper.rows()[3].as_ref(),
-        PreparedRow::WorkGroup(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[4].as_ref(),
-        PreparedRow::PlanCard(_)
-    ));
-    assert!(matches!(
-        grouper.rows()[5].as_ref(),
-        PreparedRow::AssistantMarkdown(_)
-    ));
+    assert_row_kinds(
+        &grouper,
+        &[User, WorkGroup, Assistant, WorkGroup, PlanCard, Assistant],
+    );
 
     // Stage 5: Turn 1 settles -> live PlanCard collapses into WorkGroup_2 only (not WorkGroup_1).
     if let TranscriptItem::AssistantMessage(msg) = &mut items[4] {
         msg.streaming = false;
     }
 
-    items.push(turn_status_with_plan(
-        "ts1",
-        1,
-        TurnOutcome::Completed,
-        1000,
-        1500,
-        Some(done_plan.clone()),
-    ));
-
+    items.push(turn_done("ts1", 1, 1000, 1500, Some(done_plan.clone())));
     grouper.reconcile(&items, &done_plan, false);
-
     assert!(
-        !grouper
-            .rows()
-            .iter()
-            .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_))),
+        !has_row(&grouper, |r| matches!(r, PreparedRow::PlanCard(_))),
         "live PlanCard must collapse when Turn 1 settles"
     );
 
@@ -965,144 +835,143 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         work_groups[0].plan_steps.is_empty(),
         "earlier WorkGroup must not duplicate the settled plan chip"
     );
-    assert_eq!(work_groups[1].plan_steps.len(), 2);
-    assert_eq!(work_groups[1].plan_completed, 2);
-    assert_eq!(work_groups[1].plan_total, 2);
+    assert_eq!(
+        (
+            work_groups[1].plan_steps.len(),
+            work_groups[1].plan_completed,
+            work_groups[1].plan_total
+        ),
+        (2, 2, 2)
+    );
 
     // Stage 6: Turn 2 settles with a plan but no WorkGroup -> standalone PlanChip above Assistant_3.
-    let turn2_plan = vec![plan_step("Answer directly", PlanStepStatus::Completed)];
+    let turn2_plan = make_plan(&[("Answer directly", PlanStepStatus::Completed)]);
     items.push(user_item("u2", 2, "Quick question", 2000));
     items.push(assistant_item("a3", 2, "Direct answer.", false, 2100));
-
-    items.push(turn_status_with_plan(
-        "ts2",
-        2,
-        TurnOutcome::Completed,
-        2000,
-        2200,
-        Some(turn2_plan.clone()),
-    ));
-
+    items.push(turn_done("ts2", 2, 2000, 2200, Some(turn2_plan.clone())));
     grouper.reconcile(&items, &turn2_plan, false);
 
     let chip_pos = row_pos(
         &grouper,
-        |row| matches!(row, PreparedRow::PlanChip(chip) if chip.turn == 2),
-        "standalone PlanChip for settled turn without WorkGroup",
+        |r| matches!(r, PreparedRow::PlanChip(c) if c.turn == 2),
     );
-
-    assert!(matches!(
-        grouper.rows()[chip_pos + 1].as_ref(),
-        PreparedRow::AssistantMarkdown(msg) if msg.turn == 2
-    ));
     assert!(
-        grouper.rows().iter().any(|row| matches!(
-            row.as_ref(),
-            PreparedRow::WorkGroup(wg) if wg.turn == 1 && wg.plan_steps.len() == 2
-        )),
+        matches!(grouper.rows()[chip_pos + 1].as_ref(), PreparedRow::AssistantMarkdown(m) if m.turn == 2)
+    );
+    assert!(
+        has_row(
+            &grouper,
+            |r| matches!(r, PreparedRow::WorkGroup(wg) if wg.turn == 1 && wg.plan_steps.len() == 2)
+        ),
         "Turn 1 must retain its settled plan chip after Turn 2 completes"
     );
 }
 
 #[test]
 fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persisted_history() {
-    let mut grouper = TranscriptGrouper::new();
+    use PlanStepStatus::{Completed, InProgress, Pending};
 
-    let items = vec![
-        // Turn 1: persisted Completed turn with trailing InProgress -> settles to 2/2.
-        user_item("u1", 1, "Fix permissions", 1000),
-        tool_item(
-            "t1",
+    let mut grouper = TranscriptGrouper::new();
+    let mut items = Vec::new();
+
+    for (turn, prompt, ty, title, reply, outcome, steps) in [
+        (
             1,
+            "Fix permissions",
             ToolCallType::Execute,
-            ToolCallStatus::Completed,
             "Update token",
-            None,
-            1100,
-        ),
-        assistant_item("a1", 1, "All done.", false, 1200),
-        turn_status_with_plan(
-            "ts1",
-            1,
+            Some("All done."),
             TurnOutcome::Completed,
-            1000,
-            1300,
-            Some(vec![
-                plan_step("Check references", PlanStepStatus::Completed),
-                plan_step("Fix CI token permissions", PlanStepStatus::InProgress),
-            ]),
+            make_plan(&[("Check refs", Completed), ("Fix CI token", InProgress)]),
         ),
-        // Turn 2: persisted Cancelled turn with trailing InProgress -> stays 1/2.
-        user_item("u2", 2, "Deploy", 2000),
-        tool_item(
-            "t2",
+        (
             2,
+            "Deploy",
             ToolCallType::Execute,
-            ToolCallStatus::Completed,
             "Check",
             None,
-            2100,
-        ),
-        turn_status_with_plan(
-            "ts2",
-            2,
             TurnOutcome::Cancelled,
-            2000,
-            2200,
-            Some(vec![
-                plan_step("Check references", PlanStepStatus::Completed),
-                plan_step("Deploy worker", PlanStepStatus::InProgress),
-            ]),
+            make_plan(&[("Check refs", Completed), ("Deploy worker", InProgress)]),
         ),
-        // Turn 3: persisted Completed turn with remaining Pending step -> stays 1/3.
-        user_item("u3", 3, "Multi-step", 3000),
-        tool_item(
-            "t3",
+        (
             3,
+            "Multi-step",
             ToolCallType::Read,
-            ToolCallStatus::Completed,
             "Read config",
-            None,
-            3100,
-        ),
-        assistant_item("a3", 3, "Need input before step 3.", false, 3200),
-        turn_status_with_plan(
-            "ts3",
-            3,
+            Some("Need input."),
             TurnOutcome::Completed,
-            3000,
-            3300,
-            Some(vec![
-                plan_step("Step 1", PlanStepStatus::Completed),
-                plan_step("Step 2", PlanStepStatus::InProgress),
-                plan_step("Step 3", PlanStepStatus::Pending),
+            make_plan(&[
+                ("Step 1", Completed),
+                ("Step 2", InProgress),
+                ("Step 3", Pending),
             ]),
         ),
-    ];
+    ] {
+        let base_ts = u64::from(turn) * 1_000;
+        items.push(user_item(&format!("u{turn}"), turn, prompt, base_ts));
+
+        items.push(done_tool(
+            &format!("t{turn}"),
+            turn,
+            ty,
+            title,
+            base_ts + 100,
+        ));
+
+        if let Some(text) = reply {
+            items.push(assistant_item(
+                &format!("a{turn}"),
+                turn,
+                text,
+                false,
+                base_ts + 200,
+            ));
+        }
+
+        items.push(protocol_turn_status_span(
+            format!("ts{turn}"),
+            turn,
+            outcome,
+            base_ts,
+            base_ts + 300,
+            Some(steps),
+        ));
+    }
+
     grouper.reconcile(&items, &[], false);
 
     let wg1 = find_work_group(&grouper, 1);
     assert_eq!((wg1.plan_completed, wg1.plan_total), (2, 2));
-    assert!(
-        wg1.plan_steps
-            .iter()
-            .all(|step| step.status == PlanStepStatus::Completed)
-    );
+    assert!(wg1.plan_steps.iter().all(|step| step.status == Completed));
 
     let wg2 = find_work_group(&grouper, 2);
     assert_eq!((wg2.plan_completed, wg2.plan_total), (1, 2));
-    assert_eq!(wg2.plan_steps[1].status, PlanStepStatus::InProgress);
+    assert_eq!(wg2.plan_steps[1].status, InProgress);
 
     let wg3 = find_work_group(&grouper, 3);
     assert_eq!((wg3.plan_completed, wg3.plan_total), (1, 3));
-    assert_eq!(wg3.plan_steps[1].status, PlanStepStatus::InProgress);
-    assert_eq!(wg3.plan_steps[2].status, PlanStepStatus::Pending);
+    assert_eq!(wg3.plan_steps[1].status, InProgress);
+    assert_eq!(wg3.plan_steps[2].status, Pending);
 }
 
 #[test]
 fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     let parent_id = ChatId::from("parent-chat");
     let mut grouper = TranscriptGrouper::new();
+
+    let assert_boundary_after_footer = |g: &TranscriptGrouper| {
+        let footer = row_pos(
+            g,
+            |r| matches!(r, PreparedRow::TurnFooter(f) if f.turn == 1),
+        );
+        let boundary = row_pos(g, |r| matches!(r, PreparedRow::ForkBoundary(_)));
+        let user2 = row_pos(
+            g,
+            |r| matches!(r, PreparedRow::UserMessage(u) if u.turn == 2),
+        );
+        assert_eq!(boundary, footer + 1);
+        assert_eq!(user2, boundary + 1);
+    };
 
     // 1. Fork point on TurnStatus places ForkBoundary after TurnFooter(1) and before new turns.
     let items_with_status = vec![
@@ -1120,27 +989,7 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         grouper.rows()[0].as_ref(),
         PreparedRow::ForkBanner(_)
     ));
-
-    let footer_1_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::TurnFooter(f) if f.turn == 1),
-        "turn 1 footer",
-    );
-
-    let boundary_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::ForkBoundary(_)),
-        "fork boundary",
-    );
-
-    let user_2_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
-        "turn 2 user",
-    );
-
-    assert_eq!(boundary_idx, footer_1_idx + 1);
-    assert_eq!(user_2_idx, boundary_idx + 1);
+    assert_boundary_after_footer(&grouper);
 
     // 2. Optimistic pending user message sits below ForkBoundary when fork has only inherited turns.
     let inherited_only = vec![
@@ -1168,65 +1017,27 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         Some(&info_a1),
     );
 
-    let footer_1_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::TurnFooter(f) if f.turn == 1),
-        "turn 1 footer",
-    );
-
-    let boundary_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::ForkBoundary(_)),
-        "fork boundary",
-    );
-
-    let pending_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
-        "pending user",
-    );
-
-    assert_eq!(boundary_idx, footer_1_idx + 1);
-    assert_eq!(pending_idx, boundary_idx + 1);
+    assert_boundary_after_footer(&grouper);
 
     // 3. Fork item inside a WorkGroup still places ForkBoundary after that group's turn footer.
     let work_group_items = vec![
         user_item("u1", 1, "Run check", 1_000),
-        tool_item(
-            "t1",
-            1,
-            ToolCallType::Execute,
-            ToolCallStatus::Completed,
-            "cargo test",
-            None,
-            2_000,
-        ),
+        done_tool("t1", 1, ToolCallType::Execute, "cargo test", 2_000),
         user_item("u2", 2, "Next step", 3_000),
     ];
 
     let info_t1 = fork_info(&parent_id, "t1");
     grouper.reconcile_with_context(&work_group_items, &[], None, &[], false, Some(&info_t1));
-
     let work_idx = row_pos(
         &grouper,
-        |row| matches!(row, PreparedRow::WorkGroup(w) if w.turn == 1),
-        "turn 1 work group",
+        |r| matches!(r, PreparedRow::WorkGroup(w) if w.turn == 1),
     );
-
-    let boundary_idx = row_pos(
-        &grouper,
-        |row| matches!(row, PreparedRow::ForkBoundary(_)),
-        "fork boundary after work group",
-    );
-
+    let boundary_idx = row_pos(&grouper, |r| matches!(r, PreparedRow::ForkBoundary(_)));
     let user_2_idx = row_pos(
         &grouper,
-        |row| matches!(row, PreparedRow::UserMessage(u) if u.turn == 2),
-        "turn 2 user",
+        |r| matches!(r, PreparedRow::UserMessage(u) if u.turn == 2),
     );
-
-    assert!(boundary_idx > work_idx);
-    assert!(boundary_idx < user_2_idx);
+    assert!(boundary_idx > work_idx && boundary_idx < user_2_idx);
 
     // 4. Missing boundary item omits ForkBoundary while keeping ForkBanner at index 0.
     let info_unloaded = fork_info(&parent_id, "unloaded-item");
@@ -1235,12 +1046,10 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         grouper.rows()[0].as_ref(),
         PreparedRow::ForkBanner(_)
     ));
-    assert!(
-        !grouper
-            .rows()
-            .iter()
-            .any(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
-    );
+    assert!(!has_row(&grouper, |r| matches!(
+        r,
+        PreparedRow::ForkBoundary(_)
+    )));
 
     // 5. Empty forked chat keeps grouper empty so ChatView renders empty state with top banner.
     grouper.reconcile_with_context(&[], &[], None, &[], false, Some(&info_unloaded));
@@ -1260,54 +1069,51 @@ fn work_group_extracts_and_deduplicates_html_renders_from_completed_tools_only()
         byte_length,
     };
 
-    let mut grouper = TranscriptGrouper::new();
+    let html_call =
+        |id, status, name, render, out, ts| html_tool_call_at(id, 1, status, name, render, out, ts);
 
-    grouper.reconcile(
-        &[
-            user_item("u1", 1, "Render charts", 900),
-            html_tool_item(
-                "t1",
-                1,
-                ToolCallStatus::Completed,
-                "html_render",
-                Some(make_ref(id_a.clone(), "Revenue Chart", 360, 2048)),
-                None,
-                1000,
-            ),
-            html_tool_item(
-                "t2",
-                1,
-                ToolCallStatus::Completed,
-                "html_render",
-                Some(make_ref(id_a.clone(), "Duplicate", 360, 2048)),
-                None,
-                1100,
-            ),
-            html_tool_item(
-                "t3",
-                1,
-                ToolCallStatus::Completed,
-                "mcp__niumadev_ui__html_render",
-                None,
-                Some(format!(
-                    r#"{{"htmlRender":{{"renderId":"{}","title":"Fallback Card","height":420,"byteLength":4096}}}}"#,
-                    id_b.as_str()
-                )),
-                1200,
-            ),
-            html_tool_item(
-                "t4",
-                1,
-                ToolCallStatus::Failed,
-                "html_render",
-                Some(make_ref(id_failed, "Should Ignore", 300, 100)),
-                None,
-                1300,
-            ),
-        ],
-        &[],
-        false,
+    let mut grouper = TranscriptGrouper::new();
+    let fallback_json = format!(
+        r#"{{"htmlRender":{{"renderId":"{}","title":"Fallback Card","height":420,"byteLength":4096}}}}"#,
+        id_b.as_str()
     );
+
+    let items = [
+        user_item("u1", 1, "Render charts", 900),
+        html_call(
+            "t1",
+            ToolCallStatus::Completed,
+            "html_render",
+            Some(make_ref(id_a.clone(), "Revenue Chart", 360, 2048)),
+            None,
+            1000,
+        ),
+        html_call(
+            "t2",
+            ToolCallStatus::Completed,
+            "html_render",
+            Some(make_ref(id_a.clone(), "Duplicate", 360, 2048)),
+            None,
+            1100,
+        ),
+        html_call(
+            "t3",
+            ToolCallStatus::Completed,
+            "mcp__niumadev_ui__html_render",
+            None,
+            Some(fallback_json),
+            1200,
+        ),
+        html_call(
+            "t4",
+            ToolCallStatus::Failed,
+            "html_render",
+            Some(make_ref(id_failed, "Should Ignore", 300, 100)),
+            None,
+            1300,
+        ),
+    ];
+    grouper.reconcile(&items, &[], false);
 
     let wg = find_work_group(&grouper, 1);
     assert_eq!(wg.html_renders.len(), 2);

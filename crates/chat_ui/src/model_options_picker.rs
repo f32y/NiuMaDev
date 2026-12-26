@@ -4,17 +4,17 @@
 //! interacting with the model picker never redraws the host composer toolbar or text area.
 
 use gpui::{
-    Anchor, AppContext, Context, CursorStyle, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    anchored, deferred, div, point, px,
+    Anchor, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, anchored, deferred, div, point, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion,
     ScrollArea, SegmentOption, SegmentedControl, Spinner, TextInputEvent, TextInputView, Theme,
-    ToggleSwitch, overlay_surface_transition, tooltip_text,
+    ToggleSwitch, h_between, h_stack, overlay_surface_transition, tooltip_text, v_flex, v_stack,
 };
 
 pub const MODEL_SEARCH_THRESHOLD: usize = 5;
@@ -31,6 +31,28 @@ struct IndexedModelOption {
     name_lower: String,
     value_lower: String,
     desc_lower: String,
+}
+
+impl IndexedModelOption {
+    fn from_choice(choice: &ConfigSelectOption) -> Self {
+        Self {
+            name_lower: choice.name.to_ascii_lowercase(),
+            value_lower: choice.value.to_ascii_lowercase(),
+            desc_lower: choice
+                .description
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn matches_terms(&self, terms: &[String]) -> bool {
+        terms.iter().all(|term| {
+            self.name_lower.contains(term)
+                || self.value_lower.contains(term)
+                || self.desc_lower.contains(term)
+        })
+    }
 }
 
 pub struct ModelOptionsPicker {
@@ -60,36 +82,30 @@ impl ModelOptionsPicker {
                 .placeholder(placeholder)
         });
 
-        let search_sub = cx.subscribe_in(
-            &search_input,
-            window,
-            |this, _input, event, window, cx| match event {
-                TextInputEvent::Changed(text) => {
-                    let next_query = text.to_string();
+        let search_sub =
+            cx.subscribe_in(
+                &search_input,
+                window,
+                |this, _, event, window, cx| match event {
+                    TextInputEvent::Changed(text) => {
+                        let next = text.to_string();
 
-                    if this.search_query != next_query {
-                        this.search_query = next_query;
-                        this.highlight_index = 0;
-                        this.recompute_filtered_models();
-                        cx.notify();
+                        if this.search_query != next {
+                            this.search_query = next;
+                            this.highlight_index = 0;
+                            this.recompute_filtered_models();
+                            cx.notify();
+                        }
                     }
-                }
-                TextInputEvent::Submit(_) => {
-                    this.confirm_highlighted_model(Some(window), cx);
-                }
-                TextInputEvent::Escape => {
-                    this.set_open(false, Some(window), cx);
-                }
-            },
-        );
-
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+                    TextInputEvent::Submit(_) => this.confirm_highlighted_model(Some(window), cx),
+                    TextInputEvent::Escape => this.set_open(false, Some(window), cx),
+                },
+            );
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             let ph = tr!(cx, "composer.model_search_placeholder");
-            this.search_input.update(cx, |input, cx| {
-                input.set_placeholder(ph, cx);
-            });
+            this.search_input
+                .update(cx, |input, cx| input.set_placeholder(ph, cx));
             cx.notify();
         });
 
@@ -104,7 +120,11 @@ impl ModelOptionsPicker {
             search_query: String::new(),
             highlight_index: 0,
             popover_focus: cx.focus_handle(),
-            _subscriptions: vec![search_sub, theme_sub, locale_sub],
+            _subscriptions: vec![
+                search_sub,
+                cx.observe_global::<Theme>(|_, cx| cx.notify()),
+                locale_sub,
+            ],
         }
     }
 
@@ -122,56 +142,40 @@ impl ModelOptionsPicker {
             return;
         }
 
-        let model_options_changed = self.model.as_ref().map(|opt| opt.options.as_slice())
+        let options_changed = self.model.as_ref().map(|opt| opt.options.as_slice())
             != model.as_ref().map(|opt| opt.options.as_slice());
         self.model = model;
         self.extras = extras;
         self.models_refreshing = models_refreshing;
 
-        if model_options_changed {
-            self.rebuild_model_index();
+        if options_changed {
+            self.indexed_models = self
+                .model
+                .as_ref()
+                .map(|opt| {
+                    opt.options
+                        .iter()
+                        .map(IndexedModelOption::from_choice)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            self.recompute_filtered_models();
         }
 
         cx.notify();
     }
 
-    fn rebuild_model_index(&mut self) {
-        self.indexed_models = self
-            .model
-            .as_ref()
-            .map(|opt| {
-                opt.options
-                    .iter()
-                    .map(|choice| IndexedModelOption {
-                        name_lower: choice.name.to_ascii_lowercase(),
-                        value_lower: choice.value.to_ascii_lowercase(),
-                        desc_lower: choice
-                            .description
-                            .as_deref()
-                            .map(str::to_ascii_lowercase)
-                            .unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        self.recompute_filtered_models();
-    }
-
     fn recompute_filtered_models(&mut self) {
         let total = self.indexed_models.len();
 
-        if total == 0 {
-            self.filtered_indices.clear();
-            return;
-        }
-        if total <= MODEL_SEARCH_THRESHOLD || self.search_query.trim().is_empty() {
-            self.filtered_indices = (0..total).collect();
-            return;
-        }
-
-        self.filtered_indices =
-            filter_indexed_model_options(&self.indexed_models, &self.search_query);
+        self.filtered_indices = if total == 0 {
+            Vec::new()
+        } else if total <= MODEL_SEARCH_THRESHOLD || self.search_query.trim().is_empty() {
+            (0..total).collect()
+        } else {
+            filter_indexed_model_options(&self.indexed_models, &self.search_query)
+        };
     }
 
     pub fn is_visible(&self) -> bool {
@@ -190,9 +194,8 @@ impl ModelOptionsPicker {
         self.search_query = query.to_string();
         self.highlight_index = 0;
         self.recompute_filtered_models();
-        self.search_input.update(cx, |input, cx| {
-            input.set_value(query, cx);
-        });
+        self.search_input
+            .update(cx, |input, cx| input.set_value(query, cx));
         cx.notify();
     }
 
@@ -206,15 +209,34 @@ impl ModelOptionsPicker {
         if !self.is_visible() {
             return false;
         }
-        let next_open = !self.is_open();
-        self.set_open(next_open, Some(window), cx);
+        self.set_open(!self.is_open(), Some(window), cx);
         true
+    }
+
+    fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search_query.clear();
+        self.recompute_filtered_models();
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", cx));
     }
 
     fn set_open(&mut self, open: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if open {
             self.dropdown.open((), cx);
-            self.reset_state(window, cx);
+            self.clear_search(cx);
+            let model_opt = self.model.as_ref().filter(|opt| !opt.options.is_empty());
+            self.highlight_index = model_opt
+                .and_then(|m| m.options.iter().position(|e| e.value == m.current_value))
+                .unwrap_or(0);
+
+            if let Some(window) = window {
+                if model_opt.is_some_and(|m| m.options.len() > MODEL_SEARCH_THRESHOLD) {
+                    window.focus(&self.search_input.focus_handle(cx), cx);
+                } else {
+                    window.focus(&self.popover_focus, cx);
+                }
+            }
+
             cx.emit(ModelOptionsPickerEvent::Opened);
         } else if self.dropdown.current().is_some() {
             let restore_focus = window.is_some();
@@ -225,51 +247,21 @@ impl ModelOptionsPicker {
                 cx,
             );
 
-            self.search_query.clear();
             self.highlight_index = 0;
-            self.recompute_filtered_models();
-            self.search_input.update(cx, |input, cx| {
-                input.set_value("", cx);
-            });
+            self.clear_search(cx);
             cx.emit(ModelOptionsPickerEvent::Closed { restore_focus });
         }
     }
 
-    fn reset_state(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.search_query.clear();
-
-        self.recompute_filtered_models();
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", cx);
-        });
-        let model_opt = self.model.as_ref().filter(|opt| !opt.options.is_empty());
-
-        self.highlight_index = model_opt
-            .and_then(|model| {
-                model
-                    .options
-                    .iter()
-                    .position(|entry| entry.value == model.current_value)
-            })
-            .unwrap_or(0);
-
-        if let Some(window) = window {
-            let show_search = model_opt.is_some_and(|m| m.options.len() > MODEL_SEARCH_THRESHOLD);
-
-            if show_search {
-                window.focus(&self.search_input.focus_handle(cx), cx);
-            } else {
-                window.focus(&self.popover_focus, cx);
-            }
+    fn set_highlight(&mut self, next: usize, cx: &mut Context<Self>) {
+        if self.highlight_index != next {
+            self.highlight_index = next;
+            cx.notify();
         }
     }
 
-    fn filtered_model_count(&self) -> usize {
-        self.filtered_indices.len()
-    }
-
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let count = self.filtered_model_count();
+        let count = self.filtered_indices.len();
 
         if count == 0 {
             self.highlight_index = 0;
@@ -277,16 +269,25 @@ impl ModelOptionsPicker {
         }
 
         let current = self.highlight_index.min(count - 1);
+        self.set_highlight(
+            (current as isize + delta).rem_euclid(count as isize) as usize,
+            cx,
+        );
+    }
 
-        let next = if delta < 0 {
-            if current == 0 { count - 1 } else { current - 1 }
-        } else {
-            (current + 1) % count
-        };
-
-        if self.highlight_index != next {
-            self.highlight_index = next;
-            cx.notify();
+    fn select_model_option(
+        &mut self,
+        config_id: String,
+        value: String,
+        is_selected: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_selected {
+            cx.emit(ModelOptionsPickerEvent::SetConfigOption { config_id, value });
+        }
+        if self.extras.is_empty() {
+            self.set_open(false, window, cx);
         }
     }
 
@@ -300,21 +301,14 @@ impl ModelOptionsPicker {
 
         let idx = self.highlight_index.min(self.filtered_indices.len() - 1);
         let choice = &model.options[self.filtered_indices[idx]];
-        let config_id = model.id.clone();
-        let next_value = choice.value.clone();
-        let is_selected = choice.value == model.current_value;
-        let has_extras = !self.extras.is_empty();
 
-        if !is_selected {
-            cx.emit(ModelOptionsPickerEvent::SetConfigOption {
-                config_id,
-                value: next_value,
-            });
-        }
-
-        if !has_extras {
-            self.set_open(false, window, cx);
-        }
+        self.select_model_option(
+            model.id.clone(),
+            choice.value.clone(),
+            choice.value == model.current_value,
+            window,
+            cx,
+        );
     }
 
     fn handle_key_down(
@@ -336,21 +330,12 @@ impl ModelOptionsPicker {
             }
             "home" if !search_focused => {
                 cx.stop_propagation();
-                if self.highlight_index != 0 {
-                    self.highlight_index = 0;
-                    cx.notify();
-                }
+                self.set_highlight(0, cx);
             }
             "end" if !search_focused => {
                 cx.stop_propagation();
-                let count = self.filtered_model_count();
-
-                if count > 0 {
-                    let last = count - 1;
-                    if self.highlight_index != last {
-                        self.highlight_index = last;
-                        cx.notify();
-                    }
+                if let Some(last) = self.filtered_indices.len().checked_sub(1) {
+                    self.set_highlight(last, cx);
                 }
             }
             "enter" if !search_focused => {
@@ -370,13 +355,22 @@ impl Render for ModelOptionsPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let raw_model_opt = self.model.as_ref();
         let model_opt = raw_model_opt.filter(|opt| !opt.options.is_empty());
+        let theme = cx.theme();
+
+        let base_pill = h_stack(6.0)
+            .id("composer-model-select")
+            .debug_selector(|| "composer-model-select".to_string())
+            .h(px(28.0))
+            .max_w(px(288.0))
+            .px(px(9.0))
+            .rounded_full()
+            .text_size(px(12.0));
 
         if model_opt.is_none() && self.extras.is_empty() {
             let Some(placeholder) = raw_model_opt else {
                 return div().into_any_element();
             };
 
-            let theme = cx.theme();
             let is_refreshing = self.models_refreshing;
 
             let label = if is_refreshing {
@@ -393,17 +387,7 @@ impl Render for ModelOptionsPicker {
                 tr!(cx, "composer.model_loading_hint")
             };
 
-            let mut pill = div()
-                .id("composer-model-select")
-                .debug_selector(|| "composer-model-select".to_string())
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(28.0))
-                .max_w(px(288.0))
-                .px(px(9.0))
-                .rounded_full()
-                .text_size(px(12.0))
+            let mut pill = base_pill
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_muted)
                 .opacity(if is_refreshing { 0.8 } else { 0.55 })
@@ -418,14 +402,7 @@ impl Render for ModelOptionsPicker {
                 pill = pill.child(Spinner::new().size(px(12.0)));
             }
 
-            pill = pill.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(label),
-            );
+            pill = pill.child(div().min_w_0().truncate().child(label));
 
             if !is_refreshing {
                 pill = pill.child(
@@ -438,54 +415,36 @@ impl Render for ModelOptionsPicker {
             return pill.into_any_element();
         }
 
-        let theme = cx.theme();
-
-        let (mounted, open) = match self.dropdown.current() {
-            Some((_, is_open)) => (true, is_open),
-            None => (false, false),
-        };
+        let (mounted, open) = self
+            .dropdown
+            .current()
+            .map_or((false, false), |(_, is_open)| (true, is_open));
 
         let primary_label = if let Some(model) = model_opt {
             SharedString::from(selected_option_label(model))
-        } else if let Some(first_extra) = self.extras.first() {
-            let label = selected_option_label(first_extra);
-
-            if label.is_empty() {
-                tr!(cx, "composer.options")
-            } else {
-                SharedString::from(label)
-            }
         } else {
-            tr!(cx, "composer.options")
+            self.extras
+                .first()
+                .map(selected_option_label)
+                .filter(|s| !s.is_empty())
+                .map(SharedString::from)
+                .unwrap_or_else(|| tr!(cx, "composer.options"))
         };
 
-        let secondary_parts: Vec<String> = self
+        let secondary: Vec<String> = self
             .extras
             .iter()
             .filter_map(summarize_extra_option)
             .collect();
-        let secondary_summary = (!secondary_parts.is_empty()).then(|| secondary_parts.join(" · "));
 
         let hover_bg = theme.bg_control;
 
-        let trigger_bg = if open {
-            theme.bg_control
-        } else {
-            Hsla::transparent_black()
-        };
-
-        let mut trigger = div()
-            .id("composer-model-select")
-            .debug_selector(|| "composer-model-select".to_string())
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(28.0))
-            .max_w(px(288.0))
-            .px(px(9.0))
-            .rounded_full()
-            .bg(trigger_bg)
-            .text_size(px(12.0))
+        let mut trigger = base_pill
+            .bg(if open {
+                theme.bg_control
+            } else {
+                Hsla::transparent_black()
+            })
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg));
 
@@ -500,22 +459,18 @@ impl Render for ModelOptionsPicker {
         trigger = trigger.child(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
                 .child(primary_label),
         );
 
-        if model_opt.is_some()
-            && let Some(summary) = secondary_summary
-        {
+        if model_opt.is_some() && !secondary.is_empty() {
             trigger = trigger.child(
                 div()
                     .flex_shrink_0()
                     .text_color(theme.fg_muted)
-                    .child(summary),
+                    .child(secondary.join(" · ")),
             );
         }
 
@@ -526,464 +481,397 @@ impl Render for ModelOptionsPicker {
         );
 
         if !open {
-            let this_open = cx.entity().clone();
-
-            trigger = trigger.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            let entity = cx.entity().clone();
+            trigger = trigger.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
-                this_open.update(cx, |this, cx| {
-                    this.set_open(true, Some(window), cx);
-                });
+                entity.update(cx, |this, cx| this.set_open(true, Some(window), cx));
             });
         }
 
-        let mut root = div().flex().flex_col().items_end().child(trigger);
+        let mut root = v_flex().items_end().child(trigger);
 
-        if mounted {
-            let mut menu = div()
-                .debug_selector(|| "composer-model-popover".to_string())
-                .track_focus(&self.popover_focus)
-                .flex()
-                .flex_col()
-                .w(px(344.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_popover)
-                .shadow(theme.shadow_popover.clone())
-                .overflow_hidden();
+        if !mounted {
+            return root.into_any_element();
+        }
 
-            if open {
-                let this_dismiss = cx.entity().clone();
+        let mut menu = v_flex()
+            .debug_selector(|| "composer-model-popover".to_string())
+            .track_focus(&self.popover_focus)
+            .w(px(344.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.bg_popover)
+            .shadow(theme.shadow_popover.clone())
+            .overflow_hidden();
 
-                menu = menu
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_mouse_down_out(move |_event, _window, cx| {
-                        this_dismiss.update(cx, |this, cx| {
-                            this.set_open(false, None, cx);
-                        });
-                    })
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        this.handle_key_down(event, window, cx);
-                    }));
-            }
+        if open {
+            let entity = cx.entity().clone();
 
-            if let Some(model) = model_opt {
-                let header_label = if model.name.trim().is_empty() {
-                    tr!(cx, "composer.model").to_uppercase()
-                } else {
-                    model.name.to_uppercase()
-                };
+            menu = menu
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(move |_, _, cx| {
+                    entity.update(cx, |this, cx| this.set_open(false, None, cx));
+                })
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.handle_key_down(event, window, cx);
+                }));
+        }
 
+        if let Some(model) = model_opt {
+            let header_label = if model.name.trim().is_empty() {
+                tr!(cx, "composer.model").to_uppercase()
+            } else {
+                model.name.to_uppercase()
+            };
+
+            menu = menu.child(
+                div()
+                    .px(px(12.0))
+                    .pt(px(9.0))
+                    .pb(px(4.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_muted)
+                    .child(header_label),
+            );
+
+            let show_search = model.options.len() > MODEL_SEARCH_THRESHOLD;
+
+            if show_search {
                 menu = menu.child(
                     div()
-                        .px(px(12.0))
-                        .pt(px(9.0))
-                        .pb(px(4.0))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_muted)
-                        .child(header_label),
+                        .debug_selector(|| "composer-model-search".to_string())
+                        .px(px(8.0))
+                        .pb(px(6.0))
+                        .child(self.search_input.clone()),
                 );
+            }
 
-                let show_search = model.options.len() > MODEL_SEARCH_THRESHOLD;
+            let is_searching = show_search && !self.search_query.trim().is_empty();
+            let filtered_len = self.filtered_indices.len();
+            let clamped_highlight = self.highlight_index.min(filtered_len.saturating_sub(1));
 
-                if show_search {
-                    menu = menu.child(
-                        div()
-                            .debug_selector(|| "composer-model-search".to_string())
-                            .px(px(8.0))
-                            .pb(px(6.0))
-                            .child(self.search_input.clone()),
-                    );
+            let has_favorites = !is_searching
+                && self
+                    .filtered_indices
+                    .iter()
+                    .any(|&i| model.options[i].is_favorite == Some(true));
+
+            let mut list = ScrollArea::keyed("composer-model-list")
+                .gap(px(2.0))
+                .max_h(px(240.0))
+                .p(px(4.0));
+
+            if filtered_len == 0 {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "composer-model-search-empty".to_string())
+                        .px(px(10.0))
+                        .py(px(14.0))
+                        .text_center()
+                        .text_size(px(12.0))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "composer.model_search_empty")),
+                );
+            } else {
+                let mut seen_non_fav = false;
+                let row_hover_bg = theme.bg_control_hover;
+
+                if has_favorites {
+                    list = list.child(group_heading(
+                        tr!(cx, "composer.favorites_group").to_uppercase(),
+                        4.0,
+                        theme,
+                    ));
                 }
 
-                let is_searching = show_search && !self.search_query.trim().is_empty();
-                let filtered_len = self.filtered_indices.len();
+                for (idx, &opt_idx) in self.filtered_indices.iter().enumerate() {
+                    let choice = &model.options[opt_idx];
 
-                let clamped_highlight = if filtered_len == 0 {
-                    0
-                } else {
-                    self.highlight_index.min(filtered_len - 1)
-                };
+                    if has_favorites && choice.is_favorite != Some(true) && !seen_non_fav {
+                        seen_non_fav = true;
+                        list = list.child(group_heading(
+                            tr!(cx, "composer.all_models_group").to_uppercase(),
+                            8.0,
+                            theme,
+                        ));
+                    }
 
-                let has_favorites = !is_searching
-                    && self
-                        .filtered_indices
-                        .iter()
-                        .any(|&i| model.options[i].is_favorite == Some(true));
+                    let is_selected = choice.value == model.current_value;
 
-                let mut seen_non_favorite = false;
-                let row_hover_bg = theme.bg_control_hover;
-                let has_extras = !self.extras.is_empty();
-                let mut list = ScrollArea::keyed("composer-model-list")
-                    .gap(px(2.0))
-                    .max_h(px(240.0))
-                    .p(px(4.0));
-
-                if filtered_len == 0 {
-                    list = list.child(
+                    let mut title_row = h_stack(6.0).min_w_0().child(
                         div()
-                            .debug_selector(|| "composer-model-search-empty".to_string())
-                            .px(px(10.0))
-                            .py(px(14.0))
-                            .text_center()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "composer.model_search_empty")),
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(if is_selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_selected {
+                                theme.accent
+                            } else {
+                                theme.fg_primary
+                            })
+                            .child(choice.name.clone()),
                     );
-                } else {
-                    if has_favorites {
-                        list = list.child(
+
+                    if choice.is_custom == Some(true) {
+                        title_row = title_row.child(
                             div()
-                                .px(px(10.0))
-                                .pt(px(4.0))
-                                .pb(px(2.0))
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "composer.favorites_group").to_uppercase()),
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.accent_soft)
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent)
+                                .child(tr!(cx, "composer.custom_badge")),
                         );
                     }
 
-                    for (idx, &option_idx) in self.filtered_indices.iter().enumerate() {
-                        let choice = &model.options[option_idx];
-                        let is_favorite = choice.is_favorite == Some(true);
+                    let mut col = v_stack(2.0).min_w_0().flex_1().child(title_row);
 
-                        if has_favorites && !is_favorite && !seen_non_favorite {
-                            seen_non_favorite = true;
+                    if let Some(desc) = choice
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let desc_val = choice.value.clone();
 
-                            list = list.child(
-                                div()
-                                    .px(px(10.0))
-                                    .pt(px(8.0))
-                                    .pb(px(2.0))
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "composer.all_models_group").to_uppercase()),
-                            );
+                        col = col.child(
+                            div()
+                                .debug_selector(move || format!("composer-model-desc:{desc_val}"))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(theme.fg_muted)
+                                .child(desc.to_string()),
+                        );
+                    }
+
+                    let debug_val = choice.value.clone();
+
+                    let mut item = h_between()
+                        .id(("composer-model-opt", idx))
+                        .debug_selector(move || format!("composer-model-opt:{debug_val}"))
+                        .gap(px(8.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .child(col);
+
+                    item = if idx == clamped_highlight {
+                        item.bg(theme.bg_control_hover)
+                    } else if is_selected {
+                        item.bg(theme.bg_control)
+                    } else {
+                        item.hover(move |s| s.bg(row_hover_bg))
+                    };
+
+                    if is_selected {
+                        item = item.child(
+                            h_stack(0.0)
+                                .justify_center()
+                                .size(px(16.0))
+                                .flex_shrink_0()
+                                .child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(14.0))
+                                        .color(theme.accent),
+                                ),
+                        );
+                    }
+
+                    if open {
+                        let entity_hover = cx.entity().clone();
+                        let entity_sel = cx.entity().clone();
+                        let config_id = model.id.clone();
+                        let next_value = choice.value.clone();
+
+                        item = item
+                            .on_hover(move |hovered, _, cx| {
+                                if *hovered {
+                                    entity_hover.update(cx, |this, cx| this.set_highlight(idx, cx));
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+
+                                entity_sel.update(cx, |this, cx| {
+                                    this.select_model_option(
+                                        config_id.clone(),
+                                        next_value.clone(),
+                                        is_selected,
+                                        Some(window),
+                                        cx,
+                                    );
+                                });
+                            });
+                    }
+
+                    list = list.child(item);
+                }
+            }
+
+            menu = menu.child(list);
+        }
+
+        if !self.extras.is_empty() {
+            let mut footer = v_stack(8.0)
+                .debug_selector(|| "composer-model-options-footer".to_string())
+                .p(px(10.0));
+
+            if model_opt.is_some() {
+                footer = footer
+                    .border_t_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_frame.opacity(0.55));
+            }
+
+            for extra in &self.extras {
+                let entity = cx.entity().clone();
+                let config_id = extra.id.clone();
+
+                let emit_option = move |value: String, cx: &mut App| {
+                    entity.update(cx, |_, cx| {
+                        cx.emit(ModelOptionsPickerEvent::SetConfigOption {
+                            config_id: config_id.clone(),
+                            value,
+                        });
+                    });
+                };
+
+                let (wrap, control): (bool, AnyElement) = match extra.option_type {
+                    ChatConfigOptionType::Boolean => (
+                        false,
+                        ToggleSwitch::new(
+                            SharedString::from(format!("composer-extra-bool-{}", extra.id)),
+                            extra.current_value.eq_ignore_ascii_case("true"),
+                        )
+                        .on_toggle(move |next, _, cx| {
+                            emit_option(if *next { "true" } else { "false" }.to_string(), cx);
+                        })
+                        .into_any_element(),
+                    ),
+                    ChatConfigOptionType::Select => {
+                        if extra.options.is_empty() {
+                            continue;
                         }
 
-                        let is_selected = choice.value == model.current_value;
-                        let is_highlighted = idx == clamped_highlight;
+                        let selected_idx = extra
+                            .options
+                            .iter()
+                            .position(|e| e.value == extra.current_value)
+                            .unwrap_or(0);
 
-                        let mut title_row =
-                            div().flex().items_center().gap(px(6.0)).min_w_0().child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.5))
-                                    .font_weight(if is_selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if is_selected {
-                                        theme.accent
-                                    } else {
-                                        theme.fg_primary
-                                    })
-                                    .child(choice.name.clone()),
-                            );
+                        let segments: Vec<SegmentOption> = extra
+                            .options
+                            .iter()
+                            .map(|c| {
+                                let seg = SegmentOption::text(c.name.clone());
 
-                        if choice.is_custom == Some(true) {
-                            title_row = title_row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(4.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.accent_soft)
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.accent)
-                                    .child(tr!(cx, "composer.custom_badge")),
-                            );
-                        }
+                                match c.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                                    Some(d) => seg.tooltip(d.to_string()),
+                                    None => seg,
+                                }
+                            })
+                            .collect();
 
-                        let mut content_col = div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .min_w_0()
-                            .flex_1()
-                            .child(title_row);
+                        let values: Vec<String> =
+                            extra.options.iter().map(|c| c.value.clone()).collect();
 
-                        if let Some(desc) = choice
-                            .description
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|text| !text.is_empty())
-                        {
-                            let desc_val = choice.value.clone();
-
-                            content_col = content_col.child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("composer-model-desc:{desc_val}")
-                                    })
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(desc.to_string()),
-                            );
-                        }
-
-                        let debug_val = choice.value.clone();
-
-                        let mut item = div()
-                            .id(("composer-model-opt", idx))
-                            .debug_selector(move || format!("composer-model-opt:{debug_val}"))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .child(content_col);
-
-                        if is_highlighted {
-                            item = item.bg(theme.bg_control_hover);
-                        } else if is_selected {
-                            item = item.bg(theme.bg_control);
-                        } else {
-                            item = item.hover(move |s| s.bg(row_hover_bg));
-                        }
-
-                        if is_selected {
-                            item = item.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(16.0))
-                                    .flex_shrink_0()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size(px(14.0))
-                                            .color(theme.accent),
-                                    ),
-                            );
-                        }
+                        let mut seg = SegmentedControl::new(
+                            SharedString::from(format!("composer-extra-{}", extra.id)),
+                            segments,
+                            selected_idx,
+                        )
+                        .compact(true);
 
                         if open {
-                            let this_hover = cx.entity().clone();
-                            let this_select = cx.entity().clone();
-                            let config_id = model.id.clone();
-                            let next_value = choice.value.clone();
-
-                            item = item
-                                .on_hover(move |hovered, _window, cx| {
-                                    if *hovered {
-                                        this_hover.update(cx, |this, cx| {
-                                            if this.highlight_index != idx {
-                                                this.highlight_index = idx;
-                                                cx.notify();
-                                            }
-                                        });
-                                    }
-                                })
-                                .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                                    cx.stop_propagation();
-
-                                    this_select.update(cx, |this, cx| {
-                                        if !is_selected {
-                                            cx.emit(ModelOptionsPickerEvent::SetConfigOption {
-                                                config_id: config_id.clone(),
-                                                value: next_value.clone(),
-                                            });
-                                        }
-
-                                        if !has_extras {
-                                            this.set_open(false, Some(window), cx);
-                                        }
-                                    });
-                                });
+                            seg = seg.on_select(move |idx, _, cx| {
+                                if *idx != selected_idx
+                                    && let Some(value) = values.get(*idx).cloned()
+                                {
+                                    emit_option(value, cx);
+                                }
+                            });
                         }
 
-                        list = list.child(item);
+                        let group_id = extra.id.clone();
+
+                        (
+                            true,
+                            div()
+                                .debug_selector(move || format!("composer-effort-group:{group_id}"))
+                                .child(seg)
+                                .into_any_element(),
+                        )
                     }
-                }
+                };
 
-                menu = menu.child(list);
-            }
-
-            if !self.extras.is_empty() {
-                let mut footer = div()
-                    .debug_selector(|| "composer-model-options-footer".to_string())
-                    .flex()
-                    .flex_col()
+                let mut row = h_between()
                     .gap(px(8.0))
-                    .p(px(10.0));
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_muted)
+                            .child(extra.name.clone()),
+                    )
+                    .child(control);
 
-                if model_opt.is_some() {
-                    footer = footer
-                        .border_t_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_frame.opacity(0.55));
+                if wrap {
+                    row = row.flex_wrap();
                 }
 
-                for extra in &self.extras {
-                    match extra.option_type {
-                        ChatConfigOptionType::Boolean => {
-                            let is_on = extra.current_value.eq_ignore_ascii_case("true");
-                            let this_toggle = cx.entity().clone();
-                            let config_id = extra.id.clone();
-
-                            let toggle_row = div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_muted)
-                                        .child(extra.name.clone()),
-                                )
-                                .child(
-                                    ToggleSwitch::new(
-                                        SharedString::from(format!(
-                                            "composer-extra-bool-{}",
-                                            extra.id
-                                        )),
-                                        is_on,
-                                    )
-                                    .on_toggle(
-                                        move |next, _window, cx| {
-                                            let value = if *next { "true" } else { "false" };
-
-                                            this_toggle.update(cx, |_this, cx| {
-                                                cx.emit(ModelOptionsPickerEvent::SetConfigOption {
-                                                    config_id: config_id.clone(),
-                                                    value: value.to_string(),
-                                                });
-                                            });
-                                        },
-                                    ),
-                                );
-                            footer = footer.child(toggle_row);
-                        }
-                        ChatConfigOptionType::Select => {
-                            if extra.options.is_empty() {
-                                continue;
-                            }
-
-                            let selected_idx = extra
-                                .options
-                                .iter()
-                                .position(|entry| entry.value == extra.current_value)
-                                .unwrap_or(0);
-
-                            let segments: Vec<SegmentOption> = extra
-                                .options
-                                .iter()
-                                .map(|choice| {
-                                    let mut seg = SegmentOption::text(choice.name.clone());
-
-                                    if let Some(desc) = &choice.description
-                                        && !desc.trim().is_empty()
-                                    {
-                                        seg = seg.tooltip(desc.clone());
-                                    }
-
-                                    seg
-                                })
-                                .collect();
-
-                            let values: Vec<String> =
-                                extra.options.iter().map(|c| c.value.clone()).collect();
-
-                            let mut segmented = SegmentedControl::new(
-                                SharedString::from(format!("composer-extra-{}", extra.id)),
-                                segments,
-                                selected_idx,
-                            )
-                            .compact(true);
-
-                            if open {
-                                let this_select = cx.entity().clone();
-                                let config_id = extra.id.clone();
-
-                                segmented = segmented.on_select(move |idx, _window, cx| {
-                                    if *idx != selected_idx
-                                        && let Some(next_value) = values.get(*idx).cloned()
-                                    {
-                                        this_select.update(cx, |_this, cx| {
-                                            cx.emit(ModelOptionsPickerEvent::SetConfigOption {
-                                                config_id: config_id.clone(),
-                                                value: next_value,
-                                            });
-                                        });
-                                    }
-                                });
-                            }
-
-                            let group_id_for_debug = extra.id.clone();
-
-                            let row = div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.fg_muted)
-                                        .child(extra.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("composer-effort-group:{group_id_for_debug}")
-                                        })
-                                        .child(segmented),
-                                );
-                            footer = footer.child(row);
-                        }
-                    }
-                }
-
-                menu = menu.child(footer);
+                footer = footer.child(row);
             }
 
-            let animated_menu = overlay_surface_transition(
-                ElementId::from("composer-model-sheet"),
-                open,
-                OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
-                menu,
-            );
-
-            root = root.child(
-                div().relative().size_0().child(
-                    deferred(
-                        anchored()
-                            .anchor(Anchor::BottomRight)
-                            .offset(point(px(0.0), px(-34.0)))
-                            .snap_to_window_with_margin(px(8.0))
-                            .child(animated_menu),
-                    )
-                    .with_priority(OVERLAY_PRIORITY_SELECT),
-                ),
-            );
+            menu = menu.child(footer);
         }
+
+        let animated = overlay_surface_transition(
+            ElementId::from("composer-model-sheet"),
+            open,
+            OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
+            menu,
+        );
+
+        root = root.child(
+            div().relative().size_0().child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::BottomRight)
+                        .offset(point(px(0.0), px(-34.0)))
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(animated),
+                )
+                .with_priority(OVERLAY_PRIORITY_SELECT),
+            ),
+        );
 
         root.into_any_element()
     }
+}
+
+fn group_heading(label: String, top_pad: f32, theme: &Theme) -> AnyElement {
+    div()
+        .px(px(10.0))
+        .pt(px(top_pad))
+        .pb(px(2.0))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.fg_muted)
+        .child(label)
+        .into_any_element()
 }
 
 pub fn selected_option_label(opt: &ChatConfigOption) -> String {
@@ -996,17 +884,9 @@ pub fn selected_option_label(opt: &ChatConfigOption) -> String {
 
 pub fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
     match opt.option_type {
-        ChatConfigOptionType::Boolean => {
-            if opt.id.eq_ignore_ascii_case("thinking") {
-                return None;
-            }
-
-            if opt.current_value.eq_ignore_ascii_case("true") {
-                Some(opt.name.clone())
-            } else {
-                None
-            }
-        }
+        ChatConfigOptionType::Boolean => (!opt.id.eq_ignore_ascii_case("thinking")
+            && opt.current_value.eq_ignore_ascii_case("true"))
+        .then(|| opt.name.clone()),
         ChatConfigOptionType::Select => {
             let is_service_tier = opt.id.eq_ignore_ascii_case("service_tier")
                 || opt.id.eq_ignore_ascii_case("servicetier");
@@ -1021,11 +901,15 @@ pub fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
     }
 }
 
-fn filter_indexed_model_options(indexed: &[IndexedModelOption], query: &str) -> Vec<usize> {
-    let terms: Vec<String> = query
+fn query_terms(query: &str) -> Vec<String> {
+    query
         .split_whitespace()
         .map(str::to_ascii_lowercase)
-        .collect();
+        .collect()
+}
+
+fn filter_indexed_model_options(indexed: &[IndexedModelOption], query: &str) -> Vec<usize> {
+    let terms = query_terms(query);
 
     if terms.is_empty() {
         return (0..indexed.len()).collect();
@@ -1034,16 +918,7 @@ fn filter_indexed_model_options(indexed: &[IndexedModelOption], query: &str) -> 
     indexed
         .iter()
         .enumerate()
-        .filter_map(|(idx, item)| {
-            terms
-                .iter()
-                .all(|term| {
-                    item.name_lower.contains(term)
-                        || item.value_lower.contains(term)
-                        || item.desc_lower.contains(term)
-                })
-                .then_some(idx)
-        })
+        .filter_map(|(idx, item)| item.matches_terms(&terms).then_some(idx))
         .collect()
 }
 
@@ -1051,10 +926,7 @@ pub fn filter_model_options<'a>(
     options: &'a [ConfigSelectOption],
     query: &str,
 ) -> Vec<&'a ConfigSelectOption> {
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect();
+    let terms = query_terms(query);
 
     if terms.is_empty() {
         return options.iter().collect();
@@ -1062,20 +934,7 @@ pub fn filter_model_options<'a>(
 
     options
         .iter()
-        .filter(|choice| {
-            let name = choice.name.to_ascii_lowercase();
-            let value = choice.value.to_ascii_lowercase();
-
-            let desc = choice
-                .description
-                .as_deref()
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
-
-            terms
-                .iter()
-                .all(|term| name.contains(term) || value.contains(term) || desc.contains(term))
-        })
+        .filter(|choice| IndexedModelOption::from_choice(choice).matches_terms(&terms))
         .collect()
 }
 
@@ -1108,15 +967,7 @@ mod tests {
 
         let indexed: Vec<IndexedModelOption> = options
             .iter()
-            .map(|choice| IndexedModelOption {
-                name_lower: choice.name.to_ascii_lowercase(),
-                value_lower: choice.value.to_ascii_lowercase(),
-                desc_lower: choice
-                    .description
-                    .as_deref()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default(),
-            })
+            .map(IndexedModelOption::from_choice)
             .collect();
 
         for query in ["", "SONNET", "deep 5.4", "missing"] {

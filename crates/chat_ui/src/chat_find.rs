@@ -10,11 +10,11 @@ use nmd_base::text::{find_case_insensitive_ranges, find_exact_ranges};
 use nmd_protocol::chat::NoticeType;
 use rustc_hash::FxHashMap;
 
-use crate::grouper::{PreparedRow, WorkStep};
+use crate::grouper::{PreparedRow, WorkGroupRow, WorkStep};
 use crate::markdown::{
-    INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, MarkdownBlock,
-    blockquote_child_block_idx, build_collapsed_code_preview, build_streaming_code_tail_preview,
-    footnote_child_block_idx, list_item_child_block_idx,
+    INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, MarkdownTreeNode,
+    build_collapsed_code_preview, build_streaming_code_tail_preview, code_block_key,
+    table_block_key, walk_markdown_block_tree,
 };
 use crate::user_bubble::user_bubble_expand_key;
 
@@ -89,6 +89,88 @@ impl FindSegmentKey {
     }
 }
 
+/// Shared row-level text-segment event yielded in render order across find indexing and selection.
+pub(crate) enum PreparedRowSegment<'a> {
+    UserMessage {
+        row_key: &'a SharedString,
+        text: &'a SharedString,
+    },
+    Markdown {
+        row_key: &'a SharedString,
+        node: MarkdownTreeNode<'a>,
+    },
+    Notice {
+        message: &'a SharedString,
+    },
+    QaQuestion {
+        entry_idx: usize,
+        text: &'a str,
+    },
+    QaAnswer {
+        entry_idx: usize,
+        text: &'a str,
+    },
+    WorkGroup(&'a WorkGroupRow),
+}
+
+/// Walks all text-bearing segments of a `PreparedRow` in exact render order.
+pub(crate) fn visit_prepared_row_segments<'a>(
+    row: &'a PreparedRow,
+    mut visit: impl FnMut(PreparedRowSegment<'a>),
+) {
+    match row {
+        PreparedRow::UserMessage(user) => {
+            if !user.text.is_empty() {
+                visit(PreparedRowSegment::UserMessage {
+                    row_key: &user.key,
+                    text: &user.text,
+                });
+            }
+        }
+        PreparedRow::AssistantMarkdown(assistant) => {
+            for (block_idx, block) in assistant.blocks.iter().enumerate() {
+                walk_markdown_block_tree(
+                    block,
+                    block_idx,
+                    FindSegmentKey::markdown_root(block_idx),
+                    &mut |node| {
+                        visit(PreparedRowSegment::Markdown {
+                            row_key: &assistant.key,
+                            node,
+                        });
+                    },
+                );
+            }
+        }
+        PreparedRow::Notice(notice) => {
+            if notice.notice_type != NoticeType::ContextCompacted && !notice.message.is_empty() {
+                visit(PreparedRowSegment::Notice {
+                    message: &notice.message,
+                });
+            }
+        }
+        PreparedRow::QuestionAnswer(qa) => {
+            for (entry_idx, entry) in qa.entries.iter().enumerate() {
+                if !entry.question.is_empty() {
+                    visit(PreparedRowSegment::QaQuestion {
+                        entry_idx,
+                        text: &entry.question,
+                    });
+                }
+
+                if !entry.answer.is_empty() {
+                    visit(PreparedRowSegment::QaAnswer {
+                        entry_idx,
+                        text: &entry.answer,
+                    });
+                }
+            }
+        }
+        PreparedRow::WorkGroup(work) => visit(PreparedRowSegment::WorkGroup(work)),
+        _ => {}
+    }
+}
+
 /// Single in-conversation search hit anchored to a `PreparedRow` and its stable structural segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatFindMatch {
@@ -122,15 +204,7 @@ impl<'a> FindNeedle<'a> {
 /// Finds all non-overlapping occurrences of `needle` inside `text`, returning valid UTF-8 byte
 /// ranges in `text`. Handles Unicode case folding safely even when byte lengths change.
 pub fn find_substring_ranges(text: &str, needle: &str, case_sensitive: bool) -> Vec<Range<usize>> {
-    if text.is_empty() || needle.is_empty() {
-        return Vec::new();
-    }
-    if case_sensitive {
-        return find_exact_ranges(text, needle);
-    }
-
-    let lowered_needle = needle.to_lowercase();
-    find_substring_ranges_with_needle(text, FindNeedle::new(needle, Some(&lowered_needle), false))
+    find_substring_ranges_with_needle(text, FindNeedle::new(needle, None, case_sensitive))
 }
 
 /// Variant of `find_substring_ranges` reusing a caller-supplied pre-lowercased needle.
@@ -295,198 +369,81 @@ impl FindRowInputCache {
     }
 }
 
-fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> {
-    let mut segments = Vec::new();
-
-    match row {
-        PreparedRow::UserMessage(user) => {
-            if !user.text.is_empty() {
-                let expand_key = user_bubble_expand_key(user.key.as_ref());
-                segments.push(FindSegmentTemplate {
-                    key: FindSegmentKey::user_text(),
-                    text: user.text.clone(),
-                    expand: FindSegmentExpandType::CodeOrTable(expand_key),
-                });
-            }
-        }
-        PreparedRow::AssistantMarkdown(assistant) => {
-            for (block_idx, block) in assistant.blocks.iter().enumerate() {
-                collect_markdown_block_templates(
-                    &mut segments,
-                    &assistant.key,
-                    block_idx,
-                    FindSegmentKey::markdown_root(block_idx),
-                    block,
-                );
-            }
-        }
-        PreparedRow::Notice(notice) => {
-            if notice.notice_type != NoticeType::ContextCompacted && !notice.message.is_empty() {
-                segments.push(FindSegmentTemplate {
-                    key: FindSegmentKey::notice_message(),
-                    text: notice.message.clone(),
-                    expand: FindSegmentExpandType::None,
-                });
-            }
-        }
-        PreparedRow::QuestionAnswer(qa) => {
-            for (entry_idx, entry) in qa.entries.iter().enumerate() {
-                if !entry.question.is_empty() {
-                    segments.push(FindSegmentTemplate {
-                        key: FindSegmentKey::qa_question(entry_idx),
-                        text: SharedString::from(entry.question.clone()),
-                        expand: FindSegmentExpandType::None,
-                    });
-                }
-
-                if !entry.answer.is_empty() {
-                    segments.push(FindSegmentTemplate {
-                        key: FindSegmentKey::qa_answer(entry_idx),
-                        text: SharedString::from(entry.answer.clone()),
-                        expand: FindSegmentExpandType::None,
-                    });
-                }
-            }
-        }
-        PreparedRow::WorkGroup(work) => {
-            for (group_idx, group) in work.semantic_groups.iter().enumerate() {
-                for (step_idx, step) in group.steps.iter().enumerate() {
-                    if let WorkStep::Thought { text, .. } = step
-                        && !text.is_empty()
-                    {
-                        segments.push(FindSegmentTemplate {
-                            key: FindSegmentKey::work_thought(group_idx, step_idx),
-                            text: text.clone(),
-                            expand: FindSegmentExpandType::WorkGroup {
-                                work_key: work.key.clone(),
-                                semantic_group_id: group.id.clone(),
-                            },
-                        });
-                    }
-                }
-            }
-        }
-        _ => {}
+fn push_template(
+    out: &mut Vec<FindSegmentTemplate>,
+    key: FindSegmentKey,
+    text: SharedString,
+    expand: FindSegmentExpandType,
+) {
+    if !text.is_empty() {
+        out.push(FindSegmentTemplate { key, text, expand });
     }
-
-    segments
 }
 
-fn collect_markdown_block_templates(
+fn push_markdown_node_templates(
     out: &mut Vec<FindSegmentTemplate>,
-    row_key: &SharedString,
-    block_idx: usize,
-    segment_key: FindSegmentKey,
-    block: &MarkdownBlock,
+    row_key: &str,
+    node: MarkdownTreeNode<'_>,
 ) {
-    match block {
-        MarkdownBlock::Heading { spans, .. } | MarkdownBlock::Paragraph(spans) => {
-            if !spans.text.is_empty() {
-                out.push(FindSegmentTemplate {
-                    key: segment_key,
-                    text: spans.text.clone(),
-                    expand: FindSegmentExpandType::None,
-                });
-            }
+    match node {
+        MarkdownTreeNode::HeadingOrParagraph { segment_key, spans }
+        | MarkdownTreeNode::ListItemSpans { segment_key, spans } => {
+            push_template(
+                out,
+                segment_key,
+                spans.text.clone(),
+                FindSegmentExpandType::None,
+            );
         }
-        MarkdownBlock::CodeBlock {
+        MarkdownTreeNode::CodeBlock {
+            block_idx,
+            segment_key,
             code,
             collapsed_preview,
             line_count,
             is_closed,
-            ..
         } => {
-            if code.is_empty() {
-                return;
-            }
-
-            if *is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
-                let block_key = SharedString::from(format!("{row_key}-code-{block_idx}"));
-
-                out.push(FindSegmentTemplate {
-                    key: segment_key,
-                    text: code.clone(),
-                    expand: FindSegmentExpandType::CollapsedCode {
-                        key: block_key,
-                        preview: collapsed_preview.clone(),
-                        line_count: *line_count,
-                    },
-                });
-            } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
-                out.push(FindSegmentTemplate {
-                    key: segment_key,
-                    text: code.clone(),
-                    expand: FindSegmentExpandType::StreamingCodePreview {
-                        preview: collapsed_preview.clone(),
-                        line_count: *line_count,
-                    },
-                });
+            let expand = if line_count <= INITIAL_VISIBLE_CODE_LINES {
+                FindSegmentExpandType::None
+            } else if is_closed {
+                FindSegmentExpandType::CollapsedCode {
+                    key: code_block_key(row_key, block_idx),
+                    preview: collapsed_preview.cloned(),
+                    line_count,
+                }
             } else {
-                out.push(FindSegmentTemplate {
-                    key: segment_key,
-                    text: code.clone(),
-                    expand: FindSegmentExpandType::None,
-                });
-            }
-        }
-        MarkdownBlock::MathBlock { latex, .. } => {
-            if !latex.is_empty() {
-                out.push(FindSegmentTemplate {
-                    key: segment_key,
-                    text: latex.clone(),
-                    expand: FindSegmentExpandType::None,
-                });
-            }
-        }
-        MarkdownBlock::List { items, .. } => {
-            for (item_idx, item) in items.iter().enumerate() {
-                if !item.spans.is_empty() {
-                    out.push(FindSegmentTemplate {
-                        key: segment_key.list_item_spans(item_idx),
-                        text: item.spans.text.clone(),
-                        expand: FindSegmentExpandType::None,
-                    });
+                FindSegmentExpandType::StreamingCodePreview {
+                    preview: collapsed_preview.cloned(),
+                    line_count,
                 }
+            };
 
-                for (child_idx, child) in item.children.iter().enumerate() {
-                    collect_markdown_block_templates(
-                        out,
-                        row_key,
-                        list_item_child_block_idx(block_idx, item_idx, child_idx),
-                        segment_key.list_item_child(item_idx, child_idx),
-                        child,
-                    );
-                }
-            }
+            push_template(out, segment_key, code.clone(), expand);
         }
-        MarkdownBlock::BlockQuote(children) => {
-            for (child_idx, child) in children.iter().enumerate() {
-                collect_markdown_block_templates(
+        MarkdownTreeNode::MathBlock { segment_key, latex } => {
+            push_template(out, segment_key, latex.clone(), FindSegmentExpandType::None);
+        }
+        MarkdownTreeNode::Table {
+            block_idx,
+            segment_key,
+            headers,
+            rows,
+        } => {
+            for (col_idx, header) in headers.iter().enumerate() {
+                push_template(
                     out,
-                    row_key,
-                    blockquote_child_block_idx(block_idx, child_idx),
-                    segment_key.blockquote_child(child_idx),
-                    child,
+                    segment_key.table_header(col_idx),
+                    header.text.clone(),
+                    FindSegmentExpandType::None,
                 );
             }
-        }
-        MarkdownBlock::Table { headers, rows, .. } => {
-            for (col_idx, header) in headers.iter().enumerate() {
-                if !header.text.is_empty() {
-                    out.push(FindSegmentTemplate {
-                        key: segment_key.table_header(col_idx),
-                        text: header.text.clone(),
-                        expand: FindSegmentExpandType::None,
-                    });
-                }
-            }
 
-            let overflow_table_key = (rows.len() > INITIAL_VISIBLE_TABLE_ROWS)
-                .then(|| SharedString::from(format!("{row_key}-table-{block_idx}")));
+            let overflow_key = (rows.len() > INITIAL_VISIBLE_TABLE_ROWS)
+                .then(|| table_block_key(row_key, block_idx));
 
             for (row_idx, row_cells) in rows.iter().enumerate() {
                 let expand = if row_idx >= INITIAL_VISIBLE_TABLE_ROWS
-                    && let Some(key) = &overflow_table_key
+                    && let Some(key) = &overflow_key
                 {
                     FindSegmentExpandType::CodeOrTable(key.clone())
                 } else {
@@ -494,31 +451,70 @@ fn collect_markdown_block_templates(
                 };
 
                 for (col_idx, cell) in row_cells.iter().enumerate() {
-                    if !cell.text.is_empty() {
-                        out.push(FindSegmentTemplate {
-                            key: segment_key.table_cell(row_idx, col_idx),
-                            text: cell.text.clone(),
-                            expand: expand.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        MarkdownBlock::Footnotes(items) => {
-            for (item_idx, item) in items.iter().enumerate() {
-                for (child_idx, child) in item.blocks.iter().enumerate() {
-                    collect_markdown_block_templates(
+                    push_template(
                         out,
-                        row_key,
-                        footnote_child_block_idx(block_idx, item_idx, child_idx),
-                        segment_key.footnote_child(item_idx, child_idx),
-                        child,
+                        segment_key.table_cell(row_idx, col_idx),
+                        cell.text.clone(),
+                        expand.clone(),
                     );
                 }
             }
         }
-        MarkdownBlock::Image { .. } | MarkdownBlock::ThematicBreak => {}
+        MarkdownTreeNode::Image { .. } => {}
     }
+}
+
+fn extract_row_segment_templates(row: &PreparedRow) -> Vec<FindSegmentTemplate> {
+    let mut segments = Vec::new();
+
+    visit_prepared_row_segments(row, |seg| match seg {
+        PreparedRowSegment::UserMessage { row_key, text } => push_template(
+            &mut segments,
+            FindSegmentKey::user_text(),
+            text.clone(),
+            FindSegmentExpandType::CodeOrTable(user_bubble_expand_key(row_key.as_ref())),
+        ),
+        PreparedRowSegment::Markdown { row_key, node } => {
+            push_markdown_node_templates(&mut segments, row_key.as_ref(), node);
+        }
+        PreparedRowSegment::Notice { message } => push_template(
+            &mut segments,
+            FindSegmentKey::notice_message(),
+            message.clone(),
+            FindSegmentExpandType::None,
+        ),
+        PreparedRowSegment::QaQuestion { entry_idx, text } => push_template(
+            &mut segments,
+            FindSegmentKey::qa_question(entry_idx),
+            SharedString::from(text.to_string()),
+            FindSegmentExpandType::None,
+        ),
+        PreparedRowSegment::QaAnswer { entry_idx, text } => push_template(
+            &mut segments,
+            FindSegmentKey::qa_answer(entry_idx),
+            SharedString::from(text.to_string()),
+            FindSegmentExpandType::None,
+        ),
+        PreparedRowSegment::WorkGroup(work) => {
+            for (group_idx, group) in work.semantic_groups.iter().enumerate() {
+                for (step_idx, step) in group.steps.iter().enumerate() {
+                    if let WorkStep::Thought { text, .. } = step {
+                        push_template(
+                            &mut segments,
+                            FindSegmentKey::work_thought(group_idx, step_idx),
+                            text.clone(),
+                            FindSegmentExpandType::WorkGroup {
+                                work_key: work.key.clone(),
+                                semantic_group_id: group.id.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    });
+
+    segments
 }
 
 /// Computes all `ChatFindMatch` entries and per-row highlight byte ranges off the main thread.
@@ -559,9 +555,7 @@ pub(crate) fn compute_find_index(
 
             match &seg.expand {
                 FindSegmentExpandType::None => {}
-                FindSegmentExpandType::CodeOrTable(key) => {
-                    expand_code_key = Some(key);
-                }
+                FindSegmentExpandType::CodeOrTable(key) => expand_code_key = Some(key),
                 FindSegmentExpandType::CollapsedCode {
                     key,
                     preview,
@@ -608,10 +602,9 @@ pub(crate) fn compute_find_index(
                         } else {
                             let tail_ranges =
                                 find_substring_ranges_with_needle(tail.as_ref(), needle);
-                            let base_match_index = full_hits.saturating_sub(tail_ranges.len());
                             PreviewFindHighlights {
+                                base_match_index: full_hits.saturating_sub(tail_ranges.len()),
                                 ranges: tail_ranges.into_boxed_slice(),
-                                base_match_index,
                             }
                         }
                     });
@@ -619,9 +612,7 @@ pub(crate) fn compute_find_index(
                 FindSegmentExpandType::WorkGroup {
                     work_key,
                     semantic_group_id,
-                } => {
-                    expand_work = Some((work_key, semantic_group_id));
-                }
+                } => expand_work = Some((work_key, semantic_group_id)),
             }
 
             entries.insert(
@@ -686,8 +677,61 @@ pub fn collect_row_find_matches(
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::TranscriptItemId;
+    use nmd_protocol::chat::{
+        AssistantMessageItem, NoticeItem, NoticeLevel, TranscriptItem, UserMessageItem,
+    };
+
     use super::*;
+    use crate::grouper::TranscriptGrouper;
     use crate::markdown::parse_markdown_blocks;
+
+    fn assistant_item(id: &str, turn: u32, text: impl Into<String>, ts: u64) -> TranscriptItem {
+        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.into(),
+            images: None,
+            async_questions: None,
+            streaming: false,
+            created_at_ms: ts,
+        }))
+    }
+
+    fn find_in_markdown(
+        row_key: &'static str,
+        md: &str,
+        streaming: bool,
+        query: &str,
+    ) -> ChatFindIndexResult {
+        let blocks = parse_markdown_blocks(md, streaming);
+        let row_key = SharedString::new_static(row_key);
+        let mut segments = Vec::new();
+
+        for (idx, block) in blocks.iter().enumerate() {
+            walk_markdown_block_tree(
+                block,
+                idx,
+                FindSegmentKey::markdown_root(idx),
+                &mut |node| {
+                    push_markdown_node_templates(&mut segments, row_key.as_ref(), node);
+                },
+            );
+        }
+
+        compute_find_index(
+            FindIndexSnapshot {
+                rows: vec![FindRowInput {
+                    row_index: 0,
+                    row_key,
+                    segments: segments.into(),
+                }],
+            },
+            query,
+            &query.to_lowercase(),
+            false,
+        )
+    }
 
     #[test]
     fn finds_case_insensitive_and_sensitive_matches_across_cjk_and_ascii() {
@@ -697,9 +741,11 @@ mod tests {
         assert_eq!(insensitive.len(), 2);
         assert_eq!(&text[insensitive[0].clone()], "Test");
         assert_eq!(&text[insensitive[1].clone()], "test");
+
         let sensitive = find_substring_ranges(text, "Test", true);
         assert_eq!(sensitive.len(), 1);
         assert_eq!(&text[sensitive[0].clone()], "Test");
+
         let cjk = find_substring_ranges(text, "测试", false);
         assert_eq!(cjk.len(), 1);
         assert_eq!(&text[cjk[0].clone()], "测试");
@@ -707,31 +753,11 @@ mod tests {
 
     #[test]
     fn scans_display_math_block_and_inline_math_for_find_matches() {
-        let blocks = parse_markdown_blocks("Inline $E = mc^2$.\n\n$$\nE = mc^2 + p\n$$", false);
-        let mut segments = Vec::new();
-        let row_key = SharedString::new_static("row-math");
-
-        for (idx, block) in blocks.iter().enumerate() {
-            collect_markdown_block_templates(
-                &mut segments,
-                &row_key,
-                idx,
-                FindSegmentKey::markdown_root(idx),
-                block,
-            );
-        }
-
-        let result = compute_find_index(
-            FindIndexSnapshot {
-                rows: vec![FindRowInput {
-                    row_index: 0,
-                    row_key,
-                    segments: segments.into(),
-                }],
-            },
-            "mc^2",
-            "mc^2",
+        let result = find_in_markdown(
+            "row-math",
+            "Inline $E = mc^2$.\n\n$$\nE = mc^2 + p\n$$",
             false,
+            "mc^2",
         );
 
         assert_eq!(result.matches.len(), 2);
@@ -749,10 +775,6 @@ mod tests {
 
     #[test]
     fn compute_find_index_builds_precomputed_row_highlights_matching_sync_scan() {
-        use crate::grouper::TranscriptGrouper;
-        use nmd_base::id::TranscriptItemId;
-        use nmd_protocol::chat::{AssistantMessageItem, TranscriptItem, UserMessageItem};
-
         let items = vec![
             TranscriptItem::UserMessage(Box::new(UserMessageItem {
                 id: TranscriptItemId::from("u-find"),
@@ -762,31 +784,19 @@ mod tests {
                 references: None,
                 created_at_ms: 1_000,
             })),
-            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                id: TranscriptItemId::from("a-find"),
-                turn: 1,
-                text: "No hits in this reply.".to_string(),
-                images: None,
-                async_questions: None,
-                streaming: false,
-                created_at_ms: 1_100,
-            })),
-            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                id: TranscriptItemId::from("a-find-2"),
-                turn: 2,
-                text: "Another test paragraph with TEST twice.".to_string(),
-                images: None,
-                async_questions: None,
-                streaming: false,
-                created_at_ms: 1_200,
-            })),
+            assistant_item("a-find", 1, "No hits in this reply.", 1_100),
+            assistant_item(
+                "a-find-2",
+                2,
+                "Another test paragraph with TEST twice.",
+                1_200,
+            ),
         ];
 
         let mut grouper = TranscriptGrouper::new();
         let _ = grouper.reconcile(&items, &[], false);
 
         let needle = FindNeedle::new("test", Some("test"), false);
-
         let expected = collect_row_find_matches(grouper.rows(), needle);
         let mut cache = FindRowInputCache::default();
         let snapshot_first = cache.snapshot(grouper.rows());
@@ -803,6 +813,7 @@ mod tests {
 
         let non_matching_key = grouper.rows()[1].key();
         assert!(!result.row_highlights.contains_key(non_matching_key));
+
         let user_key = grouper.rows()[0].key();
         let user_hl = result
             .row_highlights
@@ -818,20 +829,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn collapsed_code_stores_full_and_preview_ranges_and_context_compacted_is_skipped() {
-        use crate::grouper::TranscriptGrouper;
-        use nmd_base::id::TranscriptItemId;
-        use nmd_protocol::chat::{AssistantMessageItem, NoticeItem, NoticeLevel, TranscriptItem};
-
-        let mut code_lines = String::from("```rust\nlet needle_head = 1;\n");
+    fn long_code_markdown(head: &str, tail: &str, closed: bool) -> String {
+        let mut md = format!("```rust\n{head}\n");
 
         for i in 0..INITIAL_VISIBLE_CODE_LINES {
-            code_lines.push_str(&format!("let filler_{i} = {i};\n"));
+            md.push_str(&format!("let filler_{i} = {i};\n"));
         }
 
-        code_lines.push_str("let needle_tail = 2;\n```\n\nTrailing needle paragraph.");
+        md.push_str(tail);
 
+        if closed {
+            md.push_str("\n```\n\nTrailing needle paragraph.");
+        }
+
+        md
+    }
+
+    #[test]
+    fn collapsed_code_stores_full_and_preview_ranges_and_context_compacted_is_skipped() {
         let items = vec![
             TranscriptItem::Notice(Box::new(NoticeItem {
                 id: TranscriptItemId::from("n-compacted"),
@@ -841,50 +856,46 @@ mod tests {
                 message: "needle inside compacted notice".to_string(),
                 created_at_ms: 1_000,
             })),
-            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                id: TranscriptItemId::from("a-code"),
-                turn: 1,
-                text: code_lines,
-                images: None,
-                async_questions: None,
-                streaming: false,
-                created_at_ms: 1_100,
-            })),
+            assistant_item(
+                "a-code",
+                1,
+                long_code_markdown("let needle_head = 1;", "let needle_tail = 2;", true),
+                1_100,
+            ),
         ];
 
         let mut grouper = TranscriptGrouper::new();
         let _ = grouper.reconcile(&items, &[], false);
         let mut cache = FindRowInputCache::default();
-        let snapshot = cache.snapshot(grouper.rows());
-        let result = compute_find_index(snapshot, "needle", "needle", false);
+        let result = compute_find_index(cache.snapshot(grouper.rows()), "needle", "needle", false);
+
         assert_eq!(result.matches.len(), 3, "compacted notice must not match");
-        assert_eq!(
-            result.matches[0].segment_key,
-            FindSegmentKey::markdown_root(0)
-        );
-        assert_eq!(result.matches[0].match_in_segment, 0);
-        assert!(result.matches[0].expand_code_block.is_none());
+
+        let summary: Vec<_> = result
+            .matches
+            .iter()
+            .map(|m| {
+                (
+                    m.segment_key,
+                    m.match_in_segment,
+                    m.expand_code_block.is_some(),
+                )
+            })
+            .collect();
 
         assert_eq!(
-            result.matches[1].segment_key,
-            FindSegmentKey::markdown_root(0)
+            summary,
+            vec![
+                (FindSegmentKey::markdown_root(0), 0, false),
+                (FindSegmentKey::markdown_root(0), 1, true),
+                (FindSegmentKey::markdown_root(1), 0, false),
+            ]
         );
-        assert_eq!(result.matches[1].match_in_segment, 1);
-        assert!(result.matches[1].expand_code_block.is_some());
 
-        assert_eq!(
-            result.matches[2].segment_key,
-            FindSegmentKey::markdown_root(1)
-        );
-        assert_eq!(result.matches[2].match_in_segment, 0);
-
-        let assistant_key = grouper.rows()[1].key();
-        let hl = result
+        let code_hl = result
             .row_highlights
-            .get(assistant_key)
-            .expect("assistant highlights");
-        let code_hl = hl
-            .get(FindSegmentKey::markdown_root(0))
+            .get(grouper.rows()[1].key())
+            .and_then(|hl| hl.get(FindSegmentKey::markdown_root(0)))
             .expect("code block highlights");
 
         assert_eq!(code_hl.full_ranges.len(), 2);
@@ -899,50 +910,20 @@ mod tests {
 
     #[test]
     fn streaming_code_tail_preview_offsets_base_match_index_to_suffix_matches() {
-        let mut md = String::from("```rust\nlet needle_early = 1;\n");
-
-        for i in 0..INITIAL_VISIBLE_CODE_LINES {
-            md.push_str(&format!("let filler_{i} = {i};\n"));
-        }
-
-        md.push_str("let needle_tail = 2;");
-        let blocks = parse_markdown_blocks(&md, true);
+        let md = long_code_markdown("let needle_early = 1;", "let needle_tail = 2;", false);
         let row_key = SharedString::new_static("row-stream-code");
-        let mut segments = Vec::new();
-
-        for (idx, block) in blocks.iter().enumerate() {
-            collect_markdown_block_templates(
-                &mut segments,
-                &row_key,
-                idx,
-                FindSegmentKey::markdown_root(idx),
-                block,
-            );
-        }
-
-        let result = compute_find_index(
-            FindIndexSnapshot {
-                rows: vec![FindRowInput {
-                    row_index: 0,
-                    row_key: row_key.clone(),
-                    segments: segments.into(),
-                }],
-            },
-            "needle",
-            "needle",
-            false,
-        );
+        let result = find_in_markdown("row-stream-code", &md, true, "needle");
 
         assert_eq!(result.matches.len(), 2);
         assert_eq!(result.matches[0].match_in_segment, 0);
         assert_eq!(result.matches[1].match_in_segment, 1);
 
-        let hl = result
+        let preview = result
             .row_highlights
             .get(&row_key)
             .and_then(|row| row.get(FindSegmentKey::markdown_root(0)))
-            .expect("streaming code block highlights");
-        let preview = hl.preview.as_ref().expect("tail preview highlights");
+            .and_then(|hl| hl.preview.as_ref())
+            .expect("tail preview highlights");
         assert_eq!(preview.base_match_index, 1);
         assert_eq!(preview.ranges.len(), 1);
     }

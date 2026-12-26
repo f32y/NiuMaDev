@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AppContext, Bounds, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, SharedString, Window, px,
 };
 use nmd_base::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
@@ -14,7 +14,7 @@ use nmd_ui::is_primary_modifier;
 
 use super::{
     AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionMeta, ChatView, ChatViewEvent,
-    DRAG_SELECTION_THRESHOLD_PX, TranscriptPopupMenu,
+    DRAG_SELECTION_THRESHOLD_PX, TranscriptPopupMenu, menu_dismiss_emit,
 };
 use crate::selection::{
     ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD, DetectedTarget, MAX_SELECTION_TARGET_SCAN_CHARS,
@@ -22,26 +22,52 @@ use crate::selection::{
     detect_target_from_selection, extract_selected_text, extract_selected_text_prefix,
     has_non_whitespace_selection, selection_row_span,
 };
-use crate::selection_menu::{LinkMenuState, SelectionMenuCallbacks};
+use crate::selection_menu::{LinkMenuState, SelectionMenuAction, SelectionMenuCallbacks};
+
+fn pointer_distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
+    f32::from(a.x - b.x).hypot(f32::from(a.y - b.y))
+}
+
+fn selection_extract_action(
+    entity: &Entity<ChatView>,
+    clear_after: bool,
+    make_event: fn(SharedString) -> ChatViewEvent,
+) -> SelectionMenuAction {
+    let entity = entity.clone();
+
+    Rc::new(move |_window, cx| {
+        entity.update(cx, |this, cx| {
+            this.extract_selected_text_for_action(cx, move |text, this, cx| {
+                if clear_after {
+                    this.clear_selection(cx);
+                } else {
+                    this.dismiss_floating_menus(cx);
+                }
+
+                cx.emit(make_event(text));
+            });
+        });
+    })
+}
 
 impl ChatView {
     pub fn selected_text(&self) -> String {
-        let Some(selection) = &self.selection else {
+        let Some(selection) = &self.selection.range else {
             return String::new();
         };
 
         extract_selected_text(
-            self.grouper.rows(),
+            self.transcript.grouper.rows(),
             selection,
-            &self.expanded_code_blocks,
-            &self.disclosures,
+            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.animated,
         )
     }
 
     /// Returns whether the active selection contains any non-whitespace character without
     /// concatenating the entire selection.
     pub fn has_non_whitespace_selection(&self) -> bool {
-        let Some(selection) = self.selection.as_ref().filter(|sel| !sel.is_collapsed()) else {
+        let Some(selection) = self.selection.range.as_ref().filter(|s| !s.is_collapsed()) else {
             return false;
         };
         self.resolve_selection_meta(selection).0
@@ -49,21 +75,21 @@ impl ChatView {
 
     /// Returns whether extracting the active selection should run on a background thread.
     pub fn selection_needs_async_extract(&self) -> bool {
-        self.selection.as_ref().is_some_and(|selection| {
-            selection_row_span(selection, self.grouper.rows().len())
+        self.selection.range.as_ref().is_some_and(|selection| {
+            selection_row_span(selection, self.transcript.grouper.rows().len())
                 > ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD
         })
     }
 
     /// Extracts a bounded single-line prefix of the active selection without scanning full text.
     pub(super) fn selected_text_prefix(&self, max_chars: usize) -> Option<String> {
-        let selection = self.selection.as_ref()?;
+        let selection = self.selection.range.as_ref()?;
 
         extract_selected_text_prefix(
-            self.grouper.rows(),
+            self.transcript.grouper.rows(),
             selection,
-            &self.expanded_code_blocks,
-            &self.disclosures,
+            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.animated,
             max_chars,
         )
     }
@@ -76,14 +102,19 @@ impl ChatView {
         cx: &mut Context<Self>,
         on_ready: impl FnOnce(SharedString, &mut Self, &mut Context<Self>) + 'static,
     ) -> bool {
-        let Some(selection) = self.selection.clone().filter(|sel| !sel.is_collapsed()) else {
+        let Some(selection) = self
+            .selection
+            .range
+            .clone()
+            .filter(|sel| !sel.is_collapsed())
+        else {
             return false;
         };
         if !self.resolve_selection_meta(&selection).0 {
             return false;
         }
 
-        let row_span = selection_row_span(&selection, self.grouper.rows().len());
+        let row_span = selection_row_span(&selection, self.transcript.grouper.rows().len());
 
         if row_span <= ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD {
             let text = self.selected_text();
@@ -95,18 +126,17 @@ impl ChatView {
         }
 
         let Some(job) = SelectionExtractionJob::prepare(
-            self.grouper.rows(),
+            self.transcript.grouper.rows(),
             &selection,
-            &self.expanded_code_blocks,
-            &self.disclosures,
+            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.animated,
         ) else {
             return false;
         };
 
-        self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
-        let seq = self.selection_extract_seq;
-        let expected_gen = self.rows_generation;
-
+        self.selection.extract_seq = self.selection.extract_seq.wrapping_add(1);
+        let seq = self.selection.extract_seq;
+        let expected_gen = self.row_cache.rows_generation;
         let bg_task = cx.background_spawn(async move { job.run() });
 
         cx.spawn(async move |this, cx| {
@@ -117,9 +147,9 @@ impl ChatView {
             }
 
             let _ = this.update(cx, |this, cx| {
-                if this.selection_extract_seq != seq
-                    || this.rows_generation != expected_gen
-                    || this.selection.as_ref() != Some(&selection)
+                if this.selection.extract_seq != seq
+                    || this.row_cache.rows_generation != expected_gen
+                    || this.selection.range.as_ref() != Some(&selection)
                 {
                     return;
                 }
@@ -133,7 +163,8 @@ impl ChatView {
     }
 
     pub fn segment_bounds(&self, row_index: usize, segment_index: u32) -> Option<Bounds<Pixels>> {
-        self.selection_registry
+        self.selection
+            .registry
             .borrow()
             .segments()
             .iter()
@@ -147,7 +178,8 @@ impl ChatView {
         segment_index: u32,
         byte_range: Range<usize>,
     ) -> Option<Bounds<Pixels>> {
-        self.selection_registry
+        self.selection
+            .registry
             .borrow()
             .segments()
             .iter()
@@ -161,17 +193,18 @@ impl ChatView {
     }
 
     pub fn link_bounds(&self, href_substr: &str) -> Option<Bounds<Pixels>> {
-        let registry = self.selection_registry.borrow();
+        let registry = self.selection.registry.borrow();
 
         for seg in registry.segments() {
             for (range, href) in &seg.links {
-                if href.contains(href_substr) {
-                    let rects = seg
+                if href.contains(href_substr)
+                    && let Some(first) = seg
                         .layout
-                        .compute_range_rects(seg.text.as_ref(), range.clone());
-                    if let Some(first) = rects.first().copied() {
-                        return Some(first);
-                    }
+                        .compute_range_rects(seg.text.as_ref(), range.clone())
+                        .first()
+                        .copied()
+                {
+                    return Some(first);
                 }
             }
         }
@@ -180,18 +213,13 @@ impl ChatView {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        let changed = self.selection.take().is_some()
-            || self.selection_menu_open
-            || self.popup_menu.take().is_some()
-            || self.dragging_selection;
-        self.dragging_selection = false;
-        self.drag_origin = None;
-        self.drag_primary_modifier = false;
-        self.selection_menu_open = false;
-        self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
-        *self.cached_selection_meta.borrow_mut() = None;
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
+        let changed = self.selection.range.take().is_some()
+            || self.selection.menu_open
+            || self.selection.popup_menu.take().is_some()
+            || self.selection.dragging;
+        self.selection.clear_drag();
+        self.selection.menu_open = false;
+        self.selection.invalidate_cache();
 
         if changed {
             cx.notify();
@@ -202,33 +230,26 @@ impl ChatView {
     /// `MouseDown` propagation, preventing a subsequent `MouseUp` or `MouseMove` from
     /// turning the click into a phantom text selection.
     pub(super) fn cancel_pending_drag(&mut self, cx: &mut Context<Self>) {
-        if !self.dragging_selection && self.drag_origin.is_none() {
+        if !self.selection.dragging && self.selection.drag_origin.is_none() {
             return;
         }
 
-        self.dragging_selection = false;
-        self.drag_origin = None;
-        self.drag_primary_modifier = false;
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
+        self.selection.clear_drag();
 
         if self
             .selection
+            .range
             .as_ref()
             .is_some_and(TranscriptSelection::is_collapsed)
         {
-            self.selection = None;
-            self.selection_menu_open = false;
-            self.clear_selection_context_menu();
-            self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
-            *self.cached_selection_meta.borrow_mut() = None;
+            self.selection.clear_range_and_context();
             cx.notify();
         }
     }
 
     pub fn dismiss_floating_menus(&mut self, cx: &mut Context<Self>) {
-        let changed = self.selection_menu_open || self.popup_menu.take().is_some();
-        self.selection_menu_open = false;
+        let changed = self.selection.menu_open || self.selection.popup_menu.take().is_some();
+        self.selection.menu_open = false;
         if changed {
             cx.notify();
         }
@@ -272,31 +293,65 @@ impl ChatView {
         SharedString::from(normalized)
     }
 
+    fn dragged_past_threshold(&self, pos: Point<Pixels>) -> bool {
+        self.selection
+            .drag_origin
+            .is_some_and(|origin| pointer_distance(pos, origin) > DRAG_SELECTION_THRESHOLD_PX)
+    }
+
+    fn dismiss_overlays_quiet(&mut self) -> bool {
+        let had = self.selection.popup_menu.take().is_some() || self.selection.menu_open;
+        self.selection.menu_open = false;
+        had
+    }
+
+    fn finalize_drag_selection(
+        &mut self,
+        focus_composer_on_empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_non_whitespace_selection() {
+            self.selection.menu_open = true;
+            self.selection.clear_selection_context_menu();
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else {
+            let cleared = self.selection.clear_range_and_context();
+
+            if focus_composer_on_empty {
+                cx.emit(ChatViewEvent::FocusComposer);
+            }
+            if cleared || focus_composer_on_empty {
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn handle_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_overlay = self.popup_menu.take().is_some() || self.selection_menu_open;
-        self.selection_menu_open = false;
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
+        let had_overlay = self.dismiss_overlays_quiet();
+        self.selection.auto_scroll_pointer.set(None);
+        self.selection.auto_scroll_task = None;
 
         if event.click_count >= 2 {
-            self.dragging_selection = false;
-            self.drag_origin = None;
-            self.drag_primary_modifier = false;
+            self.selection.clear_drag();
+
             let expanded = self
-                .selection_registry
+                .selection
+                .registry
                 .borrow()
                 .expand_click_selection(event.position, event.click_count);
 
             if let Some(sel) = expanded {
                 let has_text = self.resolve_selection_meta(&sel).0;
-                self.selection = Some(sel);
-                self.selection_menu_open = has_text;
-                self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
+                self.selection.range = Some(sel);
+                self.selection.menu_open = has_text;
+                self.selection.extract_seq = self.selection.extract_seq.wrapping_add(1);
                 window.focus(&self.focus_handle, cx);
                 window.prevent_default();
                 cx.notify();
@@ -309,23 +364,22 @@ impl ChatView {
         // `chat-view-container` (and ancestor `MainView`) so plain clicks keep/restore
         // composer focus instead of bouncing focus onto `ChatView` before MouseUp.
         window.prevent_default();
+
         let hit = self
-            .selection_registry
+            .selection
+            .registry
             .borrow()
             .hit_test_point(event.position);
-        let had_selection = self.selection.take().is_some();
-        self.drag_origin = Some(event.position);
-        self.drag_primary_modifier = is_primary_modifier(event.modifiers, cx.platform_info().os);
 
-        if let Some(pt) = hit {
-            self.selection = Some(TranscriptSelection {
-                anchor: pt.clone(),
-                focus: pt,
-            });
-            self.dragging_selection = true;
-        } else {
-            self.dragging_selection = false;
-        }
+        let had_selection = self.selection.range.take().is_some();
+        self.selection.drag_origin = Some(event.position);
+        self.selection.drag_primary_modifier =
+            is_primary_modifier(event.modifiers, cx.platform_info().os);
+        self.selection.dragging = hit.is_some();
+        self.selection.range = hit.map(|pt| TranscriptSelection {
+            anchor: pt.clone(),
+            focus: pt,
+        });
 
         if had_overlay || had_selection {
             cx.notify();
@@ -338,13 +392,11 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dragging_selection = false;
-        self.drag_origin = None;
-        self.drag_primary_modifier = false;
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
+        self.selection.clear_drag();
+
         let link_hit = self
-            .selection_registry
+            .selection
+            .registry
             .borrow()
             .hit_test_link(event.position);
 
@@ -352,18 +404,18 @@ impl ChatView {
             && let Some(target) = classify_markdown_href(href.as_ref())
         {
             cx.stop_propagation();
-
             window.focus(&self.focus_handle, cx);
-            self.selection_menu_open = false;
+            self.selection.menu_open = false;
             self.open_link_menu(target, anchor_bounds);
             cx.notify();
             return;
         }
 
-        let in_active_selection = self.selection.as_ref().is_some_and(|sel| {
+        let in_active_selection = self.selection.range.as_ref().is_some_and(|sel| {
             !sel.is_collapsed()
                 && self
-                    .selection_registry
+                    .selection
+                    .registry
                     .borrow()
                     .selection_anchor_bounds(sel)
                     .is_some_and(|bounds| bounds.contains(&event.position))
@@ -371,22 +423,21 @@ impl ChatView {
 
         if in_active_selection && self.has_non_whitespace_selection() {
             cx.stop_propagation();
-
             window.focus(&self.focus_handle, cx);
-            self.selection_menu_open = false;
-            self.set_popup_menu(TranscriptPopupMenu::SelectionContext(event.position));
+            self.selection.menu_open = false;
+            self.selection
+                .set_popup(TranscriptPopupMenu::SelectionContext(event.position));
             cx.notify();
+
             return;
         }
 
-        let had_popup = self.popup_menu.take().is_some();
-        let had_selection_menu = self.selection_menu_open;
-        self.selection_menu_open = false;
+        let had_overlay = self.dismiss_overlays_quiet();
 
         // Avoid `.track_focus` stealing focus on a non-selection/non-link right-click.
         window.prevent_default();
 
-        if had_popup || had_selection_menu {
+        if had_overlay {
             cx.notify();
         }
     }
@@ -399,11 +450,12 @@ impl ChatView {
             DetectedTarget::ExternalUrl { .. } => None,
         };
 
-        self.set_popup_menu(TranscriptPopupMenu::Link(LinkMenuState {
-            target,
-            relative_path,
-            anchor_bounds,
-        }));
+        self.selection
+            .set_popup(TranscriptPopupMenu::Link(LinkMenuState {
+                target,
+                relative_path,
+                anchor_bounds,
+            }));
     }
 
     pub(super) fn handle_mouse_move(
@@ -412,21 +464,14 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dragging_selection {
+        if !self.selection.dragging {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
             self.finish_drag_on_released_move(window, cx);
             return;
         }
-
-        let moved_enough = self.drag_origin.is_some_and(|origin| {
-            let dx = f32::from(event.position.x - origin.x);
-            let dy = f32::from(event.position.y - origin.y);
-            dx.hypot(dy) > DRAG_SELECTION_THRESHOLD_PX
-        });
-
-        if !moved_enough {
+        if !self.dragged_past_threshold(event.position) {
             return;
         }
 
@@ -440,7 +485,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dragging_selection && self.drag_origin.is_none() {
+        if !self.selection.dragging && self.selection.drag_origin.is_none() {
             return;
         }
 
@@ -458,39 +503,24 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dragging_selection && self.drag_origin.is_none() {
+        if !self.selection.dragging && self.selection.drag_origin.is_none() {
             return;
         }
 
-        let origin = self.drag_origin.take();
-        let primary_modifier = mem::take(&mut self.drag_primary_modifier)
-            || is_primary_modifier(event.modifiers, cx.platform_info().os);
-        let was_dragging = mem::take(&mut self.dragging_selection);
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
+        if self.selection.dragging && self.dragged_past_threshold(event.position) {
+            self.finish_drag(
+                event.position,
+                is_primary_modifier(event.modifiers, cx.platform_info().os),
+                window,
+                cx,
+            );
 
-        if was_dragging {
-            let drag_distance = origin.map_or(0.0, |start| {
-                let dx = f32::from(event.position.x - start.x);
-                let dy = f32::from(event.position.y - start.y);
-                dx.hypot(dy)
-            });
-
-            if drag_distance > DRAG_SELECTION_THRESHOLD_PX {
-                self.drag_origin = origin;
-                self.drag_primary_modifier = primary_modifier;
-                self.dragging_selection = true;
-                self.finish_drag(event.position, primary_modifier, window, cx);
-                return;
-            }
+            return;
         }
 
-        let cleared_selection = self.selection.take().is_some()
-            || self.selection_menu_open
-            || self.clear_selection_context_menu();
-        self.selection_menu_open = false;
+        self.selection.clear_drag();
 
-        if cleared_selection {
+        if self.selection.clear_range_and_context() {
             cx.notify();
         }
     }
@@ -499,44 +529,21 @@ impl ChatView {
     /// example, if `MouseUp` was consumed outside the window). Unlike `finish_drag`, this
     /// never moves `selection.focus` to the unpressed cursor position.
     fn finish_drag_on_released_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dragging_selection = false;
-        self.drag_origin = None;
-        self.drag_primary_modifier = false;
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
-        let has_selection = self.has_non_whitespace_selection();
-
-        if has_selection {
-            self.selection_menu_open = true;
-            self.clear_selection_context_menu();
-
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
-        } else {
-            let changed = self.selection.take().is_some()
-                || self.selection_menu_open
-                || self.clear_selection_context_menu();
-            self.selection_menu_open = false;
-
-            if changed {
-                self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
-                *self.cached_selection_meta.borrow_mut() = None;
-                cx.notify();
-            }
-        }
+        self.selection.clear_drag();
+        self.finalize_drag_selection(false, window, cx);
     }
 
     pub(super) fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Some(next_focus) = self.selection_registry.borrow().hit_test_point(pos) else {
+        let Some(next_focus) = self.selection.registry.borrow().hit_test_point(pos) else {
             return false;
         };
 
-        if let Some(selection) = self.selection.as_mut()
+        if let Some(selection) = self.selection.range.as_mut()
             && selection.focus != next_focus
         {
             selection.focus = next_focus;
-            self.selection_menu_open = false;
-            self.clear_selection_context_menu();
+            self.selection.menu_open = false;
+            self.selection.clear_selection_context_menu();
             cx.notify();
             return true;
         }
@@ -545,32 +552,31 @@ impl ChatView {
     }
 
     pub(super) fn sync_drag_auto_scroll(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        let bounds = self.frame_probe.borrow().viewport_bounds;
+        let bounds = self.viewport.frame_probe.borrow().viewport_bounds;
 
         if bounds.size.height <= px(0.0) {
             return;
         }
 
-        let top_edge = bounds.top() + px(AUTO_SCROLL_EDGE_PX);
-        let bottom_edge = bounds.bottom() - px(AUTO_SCROLL_EDGE_PX);
-        let near_edge = pos.y < top_edge || pos.y > bottom_edge;
+        let near_edge = pos.y < bounds.top() + px(AUTO_SCROLL_EDGE_PX)
+            || pos.y > bounds.bottom() - px(AUTO_SCROLL_EDGE_PX);
 
         if !near_edge {
-            self.auto_scroll_pointer.set(None);
-            self.auto_scroll_task = None;
+            self.selection.auto_scroll_pointer.set(None);
+            self.selection.auto_scroll_task = None;
             return;
         }
 
-        self.auto_scroll_pointer.set(Some(pos));
+        self.selection.auto_scroll_pointer.set(Some(pos));
 
-        if self.auto_scroll_task.is_some() {
+        if self.selection.auto_scroll_task.is_some() {
             return;
         }
 
-        let pointer_cell = Rc::clone(&self.auto_scroll_pointer);
-        let probe_cell = Rc::clone(&self.frame_probe);
+        let pointer_cell = Rc::clone(&self.selection.auto_scroll_pointer);
+        let probe_cell = Rc::clone(&self.viewport.frame_probe);
 
-        self.auto_scroll_task = Some(cx.spawn(async move |this, cx| {
+        self.selection.auto_scroll_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -592,8 +598,8 @@ impl ChatView {
 
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        if !this.dragging_selection {
-                            this.auto_scroll_task = None;
+                        if !this.selection.dragging {
+                            this.selection.auto_scroll_task = None;
                             return false;
                         }
 
@@ -618,24 +624,18 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let origin = self.drag_origin.take();
-        let primary_modifier = mem::take(&mut self.drag_primary_modifier) || primary_modifier;
-        self.dragging_selection = false;
-        self.auto_scroll_pointer.set(None);
-        self.auto_scroll_task = None;
+        let origin = self.selection.drag_origin.take();
+        let primary_modifier =
+            mem::take(&mut self.selection.drag_primary_modifier) || primary_modifier;
+        self.selection.clear_drag();
 
-        let drag_distance = origin.map_or(0.0, |start| {
-            let dx = f32::from(pos.x - start.x);
-            let dy = f32::from(pos.y - start.y);
-            dx.hypot(dy)
-        });
+        let drag_distance = origin.map_or(0.0, |start| pointer_distance(pos, start));
 
         if drag_distance <= DRAG_SELECTION_THRESHOLD_PX {
-            let cleared_selection = self.selection.take().is_some()
-                || self.selection_menu_open
-                || self.popup_menu.take().is_some();
-            self.selection_menu_open = false;
-            let link_hit = self.selection_registry.borrow().hit_test_link(pos);
+            let cleared_selection =
+                self.selection.range.take().is_some() | self.dismiss_overlays_quiet();
+
+            let link_hit = self.selection.registry.borrow().hit_test_link(pos);
             let mut opened_link_menu = false;
 
             if let Some((href, anchor_bounds)) = link_hit
@@ -663,40 +663,16 @@ impl ChatView {
         }
 
         self.update_drag_focus(pos, cx);
-
-        if let Some(selection) = self.selection.as_ref()
-            && !selection.is_collapsed()
-        {
-            let (has_text, _, _) = self.resolve_selection_meta(selection);
-
-            if has_text {
-                self.selection_menu_open = true;
-                self.clear_selection_context_menu();
-
-                window.focus(&self.focus_handle, cx);
-            } else {
-                self.selection = None;
-                self.selection_menu_open = false;
-                self.clear_selection_context_menu();
-                cx.emit(ChatViewEvent::FocusComposer);
-            }
-        } else {
-            self.selection = None;
-            self.selection_menu_open = false;
-            self.clear_selection_context_menu();
-            cx.emit(ChatViewEvent::FocusComposer);
-        }
-
-        cx.notify();
+        self.finalize_drag_selection(true, window, cx);
     }
 
     pub(super) fn resolve_selection_meta(
         &self,
         selection: &TranscriptSelection,
     ) -> (bool, Option<DetectedTarget>, bool) {
-        if let Some(cached) = self.cached_selection_meta.borrow().as_ref()
+        if let Some(cached) = self.selection.cached_meta.borrow().as_ref()
             && cached.selection == *selection
-            && cached.rows_generation == self.rows_generation
+            && cached.rows_generation == self.row_cache.rows_generation
         {
             return (
                 cached.has_text,
@@ -705,37 +681,38 @@ impl ChatView {
             );
         }
 
+        let rows = self.transcript.grouper.rows();
+
         let has_text = has_non_whitespace_selection(
-            self.grouper.rows(),
+            rows,
             selection,
-            &self.expanded_code_blocks,
-            &self.disclosures,
+            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.animated,
         );
 
-        let detected = if has_text {
-            extract_selected_text_prefix(
-                self.grouper.rows(),
-                selection,
-                &self.expanded_code_blocks,
-                &self.disclosures,
-                MAX_SELECTION_TARGET_SCAN_CHARS,
-            )
-            .and_then(|prefix| detect_target_from_selection(&prefix))
-        } else {
-            None
-        };
+        let detected = has_text
+            .then(|| {
+                extract_selected_text_prefix(
+                    rows,
+                    selection,
+                    &self.disclosures.expanded_code_blocks,
+                    &self.disclosures.animated,
+                    MAX_SELECTION_TARGET_SCAN_CHARS,
+                )
+                .and_then(|prefix| detect_target_from_selection(&prefix))
+            })
+            .flatten();
 
-        let in_shell_block = if has_text {
-            self.selection_registry
+        let in_shell_block = has_text
+            && self
+                .selection
+                .registry
                 .borrow()
-                .selection_in_shell_code_block(selection)
-        } else {
-            false
-        };
+                .selection_in_shell_code_block(selection);
 
-        *self.cached_selection_meta.borrow_mut() = Some(CachedSelectionMeta {
+        *self.selection.cached_meta.borrow_mut() = Some(CachedSelectionMeta {
             selection: selection.clone(),
-            rows_generation: self.rows_generation,
+            rows_generation: self.row_cache.rows_generation,
             has_text,
             detected: detected.clone(),
             in_shell_block,
@@ -750,102 +727,51 @@ impl ChatView {
         in_shell_block: bool,
         cx: &Context<Self>,
     ) -> (Option<DetectedTarget>, SelectionMenuCallbacks) {
-        let entity_copy = cx.entity().clone();
-        let entity_quote = cx.entity().clone();
+        let entity = cx.entity();
 
-        let on_ask_in_side = self.side_chat_action_enabled.then(|| {
-            let entity_side = cx.entity().clone();
-
-            Rc::new(move |_window: &mut Window, cx: &mut App| {
-                entity_side.update(cx, |this, cx| {
-                    this.extract_selected_text_for_action(cx, |text, this, cx| {
-                        this.clear_selection(cx);
-                        cx.emit(ChatViewEvent::AskInSideChat(text));
-                    });
-                });
-            }) as Rc<dyn Fn(&mut Window, &mut App)>
-        });
-
-        let on_send_to_terminal = in_shell_block.then(|| {
-            let entity_term = cx.entity().clone();
-
-            Rc::new(move |_window: &mut Window, cx: &mut App| {
-                entity_term.update(cx, |this, cx| {
-                    this.extract_selected_text_for_action(cx, |text, this, cx| {
-                        this.clear_selection(cx);
-                        cx.emit(ChatViewEvent::SendToTerminal(text));
-                    });
-                });
-            }) as Rc<dyn Fn(&mut Window, &mut App)>
-        });
-
-        let on_open_file = match &detected {
+        let (on_open_file, on_add_reference, on_open_url) = match &detected {
             Some(DetectedTarget::LocalFile { file_path, .. }) => {
-                let entity_open = cx.entity().clone();
-                let path = file_path.clone();
+                let entity_ref = entity.clone();
+                let ref_path = file_path.clone();
 
-                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    let path = path.clone();
-                    entity_open.update(cx, |this, cx| {
-                        this.dismiss_floating_menus(cx);
-                        cx.emit(ChatViewEvent::OpenFile(path));
-                    });
-                }) as Rc<dyn Fn(&mut Window, &mut App)>)
-            }
-            _ => None,
-        };
-
-        let on_add_reference = match &detected {
-            Some(DetectedTarget::LocalFile { file_path, .. }) => {
-                let entity_ref = cx.entity().clone();
-                let path = file_path.clone();
-
-                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    let path = path.clone();
+                let add_ref: SelectionMenuAction = Rc::new(move |_window, cx| {
+                    let path = ref_path.clone();
                     entity_ref.update(cx, |this, cx| {
                         this.clear_selection(cx);
                         cx.emit(ChatViewEvent::AddFileReference(path));
                     });
-                }) as Rc<dyn Fn(&mut Window, &mut App)>)
-            }
-            _ => None,
-        };
+                });
 
-        let on_open_url = match &detected {
-            Some(DetectedTarget::ExternalUrl { url, .. }) => {
-                let entity_url = cx.entity().clone();
-                let url = url.clone();
-
-                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    let url = url.clone();
-                    entity_url.update(cx, |this, cx| {
-                        this.dismiss_floating_menus(cx);
-                        cx.emit(ChatViewEvent::OpenUrl(url));
-                    });
-                }) as Rc<dyn Fn(&mut Window, &mut App)>)
+                (
+                    Some(menu_dismiss_emit(
+                        &entity,
+                        file_path.clone(),
+                        ChatViewEvent::OpenFile,
+                    )),
+                    Some(add_ref),
+                    None,
+                )
             }
-            _ => None,
+            Some(DetectedTarget::ExternalUrl { url, .. }) => (
+                None,
+                None,
+                Some(menu_dismiss_emit(
+                    &entity,
+                    url.clone(),
+                    ChatViewEvent::OpenUrl,
+                )),
+            ),
+            None => (None, None, None),
         };
 
         let callbacks = SelectionMenuCallbacks {
-            on_copy: Rc::new(move |_window, cx| {
-                entity_copy.update(cx, |this, cx| {
-                    this.extract_selected_text_for_action(cx, |text, this, cx| {
-                        this.dismiss_floating_menus(cx);
-                        cx.emit(ChatViewEvent::CopyText(text));
-                    });
-                });
-            }),
-            on_quote: Rc::new(move |_window, cx| {
-                entity_quote.update(cx, |this, cx| {
-                    this.extract_selected_text_for_action(cx, |text, this, cx| {
-                        this.clear_selection(cx);
-                        cx.emit(ChatViewEvent::QuoteSelection(text));
-                    });
-                });
-            }),
-            on_ask_in_side,
-            on_send_to_terminal,
+            on_copy: selection_extract_action(&entity, false, ChatViewEvent::CopyText),
+            on_quote: selection_extract_action(&entity, true, ChatViewEvent::QuoteSelection),
+            on_ask_in_side: self
+                .side_chat_action_enabled
+                .then(|| selection_extract_action(&entity, true, ChatViewEvent::AskInSideChat)),
+            on_send_to_terminal: in_shell_block
+                .then(|| selection_extract_action(&entity, true, ChatViewEvent::SendToTerminal)),
             on_open_file,
             on_add_reference,
             on_open_url,
@@ -869,7 +795,7 @@ impl ChatView {
         let key = event.keystroke.key.as_str();
 
         if key == "escape" {
-            if let Some(menu) = self.popup_menu.take() {
+            if let Some(menu) = self.selection.popup_menu.take() {
                 cx.stop_propagation();
                 if !matches!(menu, TranscriptPopupMenu::SelectionContext(_)) {
                     cx.emit(ChatViewEvent::FocusComposer);
@@ -878,7 +804,7 @@ impl ChatView {
                 return;
             }
 
-            if self.selection.is_some() || self.selection_menu_open {
+            if self.selection.range.is_some() || self.selection.menu_open {
                 cx.stop_propagation();
                 self.clear_selection(cx);
                 cx.emit(ChatViewEvent::FocusComposer);
@@ -897,8 +823,8 @@ impl ChatView {
             cx.stop_propagation();
 
             self.extract_selected_text_for_action(cx, |text, this, cx| {
-                this.selection_menu_open = false;
-                this.clear_selection_context_menu();
+                this.selection.menu_open = false;
+                this.selection.clear_selection_context_menu();
                 cx.emit(ChatViewEvent::CopyText(text));
                 cx.notify();
             });
@@ -906,14 +832,10 @@ impl ChatView {
     }
 
     pub(super) fn reconcile_selection_after_rows_changed(&mut self) {
-        if let Some(selection) = self.selection.as_mut()
-            && !selection.reconcile_row_indices_from_map(&self.cached_row_index_by_key)
+        if let Some(selection) = self.selection.range.as_mut()
+            && !selection.reconcile_row_indices_from_map(&self.row_cache.row_index_by_key)
         {
-            self.selection = None;
-            self.selection_menu_open = false;
-            self.clear_selection_context_menu();
-            self.selection_extract_seq = self.selection_extract_seq.wrapping_add(1);
-            *self.cached_selection_meta.borrow_mut() = None;
+            self.selection.clear_range_and_context();
         }
     }
 }
@@ -937,18 +859,18 @@ mod tests {
     };
 
     fn snapshot_with_user_messages(count: usize) -> ChatSnapshot {
-        let mut items = Vec::with_capacity(count);
-
-        for idx in 0..count {
-            items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                id: TranscriptItemId::from(format!("u-{idx}")),
-                turn: idx as u32 + 1,
-                text: format!("Message line {idx}"),
-                attachments: Vec::new(),
-                references: None,
-                created_at_ms: 1000 + idx as u64,
-            })));
-        }
+        let items = (0..count)
+            .map(|idx| {
+                TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from(format!("u-{idx}")),
+                    turn: idx as u32 + 1,
+                    text: format!("Message line {idx}"),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 1000 + idx as u64,
+                }))
+            })
+            .collect();
 
         ChatSnapshot {
             chat_id: ChatId::from("chat-selection-test"),
@@ -990,7 +912,7 @@ mod tests {
         });
 
         let full_selection = view.read_with(cx, |view, _| {
-            let rows = view.grouper.rows();
+            let rows = view.transcript.grouper.rows();
             let last_idx = rows.len() - 1;
 
             TranscriptSelection {
@@ -1010,7 +932,7 @@ mod tests {
         });
 
         let expected = view.update(cx, |view, _| {
-            view.selection = Some(full_selection.clone());
+            view.selection.range = Some(full_selection.clone());
             assert!(view.selection_needs_async_extract());
             assert!(view.has_non_whitespace_selection());
             view.selected_text()

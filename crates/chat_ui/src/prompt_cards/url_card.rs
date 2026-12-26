@@ -8,11 +8,11 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{UrlDecision, UrlPrompt};
-use nmd_ui::{ActiveTheme, Button, Disableable, IconName, UiSize, blend_hsla};
+use nmd_ui::{ActiveTheme, Button, Disableable, IconName, StyledExt, UiSize, blend_hsla};
 
 use super::{
-    PromptSubagentContext, UrlRespondFn, prompt_card_shell, render_dismissible_prompt_header,
-    render_subagent_pill,
+    PromptSubagentContext, UrlRespondFn, debug_wrap, prompt_card_box, prompt_code_box,
+    prompt_footer_row, render_dismissible_prompt_header, render_subagent_pill,
 };
 
 /// Renders an external URL elicitation approval card (supports stacking multiple pending requests).
@@ -24,7 +24,6 @@ pub fn render_url_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let surface = theme.elevated_surface();
     let border_color = blend_hsla(theme.border_strong, theme.accent, 0.4);
     let req_id_key = &prompt.elicitation_request_id;
 
@@ -43,9 +42,13 @@ pub fn render_url_card(
         .into_iter()
         .collect();
 
-    let req_cancel = prompt.elicitation_request_id.clone();
-    let respond_cancel = Rc::clone(&on_respond);
-    let url_cancel_dbg = prompt.elicitation_request_id.clone();
+    let respond_with = |decision: UrlDecision| {
+        let req_id = prompt.elicitation_request_id.clone();
+        let respond = Rc::clone(&on_respond);
+        move |window: &mut _, cx: &mut _| respond(req_id.clone(), decision, window, cx)
+    };
+
+    let cancel_dbg = prompt.elicitation_request_id.clone();
 
     let header = render_dismissible_prompt_header(
         IconName::Globe,
@@ -54,51 +57,31 @@ pub fn render_url_card(
         prompt.message.clone(),
         badges,
         SharedString::from(format!("url-cancel-{req_id_key}")),
-        move || format!("url-cancel:{url_cancel_dbg}"),
+        move || format!("url-cancel:{cancel_dbg}"),
         submitting,
-        move |window, cx| {
-            respond_cancel(req_cancel.clone(), UrlDecision::Cancelled, window, cx);
-        },
+        respond_with(UrlDecision::Cancelled),
         theme,
     );
 
-    let req_decline = prompt.elicitation_request_id.clone();
-    let respond_decline = Rc::clone(&on_respond);
-    let req_accept = prompt.elicitation_request_id.clone();
-    let respond_accept = Rc::clone(&on_respond);
-    let url_decline_dbg = prompt.elicitation_request_id.clone();
+    let decline_dbg = prompt.elicitation_request_id.clone();
+    let on_decline = respond_with(UrlDecision::Declined);
+    let on_accept = respond_with(UrlDecision::Accepted);
 
-    let footer = div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(6.0))
-        .pt(px(2.0))
-        .child(
-            div()
-                .debug_selector(|| "url-decline-btn".to_string())
-                .child(
-                    div()
-                        .debug_selector(move || format!("url-decline:{url_decline_dbg}"))
-                        .child(
-                            Button::new(
-                                SharedString::from(format!("url-decline-{req_id_key}")),
-                                tr!(cx, "prompt.decline"),
-                            )
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .disabled(submitting)
-                            .on_click(move |_event, window, cx| {
-                                respond_decline(
-                                    req_decline.clone(),
-                                    UrlDecision::Declined,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                ),
-        )
+    let footer = prompt_footer_row(false)
+        .child(debug_wrap(
+            || "url-decline-btn".to_string(),
+            debug_wrap(
+                move || format!("url-decline:{decline_dbg}"),
+                Button::new(
+                    SharedString::from(format!("url-decline-{req_id_key}")),
+                    tr!(cx, "prompt.decline"),
+                )
+                .size(UiSize::Sm)
+                .ghost()
+                .disabled(submitting)
+                .on_click(move |_, window, cx| on_decline(window, cx)),
+            ),
+        ))
         .child(
             Button::new(
                 SharedString::from(format!("url-accept-{req_id_key}")),
@@ -110,27 +93,19 @@ pub fn render_url_card(
             .primary()
             .loading(submitting)
             .disabled(submitting)
-            .on_click(move |_event, window, cx| {
-                respond_accept(req_accept.clone(), UrlDecision::Accepted, window, cx);
-            }),
+            .on_click(move |_, window, cx| on_accept(window, cx)),
         );
 
-    prompt_card_shell(border_color, surface, theme)
+    prompt_card_box(border_color, theme)
         .debug_selector(|| "url-prompt-card".to_string())
-        .gap(px(8.0))
-        .p(px(12.0))
         .child(header)
         .child(
-            div()
+            prompt_code_box(theme)
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .px(px(10.0))
                 .py(px(6.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_code)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.5))
                 .child(
@@ -142,11 +117,7 @@ pub fn render_url_card(
                 )
                 .child(
                     div()
-                        .min_w_0()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .ellipsis()
                         .text_color(theme.fg_muted)
                         .child(prompt.url.clone()),
                 ),

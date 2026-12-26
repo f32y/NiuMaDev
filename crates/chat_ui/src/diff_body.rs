@@ -18,12 +18,12 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use two_face::theme::EmbeddedThemeName;
 
+use crate::cache_util::hash_hsla;
 use crate::diff_stats::{DiffLineType, DiffPreviewLine, FileDiffSummary};
 use crate::diff_theme::DiffThemeColors;
 use crate::highlight::{
-    DIFF_HIGHLIGHT_CHUNK_LINES, DiffHighlightLookup, HighlightRequest, HighlightRun,
-    HighlightedDiffLines, dispatch_highlight_requests_for_view, peek_or_queue_diff_chunk_highlight,
-    resolve_syntax_theme,
+    DIFF_HIGHLIGHT_CHUNK_LINES, DiffHighlightLookup, HighlightRun, HighlightedDiffLines,
+    dispatch_highlight_requests_for_view, peek_or_queue_diff_chunk_highlight, resolve_syntax_theme,
 };
 
 pub const DIFF_ROW_HEIGHT_PX: f32 = 18.0;
@@ -33,7 +33,6 @@ pub const DIFF_SHAPED_LINE_CACHE_CAPACITY: usize = 2_048;
 const DIFF_SHAPED_CODE_GEN_LIMIT: usize = DIFF_SHAPED_LINE_CACHE_CAPACITY / 2;
 const DIFF_GUTTER_CACHE_GEN_LIMIT: usize = 512;
 const DIFF_SEPARATOR_CACHE_LIMIT: usize = 64;
-
 const MAX_SHAPED_CODE_LINE_BYTES: usize = 4 * 1024;
 const DIFF_PAD_X_PX: f32 = 8.0;
 const DIFF_COL_GAP_PX: f32 = 6.0;
@@ -41,41 +40,33 @@ const DIFF_MARKER_WIDTH_PX: f32 = 12.0;
 const DIFF_GUTTER_RIGHT_PAD_PX: f32 = 4.0;
 const DIFF_GUTTER_FONT_SIZE_PX: f32 = 11.0;
 const DIFF_SEPARATOR_PAD_X_PX: f32 = 10.0;
+const GUTTER_STYLE_SALT: u64 = 0x1111_2222_3333_4444;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ShapedFontKey {
+    theme_key: u64,
+    font_hash: u64,
+    font_size_bits: u32,
+    scale_bits: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct DiffShapedLineKey {
     content_hash: u64,
     line_idx: u32,
-    theme_key: u64,
-    font_hash: u64,
-    font_size_bits: u32,
-    scale_bits: u32,
+    font: ShapedFontKey,
     has_highlights: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct DiffGutterKey {
-    style_key: u64,
-    font_hash: u64,
-    font_size_bits: u32,
-    scale_bits: u32,
+    font: ShapedFontKey,
     value: u32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DiffMarkerKey {
-    theme_key: u64,
-    font_hash: u64,
-    font_size_bits: u32,
-    scale_bits: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct DiffSeparatorKey {
-    theme_key: u64,
-    font_hash: u64,
-    font_size_bits: u32,
-    scale_bits: u32,
+    font: ShapedFontKey,
     is_label: bool,
     text: SharedString,
 }
@@ -84,7 +75,7 @@ struct DiffShapedLineCache {
     code: TwoGenCache<DiffShapedLineKey, ShapedLine>,
     gutter: TwoGenCache<DiffGutterKey, ShapedLine>,
     separators: FxHashMap<DiffSeparatorKey, ShapedLine>,
-    markers: [Option<(DiffMarkerKey, ShapedLine)>; 2],
+    markers: [Option<(ShapedFontKey, ShapedLine)>; 2],
 }
 
 impl Default for DiffShapedLineCache {
@@ -131,7 +122,7 @@ impl DiffShapedLineCache {
         self.gutter.get_or_insert_with(key, || {
             shape_single_run(
                 SharedString::from(line_num.to_string()),
-                px(f32::from_bits(key.font_size_bits)),
+                key.font.font_size_bits,
                 font,
                 color,
                 window,
@@ -142,20 +133,19 @@ impl DiffShapedLineCache {
     fn get_or_shape_marker(
         &mut self,
         slot: usize,
-        key: DiffMarkerKey,
+        key: ShapedFontKey,
         symbol: &'static str,
         font: &Font,
         color: Hsla,
         window: &mut Window,
     ) -> &ShapedLine {
-        let hit = self.markers[slot]
+        if !self.markers[slot]
             .as_ref()
-            .is_some_and(|(cached_key, _)| *cached_key == key);
-
-        if !hit {
+            .is_some_and(|(cached_key, _)| *cached_key == key)
+        {
             let shaped = shape_single_run(
                 SharedString::new_static(symbol),
-                px(f32::from_bits(key.font_size_bits)),
+                key.font_size_bits,
                 font,
                 color,
                 window,
@@ -182,7 +172,7 @@ impl DiffShapedLineCache {
 
         let shaped = shape_single_run(
             key.text.clone(),
-            px(f32::from_bits(key.font_size_bits)),
+            key.font.font_size_bits,
             font,
             color,
             window,
@@ -196,10 +186,6 @@ impl DiffShapedLineCache {
         self.gutter.clear();
         self.separators.clear();
         self.markers = [None, None];
-    }
-
-    fn code_len(&self) -> usize {
-        self.code.len()
     }
 }
 
@@ -215,7 +201,7 @@ pub fn clear_diff_shaped_line_cache() {
 
 /// Returns the current number of cached shaped code lines on the calling thread.
 pub fn diff_shaped_line_cache_len() -> usize {
-    DIFF_SHAPED_LINE_CACHE.with(|cache| cache.borrow().code_len())
+    DIFF_SHAPED_LINE_CACHE.with(|cache| cache.borrow().code.len())
 }
 
 /// Computes the exact fixed layout height for `line_count` visible diff rows.
@@ -231,13 +217,9 @@ pub fn compute_visible_row_range(
     clip_bottom: f32,
     total_rows: usize,
 ) -> Range<usize> {
-    if total_rows == 0 || clip_bottom <= clip_top {
-        return 0..0;
-    }
-
     let body_top = body_origin_y + DIFF_BODY_PADDING_Y_PX;
 
-    if clip_bottom <= body_top {
+    if total_rows == 0 || clip_bottom <= clip_top || clip_bottom <= body_top {
         return 0..0;
     }
 
@@ -263,17 +245,14 @@ pub fn compute_visible_row_range(
 
 /// Estimates gutter column width in `O(1)` from the largest trailing line number.
 pub fn compute_gutter_width(lines: &[DiffPreviewLine], visible_limit: usize) -> f32 {
-    let count = lines.len().min(visible_limit);
-    let mut max_num = 0usize;
-
-    for line in lines[..count].iter().rev().take(16) {
-        if let Some(n) = line.old_line {
-            max_num = max_num.max(n);
-        }
-        if let Some(n) = line.new_line {
-            max_num = max_num.max(n);
-        }
-    }
+    let max_num = lines[..lines.len().min(visible_limit)]
+        .iter()
+        .rev()
+        .take(16)
+        .fold(0usize, |acc, line| {
+            acc.max(line.old_line.unwrap_or(0))
+                .max(line.new_line.unwrap_or(0))
+        });
 
     if max_num >= 100_000 {
         50.0
@@ -304,21 +283,27 @@ struct DiffBodyTheme {
 
 impl DiffBodyTheme {
     fn from_theme(theme: &Theme, diff_theme: DiffThemeColors) -> Self {
-        let code_font_size = theme.typography.code_font_size.min(12.0);
         let syntax_theme = resolve_syntax_theme(theme);
         let mut theme_hasher = DefaultHasher::new();
-        hash_hsla(theme.fg_primary, &mut theme_hasher);
-        hash_hsla(theme.fg_secondary, &mut theme_hasher);
-        hash_hsla(theme.fg_muted, &mut theme_hasher);
-        hash_hsla(diff_theme.add_fg, &mut theme_hasher);
-        hash_hsla(diff_theme.del_fg, &mut theme_hasher);
+
+        for color in [
+            theme.fg_primary,
+            theme.fg_secondary,
+            theme.fg_muted,
+            diff_theme.add_fg,
+            diff_theme.del_fg,
+        ] {
+            hash_hsla(color, &mut theme_hasher);
+        }
+
         syntax_theme.hash(&mut theme_hasher);
+
         let mut font_hasher = DefaultHasher::new();
         theme.mono_font_family.hash(&mut font_hasher);
 
         Self {
             mono_font_family: theme.mono_font_family.clone(),
-            code_font_size,
+            code_font_size: theme.typography.code_font_size.min(12.0),
             fg_primary: theme.fg_primary,
             fg_secondary: theme.fg_secondary,
             fg_muted: theme.fg_muted,
@@ -362,8 +347,6 @@ impl DiffBodyElement {
         theme: &Theme,
         diff_theme: DiffThemeColors,
     ) -> Self {
-        let clamped_limit = file.lines.len().min(visible_limit);
-
         let (highlighted_lines, enable_chunked_highlight) = match highlight_lookup {
             DiffHighlightLookup::Ready(lines) => (Some(lines), false),
             DiffHighlightLookup::Pending => (None, false),
@@ -371,12 +354,50 @@ impl DiffBodyElement {
         };
 
         Self {
+            visible_limit: file.lines.len().min(visible_limit),
             file,
-            visible_limit: clamped_limit,
             highlighted_lines,
             enable_chunked_highlight,
             theme: DiffBodyTheme::from_theme(theme, diff_theme),
         }
+    }
+
+    fn collect_visible_chunks(
+        &self,
+        row_range: &Range<usize>,
+        window: &Window,
+        cx: &mut App,
+    ) -> SmallVec<[(usize, HighlightedDiffLines); 3]> {
+        let mut visible_chunks = SmallVec::new();
+
+        if !self.enable_chunked_highlight {
+            return visible_chunks;
+        }
+
+        let first_chunk = row_range.start / DIFF_HIGHLIGHT_CHUNK_LINES;
+        let last_chunk = (row_range.end - 1) / DIFF_HIGHLIGHT_CHUNK_LINES;
+        let mut chunk_reqs = Vec::new();
+
+        for chunk_idx in first_chunk..=last_chunk {
+            let start = chunk_idx * DIFF_HIGHLIGHT_CHUNK_LINES;
+            let end = (start + DIFF_HIGHLIGHT_CHUNK_LINES).min(self.visible_limit);
+
+            if let Some(chunk_runs) = peek_or_queue_diff_chunk_highlight(
+                &self.file,
+                start,
+                end,
+                self.theme.syntax_theme,
+                &mut chunk_reqs,
+            ) {
+                visible_chunks.push((start, chunk_runs));
+            }
+        }
+
+        if !chunk_reqs.is_empty() {
+            dispatch_highlight_requests_for_view(chunk_reqs, window.current_view(), cx);
+        }
+
+        visible_chunks
     }
 }
 
@@ -400,10 +421,11 @@ impl Element for DiffBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let total_height = compute_diff_body_height(self.visible_limit);
-
         let style = Style {
-            size: size(relative(1.0).into(), px(total_height).into()),
+            size: size(
+                relative(1.0).into(),
+                px(compute_diff_body_height(self.visible_limit)).into(),
+            ),
             flex_shrink: 0.0,
             ..Style::default()
         };
@@ -435,10 +457,7 @@ impl Element for DiffBodyElement {
         if self.visible_limit == 0 {
             return;
         }
-
-        let mask = window.content_mask().bounds;
-
-        let Some(visible) = intersect_bounds(bounds, mask) else {
+        let Some(visible) = intersect_bounds(bounds, window.content_mask().bounds) else {
             return;
         };
 
@@ -446,43 +465,18 @@ impl Element for DiffBodyElement {
         let origin_y = f32::from(bounds.origin.y);
         let width = f32::from(bounds.size.width);
 
-        let clip_top = f32::from(visible.origin.y);
-        let clip_bottom = f32::from(visible.origin.y + visible.size.height);
-        let row_range =
-            compute_visible_row_range(origin_y, clip_top, clip_bottom, self.visible_limit);
+        let row_range = compute_visible_row_range(
+            origin_y,
+            f32::from(visible.origin.y),
+            f32::from(visible.origin.y + visible.size.height),
+            self.visible_limit,
+        );
 
         if row_range.is_empty() {
             return;
         }
 
-        // For oversized expanded diffs (> 128 KiB), highlight only visible 128-line chunks lazily.
-        let mut visible_chunks: SmallVec<[(usize, HighlightedDiffLines); 3]> = SmallVec::new();
-
-        if self.enable_chunked_highlight {
-            let first_chunk = row_range.start / DIFF_HIGHLIGHT_CHUNK_LINES;
-            let last_chunk = (row_range.end - 1) / DIFF_HIGHLIGHT_CHUNK_LINES;
-            let mut chunk_reqs: Vec<HighlightRequest> = Vec::new();
-
-            for chunk_idx in first_chunk..=last_chunk {
-                let start = chunk_idx * DIFF_HIGHLIGHT_CHUNK_LINES;
-                let end = (start + DIFF_HIGHLIGHT_CHUNK_LINES).min(self.visible_limit);
-
-                if let Some(chunk_runs) = peek_or_queue_diff_chunk_highlight(
-                    &self.file,
-                    start,
-                    end,
-                    self.theme.syntax_theme,
-                    &mut chunk_reqs,
-                ) {
-                    visible_chunks.push((start, chunk_runs));
-                }
-            }
-
-            if !chunk_reqs.is_empty() {
-                dispatch_highlight_requests_for_view(chunk_reqs, window.current_view(), cx);
-            }
-        }
-
+        let visible_chunks = self.collect_visible_chunks(&row_range, window, cx);
         let gutter_w = compute_gutter_width(&self.file.lines, self.visible_limit);
         let old_gutter_left = origin_x + DIFF_PAD_X_PX;
         let old_gutter_right = old_gutter_left + gutter_w;
@@ -494,241 +488,177 @@ impl Element for DiffBodyElement {
         let code_right = (origin_x + width - DIFF_PAD_X_PX).max(code_x);
 
         let base_font = self.theme.base_font();
-        let gutter_color = with_alpha_scale(self.theme.fg_muted, 0.75);
+        let gutter_color = self.theme.fg_muted.opacity(0.75);
         let scale_bits = window.scale_factor().to_bits();
-        let gutter_size_bits = DIFF_GUTTER_FONT_SIZE_PX.to_bits();
-        let code_size_bits = self.theme.code_font_size.to_bits();
 
-        // Single thread-local cache borrow spanning both paint passes so each visible row pays
-        // zero RefCell overhead and returns `&ShapedLine` without cloning.
+        let code_font_key = ShapedFontKey {
+            theme_key: self.theme.theme_key,
+            font_hash: self.theme.font_hash,
+            font_size_bits: self.theme.code_font_size.to_bits(),
+            scale_bits,
+        };
+
+        let sep_font_key = ShapedFontKey {
+            font_size_bits: DIFF_GUTTER_FONT_SIZE_PX.to_bits(),
+            ..code_font_key
+        };
+        let gutter_font_key = ShapedFontKey {
+            theme_key: self.theme.theme_key ^ GUTTER_STYLE_SALT,
+            ..sep_font_key
+        };
+
         DIFF_SHAPED_LINE_CACHE.with(|cache_cell| {
             let mut cache = cache_cell.borrow_mut();
-
-            // Pass 1: row backgrounds, coalesced gutter divider, hunk separators,
-            // line numbers, and +/- markers.
             let mut divider_run_start: Option<f32> = None;
 
             let flush_divider_run = |start: &mut Option<f32>, end_y: f32, window: &mut Window| {
-                if let Some(top_y) = start.take() {
-                    let h = end_y - top_y;
-
-                    if h > 0.5 {
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(divider_x), px(top_y)), size(px(1.0), px(h))),
-                            self.theme.border_subtle,
-                        ));
-                    }
+                if let Some(top_y) = start.take()
+                    && end_y - top_y > 0.5
+                {
+                    paint_rect(
+                        divider_x,
+                        top_y,
+                        1.0,
+                        end_y - top_y,
+                        self.theme.border_subtle,
+                        window,
+                    );
                 }
             };
 
+            // Pass 1: row backgrounds, coalesced gutter divider, hunk separators,
+            // line numbers, and +/- markers.
             for row_idx in row_range.clone() {
                 let line = &self.file.lines[row_idx];
-                let row_y = origin_y + DIFF_BODY_PADDING_Y_PX + row_idx as f32 * DIFF_ROW_HEIGHT_PX;
+                let y = row_top_y(origin_y, row_idx);
 
                 match line.ty {
                     DiffLineType::HunkSeparator { omitted } => {
-                        flush_divider_run(&mut divider_run_start, row_y, window);
+                        flush_divider_run(&mut divider_run_start, y, window);
 
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(px(origin_x), px(row_y + 1.0)),
-                                size(px(width), px(DIFF_ROW_HEIGHT_PX - 2.0)),
-                            ),
+                        paint_rect(
+                            origin_x,
+                            y + 1.0,
+                            width,
+                            DIFF_ROW_HEIGHT_PX - 2.0,
                             self.theme.bg_control,
-                        ));
-
-                        let header_key = DiffSeparatorKey {
-                            theme_key: self.theme.theme_key,
-                            font_hash: self.theme.font_hash,
-                            font_size_bits: gutter_size_bits,
-                            scale_bits,
-                            is_label: false,
-                            text: line.text.clone(),
-                        };
+                            window,
+                        );
 
                         let header_shaped = cache.get_or_shape_separator(
-                            header_key,
+                            DiffSeparatorKey {
+                                font: sep_font_key,
+                                is_label: false,
+                                text: line.text.clone(),
+                            },
                             &base_font,
                             gutter_color,
                             window,
                         );
-                        let header_w = f32::from(header_shaped.width);
-                        let header_x =
-                            (origin_x + width - DIFF_SEPARATOR_PAD_X_PX - header_w).max(origin_x);
 
-                        let _ = header_shaped.paint(
-                            point(px(header_x), px(row_y)),
-                            px(DIFF_ROW_HEIGHT_PX),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
+                        let header_x = (origin_x + width
+                            - DIFF_SEPARATOR_PAD_X_PX
+                            - f32::from(header_shaped.width))
+                        .max(origin_x);
+                        paint_diff_line(header_shaped, header_x, y, window, cx);
 
                         let left_x = origin_x + DIFF_SEPARATOR_PAD_X_PX;
                         let left_max_w = (header_x - left_x - 10.0).max(0.0);
+                        let sep_clip = Bounds::new(
+                            point(px(left_x), px(y)),
+                            size(px(left_max_w), px(DIFF_ROW_HEIGHT_PX)),
+                        );
 
-                        if left_max_w > 4.0 {
-                            let sep_clip = Bounds::new(
-                                point(px(left_x), px(row_y)),
-                                size(px(left_max_w), px(DIFF_ROW_HEIGHT_PX)),
-                            );
+                        if left_max_w > 4.0
+                            && let Some(clamped_sep) = intersect_bounds(sep_clip, visible)
+                        {
+                            let omitted_label = if omitted > 0 {
+                                SharedString::from(format!(
+                                    "⋯ {}",
+                                    tr!(cx, "chat.unchanged_lines", count = omitted)
+                                ))
+                            } else {
+                                SharedString::from(format!("⋯ {}", line.text))
+                            };
 
-                            if let Some(clamped_sep) = intersect_bounds(sep_clip, visible) {
-                                let omitted_label = if omitted > 0 {
-                                    SharedString::from(format!(
-                                        "⋯ {}",
-                                        tr!(cx, "chat.unchanged_lines", count = omitted)
-                                    ))
-                                } else {
-                                    SharedString::from(format!("⋯ {}", line.text))
-                                };
-
-                                let label_key = DiffSeparatorKey {
-                                    theme_key: self.theme.theme_key,
-                                    font_hash: self.theme.font_hash,
-                                    font_size_bits: gutter_size_bits,
-                                    scale_bits,
+                            let label_shaped = cache.get_or_shape_separator(
+                                DiffSeparatorKey {
+                                    font: sep_font_key,
                                     is_label: true,
                                     text: omitted_label,
-                                };
+                                },
+                                &base_font,
+                                self.theme.fg_muted,
+                                window,
+                            );
 
-                                let label_shaped = cache.get_or_shape_separator(
-                                    label_key,
-                                    &base_font,
-                                    self.theme.fg_muted,
-                                    window,
-                                );
-
-                                window.with_content_mask(
-                                    Some(ContentMask::new(clamped_sep)),
-                                    |window| {
-                                        let _ = label_shaped.paint(
-                                            point(px(left_x), px(row_y)),
-                                            px(DIFF_ROW_HEIGHT_PX),
-                                            TextAlign::Left,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                );
-                            }
+                            window
+                                .with_content_mask(Some(ContentMask::new(clamped_sep)), |window| {
+                                    paint_diff_line(label_shaped, left_x, y, window, cx)
+                                });
                         }
                     }
                     DiffLineType::Context | DiffLineType::Added | DiffLineType::Removed => {
-                        if divider_run_start.is_none() {
-                            divider_run_start = Some(row_y);
-                        }
+                        divider_run_start.get_or_insert(y);
 
                         let row_bg = match line.ty {
                             DiffLineType::Added => Some(self.theme.add_bg),
                             DiffLineType::Removed => Some(self.theme.del_bg),
-                            DiffLineType::Context => None,
-                            DiffLineType::HunkSeparator { .. } => unreachable!(),
+                            _ => None,
                         };
 
                         if let Some(bg) = row_bg {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px(origin_x), px(row_y)),
-                                    size(px(width), px(DIFF_ROW_HEIGHT_PX)),
-                                ),
-                                bg,
-                            ));
+                            paint_rect(origin_x, y, width, DIFF_ROW_HEIGHT_PX, bg, window);
                         }
 
-                        if let Some(old_num) = line.old_line {
-                            let key = DiffGutterKey {
-                                style_key: self.theme.theme_key ^ 0x1111_2222_3333_4444,
-                                font_hash: self.theme.font_hash,
-                                font_size_bits: gutter_size_bits,
-                                scale_bits,
-                                value: old_num.min(u32::MAX as usize) as u32,
-                            };
+                        for (num, left, right) in [
+                            (line.old_line, old_gutter_left, old_gutter_right),
+                            (line.new_line, new_gutter_left, new_gutter_right),
+                        ] {
+                            if let Some(n) = num {
+                                let key = DiffGutterKey {
+                                    font: gutter_font_key,
+                                    value: n.min(u32::MAX as usize) as u32,
+                                };
 
-                            let shaped = cache.get_or_shape_gutter(
-                                key,
-                                old_num,
-                                &base_font,
-                                gutter_color,
-                                window,
-                            );
-                            let x =
-                                (old_gutter_right - f32::from(shaped.width)).max(old_gutter_left);
-
-                            let _ = shaped.paint(
-                                point(px(x), px(row_y)),
-                                px(DIFF_ROW_HEIGHT_PX),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-
-                        if let Some(new_num) = line.new_line {
-                            let key = DiffGutterKey {
-                                style_key: self.theme.theme_key ^ 0x1111_2222_3333_4444,
-                                font_hash: self.theme.font_hash,
-                                font_size_bits: gutter_size_bits,
-                                scale_bits,
-                                value: new_num.min(u32::MAX as usize) as u32,
-                            };
-
-                            let shaped = cache.get_or_shape_gutter(
-                                key,
-                                new_num,
-                                &base_font,
-                                gutter_color,
-                                window,
-                            );
-                            let x =
-                                (new_gutter_right - f32::from(shaped.width)).max(new_gutter_left);
-
-                            let _ = shaped.paint(
-                                point(px(x), px(row_y)),
-                                px(DIFF_ROW_HEIGHT_PX),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
+                                let shaped = cache.get_or_shape_gutter(
+                                    key,
+                                    n,
+                                    &base_font,
+                                    gutter_color,
+                                    window,
+                                );
+                                let x = (right - f32::from(shaped.width)).max(left);
+                                paint_diff_line(shaped, x, y, window, cx);
+                            }
                         }
 
                         let marker_spec = match line.ty {
                             DiffLineType::Added => Some((0usize, "+", self.theme.add_fg)),
                             DiffLineType::Removed => Some((1usize, "-", self.theme.del_fg)),
-                            DiffLineType::Context => None,
-                            DiffLineType::HunkSeparator { .. } => unreachable!(),
+                            _ => None,
                         };
 
                         if let Some((slot, symbol, fg)) = marker_spec {
-                            let key = DiffMarkerKey {
-                                theme_key: self.theme.theme_key,
-                                font_hash: self.theme.font_hash,
-                                font_size_bits: code_size_bits,
-                                scale_bits,
-                            };
-                            let shaped = cache
-                                .get_or_shape_marker(slot, key, symbol, &base_font, fg, window);
-
-                            let _ = shaped.paint(
-                                point(px(marker_x), px(row_y)),
-                                px(DIFF_ROW_HEIGHT_PX),
-                                TextAlign::Left,
-                                None,
+                            let shaped = cache.get_or_shape_marker(
+                                slot,
+                                code_font_key,
+                                symbol,
+                                &base_font,
+                                fg,
                                 window,
-                                cx,
                             );
+                            paint_diff_line(shaped, marker_x, y, window, cx);
                         }
                     }
                 }
             }
 
-            let final_y =
-                origin_y + DIFF_BODY_PADDING_Y_PX + row_range.end as f32 * DIFF_ROW_HEIGHT_PX;
-            flush_divider_run(&mut divider_run_start, final_y, window);
+            flush_divider_run(
+                &mut divider_run_start,
+                row_top_y(origin_y, row_range.end),
+                window,
+            );
 
             // Pass 2: paint visible code lines under one shared horizontal clip mask.
             let code_clip_raw = Bounds::new(
@@ -749,13 +679,12 @@ impl Element for DiffBodyElement {
                         continue;
                     }
 
-                    let row_y =
-                        origin_y + DIFF_BODY_PADDING_Y_PX + row_idx as f32 * DIFF_ROW_HEIGHT_PX;
+                    let y = row_top_y(origin_y, row_idx);
 
-                    let default_fg = match line.ty {
-                        DiffLineType::Context => self.theme.fg_secondary,
-                        DiffLineType::Added | DiffLineType::Removed => self.theme.fg_primary,
-                        DiffLineType::HunkSeparator { .. } => unreachable!(),
+                    let default_fg = if line.ty == DiffLineType::Context {
+                        self.theme.fg_secondary
+                    } else {
+                        self.theme.fg_primary
                     };
 
                     let line_runs: Option<&[HighlightRun]> = self
@@ -769,16 +698,12 @@ impl Element for DiffBodyElement {
                                     .and_then(|offset| runs.get(offset).map(Vec::as_slice))
                             })
                         });
-                    let has_highlights = line_runs.is_some_and(|runs| !runs.is_empty());
 
                     let cache_key = DiffShapedLineKey {
                         content_hash: self.file.content_hash,
                         line_idx: row_idx as u32,
-                        theme_key: self.theme.theme_key,
-                        font_hash: self.theme.font_hash,
-                        font_size_bits: code_size_bits,
-                        scale_bits,
-                        has_highlights,
+                        font: code_font_key,
+                        has_highlights: line_runs.is_some_and(|runs| !runs.is_empty()),
                     };
 
                     let shaped = cache.get_or_shape_code(
@@ -790,19 +715,33 @@ impl Element for DiffBodyElement {
                         default_fg,
                         window,
                     );
-
-                    let _ = shaped.paint(
-                        point(px(code_x), px(row_y)),
-                        px(DIFF_ROW_HEIGHT_PX),
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
+                    paint_diff_line(shaped, code_x, y, window, cx);
                 }
             });
         });
     }
+}
+
+fn row_top_y(origin_y: f32, row_idx: usize) -> f32 {
+    origin_y + DIFF_BODY_PADDING_Y_PX + row_idx as f32 * DIFF_ROW_HEIGHT_PX
+}
+
+fn paint_rect(x: f32, y: f32, w: f32, h: f32, bg: Hsla, window: &mut Window) {
+    window.paint_quad(fill(
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+        bg,
+    ));
+}
+
+fn paint_diff_line(shaped: &ShapedLine, x: f32, y: f32, window: &mut Window, cx: &mut App) {
+    let _ = shaped.paint(
+        point(px(x), px(y)),
+        px(DIFF_ROW_HEIGHT_PX),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
@@ -811,59 +750,44 @@ fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Option<Bounds<Pixel
     let right = f32::from(a.origin.x + a.size.width).min(f32::from(b.origin.x + b.size.width));
     let bottom = f32::from(a.origin.y + a.size.height).min(f32::from(b.origin.y + b.size.height));
 
-    if right <= left || bottom <= top {
-        return None;
-    }
-
-    Some(Bounds::new(
-        point(px(left), px(top)),
-        size(px(right - left), px(bottom - top)),
-    ))
+    (right > left && bottom > top).then(|| {
+        Bounds::new(
+            point(px(left), px(top)),
+            size(px(right - left), px(bottom - top)),
+        )
+    })
 }
 
-fn with_alpha_scale(color: Hsla, scale: f32) -> Hsla {
-    Hsla {
-        a: (color.a * scale).clamp(0.0, 1.0),
-        ..color
-    }
-}
-
-fn hash_hsla(color: Hsla, state: &mut DefaultHasher) {
-    color.h.to_bits().hash(state);
-    color.s.to_bits().hash(state);
-    color.l.to_bits().hash(state);
-    color.a.to_bits().hash(state);
-}
-
-fn shape_single_run(
-    text: SharedString,
-    font_size: Pixels,
-    font: &Font,
-    color: Hsla,
-    window: &mut Window,
-) -> ShapedLine {
-    let run = TextRun {
-        len: text.len(),
+fn plain_text_run(len: usize, font: &Font, color: Hsla) -> TextRun {
+    TextRun {
+        len,
         font: font.clone(),
         color,
         background_color: None,
         underline: None,
         strikethrough: None,
-    };
+    }
+}
 
+fn shape_single_run(
+    text: SharedString,
+    font_size_bits: u32,
+    font: &Font,
+    color: Hsla,
+    window: &mut Window,
+) -> ShapedLine {
+    let run = plain_text_run(text.len(), font, color);
     window
         .text_system()
-        .shape_line(text, font_size, &[run], None)
+        .shape_line(text, px(f32::from_bits(font_size_bits)), &[run], None)
 }
 
 fn cap_code_line_text(text: &SharedString) -> SharedString {
     if text.len() <= MAX_SHAPED_CODE_LINE_BYTES {
         return text.clone();
     }
-
     let raw = text.as_ref();
     let end = raw.floor_char_boundary(MAX_SHAPED_CODE_LINE_BYTES);
-
     SharedString::from(raw[..end].to_string())
 }
 
@@ -879,14 +803,7 @@ pub(crate) fn build_code_text_runs(
         return Vec::new();
     }
     let Some(hl_runs) = highlights.filter(|runs| !runs.is_empty()) else {
-        return vec![TextRun {
-            len: total_len,
-            font: base_font.clone(),
-            color: default_fg,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        }];
+        return vec![plain_text_run(total_len, base_font, default_fg)];
     };
 
     let mut out = Vec::with_capacity(hl_runs.len() * 2 + 1);
@@ -899,16 +816,8 @@ pub(crate) fn build_code_text_runs(
         if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
             continue;
         }
-
         if start > cursor {
-            out.push(TextRun {
-                len: start - cursor,
-                font: base_font.clone(),
-                color: default_fg,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            });
+            out.push(plain_text_run(start - cursor, base_font, default_fg));
         }
 
         let mut font = base_font.clone();
@@ -933,14 +842,7 @@ pub(crate) fn build_code_text_runs(
     }
 
     if cursor < total_len {
-        out.push(TextRun {
-            len: total_len - cursor,
-            font: base_font.clone(),
-            color: default_fg,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        });
+        out.push(plain_text_run(total_len - cursor, base_font, default_fg));
     }
 
     out
@@ -956,36 +858,21 @@ mod tests {
     fn visible_row_range_culls_offscreen_rows_in_o1() {
         let body_y = 100.0;
         let total = 2_000;
-
-        // Completely above viewport.
-        assert_eq!(compute_visible_row_range(body_y, 0.0, 90.0, total), 0..0);
-
-        // Completely below viewport.
-        assert_eq!(
-            compute_visible_row_range(body_y, 50_000.0, 50_800.0, total),
-            0..0
-        );
-
-        // Partially intersecting top rows (body_top = 104.0; 104 + 10 * 18 = 284).
-        assert_eq!(
-            compute_visible_row_range(body_y, 100.0, 284.0, total),
-            0..10
-        );
-
-        // Scrolled deep into middle (rows 500..520).
         let mid_top = 104.0 + 500.0 * DIFF_ROW_HEIGHT_PX;
-        let mid_bottom = mid_top + 20.0 * DIFF_ROW_HEIGHT_PX;
-        assert_eq!(
-            compute_visible_row_range(body_y, mid_top, mid_bottom, total),
-            500..520
-        );
-
-        // Clamped at end of file.
         let tail_top = 104.0 + 1_995.0 * DIFF_ROW_HEIGHT_PX;
-        assert_eq!(
-            compute_visible_row_range(body_y, tail_top, tail_top + 500.0, total),
-            1_995..2_000
-        );
+
+        for (top, bottom, expected) in [
+            (0.0, 90.0, 0..0),
+            (50_000.0, 50_800.0, 0..0),
+            (100.0, 284.0, 0..10),
+            (mid_top, mid_top + 20.0 * DIFF_ROW_HEIGHT_PX, 500..520),
+            (tail_top, tail_top + 500.0, 1_995..2_000),
+        ] {
+            assert_eq!(
+                compute_visible_row_range(body_y, top, bottom, total),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -1025,9 +912,8 @@ mod tests {
             },
         )];
         let runs = build_code_text_runs(text, Some(&highlights), &base_font, default_fg);
-        let covered: usize = runs.iter().map(|r| r.len).sum();
 
-        assert_eq!(covered, text.len());
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].color, keyword_fg);
         assert_eq!(runs[0].font.weight, FontWeight::SEMIBOLD);

@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::mem::size_of;
-use std::ops::Range;
 
 use gpui::{Context, SharedString, Window};
 use nmd_base::id::BackgroundTaskId;
@@ -20,15 +19,57 @@ use crate::html_frame::{
 use crate::markdown::TableColWidths;
 
 impl ChatView {
+    pub(super) fn pause_tail_if_active(&self) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+    }
+
+    fn remeasure_row_at(&self, pos: usize) {
+        self.list_state.remeasure_items(pos..pos + 1);
+    }
+
+    fn remeasure_for_kind(&self, kind: DisclosureKind, raw_key: &str) {
+        if kind.remeasure_by_prefix() {
+            self.remeasure_row_by_prefix(raw_key);
+        } else {
+            self.remeasure_row_by_key(raw_key);
+        }
+    }
+
+    fn toggle_animated_disclosure(
+        &mut self,
+        kind: DisclosureKind,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.disclosures.animated.toggle(
+            kind.encode(key),
+            |this| &mut this.disclosures.animated,
+            Self::on_disclosure_unmount,
+            cx,
+        );
+    }
+
+    fn open_animated_disclosure(&mut self, encoded_key: SharedString, cx: &mut Context<Self>) {
+        self.disclosures.animated.open(
+            encoded_key,
+            |this| &mut this.disclosures.animated,
+            Self::on_disclosure_unmount,
+            cx,
+        );
+    }
+
+    fn bump_and_remeasure_prefix(&mut self, key: &str) {
+        self.row_cache.bump_rows_generation();
+        self.remeasure_row_by_prefix(key);
+    }
+
     fn on_disclosure_unmount(&mut self, namespaced_key: &SharedString, _cx: &mut Context<Self>) {
-        self.rows_generation = self.rows_generation.wrapping_add(1);
+        self.row_cache.bump_rows_generation();
 
         if let Some((kind, raw_key)) = DisclosureKind::decode(namespaced_key.as_ref()) {
-            if kind.remeasure_by_prefix() {
-                self.remeasure_row_by_prefix(raw_key);
-            } else {
-                self.remeasure_row_by_key(&SharedString::from(raw_key.to_owned()));
-            }
+            self.remeasure_for_kind(kind, raw_key);
         } else {
             self.remeasure_row_by_prefix(namespaced_key.as_ref());
         }
@@ -40,9 +81,7 @@ impl ChatView {
         key: SharedString,
         cx: &mut Context<Self>,
     ) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
+        self.pause_tail_if_active();
 
         let focus_composer = match kind {
             DisclosureKind::SubagentGroup | DisclosureKind::SubagentCard => {
@@ -52,20 +91,9 @@ impl ChatView {
             _ => true,
         };
 
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-
-        self.disclosures.toggle(
-            kind.encode(key.as_ref()),
-            |this| &mut this.disclosures,
-            Self::on_disclosure_unmount,
-            cx,
-        );
-
-        if kind.remeasure_by_prefix() {
-            self.remeasure_row_by_prefix(key.as_ref());
-        } else {
-            self.remeasure_row_by_key(&key);
-        }
+        self.row_cache.bump_rows_generation();
+        self.toggle_animated_disclosure(kind, key.as_ref(), cx);
+        self.remeasure_for_kind(kind, key.as_ref());
 
         if focus_composer {
             cx.emit(ChatViewEvent::FocusComposer);
@@ -80,24 +108,29 @@ impl ChatView {
         accessor: fn(&mut Self) -> &mut HashSet<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
+        self.pause_tail_if_active();
         let set = accessor(self);
 
         if !set.remove(&key) {
             set.insert(key.clone());
         }
 
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-        self.remeasure_row_by_prefix(&key);
+        self.bump_and_remeasure_prefix(&key);
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
     pub fn toggle_work_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
         self.toggle_disclosure(DisclosureKind::WorkGroup, key, cx);
+    }
+
+    fn open_disclosure_immediately_if_closed(&mut self, kind: DisclosureKind, key: &str) -> bool {
+        if !self.disclosures.animated.is_kind_open(kind, key) {
+            self.disclosures.animated.open_immediately(kind.encode(key));
+            true
+        } else {
+            false
+        }
     }
 
     /// Opens a `WorkGroup` and/or its inner `semantic_group` immediately for in-chat Find without
@@ -110,31 +143,17 @@ impl ChatView {
     ) -> bool {
         let mut changed = false;
 
-        if let Some(key) = work_key
-            && !self
-                .disclosures
-                .is_kind_open(DisclosureKind::WorkGroup, key.as_ref())
-        {
-            self.disclosures
-                .open_immediately(DisclosureKind::WorkGroup.encode(key.as_ref()));
-            changed = true;
+        if let Some(key) = work_key {
+            changed |= self.open_disclosure_immediately_if_closed(DisclosureKind::WorkGroup, key);
         }
-
-        if let Some(group_id) = semantic_group_id
-            && !self
-                .disclosures
-                .is_kind_open(DisclosureKind::SemanticGroup, group_id.as_ref())
-        {
-            self.disclosures
-                .open_immediately(DisclosureKind::SemanticGroup.encode(group_id.as_ref()));
-            changed = true;
+        if let Some(group_id) = semantic_group_id {
+            changed |=
+                self.open_disclosure_immediately_if_closed(DisclosureKind::SemanticGroup, group_id);
         }
 
         if changed {
-            if self.is_turn_active() {
-                self.list_state.pause_following_tail();
-            }
-            self.rows_generation = self.rows_generation.wrapping_add(1);
+            self.pause_tail_if_active();
+            self.row_cache.bump_rows_generation();
             self.remeasure_row_by_key(row_key);
         }
 
@@ -165,25 +184,19 @@ impl ChatView {
         needs_lazy_load: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
+        self.pause_tail_if_active();
 
         let opening = !self
             .disclosures
+            .animated
             .is_kind_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
 
-        self.disclosures.toggle(
-            DisclosureKind::BackgroundTask.encode(entry_key.as_ref()),
-            |this| &mut this.disclosures,
-            Self::on_disclosure_unmount,
-            cx,
-        );
+        self.toggle_animated_disclosure(DisclosureKind::BackgroundTask, entry_key.as_ref(), cx);
+        self.remeasure_row_by_key(row_key.as_ref());
 
-        self.remeasure_row_by_key(&row_key);
-
-        if opening && needs_lazy_load && !self.bg_task_outputs.contains_key(&task_id) {
-            self.bg_task_outputs
+        if opening && needs_lazy_load && !self.disclosures.bg_task_outputs.contains_key(&task_id) {
+            self.disclosures
+                .bg_task_outputs
                 .insert(task_id.clone(), BackgroundTaskOutputState::Loading);
             cx.emit(ChatViewEvent::LoadBackgroundTaskOutput {
                 chat_id: self.chat_id.clone(),
@@ -210,28 +223,31 @@ impl ChatView {
         output: Option<PreformattedInlineOutput>,
         cx: &mut Context<Self>,
     ) {
+        let outputs = &mut self.disclosures.bg_task_outputs;
+
         if let Some(preformatted) = output {
             const MAX_BG_TASK_OUTPUT_CACHE: usize = 64;
 
-            if !self.bg_task_outputs.contains_key(&task_id)
-                && self.bg_task_outputs.len() >= MAX_BG_TASK_OUTPUT_CACHE
-                && let Some(evict_id) = self.bg_task_outputs.keys().next().cloned()
+            if !outputs.contains_key(&task_id)
+                && outputs.len() >= MAX_BG_TASK_OUTPUT_CACHE
+                && let Some(evict_id) = outputs.keys().next().cloned()
             {
-                self.bg_task_outputs.remove(&evict_id);
+                outputs.remove(&evict_id);
             }
 
-            self.bg_task_outputs.insert(
+            outputs.insert(
                 task_id.clone(),
                 BackgroundTaskOutputState::Loaded(preformatted),
             );
         } else if matches!(
-            self.bg_task_outputs.get(&task_id),
+            outputs.get(&task_id),
             Some(BackgroundTaskOutputState::Loading)
         ) {
-            self.bg_task_outputs.remove(&task_id);
+            outputs.remove(&task_id);
         }
 
         let affected_keys: Vec<SharedString> = self
+            .transcript
             .grouper
             .rows()
             .iter()
@@ -257,32 +273,27 @@ impl ChatView {
     }
 
     pub fn review_diff_footer(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
+        self.pause_tail_if_active();
 
         let footer_was_open = self
             .disclosures
+            .animated
             .is_kind_open(DisclosureKind::DiffFooter, key.as_ref());
 
-        self.disclosures.open(
-            DisclosureKind::DiffFooter.encode(key.as_ref()),
-            |this| &mut this.disclosures,
-            Self::on_disclosure_unmount,
-            cx,
-        );
+        self.open_animated_disclosure(DisclosureKind::DiffFooter.encode(key.as_ref()), cx);
 
         let file_count = self
-            .cached_row_index_by_key
+            .row_cache
+            .row_index_by_key
             .get(&key)
-            .and_then(|&idx| self.grouper.get(idx))
+            .and_then(|&idx| self.transcript.grouper.get(idx))
             .and_then(|row| match row.as_ref() {
                 PreparedRow::TurnFooter(footer) => Some(footer.diff_files.len()),
                 _ => None,
             })
             .unwrap_or(0);
 
-        let visible_limit = if self.expanded_diff_file_lists.contains(&key) {
+        let visible_limit = if self.disclosures.expanded_diff_file_lists.contains(&key) {
             file_count
         } else {
             file_count.min(INITIAL_VISIBLE_DIFF_FILES)
@@ -292,27 +303,25 @@ impl ChatView {
             let file_key = DisclosureKind::DiffFile.encode(&format!("{key}-file-{file_idx}"));
 
             if footer_was_open {
-                self.disclosures.open(
-                    file_key,
-                    |this| &mut this.disclosures,
-                    Self::on_disclosure_unmount,
-                    cx,
-                );
+                self.open_animated_disclosure(file_key, cx);
             } else {
-                self.disclosures.open_immediately(file_key);
+                self.disclosures.animated.open_immediately(file_key);
             }
         }
 
-        self.remeasure_row_by_key(&key);
+        self.remeasure_row_by_key(key.as_ref());
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
     pub fn show_all_diff_files(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-        if self.expanded_diff_file_lists.insert(key.clone()) {
+        self.pause_tail_if_active();
+
+        if self
+            .disclosures
+            .expanded_diff_file_lists
+            .insert(key.clone())
+        {
             self.remeasure_row_by_key(&key);
             cx.notify();
         }
@@ -325,11 +334,19 @@ impl ChatView {
     }
 
     pub(super) fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_key_set(block_key, |this| &mut this.expanded_code_blocks, cx);
+        self.toggle_key_set(
+            block_key,
+            |this| &mut this.disclosures.expanded_code_blocks,
+            cx,
+        );
     }
 
     pub(super) fn toggle_markdown_view(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_key_set(block_key, |this| &mut this.markdown_view_toggles, cx);
+        self.toggle_key_set(
+            block_key,
+            |this| &mut this.disclosures.markdown_view_toggles,
+            cx,
+        );
     }
 
     /// Handles manual Open / Close / Reload actions for both built-in `html_render` cards and
@@ -347,7 +364,7 @@ impl ChatView {
             HtmlPreviewAction::Open { key, source } => {
                 // Guard against duplicate clicks while the preview is already loading or mounted;
                 // still allow Retry clicks when the existing frame is `Failed` or `Unavailable`.
-                if self.markdown_view_toggles.contains(&key)
+                if self.disclosures.markdown_view_toggles.contains(&key)
                     && let Some(existing) = peek_html_frame(owner_id, &key, cx)
                     && matches!(
                         existing.phase,
@@ -356,13 +373,10 @@ impl ChatView {
                 {
                     return;
                 }
-                if self.is_turn_active() {
-                    self.list_state.pause_following_tail();
-                }
 
-                self.markdown_view_toggles.insert(key.clone());
-                self.rows_generation = self.rows_generation.wrapping_add(1);
-                self.remeasure_row_by_prefix(&key);
+                self.pause_tail_if_active();
+                self.disclosures.markdown_view_toggles.insert(key.clone());
+                self.bump_and_remeasure_prefix(&key);
 
                 open_html_preview(
                     owner_id,
@@ -378,23 +392,18 @@ impl ChatView {
                 cx.notify();
             }
             HtmlPreviewAction::Close { key } => {
-                let removed_toggle = self.markdown_view_toggles.remove(&key);
+                let removed_toggle = self.disclosures.markdown_view_toggles.remove(&key);
                 let removed_frame = close_html_preview(owner_id, &key, cx);
 
                 if !removed_toggle && !removed_frame {
                     return;
                 }
-                if self.is_turn_active() {
-                    self.list_state.pause_following_tail();
-                }
 
-                self.rows_generation = self.rows_generation.wrapping_add(1);
-                self.remeasure_row_by_prefix(&key);
+                self.pause_tail_if_active();
+                self.bump_and_remeasure_prefix(&key);
                 cx.notify();
             }
-            HtmlPreviewAction::Reload { key } => {
-                reload_html_preview(owner_id, &key, cx);
-            }
+            HtmlPreviewAction::Reload { key } => reload_html_preview(owner_id, &key, cx),
         }
     }
 
@@ -403,8 +412,7 @@ impl ChatView {
         instance_key: &SharedString,
         cx: &mut Context<Self>,
     ) {
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-        self.remeasure_row_by_prefix(instance_key.as_ref());
+        self.bump_and_remeasure_prefix(instance_key.as_ref());
         cx.notify();
     }
 
@@ -413,9 +421,8 @@ impl ChatView {
         instance_key: &SharedString,
         cx: &mut Context<Self>,
     ) {
-        if self.markdown_view_toggles.remove(instance_key) {
-            self.rows_generation = self.rows_generation.wrapping_add(1);
-            self.remeasure_row_by_prefix(instance_key.as_ref());
+        if self.disclosures.markdown_view_toggles.remove(instance_key) {
+            self.bump_and_remeasure_prefix(instance_key.as_ref());
             cx.notify();
         }
     }
@@ -426,42 +433,41 @@ impl ChatView {
         next: Option<TableColWidths>,
         cx: &mut Context<Self>,
     ) {
-        if self.table_col_widths.get(&table_key) == next.as_ref() {
+        if self.disclosures.table_col_widths.get(&table_key) == next.as_ref() {
             return;
         }
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
+
+        self.pause_tail_if_active();
 
         match next {
             Some(widths) => {
-                self.table_col_widths.insert(table_key.clone(), widths);
+                self.disclosures
+                    .table_col_widths
+                    .insert(table_key.clone(), widths);
             }
             None => {
-                self.table_col_widths.remove(&table_key);
+                self.disclosures.table_col_widths.remove(&table_key);
             }
         }
 
-        self.selection_menu_open = false;
-        self.popup_menu = None;
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-        self.remeasure_row_by_prefix(&table_key);
+        self.selection.menu_open = false;
+        self.selection.popup_menu = None;
+        self.bump_and_remeasure_prefix(&table_key);
         cx.notify();
     }
 
     pub(super) fn apply_list_update(&self, update: GrouperUpdate, force_reset: bool) {
         if force_reset {
-            self.list_state.reset(self.grouper.len());
+            self.list_state.reset(self.transcript.grouper.len());
             return;
         }
 
         match update {
             GrouperUpdate::NoChange => {}
-            GrouperUpdate::Remeasure(range) => {
-                if !range.is_empty() {
-                    self.list_state.remeasure_items(range);
-                }
+            GrouperUpdate::Remeasure(range) if !range.is_empty() => {
+                self.list_state.remeasure_items(range);
             }
+            GrouperUpdate::Remeasure(_) => {}
             GrouperUpdate::Splice {
                 old_range,
                 new_count,
@@ -471,57 +477,36 @@ impl ChatView {
         }
     }
 
-    pub(super) fn remeasure_row_by_key(&self, key: &SharedString) {
-        if let Some(&pos) = self.cached_row_index_by_key.get(key) {
-            self.list_state.remeasure_items(Range {
-                start: pos,
-                end: pos + 1,
-            });
+    pub(super) fn remeasure_row_by_key(&self, key: &str) {
+        if let Some(&pos) = self.row_cache.row_index_by_key.get(key) {
+            self.remeasure_row_at(pos);
         }
     }
 
     pub(super) fn remeasure_row_by_prefix(&self, derived_key: &str) {
-        if let Some(base_key) = derived_key.strip_suffix("-user-expand")
-            && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
-        {
-            self.list_state.remeasure_items(Range {
-                start: pos,
-                end: pos + 1,
+        let fast_base = derived_key
+            .strip_suffix("-user-expand")
+            .or_else(|| derived_key.rsplit_once("-table-").map(|(base, _)| base))
+            .or_else(|| {
+                derived_key
+                    .rsplit_once("-md-html-")
+                    .or_else(|| derived_key.rsplit_once("-html-"))
+                    .map(|(base, _)| base)
             });
-            return;
-        }
-        if let Some((base_key, _)) = derived_key.rsplit_once("-table-")
-            && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
-        {
-            self.list_state.remeasure_items(Range {
-                start: pos,
-                end: pos + 1,
-            });
-            return;
-        }
-        if let Some((base_key, _)) = derived_key
-            .rsplit_once("-md-html-")
-            .or_else(|| derived_key.rsplit_once("-html-"))
-            && let Some(&pos) = self.cached_row_index_by_key.get(base_key)
-        {
-            self.list_state.remeasure_items(Range {
-                start: pos,
-                end: pos + 1,
-            });
-            return;
-        }
 
-        if let Some(pos) = self.grouper.rows().iter().position(|row| {
-            let row_key = row.key().as_ref();
-            derived_key == row_key
-                || derived_key
-                    .strip_prefix(row_key)
-                    .is_some_and(|rest| rest.starts_with('-'))
-        }) {
-            self.list_state.remeasure_items(Range {
-                start: pos,
-                end: pos + 1,
-            });
+        if let Some(pos) = fast_base
+            .and_then(|base| self.row_cache.row_index_by_key.get(base).copied())
+            .or_else(|| {
+                self.transcript.grouper.rows().iter().position(|row| {
+                    let row_key = row.key().as_ref();
+                    derived_key == row_key
+                        || derived_key
+                            .strip_prefix(row_key)
+                            .is_some_and(|rest| rest.starts_with('-'))
+                })
+            })
+        {
+            self.remeasure_row_at(pos);
         }
     }
 }

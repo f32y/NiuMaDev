@@ -11,11 +11,14 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
     ActiveTheme, Badge, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
-    ScrollArea, UiTone, render_rotating_chevron,
+    ScrollArea, StyledExt, UiTone, h_between, h_flex, h_stack, render_rotating_chevron, v_flex,
 };
 
-use crate::disclosures::{DisclosureKind, DisclosureToggleHandler};
-use crate::grouper::{PlanCardRow, PlanChipRow};
+use crate::disclosures::{
+    DisclosureKind, DisclosureState, DisclosureToggleHandler, attach_disclosure_toggle,
+};
+use crate::grouper::{PlanCardRow, PlanChipRow, count_completed_plan_steps};
+use crate::utils::{disclosure_reveal_box, inset_card, shrink0_text, text_el};
 
 pub const PLAN_CARD_RADIUS_PX: f32 = 14.0;
 pub const PLAN_CARD_PADDING_X_PX: f32 = 14.0;
@@ -78,9 +81,7 @@ pub fn render_plan_step_row(
             FontWeight::NORMAL,
         ),
         PlanStepStatus::Pending => (
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .justify_center()
                 .size(px(PLAN_STEP_ICON_SIZE_PX))
                 .child(
@@ -103,14 +104,11 @@ pub fn render_plan_step_row(
         .w_full()
         .child(div().pt(px(3.0)).flex_shrink_0().child(indicator))
         .child(
-            div()
+            text_el(PLAN_STEP_FONT_SIZE_PX, text_color, step.content.clone())
                 .flex_1()
                 .min_w_0()
-                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
                 .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
-                .font_weight(weight)
-                .text_color(text_color)
-                .child(step.content.clone()),
+                .font_weight(weight),
         );
 
     if let Some(selector) = debug_selector {
@@ -132,20 +130,15 @@ pub fn render_plan_steps_card(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let surface = theme.elevated_surface();
-
-    let mut card = div()
-        .debug_selector(move || card_selector.clone())
-        .flex()
-        .flex_col()
-        .gap(px(PLAN_STEP_LIST_GAP_PX))
-        .w_full()
-        .px(px(PLAN_CARD_PADDING_X_PX))
-        .py(px(PLAN_CARD_PADDING_Y_PX))
-        .rounded(px(PLAN_CARD_RADIUS_PX))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(surface);
+    let mut card = inset_card(
+        PLAN_CARD_RADIUS_PX,
+        theme.border_subtle,
+        theme.elevated_surface(),
+    )
+    .debug_selector(move || card_selector.clone())
+    .gap(px(PLAN_STEP_LIST_GAP_PX))
+    .px(px(PLAN_CARD_PADDING_X_PX))
+    .py(px(PLAN_CARD_PADDING_Y_PX));
 
     for (idx, step) in steps.iter().enumerate() {
         card = card.child(render_plan_step_row(
@@ -201,20 +194,7 @@ pub(crate) fn render_plan_progress_chip(
     };
 
     let hover_fg = theme.fg_primary;
-
-    let bg = if expanded {
-        theme.bg_control
-    } else {
-        theme.bg_control.opacity(0.6)
-    };
-
     let hover_bg = theme.bg_control;
-
-    let border = if expanded {
-        theme.border_strong
-    } else {
-        theme.border_subtle
-    };
 
     let ring_color = if expanded || (total > 0 && completed == total) {
         theme.fg_secondary
@@ -222,48 +202,54 @@ pub(crate) fn render_plan_progress_chip(
         theme.fg_muted
     };
 
-    let label = tr!(cx, "chat.steps_progress", done = completed, total = total);
     let selector_key = key.clone();
-    let toggle_key = key.clone();
 
-    let mut chip = div()
-        .id(SharedString::from(format!("{key}-plan-chip")))
-        .debug_selector(move || format!("plan-chip:{selector_key}"))
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .h(px(22.0))
-        .px(px(7.0))
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_size(px(12.0))
-        .line_height(px(16.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-        .child(
-            ProgressRing::new(ratio)
-                .size(PLAN_CHIP_RING_SIZE_PX)
-                .color(ring_color),
-        )
-        .child(label)
-        .child(render_rotating_chevron(
-            SharedString::from(format!("{key}-plan-chip-chevron")),
-            expanded,
-            px(11.0),
-            fg,
-        ));
-
-    if let Some(on_toggle) = on_toggle {
-        chip = chip.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(DisclosureKind::PlanChip, toggle_key.clone(), window, cx);
-        });
-    }
-
-    chip.into_any_element()
+    attach_disclosure_toggle(
+        h_stack(5.0)
+            .id(SharedString::from(format!("{key}-plan-chip")))
+            .debug_selector(move || format!("plan-chip:{selector_key}"))
+            .h(px(22.0))
+            .px(px(7.0))
+            .rounded_full()
+            .border_1()
+            .border_color(if expanded {
+                theme.border_strong
+            } else {
+                theme.border_subtle
+            })
+            .bg(if expanded {
+                theme.bg_control
+            } else {
+                theme.bg_control.opacity(0.6)
+            })
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+            .child(
+                ProgressRing::new(ratio)
+                    .size(PLAN_CHIP_RING_SIZE_PX)
+                    .color(ring_color),
+            )
+            .child(tr!(
+                cx,
+                "chat.steps_progress",
+                done = completed,
+                total = total
+            ))
+            .child(render_rotating_chevron(
+                SharedString::from(format!("{key}-plan-chip-chevron")),
+                expanded,
+                px(11.0),
+                fg,
+            )),
+        DisclosureKind::PlanChip,
+        key.clone(),
+        on_toggle.as_ref(),
+    )
+    .into_any_element()
 }
 
 /// Renders a standalone settled-turn plan chip row when the turn recorded steps without a
@@ -276,31 +262,21 @@ pub(crate) fn render_standalone_plan_chip(
     on_toggle: Option<DisclosureToggleHandler>,
     cx: &App,
 ) -> AnyElement {
-    let total = row.steps.len();
-
-    let completed = row
-        .steps
-        .iter()
-        .filter(|step| step.status == PlanStepStatus::Completed)
-        .count();
-
+    let completed = count_completed_plan_steps(&row.steps);
     let root_selector = row.key.clone();
 
-    let mut root = div()
+    let mut root = v_flex()
         .debug_selector(move || format!("plan-chip-row:{root_selector}"))
-        .flex()
-        .flex_col()
         .w_full()
         .my(px(6.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .min_h(px(24.0))
-                .child(render_plan_progress_chip(
-                    &row.key, completed, total, open, on_toggle, cx,
-                )),
-        );
+        .child(h_flex().min_h(px(24.0)).child(render_plan_progress_chip(
+            &row.key,
+            completed,
+            row.steps.len(),
+            open,
+            on_toggle,
+            cx,
+        )));
 
     if mounted {
         root = root.child(render_plan_chip_reveal(
@@ -337,14 +313,16 @@ pub(crate) fn render_plan_chip_reveal(
             cx,
         ));
 
-    div()
-        .w_full()
-        .debug_selector(move || format!("plan-chip-reveal:{reveal_selector}"))
-        .child(
-            CollapsibleReveal::new(SharedString::from(format!("{key}-plan-reveal")), open, body)
-                .initial_open(initial_open),
-        )
-        .into_any_element()
+    disclosure_reveal_box(
+        move || format!("plan-chip-reveal:{reveal_selector}"),
+        format!("{key}-plan-reveal"),
+        DisclosureState {
+            open,
+            mounted: true,
+            initial_open,
+        },
+        body,
+    )
 }
 
 /// Renders a compact collapsible `PlanBar` directly above the floating composer card.
@@ -366,86 +344,65 @@ pub fn render_plan_bar(
 
     let theme = cx.theme();
     let total = steps.len();
-    let completed = steps
-        .iter()
-        .filter(|step| step.status == PlanStepStatus::Completed)
-        .count();
+    let completed = count_completed_plan_steps(steps);
     let active_step = steps
         .iter()
         .find(|step| step.status == PlanStepStatus::InProgress);
-    let surface = theme.elevated_surface();
     let hover_bg = theme.bg_control;
 
     let leading_indicator: AnyElement = if active_step.is_some() {
         render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary)
-    } else if completed == total && total > 0 {
-        Icon::new(IconName::CircleCheck)
-            .size(px(PLAN_STEP_ICON_SIZE_PX))
-            .color(theme.fg_muted)
-            .into_any_element()
     } else {
-        Icon::new(IconName::Layers)
+        let icon = if completed == total && total > 0 {
+            IconName::CircleCheck
+        } else {
+            IconName::Layers
+        };
+
+        Icon::new(icon)
             .size(px(PLAN_STEP_ICON_SIZE_PX))
             .color(theme.fg_muted)
             .into_any_element()
     };
 
-    let mut header_content = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
+    let mut header_content = h_stack(8.0)
         .flex_1()
         .min_w_0()
         .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
-                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(tr!(cx, "prompt.plan_title")),
+            shrink0_text(
+                PLAN_STEP_FONT_SIZE_PX,
+                theme.fg_primary,
+                tr!(cx, "prompt.plan_title"),
+            )
+            .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
+            .font_weight(FontWeight::MEDIUM),
         )
         .child(Badge::new(format!("{completed}/{total}")).tone(UiTone::Neutral));
 
     if !open && let Some(step) = active_step {
         header_content = header_content.child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
-                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
-                .text_color(theme.fg_muted)
-                .child(step.content.clone()),
+            text_el(PLAN_STEP_FONT_SIZE_PX, theme.fg_muted, step.content.clone())
+                .ellipsis()
+                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX)),
         );
     }
 
-    let header_left = div()
-        .flex()
-        .items_center()
-        .gap(px(PLAN_STEP_ROW_GAP_PX))
-        .flex_1()
-        .min_w_0()
-        .child(div().flex_shrink_0().child(leading_indicator))
-        .child(header_content);
-
-    let mut header = div()
+    let mut header = h_between()
         .id("composer-plan-toggle")
         .debug_selector(|| "composer-plan-toggle".to_string())
-        .flex()
-        .items_center()
-        .justify_between()
         .gap(px(8.0))
         .h(px(PLAN_BAR_HEADER_HEIGHT_PX))
         .px(px(PLAN_CARD_PADDING_X_PX))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(window, cx);
-        })
-        .child(header_left)
+        .on_click(move |_event: &ClickEvent, window, cx| on_toggle(window, cx))
+        .child(
+            h_stack(PLAN_STEP_ROW_GAP_PX)
+                .flex_1()
+                .min_w_0()
+                .child(div().flex_shrink_0().child(leading_indicator))
+                .child(header_content),
+        )
         .child(render_rotating_chevron(
             "composer-plan-chevron",
             open,
@@ -459,18 +416,14 @@ pub fn render_plan_bar(
         header.rounded(px(PLAN_CARD_RADIUS_PX - 1.0))
     };
 
-    let mut bar = div()
-        .debug_selector(|| "composer-plan-bar".to_string())
-        .flex()
-        .flex_col()
-        .w_full()
-        .mb(px(PLAN_BAR_MARGIN_BOTTOM_PX))
-        .rounded(px(PLAN_CARD_RADIUS_PX))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(surface)
-        .overflow_hidden()
-        .child(header);
+    let mut bar = inset_card(
+        PLAN_CARD_RADIUS_PX,
+        theme.border_subtle,
+        theme.elevated_surface(),
+    )
+    .debug_selector(|| "composer-plan-bar".to_string())
+    .mb(px(PLAN_BAR_MARGIN_BOTTOM_PX))
+    .child(header);
 
     if mounted {
         let mut list = ScrollArea::keyed("composer-plan-steps")
@@ -496,8 +449,6 @@ pub fn render_plan_bar(
             .border_color(theme.border_subtle)
             .child(list);
 
-        let height_cb = Rc::clone(&on_height_change);
-
         bar = bar.child(
             div()
                 .w_full()
@@ -506,7 +457,7 @@ pub fn render_plan_bar(
                     CollapsibleReveal::new("composer-plan-reveal", open, list_panel)
                         .initial_open(initial_open)
                         .on_height_change(move |height, window, cx| {
-                            height_cb(height, window, cx);
+                            on_height_change(height, window, cx);
                         }),
                 ),
         );

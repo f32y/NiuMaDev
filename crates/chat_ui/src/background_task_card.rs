@@ -6,20 +6,24 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    Window, div, px,
 };
 use nmd_base::format::resolve_active_or_settled_elapsed_ms;
 use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator,
-    ScrollArea, Theme, UiSize, render_rotating_chevron, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator, Theme,
+    UiSize, h_between, h_stack, render_rotating_chevron, tooltip_text, v_flex, v_stack,
 };
 
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{BackgroundTaskEntry, BackgroundTaskGroupRow, format_elapsed_duration};
+use crate::utils::{
+    disclosure_reveal_box, hover_stop_action_btn, inset_card, on_stop_click, scrollable_mono_box,
+    shrink0_text, text_el,
+};
 
 pub type BackgroundTaskActionHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
 
@@ -105,30 +109,22 @@ pub fn background_task_status_icon(
     size: Pixels,
     theme: &Theme,
 ) -> AnyElement {
-    match status {
+    let (icon, color) = match status {
         BackgroundTaskStatus::Pending
         | BackgroundTaskStatus::Running
-        | BackgroundTaskStatus::Stopping => PromptCaretIndicator::new(id)
-            .size(size)
-            .color(theme.accent)
-            .into_any_element(),
-        BackgroundTaskStatus::Completed => Icon::new(IconName::CircleCheck)
-            .size(size)
-            .color(theme.ok)
-            .into_any_element(),
-        BackgroundTaskStatus::Failed => Icon::new(IconName::CircleAlert)
-            .size(size)
-            .color(theme.danger)
-            .into_any_element(),
-        BackgroundTaskStatus::Stopped => Icon::new(IconName::Square)
-            .size(size)
-            .color(theme.fg_muted)
-            .into_any_element(),
-        BackgroundTaskStatus::Unknown => Icon::new(IconName::Terminal)
-            .size(size)
-            .color(theme.fg_muted)
-            .into_any_element(),
-    }
+        | BackgroundTaskStatus::Stopping => {
+            return PromptCaretIndicator::new(id)
+                .size(size)
+                .color(theme.accent)
+                .into_any_element();
+        }
+        BackgroundTaskStatus::Completed => (IconName::CircleCheck, theme.ok),
+        BackgroundTaskStatus::Failed => (IconName::CircleAlert, theme.danger),
+        BackgroundTaskStatus::Stopped => (IconName::Square, theme.fg_muted),
+        BackgroundTaskStatus::Unknown => (IconName::Terminal, theme.fg_muted),
+    };
+
+    Icon::new(icon).size(size).color(color).into_any_element()
 }
 
 /// Returns the localized status label for a background task status.
@@ -152,16 +148,15 @@ pub fn format_background_task_elapsed(
     status: BackgroundTaskStatus,
     now_ms: u64,
 ) -> Option<SharedString> {
-    let elapsed = resolve_active_or_settled_elapsed_ms(
+    resolve_active_or_settled_elapsed_ms(
         started_at_ms,
         settled_at_ms,
         duration_ms,
         is_background_task_active(status),
         now_ms,
         100,
-    )?;
-
-    Some(format_elapsed_duration(elapsed))
+    )
+    .map(format_elapsed_duration)
 }
 
 /// Renders frameless, quiet inline background task transcript rows (matching `WorkGroup` steps
@@ -171,14 +166,9 @@ pub fn render_background_task_group_row(
     ctx: &BackgroundTaskCardRenderContext<'_>,
     cx: &App,
 ) -> AnyElement {
-    let mut container = div()
-        .debug_selector({
-            let key = group.key.clone();
-            move || format!("bg-task-group:{key}")
-        })
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
+    let key = group.key.clone();
+    let mut container = v_stack(2.0)
+        .debug_selector(move || format!("bg-task-group:{key}"))
         .w_full()
         .my(px(2.0));
 
@@ -228,19 +218,12 @@ fn render_inline_background_task_row(
     );
 
     let headline = format_inline_headline(&label, entry, active, cx);
-    let has_nonzero_exit = entry.exit_code.is_some_and(|c| c != 0);
-    let is_error_status = has_nonzero_exit || entry.status == BackgroundTaskStatus::Failed;
+    let task_dbg = entry.task_id.clone();
 
-    let mut header = div()
+    let mut header = h_stack(6.0)
         .id(SharedString::from(format!("{entry_key}-row")))
-        .debug_selector({
-            let task_dbg = entry.task_id.clone();
-            move || format!("bg-task-row:{}", task_dbg.as_str())
-        })
+        .debug_selector(move || format!("bg-task-row:{}", task_dbg.as_str()))
         .group(entry_key.clone())
-        .flex()
-        .items_center()
-        .gap(px(6.0))
         .min_h(px(24.0))
         .w_full()
         .cursor_pointer()
@@ -256,29 +239,16 @@ fn render_inline_background_task_row(
         );
     }
 
-    header = header.child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(headline),
-    );
+    header = header.child(div().min_w_0().truncate().child(headline));
 
     if let Some(code) = entry.exit_code
         && code != 0
     {
-        header = header.child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.0))
-                .text_color(if is_error_status {
-                    theme.danger.opacity(0.85)
-                } else {
-                    theme.fg_muted
-                })
-                .child(tr!(cx, "background_task.inline_exited_code", code = code)),
-        );
+        header = header.child(shrink0_text(
+            12.0,
+            theme.danger.opacity(0.85),
+            tr!(cx, "background_task.inline_exited_code", code = code),
+        ));
     } else if !active
         && matches!(
             entry.status,
@@ -287,27 +257,17 @@ fn render_inline_background_task_row(
     {
         let status_label = background_task_status_label(entry.status, cx);
 
-        header = header.child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.0))
-                .text_color(if entry.status == BackgroundTaskStatus::Failed {
-                    theme.danger.opacity(0.85)
-                } else {
-                    theme.fg_muted
-                })
-                .child(format!("· {status_label}")),
-        );
+        let color = if entry.status == BackgroundTaskStatus::Failed {
+            theme.danger.opacity(0.85)
+        } else {
+            theme.fg_muted
+        };
+
+        header = header.child(shrink0_text(12.0, color, format!("· {status_label}")));
     }
 
     if active && let Some(el) = elapsed {
-        header = header.child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(format!("· {el}")),
-        );
+        header = header.child(shrink0_text(11.5, theme.fg_muted, format!("· {el}")));
     }
 
     header = header.child(render_rotating_chevron(
@@ -323,30 +283,20 @@ fn render_inline_background_task_row(
     {
         let stop_id = entry.task_id.clone();
         let selector_id = entry.task_id.clone();
-        let danger = theme.danger;
-        let danger_soft = theme.danger_soft;
 
-        header = header.child(
-            div()
-                .id(SharedString::from(format!("{entry_key}-stop")))
-                .debug_selector(move || format!("bg-task-stop:{}", selector_id.as_str()))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(20.0))
-                .rounded(px(5.0))
-                .opacity(0.0)
-                .group_hover(entry_key.clone(), |s| s.opacity(1.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(danger_soft))
-                .tooltip(tooltip_text(tr!(cx, "background_task.cancel")))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_ev: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_stop(stop_id.clone(), window, cx);
-                })
-                .child(Icon::new(IconName::Square).size(px(10.5)).color(danger)),
-        );
+        header = header.child(hover_stop_action_btn(
+            SharedString::from(format!("{entry_key}-stop")),
+            Some(Box::new(move || {
+                format!("bg-task-stop:{}", selector_id.as_str())
+            })),
+            entry_key.clone(),
+            20.0,
+            10.5,
+            5.0,
+            tr!(cx, "background_task.cancel"),
+            theme,
+            move |window, cx| on_stop(stop_id.clone(), window, cx),
+        ));
     }
 
     if let Some(on_toggle) = ctx.on_toggle_entry.as_ref().map(Rc::clone) {
@@ -361,36 +311,30 @@ fn render_inline_background_task_row(
                 .map(str::trim)
                 .is_none_or(str::is_empty);
 
-        header = header
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_ev: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-
-                on_toggle(
-                    toggle_key.clone(),
-                    row_key.clone(),
-                    task_id.clone(),
-                    needs_lazy_load,
-                    window,
-                    cx,
-                );
-            });
+        header = on_stop_click(header, false, move |_ev, window, cx| {
+            on_toggle(
+                toggle_key.clone(),
+                row_key.clone(),
+                task_id.clone(),
+                needs_lazy_load,
+                window,
+                cx,
+            );
+        });
     }
 
-    let mut col = div().flex().flex_col().w_full().child(header);
+    let mut col = v_flex().w_full().child(header);
 
     if disclosure.mounted {
         let body = render_inline_terminal_box(&entry_key, entry, active, ctx, cx);
+        let task_dbg = entry.task_id.clone();
 
-        col = col.child(
-            div()
-                .w_full()
-                .debug_selector({
-                    let task_dbg = entry.task_id.clone();
-                    move || format!("bg-task-reveal:{}", task_dbg.as_str())
-                })
-                .child(disclosure.reveal(format!("{entry_key}-reveal"), body)),
-        );
+        col = col.child(disclosure_reveal_box(
+            move || format!("bg-task-reveal:{}", task_dbg.as_str()),
+            format!("{entry_key}-reveal"),
+            disclosure,
+            body,
+        ));
     }
 
     col.into_any_element()
@@ -446,73 +390,57 @@ fn render_inline_terminal_box(
 
     let output_state = ctx.output_states.get(&entry.task_id);
 
-    let preformatted_loaded: Option<&PreformattedInlineOutput> = match output_state {
+    let preformatted_loaded = match output_state {
         Some(BackgroundTaskOutputState::Loaded(pre)) => Some(pre),
         _ => None,
     };
 
-    let active_output: Option<&PreformattedInlineOutput> =
-        preformatted_loaded.or(entry.fallback_output.as_ref());
-    let copy_output: Option<SharedString> = active_output.map(|pre| pre.full.clone());
-
+    let active_output = preformatted_loaded.or(entry.fallback_output.as_ref());
+    let copy_output = active_output.map(|pre| pre.full.clone());
     let is_loading = matches!(output_state, Some(BackgroundTaskOutputState::Loading));
 
-    let mut prompt_bar_left = div()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
+    let prompt_prefix = display_cwd.map_or_else(|| "$".to_string(), |cwd| format!("{cwd} $"));
+
+    let mut prompt_bar_left = h_stack(4.0)
         .min_w_0()
         .flex_1()
         .overflow_hidden()
         .font_family(theme.mono_font_family.clone())
-        .text_size(px(11.5));
-
-    if let Some(cwd) = display_cwd {
-        prompt_bar_left = prompt_bar_left.child(
+        .text_size(px(11.5))
+        .child(
             div()
                 .flex_shrink_0()
                 .text_color(theme.fg_muted)
-                .child(format!("{cwd} $")),
+                .child(prompt_prefix),
         );
-    } else {
-        prompt_bar_left =
-            prompt_bar_left.child(div().flex_shrink_0().text_color(theme.fg_muted).child("$"));
-    }
 
     if let Some(cmd) = command_text {
         prompt_bar_left = prompt_bar_left.child(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .truncate()
                 .text_color(theme.accent)
                 .child(cmd.to_string()),
         );
     }
 
-    let mut prompt_bar_right = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+    let mut prompt_bar_right = h_stack(4.0).flex_shrink_0();
 
-    if let Some(on_copy) = ctx.on_copy_text.as_ref().map(Rc::clone) {
-        let copy_payload = copy_output
-            .clone()
-            .or_else(|| command_text.map(|c| SharedString::from(c.to_string())));
-
-        if let Some(payload) = copy_payload {
-            prompt_bar_right = prompt_bar_right.child(
-                IconButton::new(
-                    SharedString::from(format!("{entry_key}-copy")),
-                    IconName::Copy,
-                )
-                .size(UiSize::Xxs)
-                .ghost()
-                .stop_propagation()
-                .tooltip(tooltip_text(tr!(cx, "chat.copy")))
-                .on_click(move |_ev, window, cx| {
-                    on_copy(payload.clone(), window, cx);
-                }),
-            );
-        }
+    if let Some(on_copy) = ctx.on_copy_text.as_ref().map(Rc::clone)
+        && let Some(payload) =
+            copy_output.or_else(|| command_text.map(|c| SharedString::from(c.to_string())))
+    {
+        prompt_bar_right = prompt_bar_right.child(
+            IconButton::new(
+                SharedString::from(format!("{entry_key}-copy")),
+                IconName::Copy,
+            )
+            .size(UiSize::Xxs)
+            .ghost()
+            .stop_propagation()
+            .tooltip(tooltip_text(tr!(cx, "chat.copy")))
+            .on_click(move |_ev, window, cx| on_copy(payload.clone(), window, cx)),
+        );
     }
 
     if let Some(on_open) = ctx.on_open_task.as_ref().map(Rc::clone) {
@@ -529,30 +457,15 @@ fn render_inline_terminal_box(
             .ghost()
             .stop_propagation()
             .tooltip(tooltip_text(tr!(cx, "background_task.view_output")))
-            .on_click(move |_ev, window, cx| {
-                on_open(open_id.clone(), window, cx);
-            }),
+            .on_click(move |_ev, window, cx| on_open(open_id.clone(), window, cx)),
         );
     }
 
-    let mut box_el = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .mt(px(4.0))
-        .mb(px(4.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_code)
-        .overflow_hidden();
+    let mut box_el = inset_card(8.0, theme.border_subtle, theme.bg_code).my(px(4.0));
 
     if command_text.is_some() || ctx.on_open_task.is_some() {
         box_el = box_el.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(8.0))
                 .w_full()
                 .px(px(10.0))
@@ -565,38 +478,16 @@ fn render_inline_terminal_box(
         );
     }
 
-    let output_body: AnyElement = if let Some(display) =
-        active_output.map(|pre| pre.display_text(cx))
-    {
-        ScrollArea::keyed(SharedString::from(format!("{entry_key}-out-scroll")))
-            .max_h(px(240.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .line_height(px(17.0))
-                    .text_color(theme.fg_secondary)
-                    .child(display),
-            )
-            .into_any_element()
-    } else if is_loading {
-        div()
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "background_task.loading_output"))
-            .into_any_element()
-    } else if active {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+    let output_body: AnyElement = if let Some(display) = active_output.map(|p| p.display_text(cx)) {
+        scrollable_mono_box(
+            format!("{entry_key}-out-scroll"),
+            240.0,
+            display,
+            theme.fg_secondary,
+            theme,
+        )
+    } else if active && !is_loading {
+        h_stack(6.0)
             .w_full()
             .px(px(10.0))
             .py(px(8.0))
@@ -610,13 +501,16 @@ fn render_inline_terminal_box(
             .child(tr!(cx, "background_task.status_running"))
             .into_any_element()
     } else {
-        div()
+        let placeholder = if is_loading {
+            tr!(cx, "background_task.loading_output")
+        } else {
+            tr!(cx, "chat.no_output")
+        };
+
+        text_el(11.5, theme.fg_muted, placeholder)
             .w_full()
             .px(px(10.0))
             .py(px(8.0))
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat.no_output"))
             .into_any_element()
     };
 
@@ -633,9 +527,7 @@ fn compact_display_cwd(raw: &str) -> String {
     let sep = if trimmed.contains('\\') { '\\' } else { '/' };
 
     match trimmed.rsplit_once(['/', '\\']) {
-        Some((parent, leaf)) if !parent.is_empty() && !leaf.is_empty() => {
-            format!("...{sep}{leaf}")
-        }
+        Some((parent, leaf)) if !parent.is_empty() && !leaf.is_empty() => format!("...{sep}{leaf}"),
         _ => trimmed.to_string(),
     }
 }

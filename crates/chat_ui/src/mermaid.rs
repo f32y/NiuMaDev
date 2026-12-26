@@ -7,16 +7,14 @@
 //! so Metal sprite atlas memory remains bounded.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::fmt;
-use std::hash::Hash;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Hsla, Image as GpuiImage, ImageFormat as GpuiImageFormat, ParsedSvg, RenderImage, Rgba,
+    App, Image as GpuiImage, ImageFormat as GpuiImageFormat, ParsedSvg, RenderImage, Rgba,
     SharedString, SvgRenderer, SvgTextFont, WeakEntity, Window,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage};
@@ -38,8 +36,9 @@ use serde_json::{Map, Value};
 #[cfg(test)]
 use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
-    AssetPeek, BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, composite_rgba,
-    drop_retired_gpu_images, fnv_mix, opaque_base, rgba_bytes, rgba_hex,
+    AssetPeek, ContentDigest, FNV_OFFSET_BASIS, GpuAssetCacheState, GpuCacheEntry, blend_rgba,
+    clear_gpu_cache, composite_rgba, dispatch_gpu_asset_batch, flush_gpu_drops, fnv_mix, mix_hsla,
+    opaque_base, push_unique_pending, render_image_pixel_size, rgba_bytes, rgba_hex,
 };
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
@@ -89,13 +88,6 @@ pub struct MermaidThemeSnapshot {
     pub font_family: String,
 }
 
-fn mix_hsla(hash: &mut u64, color: Hsla) {
-    fnv_mix(hash, &color.h.to_bits().to_le_bytes());
-    fnv_mix(hash, &color.s.to_bits().to_le_bytes());
-    fnv_mix(hash, &color.l.to_bits().to_le_bytes());
-    fnv_mix(hash, &color.a.to_bits().to_le_bytes());
-}
-
 /// Computes an allocation-free fingerprint of all `Theme` fields affecting Mermaid rendering.
 fn compute_mermaid_theme_fingerprint(theme: &Theme) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
@@ -122,91 +114,49 @@ fn compute_mermaid_theme_fingerprint(theme: &Theme) -> u64 {
 impl MermaidThemeSnapshot {
     pub fn from_theme(theme: &Theme) -> Self {
         let dark_mode = theme.is_dark();
-        let canvas_base = opaque_base(theme.bg_panel, dark_mode);
-        let fg_primary_rgba = composite_rgba(Rgba::from(theme.fg_primary), canvas_base);
-        let fg_muted_rgba = composite_rgba(Rgba::from(theme.fg_muted), canvas_base);
-        let accent_rgba = composite_rgba(Rgba::from(theme.accent), canvas_base);
+        let canvas = opaque_base(theme.bg_panel, dark_mode);
+        let comp = |color| composite_rgba(Rgba::from(color), canvas);
+        let fg_primary = comp(theme.fg_primary);
+        let fg_muted = comp(theme.fg_muted);
+        let accent = comp(theme.accent);
 
-        let primary_fill = composite_rgba(Rgba::from(theme.bg_control), canvas_base);
+        let blend_hex = |overlay, dark_ratio, light_ratio| {
+            rgba_hex(blend_rgba(
+                canvas,
+                overlay,
+                if dark_mode { dark_ratio } else { light_ratio },
+            ))
+        };
 
-        let primary_border = blend_rgba(
-            canvas_base,
-            fg_muted_rgba,
-            if dark_mode { 0.42 } else { 0.34 },
-        );
-
-        let secondary_fill = blend_rgba(
-            canvas_base,
-            accent_rgba,
-            if dark_mode { 0.14 } else { 0.08 },
-        );
-
-        let tertiary_fill = blend_rgba(
-            canvas_base,
-            fg_muted_rgba,
-            if dark_mode { 0.14 } else { 0.06 },
-        );
-
-        let cluster_fill = blend_rgba(
-            canvas_base,
-            fg_primary_rgba,
-            if dark_mode { 0.04 } else { 0.025 },
-        );
-
-        let cluster_border_rgba = blend_rgba(
-            canvas_base,
-            fg_muted_rgba,
-            if dark_mode { 0.30 } else { 0.24 },
-        );
-
-        let background_rgba = rgba_bytes(canvas_base);
-        let background = rgba_hex(canvas_base);
-        let primary_color = rgba_hex(primary_fill);
-        let primary_text_color = rgba_hex(fg_primary_rgba);
-        let primary_border_color = rgba_hex(primary_border);
-        let secondary_color = rgba_hex(secondary_fill);
-        let tertiary_color = rgba_hex(tertiary_fill);
-        let line_color = rgba_hex(fg_muted_rgba);
-        let text_color = rgba_hex(fg_primary_rgba);
-        let cluster_bg = rgba_hex(cluster_fill);
-        let cluster_border = rgba_hex(cluster_border_rgba);
-        let note_bg = rgba_hex(composite_rgba(Rgba::from(theme.warn_soft), canvas_base));
-        let note_border = rgba_hex(composite_rgba(Rgba::from(theme.warn), canvas_base));
-        let accent_color = rgba_hex(accent_rgba);
-        let danger_color = rgba_hex(composite_rgba(Rgba::from(theme.danger_soft), canvas_base));
-        let font_family = mermaid_font_stack_for_ui_font(theme.ui_font_family.as_ref());
-        let fingerprint = compute_mermaid_theme_fingerprint(theme);
+        let text_hex = rgba_hex(fg_primary);
 
         Self {
             dark_mode,
-            fingerprint,
-            background_rgba,
-            background,
-            primary_color,
-            primary_text_color,
-            primary_border_color,
-            secondary_color,
-            tertiary_color,
-            line_color,
-            text_color,
-            cluster_bg,
-            cluster_border,
-            note_bg,
-            note_border,
-            accent_color,
-            danger_color,
-            font_family,
+            fingerprint: compute_mermaid_theme_fingerprint(theme),
+            background_rgba: rgba_bytes(canvas),
+            background: rgba_hex(canvas),
+            primary_color: rgba_hex(comp(theme.bg_control)),
+            primary_text_color: text_hex.clone(),
+            primary_border_color: blend_hex(fg_muted, 0.42, 0.34),
+            secondary_color: blend_hex(accent, 0.14, 0.08),
+            tertiary_color: blend_hex(fg_muted, 0.14, 0.06),
+            line_color: rgba_hex(fg_muted),
+            text_color: text_hex,
+            cluster_bg: blend_hex(fg_primary, 0.04, 0.025),
+            cluster_border: blend_hex(fg_muted, 0.30, 0.24),
+            note_bg: rgba_hex(comp(theme.warn_soft)),
+            note_border: rgba_hex(comp(theme.warn)),
+            accent_color: rgba_hex(accent),
+            danger_color: rgba_hex(comp(theme.danger_soft)),
+            font_family: mermaid_font_stack_for_ui_font(theme.ui_font_family.as_ref()),
         }
     }
 
     fn to_mermaid_config(&self) -> MermaidConfig {
         let mut vars = Map::new();
-        vars.insert("darkMode".to_string(), Value::Bool(self.dark_mode));
-        vars.insert(
-            "fontFamily".to_string(),
-            Value::String(self.font_family.clone()),
-        );
-        vars.insert("fontSize".to_string(), Value::String("13px".to_string()));
+        vars.insert("darkMode".into(), Value::Bool(self.dark_mode));
+        vars.insert("fontFamily".into(), Value::String(self.font_family.clone()));
+        vars.insert("fontSize".into(), Value::String("13px".into()));
 
         for (key, val) in [
             ("background", &self.background),
@@ -246,17 +196,14 @@ impl MermaidThemeSnapshot {
             ("errorBkgColor", &self.danger_color),
             ("errorTextColor", &self.primary_text_color),
         ] {
-            vars.insert(key.to_string(), Value::String(val.clone()));
+            vars.insert(key.into(), Value::String(val.clone()));
         }
 
         let mut root = Map::new();
-        root.insert("theme".to_string(), Value::String("base".to_string()));
-        root.insert("darkMode".to_string(), Value::Bool(self.dark_mode));
-        root.insert(
-            "fontFamily".to_string(),
-            Value::String(self.font_family.clone()),
-        );
-        root.insert("themeVariables".to_string(), Value::Object(vars));
+        root.insert("theme".into(), Value::String("base".into()));
+        root.insert("darkMode".into(), Value::Bool(self.dark_mode));
+        root.insert("fontFamily".into(), Value::String(self.font_family.clone()));
+        root.insert("themeVariables".into(), Value::Object(vars));
 
         MermaidConfig::from_value(Value::Object(root))
     }
@@ -269,18 +216,6 @@ fn mermaid_font_stack_for_ui_font(ui_font: &str) -> String {
     }
     let escaped = trimmed.replace('"', "");
     format!(r#""{escaped}", {MERMAID_FONT_STACK}"#)
-}
-
-fn blend_rgba(base: Rgba, overlay: Rgba, ratio: f32) -> Rgba {
-    let t = ratio.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-
-    Rgba {
-        r: (base.r * inv + overlay.r * t).clamp(0.0, 1.0),
-        g: (base.g * inv + overlay.g * t).clamp(0.0, 1.0),
-        b: (base.b * inv + overlay.b * t).clamp(0.0, 1.0),
-        a: 1.0,
-    }
 }
 
 /// Cached vector + initial raster output for one Mermaid diagram under one theme.
@@ -310,11 +245,18 @@ pub enum MermaidCacheEntry {
     Failed(SharedString),
 }
 
-impl MermaidCacheEntry {
-    fn estimated_bytes(&self) -> usize {
+impl GpuCacheEntry for MermaidCacheEntry {
+    fn estimated_gpu_bytes(&self) -> usize {
         match self {
             Self::Ready(diagram) => diagram.gpu_bytes.max(128),
             Self::Failed(_) => 128,
+        }
+    }
+
+    fn into_render_image(self) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::Ready(diagram) => Some(diagram.render_image),
+            Self::Failed(_) => None,
         }
     }
 }
@@ -349,104 +291,25 @@ pub struct MermaidRenderRequest {
     pub theme: MermaidThemeSnapshot,
 }
 
-impl GpuCacheEntry for MermaidCacheEntry {
-    fn estimated_gpu_bytes(&self) -> usize {
-        self.estimated_bytes()
-    }
+struct CancelOnDrop(OperationControl);
 
-    fn into_render_image(self) -> Option<Arc<RenderImage>> {
-        match self {
-            Self::Ready(diagram) => Some(diagram.render_image),
-            Self::Failed(_) => None,
-        }
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 
-struct QueuedMermaidJob {
-    req: MermaidRenderRequest,
-    control: OperationControl,
-    svg_renderer: SvgRenderer,
-    notify: Box<dyn FnOnce(&mut App) + Send>,
-}
-
-struct MermaidCacheState {
-    cache: BoundedGpuCache<MermaidCacheKey, MermaidCacheEntry>,
-    in_flight: FxHashMap<MermaidCacheKey, OperationControl>,
-    pending_queue: VecDeque<QueuedMermaidJob>,
-    active_workers: usize,
-}
-
-impl MermaidCacheState {
-    fn new() -> Self {
-        Self {
-            cache: BoundedGpuCache::new(MAX_MERMAID_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES),
-            in_flight: FxHashMap::default(),
-            pending_queue: VecDeque::new(),
-            active_workers: 0,
-        }
-    }
-
-    fn peek_status(&mut self, key: &MermaidCacheKey) -> AssetPeek<MermaidCacheEntry> {
-        if let Some(entry) = self.cache.get_lru(key) {
-            AssetPeek::Hit(entry)
-        } else if self.in_flight.contains_key(key) {
-            AssetPeek::InFlight
-        } else {
-            AssetPeek::Miss
-        }
-    }
-
-    fn clear(&mut self) {
-        for (_, control) in self.in_flight.drain() {
-            control.cancel();
-        }
-        self.pending_queue.clear();
-        self.cache.clear();
-    }
-}
+type MermaidCacheState = GpuAssetCacheState<MermaidCacheKey, MermaidCacheEntry, CancelOnDrop>;
 
 thread_local! {
-    static MERMAID_CACHE: RefCell<MermaidCacheState> = RefCell::new(MermaidCacheState::new());
+    static MERMAID_CACHE: RefCell<MermaidCacheState> = RefCell::new(
+        GpuAssetCacheState::new(MAX_MERMAID_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES)
+    );
 }
 
 /// Returns total rendered diagram texture bytes currently retained in the thread-local Mermaid cache.
 pub fn mermaid_cache_memory_bytes() -> usize {
     MERMAID_CACHE.with(|cache| cache.borrow().cache.total_gpu_bytes())
-}
-
-struct MermaidWorkerGuard;
-
-impl Drop for MermaidWorkerGuard {
-    fn drop(&mut self) {
-        MERMAID_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            cache.active_workers = cache.active_workers.saturating_sub(1);
-        });
-    }
-}
-
-struct MermaidInFlightGuard {
-    key: Option<MermaidCacheKey>,
-}
-
-impl MermaidInFlightGuard {
-    fn new(key: MermaidCacheKey) -> Self {
-        Self { key: Some(key) }
-    }
-
-    fn disarm(&mut self) {
-        self.key = None;
-    }
-}
-
-impl Drop for MermaidInFlightGuard {
-    fn drop(&mut self) {
-        if let Some(key) = self.key.take() {
-            MERMAID_CACHE.with(|cache| {
-                cache.borrow_mut().in_flight.remove(&key);
-            });
-        }
-    }
 }
 
 #[cfg(test)]
@@ -469,40 +332,23 @@ pub(crate) fn compute_mermaid_cache_key_with_digest(
 
 #[cfg(test)]
 pub fn mermaid_cache_stats() -> MermaidCacheStats {
-    MERMAID_CACHE.with(|cache| {
-        let state = cache.borrow();
-
-        MermaidCacheStats {
-            entries: state.cache.len(),
-            total_gpu_bytes: state.cache.total_gpu_bytes(),
-            in_flight: state.in_flight.len(),
-            pending_gpu_drops: state.cache.pending_gpu_drops_len(),
-        }
-    })
+    MERMAID_CACHE.with(|cache| cache.borrow().stats())
 }
 
 /// Releases any retired Mermaid GPU atlas textures through GPUI.
 pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
-    let retired = MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
-    drop_retired_gpu_images(retired, cx);
+    flush_gpu_drops(&MERMAID_CACHE, cx);
 }
 
 /// Cancels in-flight Mermaid renders, clears the cache, and releases all GPU atlas textures.
 pub fn clear_mermaid_cache(cx: &mut App) {
-    let retired = MERMAID_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.clear();
-        cache.cache.take_pending_gpu_drops()
-    });
-    drop_retired_gpu_images(retired, cx);
+    clear_gpu_cache(&MERMAID_CACHE, cx);
 }
 
 #[cfg(test)]
 pub fn clear_mermaid_cache_without_app() {
     MERMAID_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.clear();
-        let _ = cache.cache.take_pending_gpu_drops();
+        let _ = cache.borrow_mut().clear();
     });
 }
 
@@ -525,137 +371,62 @@ pub(crate) fn peek_or_queue_mermaid(
     let digest = digest.unwrap_or_else(|| ContentDigest::of_str(source));
     let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
 
-    match MERMAID_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
+    match MERMAID_CACHE.with(|cache| cache.borrow_mut().peek_status_lru(&key)) {
         AssetPeek::Hit(entry) => return Some(entry),
         AssetPeek::InFlight => return None,
         AssetPeek::Miss => {}
     }
 
-    if pending.len() < MAX_QUEUED_MERMAID_JOBS && !pending.iter().any(|req| req.key == key) {
-        pending.push(MermaidRenderRequest {
+    push_unique_pending(
+        pending,
+        Some(MAX_QUEUED_MERMAID_JOBS),
+        key,
+        |req| req.key,
+        || MermaidRenderRequest {
             key,
             source: source.clone(),
             theme: MermaidThemeSnapshot::from_theme(theme),
-        });
-    }
+        },
+    );
 
     None
 }
 
-/// Dispatches deduplicated Mermaid render jobs through a bounded foreground work queue
-/// (`<= MAX_CONCURRENT_MERMAID_JOBS` active background workers) and GPU texture cleanup.
+/// Dispatches deduplicated Mermaid render jobs through bounded parallel background batches
+/// (`<= MAX_CONCURRENT_MERMAID_JOBS` concurrent renders per batch) and GPU texture cleanup.
 pub fn dispatch_mermaid_requests<T: 'static>(
     requests: Vec<MermaidRenderRequest>,
     entity: WeakEntity<T>,
     cx: &mut App,
 ) {
-    flush_pending_mermaid_gpu_drops(cx);
-
-    if requests.is_empty() {
-        return;
-    }
-
     let svg_renderer = cx.svg_renderer();
 
-    let workers_to_spawn = MERMAID_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-
-        for req in requests {
-            if cache.cache.contains_key(&req.key) || cache.in_flight.contains_key(&req.key) {
-                continue;
-            }
-            if cache.in_flight.len() >= MAX_QUEUED_MERMAID_JOBS {
-                break;
-            }
-
+    dispatch_gpu_asset_batch(
+        &MERMAID_CACHE,
+        requests,
+        MAX_QUEUED_MERMAID_JOBS,
+        MAX_CONCURRENT_MERMAID_JOBS,
+        entity,
+        cx,
+        |req| req.key,
+        || {
             let control = OperationControl::new();
-            let weak_for_job = entity.clone();
-            cache.in_flight.insert(req.key, control.clone());
+            (CancelOnDrop(control.clone()), control)
+        },
+        move |req, control| {
+            let entry = match catch_unwind(AssertUnwindSafe(|| {
+                render_mermaid_blocking(&req.source, &req.theme, &svg_renderer, control)
+            })) {
+                Ok(Ok(diagram)) => MermaidCacheEntry::Ready(diagram),
+                Ok(Err(err)) => MermaidCacheEntry::Failed(SharedString::from(err)),
+                Err(_) => {
+                    MermaidCacheEntry::Failed(SharedString::new_static("Mermaid renderer panicked"))
+                }
+            };
 
-            cache.pending_queue.push_back(QueuedMermaidJob {
-                req,
-                control,
-                svg_renderer: svg_renderer.clone(),
-                notify: Box::new(move |cx: &mut App| {
-                    let _ = weak_for_job.update(cx, |_view, cx| {
-                        cx.notify();
-                    });
-                }),
-            });
-        }
-
-        let target_workers = cache.pending_queue.len().min(MAX_CONCURRENT_MERMAID_JOBS);
-        let to_spawn = target_workers.saturating_sub(cache.active_workers);
-        cache.active_workers += to_spawn;
-
-        to_spawn
-    });
-
-    if workers_to_spawn == 0 {
-        return;
-    }
-
-    let bg_executor = cx.background_executor().clone();
-
-    for _ in 0..workers_to_spawn {
-        let bg_exec = bg_executor.clone();
-
-        cx.spawn(async move |cx| {
-            let _worker_guard = MermaidWorkerGuard;
-
-            loop {
-                let next_job =
-                    MERMAID_CACHE.with(|cache| cache.borrow_mut().pending_queue.pop_front());
-
-                let Some(job) = next_job else {
-                    break;
-                };
-
-                let QueuedMermaidJob {
-                    req,
-                    control,
-                    svg_renderer,
-                    notify,
-                } = job;
-                let key = req.key;
-                let mut in_flight_guard = MermaidInFlightGuard::new(key);
-
-                let entry = bg_exec
-                    .spawn(async move {
-                        match catch_unwind(AssertUnwindSafe(|| {
-                            render_mermaid_blocking(&req.source, &req.theme, &svg_renderer, control)
-                        })) {
-                            Ok(Ok(diagram)) => MermaidCacheEntry::Ready(diagram),
-                            Ok(Err(err)) => MermaidCacheEntry::Failed(SharedString::from(err)),
-                            Err(_) => MermaidCacheEntry::Failed(SharedString::new_static(
-                                "Mermaid renderer panicked",
-                            )),
-                        }
-                    })
-                    .await;
-
-                let retired = MERMAID_CACHE.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    let still_tracked = cache.in_flight.remove(&key).is_some();
-                    in_flight_guard.disarm();
-
-                    if still_tracked {
-                        cache.cache.insert(key, entry);
-                    } else if let MermaidCacheEntry::Ready(diagram) = entry {
-                        cache.cache.queue_gpu_drop(diagram.render_image);
-                    }
-
-                    cache.cache.take_pending_gpu_drops()
-                });
-
-                cx.update(|cx| {
-                    drop_retired_gpu_images(retired, cx);
-                    notify(cx);
-                });
-            }
-        })
-        .detach();
-    }
+            (req.key, entry)
+        },
+    );
 }
 
 /// Renders a Mermaid diagram synchronously to a parsed SVG and Retina `Arc<RenderImage>`.
@@ -677,14 +448,11 @@ pub fn render_mermaid_blocking(
         ));
     }
 
-    let config = theme.to_mermaid_config();
-    let parser = SemanticParser::new().with_site_config(config);
+    let parser = SemanticParser::new().with_site_config(theme.to_mermaid_config());
     let renderer = Renderer::new().with_semantic_parser(parser);
 
-    let environment = build_svg_environment(svg_renderer);
-
     let svg_request = SvgRequest {
-        environment,
+        environment: build_svg_environment(svg_renderer),
         options: SvgRenderOptions::default(),
         debug: SvgDebugOptions::default(),
         pipeline: Some(SvgPipeline::resvg_safe()),
@@ -699,18 +467,13 @@ pub fn render_mermaid_blocking(
         return Err("Unrecognized Mermaid diagram syntax".to_string());
     };
 
-    let svg_str = svg_output.svg();
     let parsed = svg_renderer
-        .parse_svg(svg_str.as_bytes())
+        .parse_svg(svg_output.svg().as_bytes())
         .map_err(|err| format!("SVG parse failed: {err}"))?;
     let render_image = svg_renderer
         .render_parsed(&parsed, 1.0)
         .map_err(|err| format!("SVG rasterization failed: {err}"))?;
-    let dev_size = render_image.size(0);
-    let dev_w = u32::try_from(i32::from(dev_size.width)).unwrap_or(1).max(1);
-    let dev_h = u32::try_from(i32::from(dev_size.height))
-        .unwrap_or(1)
-        .max(1);
+    let (dev_w, dev_h) = render_image_pixel_size(&render_image);
 
     // `SvgRenderer::render_parsed(..., 1.0)` rasterizes at `SMOOTH_SVG_SCALE_FACTOR` (2.0).
     let natural_width = ((dev_w as f32) / 2.0).round().max(1.0) as u32;
@@ -736,9 +499,8 @@ pub fn rasterize_mermaid_at_scale(
     scale_factor: f32,
     svg_renderer: &SvgRenderer,
 ) -> Result<Arc<RenderImage>, String> {
-    let clamped = scale_factor.clamp(1.0, 4.0);
     svg_renderer
-        .render_parsed(parsed_svg, clamped)
+        .render_parsed(parsed_svg, scale_factor.clamp(1.0, 4.0))
         .map_err(|err| format!("SVG zoom rasterization failed: {err}"))
 }
 
@@ -748,9 +510,7 @@ pub fn encode_render_image_png_bytes(
     render_image: &RenderImage,
     background_rgba: [u8; 4],
 ) -> Result<Vec<u8>, String> {
-    let size = render_image.size(0);
-    let width = u32::try_from(i32::from(size.width)).unwrap_or(1).max(1);
-    let height = u32::try_from(i32::from(size.height)).unwrap_or(1).max(1);
+    let (width, height) = render_image_pixel_size(render_image);
     let bgra = render_image
         .as_bytes(0)
         .ok_or_else(|| "Missing rendered frame".to_string())?;
@@ -786,8 +546,10 @@ pub fn encode_render_image_png_for_clipboard(
     render_image: &RenderImage,
     background_rgba: [u8; 4],
 ) -> Result<GpuiImage, String> {
-    let png_bytes = encode_render_image_png_bytes(render_image, background_rgba)?;
-    Ok(GpuiImage::from_bytes(GpuiImageFormat::Png, png_bytes))
+    Ok(GpuiImage::from_bytes(
+        GpuiImageFormat::Png,
+        encode_render_image_png_bytes(render_image, background_rgba)?,
+    ))
 }
 
 /// Renders a cached `ParsedSvg` into PNG bytes composited over its theme background
@@ -810,10 +572,8 @@ fn build_svg_environment(svg_renderer: &SvgRenderer) -> SvgEnvironment {
     let Ok(profile_id) = MeasurementProfileId::new("gpui-svg-host") else {
         return base;
     };
-
-    let identity = TextMeasurementProfileIdentity::new(profile_id, "gpui-svg-renderer-v1").ok();
-
-    let Some(identity) = identity else {
+    let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "gpui-svg-renderer-v1")
+    else {
         return base;
     };
 
@@ -844,33 +604,32 @@ impl GpuiSvgTextMeasurer {
 
         let weight = style.font_weight.as_deref().unwrap_or("400");
         let font_style = style.font_style.as_deref().unwrap_or("normal");
-
         let size = (style.font_size as f32).clamp(4.0, 256.0);
         let size_hundredths = (size * 100.0).round() as u32;
+
         let mut cache_key = FNV_OFFSET_BASIS;
         fnv_mix(&mut cache_key, &size_hundredths.to_le_bytes());
-        fnv_mix(&mut cache_key, text.as_bytes());
-        fnv_mix(&mut cache_key, &[0]);
-        fnv_mix(&mut cache_key, family.as_bytes());
-        fnv_mix(&mut cache_key, &[0]);
-        fnv_mix(&mut cache_key, weight.as_bytes());
-        fnv_mix(&mut cache_key, &[0]);
-        fnv_mix(&mut cache_key, font_style.as_bytes());
+
+        for field in [text, family, weight, font_style] {
+            fnv_mix(&mut cache_key, field.as_bytes());
+            fnv_mix(&mut cache_key, &[0]);
+        }
 
         if let Some(&cached) = self.cache.lock().get(&cache_key) {
             return Some(cached);
         }
 
-        let svg_font = SvgTextFont {
-            family,
-            size,
-            weight,
-            style: font_style,
-        };
-
         let width = self
             .svg_renderer
-            .measure_text_width(text, &svg_font)
+            .measure_text_width(
+                text,
+                &SvgTextFont {
+                    family,
+                    size,
+                    weight,
+                    style: font_style,
+                },
+            )
             .ok()
             .map(f64::from)
             .filter(|val| val.is_finite() && *val >= 0.0)?;
@@ -909,17 +668,14 @@ impl HostTextMeasurer for GpuiSvgTextMeasurer {
 
                 for line in request.text.split('\n') {
                     lines += 1;
-
                     let Some(w) = self.measure_single_line(line, request.style) else {
                         return Ok(None);
                     };
-                    if w > max_w {
-                        max_w = w;
-                    }
+                    max_w = max_w.max(w);
                 }
 
                 let line_count = lines.max(1);
-                let line_height = (request.style.font_size.max(1.0)) * 1.25;
+                let line_height = request.style.font_size.max(1.0) * 1.25;
 
                 Ok(Some(HostTextMeasurement::Metrics(TextMetrics {
                     width: max_w,
@@ -938,11 +694,16 @@ mod tests {
 
     #[test]
     fn mermaid_language_detection_matches_mermaid_and_mmd() {
-        assert!(is_mermaid_language(Some(&SharedString::from("mermaid"))));
-        assert!(is_mermaid_language(Some(&SharedString::from("Mermaid"))));
-        assert!(is_mermaid_language(Some(&SharedString::from("mmd"))));
-        assert!(!is_mermaid_language(Some(&SharedString::from("rust"))));
-        assert!(!is_mermaid_language(None));
+        for (lang, expected) in [
+            (Some("mermaid"), true),
+            (Some("Mermaid"), true),
+            (Some("mmd"), true),
+            (Some("rust"), false),
+            (None, false),
+        ] {
+            let s = lang.map(SharedString::from);
+            assert_eq!(is_mermaid_language(s.as_ref()), expected);
+        }
     }
 
     #[test]
@@ -962,9 +723,10 @@ mod tests {
         assert!(i32::from(zoomed.size(0).width) > i32::from(rendered.render_image.size(0).width));
 
         let invalid = "not_a_valid_diagram_kind_xyz\n  ??? -> !!!";
-        let err = render_mermaid_blocking(invalid, &theme, &svg_renderer, OperationControl::new());
+
         assert!(
-            err.is_err(),
+            render_mermaid_blocking(invalid, &theme, &svg_renderer, OperationControl::new())
+                .is_err(),
             "invalid diagram must return error for source fallback"
         );
     }
@@ -975,8 +737,9 @@ mod tests {
         let theme = MermaidThemeSnapshot::from_theme(&Theme::default_dark());
         let huge = format!("flowchart TD\n{}", "A --> B\n".repeat(10_000));
         assert!(huge.len() > MAX_MERMAID_SOURCE_BYTES);
-        let result = render_mermaid_blocking(&huge, &theme, &svg_renderer, OperationControl::new());
-        assert!(result.is_err());
+        assert!(
+            render_mermaid_blocking(&huge, &theme, &svg_renderer, OperationControl::new()).is_err()
+        );
     }
 
     #[test]
@@ -1019,31 +782,12 @@ mod tests {
         let light = MermaidThemeSnapshot::from_theme(&Theme::default_light());
         let dark = MermaidThemeSnapshot::from_theme(&Theme::default_dark());
 
-        // Light node fill must stay bright (composited over light panel) while text stays dark.
         assert_ne!(light.primary_color, light.primary_text_color);
-        assert!(
-            hex_luminance(&light.primary_color) > 0.80,
-            "light node fill must be bright, got {}",
-            light.primary_color
-        );
-        assert!(
-            hex_luminance(&light.primary_text_color) < 0.20,
-            "light node text must be dark, got {}",
-            light.primary_text_color
-        );
-
-        // Dark node fill must stay dark (composited over dark panel) while text stays bright.
+        assert!(hex_luminance(&light.primary_color) > 0.80);
+        assert!(hex_luminance(&light.primary_text_color) < 0.20);
         assert_ne!(dark.primary_color, dark.primary_text_color);
-        assert!(
-            hex_luminance(&dark.primary_color) < 0.30,
-            "dark node fill must be dark, got {}",
-            dark.primary_color
-        );
-        assert!(
-            hex_luminance(&dark.primary_text_color) > 0.80,
-            "dark node text must be bright, got {}",
-            dark.primary_text_color
-        );
+        assert!(hex_luminance(&dark.primary_color) < 0.30);
+        assert!(hex_luminance(&dark.primary_text_color) > 0.80);
 
         let svg_renderer = SvgRenderer::new(Arc::new(()));
 
@@ -1082,10 +826,7 @@ mod tests {
                 }
             }
 
-            assert!(
-                bright_opaque > 0 && dark_opaque > 0,
-                "rendered diagram must contain both bright and dark pixels (bright={bright_opaque}, dark={dark_opaque})"
-            );
+            assert!(bright_opaque > 0 && dark_opaque > 0);
 
             let png = rasterize_mermaid_png_for_clipboard(
                 &rendered.parsed_svg,
@@ -1098,10 +839,8 @@ mod tests {
     }
 
     fn hex_luminance(hex: &str) -> f32 {
-        let stripped = hex.trim_start_matches('#');
-        let r = u8::from_str_radix(&stripped[0..2], 16).unwrap_or(0) as f32 / 255.0;
-        let g = u8::from_str_radix(&stripped[2..4], 16).unwrap_or(0) as f32 / 255.0;
-        let b = u8::from_str_radix(&stripped[4..6], 16).unwrap_or(0) as f32 / 255.0;
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        let s = hex.trim_start_matches('#');
+        let chan = |range| u8::from_str_radix(&s[range], 16).unwrap_or(0) as f32 / 255.0;
+        0.2126 * chan(0..2) + 0.7152 * chan(2..4) + 0.0722 * chan(4..6)
     }
 }

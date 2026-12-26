@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, EventEmitter, FocusHandle, InteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
     Task, Window, div, px,
 };
@@ -25,7 +25,7 @@ use super::question_state::{
     QuestionDraftState, QuestionInputCallbackEvent, effective_choice_options,
 };
 use super::url_card::{is_safe_http_url, render_url_card};
-use super::{OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext};
+use super::{OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext, WindowActionFn};
 use crate::image_cache::ImageByteLoader;
 use crate::parse_markdown_blocks;
 
@@ -95,11 +95,43 @@ pub struct PromptCardsPanel {
 
 impl EventEmitter<PromptCardsPanelEvent> for PromptCardsPanel {}
 
+type PanelHandler1<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+type PanelHandler2<A, B> = Rc<dyn Fn(A, B, &mut Window, &mut App)>;
+
+fn panel_cb0(
+    entity: &Entity<PromptCardsPanel>,
+    f: impl Fn(&mut PromptCardsPanel, &mut Context<PromptCardsPanel>) + 'static,
+) -> WindowActionFn {
+    let entity = entity.clone();
+    Rc::new(move |_, cx| entity.update(cx, |this, cx| f(this, cx)))
+}
+
+fn panel_cb1<T: 'static>(
+    entity: &Entity<PromptCardsPanel>,
+    f: impl Fn(&mut PromptCardsPanel, T, &mut Context<PromptCardsPanel>) + 'static,
+) -> PanelHandler1<T> {
+    let entity = entity.clone();
+    Rc::new(move |value, _, cx| entity.update(cx, |this, cx| f(this, value, cx)))
+}
+
+fn panel_cb2<A: 'static, B: 'static>(
+    entity: &Entity<PromptCardsPanel>,
+    f: impl Fn(&mut PromptCardsPanel, A, B, &mut Context<PromptCardsPanel>) + 'static,
+) -> PanelHandler2<A, B> {
+    let entity = entity.clone();
+    Rc::new(move |a, b, _, cx| entity.update(cx, |this, cx| f(this, a, b, cx)))
+}
+
+fn retain_active_ids<T>(submitting: &mut HashSet<String>, items: &[T], id: impl Fn(&T) -> &str) {
+    if !submitting.is_empty() {
+        let active: HashSet<&str> = items.iter().map(id).collect();
+        submitting.retain(|k| active.contains(k.as_str()));
+    }
+}
+
 impl PromptCardsPanel {
     pub fn new(style: PromptCardsPanelStyle, cx: &mut Context<Self>) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
-
         let question_disclosure = match style {
             PromptCardsPanelStyle::Composer => AnimatedDisclosureSet::default_open(),
             PromptCardsPanelStyle::SubagentSheet => AnimatedDisclosureSet::new(),
@@ -122,7 +154,10 @@ impl PromptCardsPanel {
             question_disclosure,
             question_body_height_px: None,
             pending_question_focus: None,
-            _subscriptions: vec![theme_sub, locale_sub],
+            _subscriptions: vec![
+                cx.observe_global::<Theme>(|_, cx| cx.notify()),
+                cx.observe_global::<UiLocale>(|_, cx| cx.notify()),
+            ],
         }
     }
 
@@ -130,32 +165,35 @@ impl PromptCardsPanel {
         self.image_loader = Some(loader);
     }
 
-    fn active_question(&self) -> Option<&QuestionPrompt> {
-        let active_id = self.active_question_id.as_deref();
+    fn is_composer(&self) -> bool {
+        self.style == PromptCardsPanelStyle::Composer
+    }
 
-        active_id
+    fn active_question(&self) -> Option<&QuestionPrompt> {
+        self.active_question_id
+            .as_deref()
             .and_then(|id| {
                 self.pending_questions
                     .iter()
-                    .find(|prompt| prompt.question_request_id == id)
+                    .find(|p| p.question_request_id == id)
             })
             .or_else(|| self.pending_questions.first())
     }
 
     fn active_question_index(&self) -> usize {
-        let Some(active_id) = self.active_question_id.as_deref() else {
-            return 0;
-        };
-
-        self.pending_questions
-            .iter()
-            .position(|prompt| prompt.question_request_id == active_id)
+        self.active_question_id
+            .as_deref()
+            .and_then(|id| {
+                self.pending_questions
+                    .iter()
+                    .position(|p| p.question_request_id == id)
+            })
             .unwrap_or(0)
     }
 
     fn active_draft(&self) -> Option<&QuestionDraftState> {
-        let prompt = self.active_question()?;
-        self.question_drafts.get(&prompt.question_request_id)
+        self.question_drafts
+            .get(&self.active_question()?.question_request_id)
     }
 
     fn active_draft_mut(&mut self) -> Option<&mut QuestionDraftState> {
@@ -163,11 +201,110 @@ impl PromptCardsPanel {
         self.question_drafts.get_mut(&id)
     }
 
-    fn disclosure_key(&self) -> &'static str {
-        match self.style {
+    fn clear_optional_countdown(&mut self) {
+        self.optional_countdown_for_id = None;
+        self.optional_countdown_task = None;
+    }
+
+    fn active_submittable_prompt(&self) -> Option<&QuestionPrompt> {
+        let prompt = self.active_question()?;
+        self.question_drafts
+            .get(&prompt.question_request_id)
+            .filter(|d| !d.is_submitting())?;
+        Some(prompt)
+    }
+
+    fn disclosure_key(&self) -> SharedString {
+        SharedString::new_static(match self.style {
             PromptCardsPanelStyle::Composer => COMPOSER_QUESTION_DISCLOSURE_KEY,
             PromptCardsPanelStyle::SubagentSheet => SUBAGENT_QUESTION_DISCLOSURE_KEY,
+        })
+    }
+
+    fn sync_disclosure_immediate(&mut self, collapsed: bool) {
+        let key = self.disclosure_key();
+
+        if collapsed {
+            self.question_disclosure.close_immediately(&key);
+        } else {
+            self.question_disclosure.open_immediately(key);
         }
+    }
+
+    fn move_draft_to_step(
+        &mut self,
+        request_id: &str,
+        next_step: usize,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.question_drafts.get_mut(request_id) {
+            draft.set_step_index(next_step, total);
+        }
+        if self.is_composer() {
+            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
+            cx.emit(PromptCardsPanelEvent::HeightChanged);
+        }
+
+        cx.notify();
+    }
+
+    fn advance_or_submit_step(
+        &mut self,
+        request_id: &str,
+        step: usize,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if step + 1 < total {
+            self.move_draft_to_step(request_id, step + 1, total, cx);
+        } else {
+            self.submit_or_jump_invalid_question(cx);
+        }
+    }
+
+    fn finish_question_selection(
+        &mut self,
+        collapsed: bool,
+        reset_height: bool,
+        emit_height: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if reset_height {
+            self.question_body_height_px = None;
+        }
+
+        self.pending_question_focus = (!collapsed).then_some(QuestionFocusRequest::Explicit);
+        self.sync_optional_countdown(cx);
+
+        if emit_height && self.is_composer() {
+            cx.emit(PromptCardsPanelEvent::HeightChanged);
+        }
+
+        cx.notify();
+    }
+
+    fn submit_question_decision(
+        &mut self,
+        request_id: String,
+        decision: QuestionDecision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.question_drafts.get_mut(&request_id) else {
+            return;
+        };
+        if draft.is_submitting() {
+            return;
+        }
+
+        draft.snooze_optional_countdown();
+        draft.set_submitting(true);
+        self.sync_optional_countdown(cx);
+        cx.emit(PromptCardsPanelEvent::RespondQuestion {
+            request_id,
+            decision,
+        });
+        cx.notify();
     }
 
     pub fn sync(
@@ -184,33 +321,22 @@ impl PromptCardsPanel {
             return;
         }
 
-        if !self.submitting_permissions.is_empty() {
-            let permission_ids: HashSet<&str> = permissions
-                .iter()
-                .map(|prompt| prompt.permission_request_id.as_str())
-                .collect();
-            self.submitting_permissions
-                .retain(|id| permission_ids.contains(id.as_str()));
-        }
-
-        if !self.submitting_urls.is_empty() {
-            let url_ids: HashSet<&str> = urls
-                .iter()
-                .map(|prompt| prompt.elicitation_request_id.as_str())
-                .collect();
-            self.submitting_urls
-                .retain(|id| url_ids.contains(id.as_str()));
-        }
+        retain_active_ids(&mut self.submitting_permissions, &permissions, |p| {
+            p.permission_request_id.as_str()
+        });
+        retain_active_ids(&mut self.submitting_urls, &urls, |u| {
+            u.elicitation_request_id.as_str()
+        });
 
         if !self.question_drafts.is_empty() && !questions.is_empty() {
-            let incoming_by_id: HashMap<&str, &QuestionPrompt> = questions
+            let incoming: HashMap<&str, &QuestionPrompt> = questions
                 .iter()
-                .map(|prompt| (prompt.question_request_id.as_str(), prompt))
+                .map(|p| (p.question_request_id.as_str(), p))
                 .collect();
 
             for prev in &self.pending_questions {
                 if let Some(draft) = self.question_drafts.get_mut(&prev.question_request_id)
-                    && let Some(next) = incoming_by_id.get(prev.question_request_id.as_str())
+                    && let Some(next) = incoming.get(prev.question_request_id.as_str())
                     && !prompt_texts_equal(&prev.questions, &next.questions)
                 {
                     draft.invalidate_prompt_markdown();
@@ -225,21 +351,20 @@ impl PromptCardsPanel {
         cx.notify();
     }
 
-    /// Selects and expands a specific pending question card (e.g. when the user clicks
-    /// "Answer questions" on an async question message in the transcript). If the patch
-    /// containing `request_id` has not arrived yet, queues activation for the next `sync`.
+    /// Selects and expands a specific pending question card. If the patch containing `request_id`
+    /// has not arrived yet, queues activation for the next `sync`.
     pub fn activate_question(&mut self, request_id: &str, cx: &mut Context<Self>) {
         if !self
             .pending_questions
             .iter()
-            .any(|prompt| prompt.question_request_id == request_id)
+            .any(|p| p.question_request_id == request_id)
         {
             self.pending_activate_question_id = Some(request_id.to_string());
             return;
         }
 
         self.pending_activate_question_id = None;
-        let disclosure_key = SharedString::from(self.disclosure_key());
+        let disclosure_key = self.disclosure_key();
         let switched = self.active_question_id.as_deref() != Some(request_id);
 
         let was_collapsed = self
@@ -258,18 +383,7 @@ impl PromptCardsPanel {
             self.question_disclosure.open_immediately(disclosure_key);
         }
 
-        if switched {
-            self.question_body_height_px = None;
-        }
-
-        self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-        self.sync_optional_countdown(cx);
-
-        if (switched || was_collapsed) && self.style == PromptCardsPanelStyle::Composer {
-            cx.emit(PromptCardsPanelEvent::HeightChanged);
-        }
-
-        cx.notify();
+        self.finish_question_selection(false, switched, switched || was_collapsed, cx);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -297,15 +411,13 @@ impl PromptCardsPanel {
         decision: PermissionDecision,
         cx: &mut Context<Self>,
     ) {
-        if !self.submitting_permissions.insert(request_id.clone()) {
-            return;
+        if self.submitting_permissions.insert(request_id.clone()) {
+            cx.emit(PromptCardsPanelEvent::RespondPermission {
+                request_id,
+                decision,
+            });
+            cx.notify();
         }
-
-        cx.emit(PromptCardsPanelEvent::RespondPermission {
-            request_id,
-            decision,
-        });
-        cx.notify();
     }
 
     pub fn clear_permission_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
@@ -329,8 +441,7 @@ impl PromptCardsPanel {
         }
     }
 
-    /// Applies any pending focus request onto the active `QuestionPrompt` card (used by
-    /// `ComposerView` during render so auto-focus respects composer input state).
+    /// Applies any pending focus request onto the active `QuestionPrompt` card.
     pub fn apply_pending_focus(
         &mut self,
         host_input_empty: bool,
@@ -356,20 +467,15 @@ impl PromptCardsPanel {
             QuestionFocusRequest::OtherInput(field_id) => {
                 draft.other_input_focus_handle(&field_id, cx)
             }
-            QuestionFocusRequest::Auto => {
-                if prompt.is_async() {
-                    None
-                } else {
-                    let host_focused =
-                        host_input_focus.is_some_and(|handle| handle.is_focused(window));
-                    let should_auto = host_input_empty
-                        && (host_focused
-                            || window.focused(cx).is_none()
-                            || draft.focus_handle().contains_focused(window, cx));
-
-                    should_auto.then(|| draft.active_focus_handle(prompt, cx))
-                }
+            QuestionFocusRequest::Auto if !prompt.is_async() => {
+                let host_focused = host_input_focus.is_some_and(|h| h.is_focused(window));
+                let should_auto = host_input_empty
+                    && (host_focused
+                        || window.focused(cx).is_none()
+                        || draft.focus_handle().contains_focused(window, cx));
+                should_auto.then(|| draft.active_focus_handle(prompt, cx))
             }
+            QuestionFocusRequest::Auto => None,
         };
 
         if let Some(handle) = target_handle {
@@ -386,13 +492,10 @@ impl PromptCardsPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.is_held {
-            return false;
-        }
-
         let mods = &event.keystroke.modifiers;
 
-        if mods.control || mods.alt || mods.platform || mods.function || mods.shift {
+        if event.is_held || mods.control || mods.alt || mods.platform || mods.function || mods.shift
+        {
             return false;
         }
         let Some(prompt) = self.active_question().cloned() else {
@@ -401,17 +504,18 @@ impl PromptCardsPanel {
         let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
             return false;
         };
-        if draft.is_collapsed() || draft.is_submitting() {
-            return false;
-        }
-        if host_input_focused || draft.is_any_input_focused(window, cx) {
+        if draft.is_collapsed()
+            || draft.is_submitting()
+            || host_input_focused
+            || draft.is_any_input_focused(window, cx)
+        {
             return false;
         }
 
-        let total = prompt.questions.len();
-        let step = draft.safe_step_index(total);
-
-        let Some(active_field) = prompt.questions.get(step) else {
+        let Some(active_field) = prompt
+            .questions
+            .get(draft.safe_step_index(prompt.questions.len()))
+        else {
             return false;
         };
 
@@ -424,36 +528,31 @@ impl PromptCardsPanel {
             "enter" => {
                 let valid = draft.validate_field(active_field, cx).valid;
                 self.snooze_active_optional_countdown(cx);
-
                 if valid {
                     self.confirm_question_step(cx);
-                    true
-                } else {
-                    false
                 }
+                valid
             }
             key if key.len() == 1 => {
-                let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) else {
+                let Some(digit) = key
+                    .chars()
+                    .next()
+                    .and_then(|c| c.to_digit(10))
+                    .filter(|d| (1..=9).contains(d))
+                else {
                     return false;
                 };
-                if !(1..=9).contains(&digit) {
-                    return false;
-                }
 
                 let idx = (digit - 1) as usize;
                 let options = effective_choice_options(active_field, cx);
 
-                if let Some(option) = options.get(idx) {
-                    self.pick_question_choice(&active_field.id, option.id.clone(), idx, cx);
-                    true
-                } else if active_field.allow_other && idx == options.len() {
-                    self.pick_question_choice(
-                        &active_field.id,
-                        OTHER_OPTION_SENTINEL.to_string(),
-                        idx,
-                        cx,
-                    );
+                let picked = options.get(idx).map(|opt| opt.id.clone()).or_else(|| {
+                    (active_field.allow_other && idx == options.len())
+                        .then(|| OTHER_OPTION_SENTINEL.to_string())
+                });
 
+                if let Some(option_id) = picked {
+                    self.pick_question_choice(&active_field.id, option_id, idx, cx);
                     true
                 } else {
                     false
@@ -470,17 +569,17 @@ impl PromptCardsPanel {
 
         let request_id = prompt.question_request_id.clone();
 
-        if !self.question_drafts.contains_key(&request_id) {
-            let draft = QuestionDraftState::new(&prompt, Self::handle_question_input_event, cx);
-            self.question_drafts.insert(request_id.clone(), draft);
-        }
+        self.question_drafts
+            .entry(request_id.clone())
+            .or_insert_with(|| {
+                QuestionDraftState::new(&prompt, Self::handle_question_input_event, cx)
+            });
 
-        let needs_parse = self
+        if self
             .question_drafts
             .get(&request_id)
-            .is_some_and(|draft| !draft.is_prompt_markdown_scheduled());
-
-        if needs_parse {
+            .is_some_and(|d| !d.is_prompt_markdown_scheduled())
+        {
             self.schedule_prompt_markdown(&prompt, cx);
         }
     }
@@ -497,8 +596,8 @@ impl PromptCardsPanel {
         let inputs: Vec<(String, String)> = prompt
             .questions
             .iter()
-            .filter(|field| !field.prompt.trim().is_empty())
-            .map(|field| (field.id.clone(), field.prompt.clone()))
+            .filter(|f| !f.prompt.trim().is_empty())
+            .map(|f| (f.id.clone(), f.prompt.clone()))
             .collect();
 
         if inputs.is_empty() {
@@ -508,20 +607,16 @@ impl PromptCardsPanel {
         let task = cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_spawn(async move {
-                    let mut blocks = HashMap::with_capacity(inputs.len());
-                    for (field_id, text) in inputs {
-                        blocks.insert(field_id, parse_markdown_blocks(&text, false));
-                    }
-                    blocks
+                    inputs
+                        .into_iter()
+                        .map(|(id, text)| (id, parse_markdown_blocks(&text, false)))
+                        .collect()
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                let Some(draft) = this.question_drafts.get_mut(&request_id) else {
-                    return;
-                };
-
-                if draft.apply_parsed_prompt_blocks(version, parsed)
+                if let Some(draft) = this.question_drafts.get_mut(&request_id)
+                    && draft.apply_parsed_prompt_blocks(version, parsed)
                     && this.active_question_id.as_deref() == Some(request_id.as_str())
                 {
                     cx.notify();
@@ -539,8 +634,7 @@ impl PromptCardsPanel {
             self.question_drafts.clear();
             self.seen_question_ids.clear();
             self.active_question_id = None;
-            self.optional_countdown_for_id = None;
-            self.optional_countdown_task = None;
+            self.clear_optional_countdown();
             self.question_disclosure.clear();
             self.question_body_height_px = None;
             self.pending_question_focus = None;
@@ -551,24 +645,22 @@ impl PromptCardsPanel {
         let pending_ids: HashSet<&str> = self
             .pending_questions
             .iter()
-            .map(|prompt| prompt.question_request_id.as_str())
+            .map(|p| p.question_request_id.as_str())
             .collect();
         self.question_drafts
             .retain(|id, _| pending_ids.contains(id.as_str()));
         self.seen_question_ids
             .retain(|id| pending_ids.contains(id.as_str()));
+
         let prev_active_id = self.active_question_id.clone();
 
         let prev_active_prompt = prev_active_id.as_deref().and_then(|id| {
             self.pending_questions
                 .iter()
-                .find(|prompt| prompt.question_request_id == id)
+                .find(|p| p.question_request_id == id)
         });
 
-        let first_blocking = self
-            .pending_questions
-            .iter()
-            .find(|prompt| prompt.blocks_turn());
+        let first_blocking = self.pending_questions.iter().find(|p| p.blocks_turn());
         let pending_explicit_id = self
             .pending_activate_question_id
             .as_deref()
@@ -579,29 +671,22 @@ impl PromptCardsPanel {
             self.pending_activate_question_id = None;
         }
 
-        let next_active_id = if let Some(explicit_id) = pending_explicit_id {
-            explicit_id
-        } else {
-            match (prev_active_prompt, first_blocking) {
-                // A blocking or optional RPC question always takes priority over an async question.
-                (Some(current), Some(blocking)) if current.is_async() => {
-                    blocking.question_request_id.clone()
-                }
-                (Some(current), _) => current.question_request_id.clone(),
-                (None, Some(blocking)) => blocking.question_request_id.clone(),
+        let next_active_id =
+            pending_explicit_id.unwrap_or_else(|| match (prev_active_prompt, first_blocking) {
+                (Some(cur), Some(blk)) if cur.is_async() => blk.question_request_id.clone(),
+                (Some(cur), _) => cur.question_request_id.clone(),
+                (None, Some(blk)) => blk.question_request_id.clone(),
                 (None, None) => self.pending_questions[0].question_request_id.clone(),
-            }
-        };
+            });
 
         let active_changed = prev_active_id.as_deref() != Some(next_active_id.as_str());
         let is_newly_added = !self.seen_question_ids.contains(next_active_id.as_str());
 
-        for prompt in &self.pending_questions {
-            if !self.seen_question_ids.contains(&prompt.question_request_id) {
-                self.seen_question_ids
-                    .insert(prompt.question_request_id.clone());
-            }
-        }
+        self.seen_question_ids.extend(
+            self.pending_questions
+                .iter()
+                .map(|p| p.question_request_id.clone()),
+        );
 
         self.active_question_id = Some(next_active_id.clone());
         self.ensure_active_question_draft(cx);
@@ -610,9 +695,7 @@ impl PromptCardsPanel {
             if let Some(draft) = self.question_drafts.get_mut(&next_active_id) {
                 draft.set_collapsed(false);
             }
-
-            self.question_disclosure
-                .open_immediately(SharedString::from(self.disclosure_key()));
+            self.sync_disclosure_immediate(false);
             self.question_body_height_px = None;
             self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
         } else if active_changed {
@@ -622,28 +705,14 @@ impl PromptCardsPanel {
                 .get(&next_active_id)
                 .is_some_and(QuestionDraftState::is_collapsed);
 
-            match self.style {
-                PromptCardsPanelStyle::Composer => {
-                    self.question_disclosure.clear();
-
-                    if active_collapsed {
-                        self.question_disclosure
-                            .close_immediately(&SharedString::from(self.disclosure_key()));
-                    } else {
-                        self.question_disclosure
-                            .open_immediately(SharedString::from(self.disclosure_key()));
-                    }
-
-                    self.question_body_height_px = None;
-
-                    // Async questions default to expanded without stealing focus from the composer.
-                    self.pending_question_focus =
-                        (!active_is_async && is_newly_added).then_some(QuestionFocusRequest::Auto);
-                }
-                PromptCardsPanelStyle::SubagentSheet => {
-                    self.question_disclosure
-                        .open_immediately(SharedString::from(self.disclosure_key()));
-                }
+            if self.is_composer() {
+                self.question_disclosure.clear();
+                self.sync_disclosure_immediate(active_collapsed);
+                self.question_body_height_px = None;
+                self.pending_question_focus =
+                    (!active_is_async && is_newly_added).then_some(QuestionFocusRequest::Auto);
+            } else {
+                self.sync_disclosure_immediate(false);
             }
         }
 
@@ -653,16 +722,15 @@ impl PromptCardsPanel {
     fn sync_optional_countdown(&mut self, cx: &mut Context<Self>) {
         let active_optional_id = self
             .active_question()
-            .filter(|prompt| prompt.is_optional())
-            .and_then(|prompt| {
-                let draft = self.question_drafts.get(&prompt.question_request_id)?;
-                (!draft.is_optional_snoozed() && !draft.is_submitting())
-                    .then(|| prompt.question_request_id.clone())
+            .filter(|p| p.is_optional())
+            .and_then(|p| {
+                let d = self.question_drafts.get(&p.question_request_id)?;
+                (!d.is_optional_snoozed() && !d.is_submitting())
+                    .then(|| p.question_request_id.clone())
             });
 
         let Some(target_id) = active_optional_id else {
-            self.optional_countdown_for_id = None;
-            self.optional_countdown_task = None;
+            self.clear_optional_countdown();
             return;
         };
         if self.optional_countdown_for_id.as_deref() == Some(target_id.as_str())
@@ -671,16 +739,13 @@ impl PromptCardsPanel {
             return;
         }
 
-        // Switching back starts a new grace period, but the draft survives batch changes.
         if let Some(draft) = self.question_drafts.get_mut(&target_id) {
             draft.set_optional_countdown_secs(None);
         }
 
         self.optional_countdown_for_id = Some(target_id.clone());
-        let expected_id = target_id;
 
-        let task = cx.spawn(async move |this, cx| {
-            // Silent grace period before showing the visible countdown (zero redraws while waiting).
+        self.optional_countdown_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(OPTIONAL_HIDDEN_GRACE_SECS))
                 .await;
@@ -688,7 +753,7 @@ impl PromptCardsPanel {
             for remaining in (1..=OPTIONAL_VISIBLE_COUNTDOWN_SECS).rev() {
                 let keep_running = this
                     .update(cx, |this, cx| {
-                        let Some(draft) = this.question_drafts.get_mut(&expected_id) else {
+                        let Some(draft) = this.question_drafts.get_mut(&target_id) else {
                             return false;
                         };
                         if draft.is_optional_snoozed() || draft.is_submitting() {
@@ -710,33 +775,20 @@ impl PromptCardsPanel {
             }
 
             let _ = this.update(cx, |this, cx| {
-                let should_skip = this
+                if this
                     .question_drafts
-                    .get(&expected_id)
-                    .is_some_and(|draft| !draft.is_optional_snoozed() && !draft.is_submitting());
-
-                if should_skip
+                    .get(&target_id)
+                    .is_some_and(|d| !d.is_optional_snoozed() && !d.is_submitting())
                     && this
                         .pending_questions
                         .iter()
-                        .any(|prompt| prompt.question_request_id == expected_id)
+                        .any(|p| p.question_request_id == target_id)
                 {
-                    if let Some(draft) = this.question_drafts.get_mut(&expected_id) {
-                        draft.set_optional_countdown_secs(None);
-                        draft.set_submitting(true);
-                    }
-
-                    this.optional_countdown_for_id = None;
-                    this.optional_countdown_task = None;
-                    cx.emit(PromptCardsPanelEvent::RespondQuestion {
-                        request_id: expected_id,
-                        decision: QuestionDecision::Declined,
-                    });
-                    cx.notify();
+                    this.clear_optional_countdown();
+                    this.submit_question_decision(target_id, QuestionDecision::Declined, cx);
                 }
             });
-        });
-        self.optional_countdown_task = Some(task);
+        }));
     }
 
     fn snooze_active_optional_countdown_quiet(&mut self) -> bool {
@@ -750,8 +802,7 @@ impl PromptCardsPanel {
             .is_some_and(QuestionDraftState::snooze_optional_countdown);
 
         if self.optional_countdown_for_id.as_deref() == Some(active_id) {
-            self.optional_countdown_for_id = None;
-            self.optional_countdown_task = None;
+            self.clear_optional_countdown();
         }
 
         changed
@@ -770,8 +821,8 @@ impl PromptCardsPanel {
             return;
         }
 
-        let current_idx = self.active_question_index();
-        let next_idx = ((current_idx as isize + delta).rem_euclid(len as isize)) as usize;
+        let next_idx =
+            ((self.active_question_index() as isize + delta).rem_euclid(len as isize)) as usize;
         let next_id = self.pending_questions[next_idx].question_request_id.clone();
 
         if self.active_question_id.as_deref() == Some(next_id.as_str()) {
@@ -784,23 +835,9 @@ impl PromptCardsPanel {
             .question_drafts
             .get(&next_id)
             .is_some_and(QuestionDraftState::is_collapsed);
-        let key = SharedString::from(self.disclosure_key());
 
-        if collapsed {
-            self.question_disclosure.close_immediately(&key);
-        } else {
-            self.question_disclosure.open_immediately(key);
-        }
-
-        self.question_body_height_px = None;
-        self.pending_question_focus = (!collapsed).then_some(QuestionFocusRequest::Explicit);
-        self.sync_optional_countdown(cx);
-
-        if self.style == PromptCardsPanelStyle::Composer {
-            cx.emit(PromptCardsPanelEvent::HeightChanged);
-        }
-
-        cx.notify();
+        self.sync_disclosure_immediate(collapsed);
+        self.finish_question_selection(collapsed, true, true, cx);
     }
 
     fn handle_question_input_event(
@@ -823,12 +860,8 @@ impl PromptCardsPanel {
                 }
                 cx.notify();
             }
-            QuestionInputCallbackEvent::Submit => {
-                self.confirm_question_step(cx);
-            }
-            QuestionInputCallbackEvent::Escape => {
-                self.set_question_collapsed(true, cx);
-            }
+            QuestionInputCallbackEvent::Submit => self.confirm_question_step(cx),
+            QuestionInputCallbackEvent::Escape => self.set_question_collapsed(true, cx),
         }
     }
 
@@ -844,12 +877,7 @@ impl PromptCardsPanel {
         let Some(prompt) = self.active_question().cloned() else {
             return;
         };
-        let Some(field) = prompt
-            .questions
-            .iter()
-            .find(|entry| entry.id == field_id)
-            .cloned()
-        else {
+        let Some(field) = prompt.questions.iter().find(|e| e.id == field_id).cloned() else {
             return;
         };
         let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) else {
@@ -869,22 +897,21 @@ impl PromptCardsPanel {
                 let expected_req_id = prompt.question_request_id.clone();
                 let expected_step = draft.safe_step_index(total);
 
-                let task = cx.spawn(async move |this, cx| {
+                draft.set_auto_advance_task(cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(delay_ms))
                         .await;
                     let _ = this.update(cx, |this, cx| {
                         this.complete_question_auto_advance(&expected_req_id, expected_step, cx);
                     });
-                });
-                draft.set_auto_advance_task(task);
+                }));
             }
 
-            if is_other {
-                self.pending_question_focus = Some(QuestionFocusRequest::OtherInput(field.id));
+            self.pending_question_focus = Some(if is_other {
+                QuestionFocusRequest::OtherInput(field.id)
             } else {
-                self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-            }
+                QuestionFocusRequest::Explicit
+            });
         }
 
         cx.notify();
@@ -916,198 +943,94 @@ impl PromptCardsPanel {
         }
 
         draft.clear_auto_advance();
-
-        if expected_step + 1 < total {
-            draft.set_step_index(expected_step + 1, total);
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-            cx.emit(PromptCardsPanelEvent::HeightChanged);
-            cx.notify();
-        } else {
-            self.submit_or_jump_invalid_question(cx);
-        }
+        self.advance_or_submit_step(expected_req_id, expected_step, total, cx);
     }
 
     fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
         self.snooze_active_optional_countdown(cx);
 
-        let Some(prompt) = self.active_question().cloned() else {
+        let Some(prompt) = self.active_submittable_prompt().cloned() else {
             return;
         };
 
         let total = prompt.questions.len();
+        let draft = &self.question_drafts[&prompt.question_request_id];
+        let step = draft.safe_step_index(total);
 
-        let (step, submitting, step_valid) = {
-            let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
-                return;
-            };
-
-            let step = draft.safe_step_index(total);
-
-            let Some(field) = prompt.questions.get(step) else {
-                return;
-            };
-
-            (
-                step,
-                draft.is_submitting(),
-                draft.validate_field(field, cx).valid,
-            )
+        let Some(field) = prompt.questions.get(step) else {
+            return;
         };
 
-        if submitting {
-            return;
-        }
+        let step_valid = draft.validate_field(field, cx).valid;
+
         if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
             draft.clear_auto_advance();
         }
-        if self.style == PromptCardsPanelStyle::Composer && !step_valid {
+        if self.is_composer() && !step_valid {
             cx.notify();
             return;
         }
 
-        if step + 1 < total {
-            if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
-                draft.set_step_index(step + 1, total);
-            }
-            if self.style == PromptCardsPanelStyle::Composer {
-                self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-                cx.emit(PromptCardsPanelEvent::HeightChanged);
-            }
-
-            cx.notify();
-        } else {
-            self.submit_or_jump_invalid_question(cx);
-        }
+        self.advance_or_submit_step(&prompt.question_request_id, step, total, cx);
     }
 
     fn submit_or_jump_invalid_question(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.active_question().cloned() else {
+        let Some(prompt) = self.active_submittable_prompt().cloned() else {
             return;
         };
 
-        let first_invalid = {
-            let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
-                return;
-            };
-            if draft.is_submitting() {
-                return;
-            }
+        let draft = &self.question_drafts[&prompt.question_request_id];
 
-            draft.find_first_invalid_index(&prompt, cx)
-        };
-
-        if let Some(invalid_idx) = first_invalid {
-            if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
-                draft.set_step_index(invalid_idx, prompt.questions.len());
-            }
-            if self.style == PromptCardsPanelStyle::Composer {
-                self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-                cx.emit(PromptCardsPanelEvent::HeightChanged);
-            }
-
-            cx.notify();
+        if let Some(invalid_idx) = draft.find_first_invalid_index(&prompt, cx) {
+            self.move_draft_to_step(
+                &prompt.question_request_id,
+                invalid_idx,
+                prompt.questions.len(),
+                cx,
+            );
 
             return;
         }
 
-        let answers = {
-            let Some(draft) = self.question_drafts.get(&prompt.question_request_id) else {
-                return;
-            };
-            draft.build_answers(&prompt, cx)
-        };
+        let answers = draft.build_answers(&prompt, cx);
 
-        if let Some(draft) = self.question_drafts.get_mut(&prompt.question_request_id) {
-            draft.snooze_optional_countdown();
-            draft.set_submitting(true);
-        }
-
-        self.sync_optional_countdown(cx);
-        cx.emit(PromptCardsPanelEvent::RespondQuestion {
-            request_id: prompt.question_request_id,
-            decision: QuestionDecision::Accepted { answers },
-        });
-        cx.notify();
+        self.submit_question_decision(
+            prompt.question_request_id,
+            QuestionDecision::Accepted { answers },
+            cx,
+        );
     }
 
     fn skip_optional_question(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.active_question() else {
-            return;
-        };
-        if !prompt.is_optional() {
-            return;
+        if let Some(req_id) = self
+            .active_question()
+            .filter(|p| p.is_optional())
+            .map(|p| p.question_request_id.clone())
+        {
+            self.submit_question_decision(req_id, QuestionDecision::Declined, cx);
         }
-
-        let request_id = prompt.question_request_id.clone();
-
-        let Some(draft) = self.question_drafts.get_mut(&request_id) else {
-            return;
-        };
-        if draft.is_submitting() {
-            return;
-        }
-
-        draft.snooze_optional_countdown();
-        draft.set_submitting(true);
-
-        self.sync_optional_countdown(cx);
-        cx.emit(PromptCardsPanelEvent::RespondQuestion {
-            request_id,
-            decision: QuestionDecision::Declined,
-        });
-        cx.notify();
     }
 
     fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.active_question() else {
-            return;
-        };
-
-        let request_id = prompt.question_request_id.clone();
-
-        let Some(draft) = self.question_drafts.get_mut(&request_id) else {
-            return;
-        };
-        if draft.is_submitting() {
-            return;
+        if let Some(req_id) = self
+            .active_question()
+            .map(|p| p.question_request_id.clone())
+        {
+            self.submit_question_decision(req_id, QuestionDecision::Cancelled, cx);
         }
-
-        draft.snooze_optional_countdown();
-        draft.set_submitting(true);
-
-        self.sync_optional_countdown(cx);
-        cx.emit(PromptCardsPanelEvent::RespondQuestion {
-            request_id,
-            decision: QuestionDecision::Cancelled,
-        });
-        cx.notify();
     }
 
     fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
         self.snooze_active_optional_countdown(cx);
 
-        let Some(prompt) = self.active_question() else {
+        let Some((req_id, total)) = self
+            .active_submittable_prompt()
+            .map(|p| (p.question_request_id.clone(), p.questions.len()))
+        else {
             return;
         };
 
-        let total = prompt.questions.len();
-        let req_id = prompt.question_request_id.clone();
-
-        let Some(draft) = self.question_drafts.get_mut(&req_id) else {
-            return;
-        };
-        if draft.is_submitting() {
-            return;
-        }
-
-        draft.set_step_index(next_step, total);
-
-        if self.style == PromptCardsPanelStyle::Composer {
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-            cx.emit(PromptCardsPanelEvent::HeightChanged);
-        }
-
-        cx.notify();
+        self.move_draft_to_step(&req_id, next_step, total, cx);
     }
 
     fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
@@ -1121,15 +1044,14 @@ impl PromptCardsPanel {
         }
 
         draft.set_collapsed(collapsed);
-        let key = SharedString::from(self.disclosure_key());
-        let track_height = self.style == PromptCardsPanelStyle::Composer;
+        let key = self.disclosure_key();
 
         self.question_disclosure.set_open(
             key.clone(),
             !collapsed,
             |this| &mut this.question_disclosure,
-            |this, _key, cx| {
-                if this.style == PromptCardsPanelStyle::Composer {
+            |this, _, cx| {
+                if this.is_composer() {
                     this.question_body_height_px = Some(0.0);
                     cx.emit(PromptCardsPanelEvent::HeightChanged);
                 } else {
@@ -1139,7 +1061,7 @@ impl PromptCardsPanel {
             cx,
         );
 
-        if track_height {
+        if self.is_composer() {
             if !self.question_disclosure.is_mounted(&key) {
                 self.question_body_height_px = Some(0.0);
             }
@@ -1174,13 +1096,13 @@ impl PromptCardsPanel {
             let Some(prompt) = self
                 .pending_url_elicitations
                 .iter()
-                .find(|entry| entry.elicitation_request_id == request_id)
+                .find(|e| e.elicitation_request_id == request_id)
                 .cloned()
             else {
                 return;
             };
             if !is_safe_http_url(&prompt.url) {
-                if self.style == PromptCardsPanelStyle::Composer {
+                if self.is_composer() {
                     cx.emit(PromptCardsPanelEvent::InvalidUrl {
                         title: tr!(cx, "prompt.unable_to_open_link"),
                         detail: SharedString::from(prompt.url),
@@ -1209,7 +1131,7 @@ impl PromptCardsPanel {
     ) {
         let Some(draft) = self
             .active_draft_mut()
-            .filter(|draft| draft.request_id() == request_id)
+            .filter(|d| d.request_id() == request_id)
         else {
             return;
         };
@@ -1249,41 +1171,27 @@ impl PromptCardsPanel {
     fn build_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut cards = Vec::new();
         let entity = cx.entity().clone();
-        let track_height = self.style == PromptCardsPanelStyle::Composer;
 
-        let subagent_ctx = match self.style {
-            PromptCardsPanelStyle::Composer => {
-                let entity_open = entity.clone();
-
-                PromptSubagentContext {
-                    hide_pill: false,
-                    on_open_subagent: Some(Rc::new(move |subagent_id, _window, cx| {
-                        entity_open.update(cx, |_this, cx| {
-                            cx.emit(PromptCardsPanelEvent::OpenSubagent(subagent_id));
-                        });
-                    })),
-                }
+        let subagent_ctx = if self.is_composer() {
+            PromptSubagentContext {
+                hide_pill: false,
+                on_open_subagent: Some(panel_cb1(&entity, |_, id, cx| {
+                    cx.emit(PromptCardsPanelEvent::OpenSubagent(id));
+                })),
             }
-            PromptCardsPanelStyle::SubagentSheet => PromptSubagentContext {
+        } else {
+            PromptSubagentContext {
                 hide_pill: true,
                 on_open_subagent: None,
-            },
+            }
         };
 
         for prompt in &self.pending_permissions {
-            let entity = entity.clone();
-            let submitting = self
-                .submitting_permissions
-                .contains(&prompt.permission_request_id);
-
             cards.push(render_permission_card(
                 prompt,
-                submitting,
-                Rc::new(move |request_id, decision, _window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.submit_permission(request_id, decision, cx);
-                    });
-                }),
+                self.submitting_permissions
+                    .contains(&prompt.permission_request_id),
+                panel_cb2(&entity, Self::submit_permission),
                 &subagent_ctx,
                 cx,
             ));
@@ -1292,7 +1200,7 @@ impl PromptCardsPanel {
         if let Some(prompt) = self.active_question()
             && let Some(draft) = self.question_drafts.get(&prompt.question_request_id)
         {
-            let key = SharedString::from(self.disclosure_key());
+            let key = self.disclosure_key();
 
             let disclosure = QuestionDisclosureState {
                 open: self.question_disclosure.is_open(&key),
@@ -1300,10 +1208,10 @@ impl PromptCardsPanel {
                 initial_open: self.question_disclosure.initial_open(&key),
             };
 
-            let on_height_change: PlanHeightChangeFn = if track_height {
+            let on_height_change: PlanHeightChangeFn = if self.is_composer() {
                 let weak = cx.weak_entity();
 
-                Rc::new(move |height, _window, cx| {
+                Rc::new(move |height, _, cx| {
                     let weak = weak.clone();
                     cx.defer(move |cx| {
                         let _ = weak.update(cx, |this, cx| {
@@ -1312,86 +1220,42 @@ impl PromptCardsPanel {
                     });
                 })
             } else {
-                Rc::new(|_height, _window, _cx| {})
+                Rc::new(|_, _, _| {})
             };
 
-            let on_switch_batch = (self.pending_questions.len() > 1).then(|| {
-                let entity = entity.clone();
-                Rc::new(move |delta: isize, _window: &mut Window, cx: &mut App| {
-                    entity.update(cx, |this, cx| this.switch_question_batch(delta, cx));
-                }) as Rc<dyn Fn(isize, &mut Window, &mut App)>
-            });
-
-            let on_skip_optional = prompt.is_optional().then(|| {
-                let entity = entity.clone();
-                Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    entity.update(cx, |this, cx| this.skip_optional_question(cx));
-                }) as Rc<dyn Fn(&mut Window, &mut App)>
-            });
-
-            let on_interact = (prompt.is_optional() && !draft.is_optional_snoozed()).then(|| {
-                let entity = entity.clone();
-                Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    entity.update(cx, |this, cx| this.snooze_active_optional_countdown(cx));
-                }) as Rc<dyn Fn(&mut Window, &mut App)>
-            });
+            let entity_pick = entity.clone();
 
             let handlers = QuestionCardHandlers {
-                on_pick_choice: {
-                    let entity = entity.clone();
+                on_pick_choice: Rc::new(move |field_id, option_id, option_index, window, cx| {
+                    let is_other = option_id == OTHER_OPTION_SENTINEL;
 
-                    Rc::new(move |field_id, option_id, option_index, window, cx| {
-                        let is_other = option_id == OTHER_OPTION_SENTINEL;
+                    entity_pick.update(cx, |this, cx| {
+                        this.pick_question_choice(&field_id, option_id, option_index, cx);
 
-                        entity.update(cx, |this, cx| {
-                            this.pick_question_choice(&field_id, option_id, option_index, cx);
-
-                            if is_other
-                                && let Some(handle) = this
-                                    .active_draft()
-                                    .and_then(|draft| draft.other_input_focus_handle(&field_id, cx))
-                            {
-                                window.focus(&handle, cx);
-                            }
-                        });
-                    })
-                },
-                on_set_step: {
-                    let entity = entity.clone();
-                    Rc::new(move |next_step, _window, cx| {
-                        entity.update(cx, |this, cx| this.set_question_step(next_step, cx));
-                    })
-                },
-                on_set_collapsed: {
-                    let entity = entity.clone();
-                    Rc::new(move |collapsed, _window, cx| {
-                        entity.update(cx, |this, cx| this.set_question_collapsed(collapsed, cx));
-                    })
-                },
+                        if is_other
+                            && let Some(h) = this
+                                .active_draft()
+                                .and_then(|d| d.other_input_focus_handle(&field_id, cx))
+                        {
+                            window.focus(&h, cx);
+                        }
+                    });
+                }),
+                on_set_step: panel_cb1(&entity, Self::set_question_step),
+                on_set_collapsed: panel_cb1(&entity, Self::set_question_collapsed),
                 on_height_change,
-                on_confirm_step: {
-                    let entity = entity.clone();
-                    Rc::new(move |_window, cx| {
-                        entity.update(cx, |this, cx| this.confirm_question_step(cx));
-                    })
-                },
-                on_cancel: {
-                    let entity = entity.clone();
-                    Rc::new(move |_window, cx| {
-                        entity.update(cx, |this, cx| this.cancel_question_prompt(cx));
-                    })
-                },
-                on_skip_optional,
-                on_switch_batch,
-                on_interact,
-                on_copy_code: {
-                    let entity = entity.clone();
-                    Rc::new(move |code, _window, cx| {
-                        entity.update(cx, |_this, cx| {
-                            cx.emit(PromptCardsPanelEvent::CopyCode(code));
-                        });
-                    })
-                },
+                on_confirm_step: panel_cb0(&entity, Self::confirm_question_step),
+                on_cancel: panel_cb0(&entity, Self::cancel_question_prompt),
+                on_skip_optional: prompt
+                    .is_optional()
+                    .then(|| panel_cb0(&entity, Self::skip_optional_question)),
+                on_switch_batch: (self.pending_questions.len() > 1)
+                    .then(|| panel_cb1(&entity, Self::switch_question_batch)),
+                on_interact: (prompt.is_optional() && !draft.is_optional_snoozed())
+                    .then(|| panel_cb0(&entity, Self::snooze_active_optional_countdown)),
+                on_copy_code: panel_cb1(&entity, |_, code, cx| {
+                    cx.emit(PromptCardsPanelEvent::CopyCode(code));
+                }),
             };
 
             cards.push(render_question_card(
@@ -1407,19 +1271,11 @@ impl PromptCardsPanel {
         }
 
         for prompt in &self.pending_url_elicitations {
-            let entity = entity.clone();
-            let submitting = self
-                .submitting_urls
-                .contains(&prompt.elicitation_request_id);
-
             cards.push(render_url_card(
                 prompt,
-                submitting,
-                Rc::new(move |request_id, decision, _window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.submit_url(request_id, decision, cx);
-                    });
-                }),
+                self.submitting_urls
+                    .contains(&prompt.elicitation_request_id),
+                panel_cb2(&entity, Self::submit_url),
                 &subagent_ctx,
                 cx,
             ));
@@ -1431,9 +1287,6 @@ impl PromptCardsPanel {
 
 impl Render for PromptCardsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Explicit / OtherInput focus requests triggered inside PromptCardsPanel (e.g., clicking
-        // a step tab or clicking "Other") can be applied directly here without needing a parent
-        // render pass; Auto focus is handled by the host via `apply_pending_focus`.
         if matches!(
             self.pending_question_focus,
             Some(QuestionFocusRequest::Explicit | QuestionFocusRequest::OtherInput(_))
@@ -1449,25 +1302,21 @@ impl Render for PromptCardsPanel {
 
         match self.style {
             PromptCardsPanelStyle::Composer => {
+                let mut wrap = div().w_full().mb(px(8.0));
+
                 if cards.len() == 1 {
-                    div()
-                        .w_full()
-                        .mb(px(8.0))
-                        .children(cards)
-                        .into_any_element()
+                    wrap = wrap.children(cards);
                 } else {
-                    div()
-                        .w_full()
-                        .mb(px(8.0))
-                        .child(
-                            ScrollArea::keyed("prompt-cards-stack")
-                                .debug_selector(|| "prompt-cards-stack".to_string())
-                                .gap(px(8.0))
-                                .max_h(px(360.0))
-                                .children(cards),
-                        )
-                        .into_any_element()
+                    wrap = wrap.child(
+                        ScrollArea::keyed("prompt-cards-stack")
+                            .debug_selector(|| "prompt-cards-stack".to_string())
+                            .gap(px(8.0))
+                            .max_h(px(360.0))
+                            .children(cards),
+                    );
                 }
+
+                wrap.into_any_element()
             }
             PromptCardsPanelStyle::SubagentSheet => {
                 let theme = cx.theme();
@@ -1497,5 +1346,5 @@ fn prompt_texts_equal(prev: &[QuestionField], next: &[QuestionField]) -> bool {
         && prev
             .iter()
             .zip(next.iter())
-            .all(|(left, right)| left.id == right.id && left.prompt == right.prompt)
+            .all(|(l, r)| l.id == r.id && l.prompt == r.prompt)
 }

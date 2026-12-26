@@ -4,18 +4,16 @@
 //! Owns its own 1-second elapsed timer so ticking an active subagent redraws only this 28px bar
 //! instead of rebuilding the entire `SubagentSheet` drawer.
 
-use gpui::{
-    Context, FontWeight, IntoElement, ParentElement, Render, Styled, Task, Window, div, px,
-};
+use gpui::{Context, IntoElement, ParentElement, Render, Styled, Task, Window, px};
 use nmd_base::now_ms;
 use nmd_protocol::chat::SubagentSummary;
-use nmd_ui::ActiveTheme;
+use nmd_ui::{ActiveTheme, h_stack};
 
 use crate::subagent_card::{
     append_subagent_meta_chips, format_subagent_elapsed, subagent_status_colors,
     subagent_status_label,
 };
-use crate::utils::sync_elapsed_ticker;
+use crate::utils::{pill_chip, sync_elapsed_ticker};
 
 pub struct SubagentMetadataBar {
     summary: SubagentSummary,
@@ -70,11 +68,8 @@ impl Render for SubagentMetadataBar {
         let theme = cx.theme();
         let (status_fg, status_bg) = subagent_status_colors(self.summary.status, theme);
 
-        let row = div()
-            .flex()
+        let row = h_stack(6.0)
             .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
             .w_full()
             .px(px(14.0))
             .py(px(7.0))
@@ -82,15 +77,12 @@ impl Render for SubagentMetadataBar {
             .border_color(theme.border_subtle)
             .bg(theme.bg_control.opacity(0.45))
             .child(
-                div()
-                    .px(px(7.0))
-                    .py(px(1.5))
-                    .rounded_full()
-                    .bg(status_bg)
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(status_fg)
-                    .child(subagent_status_label(self.summary.status, cx)),
+                pill_chip(
+                    subagent_status_label(self.summary.status, cx),
+                    status_fg,
+                    status_bg,
+                )
+                .px(px(7.0)),
             );
 
         append_subagent_meta_chips(

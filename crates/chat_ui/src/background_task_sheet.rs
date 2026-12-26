@@ -5,10 +5,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle,
-    Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Subscription, Task, Window, div, list, px,
+    AnyElement, App, AppContext, AsyncApp, Context, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, IntoElement, ListAlignment, ListState, ParentElement, Render,
+    SharedString, Styled, StyledText, Subscription, Task, Window, div, list, px,
 };
 use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_base::now_ms;
@@ -18,12 +17,14 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
-    IconName, ScrollArea, Scrollbar, Theme, UiSize, UiTone, tooltip_text,
+    IconButton, IconName, ScrollArea, Scrollbar, Theme, UiSize, UiTone, h_between, h_flex, h_stack,
+    tooltip_text, v_stack,
 };
 
 use crate::highlight::{
     HighlightRequest, HighlightedCode, dispatch_highlight_requests, peek_or_queue_code_highlight,
 };
+use crate::utils::{sheet_header_bar, shrink0_text, trunc_text};
 use crate::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
     is_background_task_active,
@@ -124,7 +125,6 @@ impl BackgroundTaskSheet {
             cx.notify();
         });
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
-        let focus_handle = cx.focus_handle();
 
         let mut sheet = Self {
             output_loader,
@@ -143,7 +143,7 @@ impl BackgroundTaskSheet {
             stopping: false,
             window_visible,
             poll_task: None,
-            focus_handle,
+            focus_handle: cx.focus_handle(),
             _subscriptions: vec![theme_sub, locale_sub],
         };
         sheet.refresh_output(cx);
@@ -212,7 +212,6 @@ impl BackgroundTaskSheet {
 
         self.list_state.reset(0);
         self.list_state.set_follow_mode(FollowMode::Tail);
-
         self.refresh_output(cx);
         self.sync_poll_task(cx);
         cx.notify();
@@ -326,9 +325,7 @@ impl BackgroundTaskSheet {
     }
 
     fn sync_poll_task(&mut self, cx: &mut Context<Self>) {
-        let active = is_background_task_active(self.task.status);
-
-        if !active || !self.window_visible {
+        if !is_background_task_active(self.task.status) || !self.window_visible {
             self.poll_task = None;
             return;
         }
@@ -395,39 +392,10 @@ impl BackgroundTaskSheet {
 
         None
     }
-}
 
-fn flatten_output_lines(snapshot: &BackgroundTaskOutputSnapshot) -> Vec<LogLine> {
-    let mut lines = Vec::new();
-    let mut number = 1usize;
-
-    for chunk in &snapshot.chunks {
-        let channel = chunk.channel.unwrap_or(BackgroundTaskOutputChannel::Stdout);
-
-        for raw_line in chunk.text.lines() {
-            lines.push(LogLine {
-                number,
-                text: SharedString::from(raw_line.to_string()),
-                channel,
-            });
-            number += 1;
-        }
-    }
-
-    lines
-}
-
-impl Render for BackgroundTaskSheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fg_primary = cx.theme().fg_primary;
-        let fg_muted = cx.theme().fg_muted;
-        let fg_danger = cx.theme().danger;
-        let bg_control_hover = cx.theme().bg_control_hover;
-        let border_subtle = cx.theme().border_subtle;
-        let bg_code = cx.theme().bg_code;
-        let mono_family = cx.theme().mono_font_family.clone();
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
         let active = is_background_task_active(self.task.status);
-        let status_label = background_task_status_label(self.task.status, cx);
 
         let status_tone = match self.task.status {
             BackgroundTaskStatus::Pending
@@ -452,30 +420,19 @@ impl Render for BackgroundTaskSheet {
             SharedString::from(self.task.label.clone())
         };
 
-        let mut header_left = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        let mut header_left = h_stack(8.0)
             .min_w_0()
             .flex_1()
             .child(background_task_status_icon(
                 SharedString::from(format!("bgtask-sheet-icon-{}", self.task.task_id.as_str())),
                 self.task.status,
                 px(15.0),
-                cx.theme(),
+                theme,
             ))
+            .child(trunc_text(13.5, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD))
             .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg_primary)
-                    .child(title),
-            )
-            .child(Badge::new(status_label).tone(status_tone));
+                Badge::new(background_task_status_label(self.task.status, cx)).tone(status_tone),
+            );
 
         if self.task.is_daemon == Some(true) {
             header_left = header_left
@@ -491,16 +448,10 @@ impl Render for BackgroundTaskSheet {
         }
 
         if let Some(elapsed_text) = elapsed {
-            header_left = header_left.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.5))
-                    .text_color(fg_muted)
-                    .child(elapsed_text),
-            );
+            header_left = header_left.child(shrink0_text(11.5, theme.fg_muted, elapsed_text));
         }
 
-        let mut header_right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+        let mut header_right = h_stack(6.0).flex_shrink_0();
 
         if let Some(cmd) = self
             .task
@@ -543,153 +494,156 @@ impl Render for BackgroundTaskSheet {
         }
 
         header_right = header_right.child(
-            div()
-                .id("bgtask-sheet-close")
+            IconButton::new("bgtask-sheet-close", IconName::X)
                 .debug_selector(|| "bgtask-sheet-close".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.0))
-                .rounded(px(7.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(bg_control_hover))
+                .size(UiSize::Sm)
+                .ghost()
+                .icon_color(theme.fg_muted)
                 .tooltip(tooltip_text(tr!(cx, "lightbox.close")))
-                .on_click(cx.listener(|_this, _ev: &ClickEvent, _window, cx| {
+                .on_click(cx.listener(|_this, _ev, _window, cx| {
                     cx.emit(BackgroundTaskSheetEvent::Close);
-                }))
-                .child(Icon::new(IconName::X).size(px(14.0)).color(fg_muted)),
+                })),
         );
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
+        sheet_header_bar(header_left, header_right, theme).into_any_element()
+    }
+
+    fn render_command_section(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cmd = self.task.command.clone().filter(|c| !c.trim().is_empty())?;
+        let highlights = self.peek_or_queue_command_highlights(&cmd, cx);
+        let is_multiline = cmd.lines().nth(3).is_some() || cmd.chars().nth(160).is_some();
+        let expanded = self.command_expanded;
+        let expanded_max_h = (f32::from(window.bounds().size.height) * 0.40).clamp(160.0, 360.0);
+
+        let theme = cx.theme();
+        let fg_primary = theme.fg_primary;
+        let fg_muted = theme.fg_muted;
+        let border_subtle = theme.border_subtle;
+        let bg_code = theme.bg_code;
+        let mono_family = theme.mono_font_family.clone();
+
+        let styled_cmd = match highlights {
+            Some(runs) if !runs.is_empty() => {
+                StyledText::new(SharedString::from(cmd)).with_highlights(runs.iter().cloned())
+            }
+            _ => StyledText::new(SharedString::from(cmd)),
+        };
+
+        let mut cmd_box = v_stack(6.0)
             .w_full()
             .px(px(14.0))
             .py(px(10.0))
             .border_b_1()
             .border_color(border_subtle)
-            .child(header_left)
-            .child(header_right);
+            .bg(bg_code);
 
-        // Collapsible syntax-highlighted command header (`3lh -> 40vh`).
-        let command_section: Option<AnyElement> = self
-            .task
-            .command
-            .clone()
-            .filter(|c| !c.trim().is_empty())
-            .map(|cmd| {
-                let highlights = self.peek_or_queue_command_highlights(&cmd, cx);
-                let is_multiline = cmd.lines().nth(3).is_some() || cmd.chars().nth(160).is_some();
-                let expanded = self.command_expanded;
-                let win_h = f32::from(window.bounds().size.height);
-                let expanded_max_h = (win_h * 0.40).clamp(160.0, 360.0);
+        if self.task.cwd.is_some() || is_multiline {
+            let mut meta_bar = h_between().gap(px(8.0));
 
-                let styled_cmd = match highlights {
-                    Some(runs) if !runs.is_empty() => {
-                        StyledText::new(SharedString::from(cmd.clone()))
-                            .with_highlights(runs.iter().cloned())
-                    }
-                    _ => StyledText::new(SharedString::from(cmd.clone())),
-                };
+            if let Some(cwd) = self
+                .task
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                meta_bar = meta_bar.child(
+                    h_stack(5.0)
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(11.0))
+                        .font_family(mono_family.clone())
+                        .text_color(fg_muted)
+                        .child(Icon::new(IconName::Folder).size(px(11.5)).color(fg_muted))
+                        .child(div().min_w_0().truncate().child(cwd.to_string())),
+                );
+            }
 
-                let mut cmd_box = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .border_b_1()
-                    .border_color(border_subtle)
-                    .bg(bg_code);
-
-                let mut meta_bar = div().flex().items_center().justify_between().gap(px(8.0));
-
-                if let Some(cwd) = self
-                    .task
-                    .cwd
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    meta_bar = meta_bar.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(px(11.0))
-                            .font_family(mono_family.clone())
-                            .text_color(fg_muted)
-                            .child(Icon::new(IconName::Folder).size(px(11.5)).color(fg_muted))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(cwd.to_string()),
-                            ),
-                    );
-                }
-
-                if is_multiline {
-                    let toggle_label = if expanded {
-                        tr!(cx, "background_task.collapse_command")
-                    } else {
-                        tr!(cx, "background_task.expand_command")
-                    };
-
-                    meta_bar = meta_bar.child(
-                        Button::new("bgtask-cmd-toggle", toggle_label)
-                            .ghost()
-                            .size(UiSize::Xs)
-                            .on_click(cx.listener(|this, _ev, _window, cx| {
-                                this.command_expanded = !this.command_expanded;
-                                cx.notify();
-                            })),
-                    );
-                }
-
-                if self.task.cwd.is_some() || is_multiline {
-                    cmd_box = cmd_box.child(meta_bar);
-                }
-
-                let code_content = div()
-                    .w_full()
-                    .min_w_0()
-                    .font_family(mono_family.clone())
-                    .text_size(px(12.0))
-                    .line_height(px(18.0))
-                    .text_color(fg_primary)
-                    .child(styled_cmd);
-
-                let code_body: AnyElement = if expanded {
-                    ScrollArea::keyed("bgtask-sheet-cmd-scroll")
-                        .max_h(px(expanded_max_h))
-                        .child(code_content)
-                        .into_any_element()
+            if is_multiline {
+                let toggle_label = if expanded {
+                    tr!(cx, "background_task.collapse_command")
                 } else {
-                    code_content
-                        .max_h(px(COLLAPSED_COMMAND_HEIGHT_PX))
-                        .overflow_hidden()
-                        .into_any_element()
+                    tr!(cx, "background_task.expand_command")
                 };
 
-                cmd_box.child(code_body).into_any_element()
-            });
+                meta_bar = meta_bar.child(
+                    Button::new("bgtask-cmd-toggle", toggle_label)
+                        .ghost()
+                        .size(UiSize::Xs)
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.command_expanded = !this.command_expanded;
+                            cx.notify();
+                        })),
+                );
+            }
 
-        // Virtualized line-numbered log viewport.
-        let lines = Rc::clone(&self.lines);
+            cmd_box = cmd_box.child(meta_bar);
+        }
+
+        let code_content = div()
+            .w_full()
+            .min_w_0()
+            .font_family(mono_family)
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .text_color(fg_primary)
+            .child(styled_cmd);
+
+        let code_body: AnyElement = if expanded {
+            ScrollArea::keyed("bgtask-sheet-cmd-scroll")
+                .max_h(px(expanded_max_h))
+                .child(code_content)
+                .into_any_element()
+        } else {
+            code_content
+                .max_h(px(COLLAPSED_COMMAND_HEIGHT_PX))
+                .overflow_hidden()
+                .into_any_element()
+        };
+
+        Some(cmd_box.child(code_body).into_any_element())
+    }
+}
+
+fn flatten_output_lines(snapshot: &BackgroundTaskOutputSnapshot) -> Vec<LogLine> {
+    let mut lines = Vec::new();
+    let mut number = 1usize;
+
+    for chunk in &snapshot.chunks {
+        let channel = chunk.channel.unwrap_or(BackgroundTaskOutputChannel::Stdout);
+
+        for raw_line in chunk.text.lines() {
+            lines.push(LogLine {
+                number,
+                text: SharedString::from(raw_line.to_string()),
+                channel,
+            });
+            number += 1;
+        }
+    }
+
+    lines
+}
+
+impl Render for BackgroundTaskSheet {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.render_header(cx);
+        let command_section = self.render_command_section(window, cx);
+
+        let theme = cx.theme();
+        let fg_primary = theme.fg_primary;
+        let fg_muted = theme.fg_muted;
+        let fg_danger = theme.danger;
+        let mono_family = theme.mono_font_family.clone();
         let gutter_color = fg_muted.opacity(0.55);
+        let lines = Rc::clone(&self.lines);
 
         let log_body: AnyElement = if lines.is_empty() {
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .justify_center()
                 .flex_1()
                 .size_full()
@@ -703,11 +657,10 @@ impl Render for BackgroundTaskSheet {
                     return div().into_any_element();
                 };
 
-                let text_color = match line.channel {
-                    BackgroundTaskOutputChannel::Stderr => fg_danger,
-                    BackgroundTaskOutputChannel::Stdout | BackgroundTaskOutputChannel::Log => {
-                        fg_primary
-                    }
+                let text_color = if line.channel == BackgroundTaskOutputChannel::Stderr {
+                    fg_danger
+                } else {
+                    fg_primary
                 };
 
                 div()
@@ -773,9 +726,7 @@ impl Render for BackgroundTaskSheet {
             .focus_handle(self.focus_handle.clone())
             .panel_debug_selector(|| "background-task-sheet".to_string())
             .on_close(move |_window, cx| {
-                let _ = weak_close.update(cx, |_this, cx| {
-                    cx.emit(BackgroundTaskSheetEvent::Close);
-                });
+                let _ = weak_close.update(cx, |_this, cx| cx.emit(BackgroundTaskSheetEvent::Close));
             })
             .child(header);
 

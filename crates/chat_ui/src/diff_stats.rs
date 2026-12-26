@@ -80,11 +80,12 @@ struct DiffCacheKey {
 
 impl DiffCacheKey {
     fn from_tool_diff(diff: &ToolDiff) -> Self {
+        let mut sip = DefaultHasher::new();
+        diff.path.hash(&mut sip);
+        diff.change_type.hash(&mut sip);
+        diff.truncated.hash(&mut sip);
+
         if let Some(pre) = &diff.precomputed {
-            let mut sip = DefaultHasher::new();
-            diff.path.hash(&mut sip);
-            diff.change_type.hash(&mut sip);
-            diff.truncated.hash(&mut sip);
             pre.added.hash(&mut sip);
             pre.deleted.hash(&mut sip);
             pre.content_hash.hash(&mut sip);
@@ -102,12 +103,8 @@ impl DiffCacheKey {
             };
         }
 
-        let mut sip = DefaultHasher::new();
-        diff.path.hash(&mut sip);
         diff.old_text.hash(&mut sip);
         diff.new_text.hash(&mut sip);
-        diff.change_type.hash(&mut sip);
-        diff.truncated.hash(&mut sip);
         let mut fnv = FNV_OFFSET_BASIS;
         fnv_mix(&mut fnv, diff.path.as_bytes());
         fnv_mix(&mut fnv, &[0xff]);
@@ -157,21 +154,8 @@ impl SharedDiffCache {
             self.hits = self.hits.saturating_add(1);
             return Some(summary.clone());
         }
-
         self.misses = self.misses.saturating_add(1);
         None
-    }
-
-    fn insert(&mut self, key: DiffCacheKey, summary: FileDiffSummary) {
-        let _ = self.lru.insert(key, summary, 0);
-    }
-
-    fn stats(&self) -> DiffCacheStats {
-        DiffCacheStats {
-            len: self.lru.len(),
-            hits: self.hits,
-            misses: self.misses,
-        }
     }
 
     fn clear(&mut self) {
@@ -182,14 +166,20 @@ impl SharedDiffCache {
 }
 
 thread_local! {
-    // All diff summary callers run on the UI thread, so thread-local storage avoids global mutex traffic.
     static SHARED_DIFF_CACHE: RefCell<SharedDiffCache> =
         RefCell::new(SharedDiffCache::default());
 }
 
 /// Returns current entry count, hits, and misses for the shared `128`-entry diff cache.
 pub fn diff_cache_stats() -> DiffCacheStats {
-    SHARED_DIFF_CACHE.with(|cache| cache.borrow().stats())
+    SHARED_DIFF_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        DiffCacheStats {
+            len: cache.lru.len(),
+            hits: cache.hits,
+            misses: cache.misses,
+        }
+    })
 }
 
 /// Clears the shared diff cache and resets hit/miss counters (useful for deterministic tests).
@@ -221,7 +211,9 @@ pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
     }
 
     let summary = compute_tool_diff_uncached(diff, key.fnv_hash);
-    SHARED_DIFF_CACHE.with(|cache| cache.borrow_mut().insert(key, summary.clone()));
+    SHARED_DIFF_CACHE.with(|cache| {
+        let _ = cache.borrow_mut().lru.insert(key, summary.clone(), 0);
+    });
 
     summary
 }
@@ -239,11 +231,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
             text: SharedString::from(line.text),
         })
         .collect();
-    let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
-    let effective_hash = diff
-        .precomputed
-        .as_ref()
-        .map_or(content_hash, |pre| pre.content_hash);
+    let total_text_bytes = preview_lines.iter().map(|line| line.text.len()).sum();
 
     FileDiffSummary {
         path: SharedString::from(diff.path.clone()),
@@ -253,7 +241,10 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
         added: materialized.added,
         deleted: materialized.deleted,
         truncated: materialized.truncated,
-        content_hash: effective_hash,
+        content_hash: diff
+            .precomputed
+            .as_ref()
+            .map_or(content_hash, |pre| pre.content_hash),
         total_text_bytes,
         lines: Arc::new(preview_lines),
     }
@@ -296,12 +287,9 @@ mod tests {
             }),
         };
         let first = compute_tool_diff_summary(&diff);
-        let second = compute_tool_diff_summary(&diff);
 
-        assert_eq!(first, second);
-        assert_eq!(first.added, 2);
-        assert_eq!(first.deleted, 1);
-        assert!(!first.truncated);
+        assert_eq!(first, compute_tool_diff_summary(&diff));
+        assert_eq!((first.added, first.deleted, first.truncated), (2, 1, false));
         assert_eq!(first.content_hash, 0xdead_beef_cafe_babe);
         assert_eq!(first.lines.len(), 6);
         assert_eq!(
@@ -309,15 +297,21 @@ mod tests {
             DiffLineType::HunkSeparator { omitted: 3_947 }
         );
         assert_eq!(first.lines[0].text.as_ref(), "@@ -3948,3 +3948,4 @@");
-        assert_eq!(first.lines[1].old_line, Some(3_948));
-        assert_eq!(first.lines[1].new_line, Some(3_948));
-        assert_eq!(first.lines[2].old_line, Some(3_949));
-        assert_eq!(first.lines[2].new_line, None);
-        assert_eq!(first.lines[3].old_line, None);
-        assert_eq!(first.lines[3].new_line, Some(3_949));
-        assert_eq!(first.lines[4].new_line, Some(3_950));
-        assert_eq!(first.lines[5].old_line, Some(3_950));
-        assert_eq!(first.lines[5].new_line, Some(3_951));
+        assert_eq!(
+            first
+                .lines
+                .iter()
+                .skip(1)
+                .map(|l| (l.old_line, l.new_line))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some(3_948), Some(3_948)),
+                (Some(3_949), None),
+                (None, Some(3_949)),
+                (None, Some(3_950)),
+                (Some(3_950), Some(3_951)),
+            ]
+        );
 
         let patch = first.to_unified_patch();
         assert!(patch.contains("--- a/src/huge.rs\n+++ b/src/huge.rs\n"));
@@ -327,40 +321,27 @@ mod tests {
 
     #[test]
     fn split_display_file_path_strips_windows_leading_slash_and_file_uri() {
-        assert_eq!(
-            split_display_file_path(
-                "/C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
-                Some("C:\\Projects\\Demo")
-            ),
-            (
-                SharedString::from("diff_stats.rs"),
-                Some(SharedString::from("crates/chat_ui/src")),
-            )
+        let expected = (
+            SharedString::from("diff_stats.rs"),
+            Some(SharedString::from("crates/chat_ui/src")),
         );
 
-        assert_eq!(
-            split_display_file_path(
-                "file:///c%3A/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
-                Some("C:\\Projects\\Demo")
-            ),
-            (
-                SharedString::from("diff_stats.rs"),
-                Some(SharedString::from("crates/chat_ui/src")),
-            )
-        );
+        for raw in [
+            "/C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
+            "file:///c%3A/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
+        ] {
+            assert_eq!(
+                split_display_file_path(raw, Some("C:\\Projects\\Demo")),
+                expected
+            );
+        }
     }
 
     #[test]
     fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
         clear_diff_cache();
-        let mut old_lines = Vec::new();
-        let mut new_lines = Vec::new();
-
-        for idx in 1..=40 {
-            old_lines.push(format!("line {idx}"));
-            new_lines.push(format!("line {idx}"));
-        }
-
+        let old_lines: Vec<String> = (1..=40).map(|idx| format!("line {idx}")).collect();
+        let mut new_lines = old_lines.clone();
         new_lines[2] = "line 3 edited".to_string();
         new_lines[35] = "line 36 edited".to_string();
         new_lines.push("line 41 added".to_string());
@@ -375,14 +356,10 @@ mod tests {
         };
         let summary = compute_tool_diff_summary(&diff);
 
-        assert_eq!(summary.added, 3);
-        assert_eq!(summary.deleted, 2);
-        assert!(
-            summary.lines.iter().any(
-                |line| matches!(line.ty, DiffLineType::HunkSeparator { omitted } if omitted > 15)
-            ),
-            "distant hunks must emit a collapsed hunk separator with omitted count"
-        );
+        assert_eq!((summary.added, summary.deleted), (3, 2));
+        assert!(summary.lines.iter().any(
+            |line| matches!(line.ty, DiffLineType::HunkSeparator { omitted } if omitted > 15)
+        ));
 
         let patch = summary.to_unified_patch();
         assert!(patch.starts_with("--- a/src/engine.rs\n+++ b/src/engine.rs\n"));
@@ -390,8 +367,6 @@ mod tests {
         assert!(patch.contains("-line 3\n+line 3 edited\n"));
         assert!(patch.contains("+line 41 added\n"));
 
-        // Grouping a turn with one edited ToolDiff computes WorkGroup and TurnDiffSummary through the
-        // shared cache, reusing the exact `Arc<Vec<DiffPreviewLine>>` without recomputing.
         let before = diff_cache_stats();
         let mut grouper = TranscriptGrouper::new();
 
@@ -409,12 +384,7 @@ mod tests {
             assistant_item("a1", 1, "Updated engine.", false, 1_750_000_002_000),
         ];
         grouper.reconcile(&items, &[], false);
-
-        let after = diff_cache_stats();
-        assert!(
-            after.hits >= before.hits + 2,
-            "WorkGroup and TurnDiffSummary must hit the shared diff cache"
-        );
+        assert!(diff_cache_stats().hits >= before.hits + 2);
 
         let work_lines = grouper
             .rows()
@@ -436,30 +406,23 @@ mod tests {
             .rows()
             .iter()
             .find_map(|row| match row.as_ref() {
-                PreparedRow::TurnFooter(footer) => footer
-                    .diff_files
-                    .first()
-                    .map(|file| Arc::clone(&file.lines)),
+                PreparedRow::TurnFooter(footer) => {
+                    footer.diff_files.first().map(|f| Arc::clone(&f.lines))
+                }
                 _ => None,
             })
             .expect("TurnFooter diff file");
+        assert!(Arc::ptr_eq(&work_lines, &footer_lines));
 
-        assert!(
-            Arc::ptr_eq(&work_lines, &footer_lines),
-            "WorkGroup and TurnDiffSummary must share the cached Arc line buffer"
-        );
-
-        // Push past DIFF_CACHE_CAPACITY and verify the LRU bound holds strictly.
         for idx in 0..(DIFF_CACHE_CAPACITY + 24) {
-            let unique = ToolDiff {
+            let _ = compute_tool_diff_summary(&ToolDiff {
                 path: format!("src/file_{idx}.rs"),
                 old_text: Some(format!("old {idx}")),
                 new_text: format!("new {idx}"),
                 change_type: Some(ToolDiffChangeType::Edited),
                 truncated: None,
                 precomputed: None,
-            };
-            let _ = compute_tool_diff_summary(&unique);
+            });
         }
 
         assert_eq!(diff_cache_stats().len, DIFF_CACHE_CAPACITY);

@@ -4,13 +4,18 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, OperatingSystem, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    OperatingSystem, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
-use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone};
+use nmd_ui::{
+    ActiveTheme, Badge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone, h_between, h_stack,
+    v_stack,
+};
+
+use crate::utils::{card_shell, icon_badge_box, stop_prop_button, text_el, trunc_text};
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -150,11 +155,7 @@ fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String 
     out
 }
 
-fn artifact_accent_color(
-    ty: ArtifactType,
-    status: ArtifactStatus,
-    cx: &App,
-) -> (gpui::Hsla, gpui::Hsla) {
+fn artifact_accent_color(ty: ArtifactType, status: ArtifactStatus, cx: &App) -> (Hsla, Hsla) {
     let theme = cx.theme();
 
     if status == ArtifactStatus::Approved {
@@ -172,40 +173,7 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
     let can_open = card.on_open.is_some();
-
-    let surface = theme.elevated_surface();
-
     let hover_bg = theme.bg_control;
-
-    let mut header_left = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .min_w_0()
-        .flex_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.0))
-                .rounded(px(7.0))
-                .bg(icon_bg)
-                .flex_shrink_0()
-                .child(Icon::new(IconName::FileText).size(px(14.0)).color(icon_fg)),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(card.data.title.clone()),
-        );
 
     let kind_badge = match card.data.artifact_type {
         ArtifactType::Plan => Badge::new(tr!(cx, "artifact.plan_badge")).tone(UiTone::Warn),
@@ -215,8 +183,25 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         ArtifactType::Other => Badge::new(tr!(cx, "artifact.document_badge")).tone(UiTone::Neutral),
     };
 
-    header_left = header_left.child(kind_badge);
-    let mut header_right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    let header_left = h_stack(8.0)
+        .min_w_0()
+        .flex_1()
+        .child(icon_badge_box(
+            26.0,
+            7.0,
+            icon_bg,
+            IconName::FileText,
+            14.0,
+            icon_fg,
+        ))
+        .child(
+            text_el(13.0, theme.fg_primary, card.data.title.clone())
+                .ellipsis()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(kind_badge);
+
+    let mut header_right = h_stack(6.0).flex_shrink_0();
 
     match card.data.status {
         ArtifactStatus::AwaitingReview => {
@@ -233,11 +218,8 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         ArtifactStatus::Draft | ArtifactStatus::Dismissed => {}
     }
 
-    let mut body = div().flex().flex_col().gap(px(6.0)).w_full().child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+    let mut body = v_stack(6.0).w_full().child(
+        h_between()
             .gap(px(8.0))
             .child(header_left)
             .child(header_right),
@@ -250,107 +232,78 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let clamped = clamp_summary_lines(summary, 3, 240);
-
         body = body.child(
-            div()
-                .text_size(px(12.5))
-                .line_height(px(18.0))
-                .text_color(theme.fg_secondary)
-                .child(clamped),
+            text_el(
+                12.5,
+                theme.fg_secondary,
+                clamp_summary_lines(summary, 3, 240),
+            )
+            .line_height(px(18.0)),
         );
-    }
-
-    let mut actions = div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(8.0))
-        .pt(px(2.0));
-
-    if can_open && let Some(on_open) = card.on_open.clone() {
-        actions = actions.child(
-            div()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(
-                    Button::new((card.id.clone(), "open"), tr!(cx, "artifact.open"))
-                        .outline()
-                        .size(UiSize::Sm)
-                        .icon(IconName::ExternalLink)
-                        .on_click(move |_ev: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            on_open(window, cx);
-                        }),
-                ),
-        );
-    }
-
-    if can_proceed && let Some(on_proceed) = card.on_proceed {
-        let mut proceed_wrap = div().flex().items_center().gap(px(6.0)).on_mouse_down(
-            MouseButton::Left,
-            |_, _, cx| {
-                cx.stop_propagation();
-            },
-        );
-
-        let proceed_shortcut = if cx.platform_info().os == OperatingSystem::Mac {
-            "⌘↩"
-        } else {
-            "Ctrl+Enter"
-        };
-
-        proceed_wrap = proceed_wrap.child(Kbd::new(proceed_shortcut));
-
-        proceed_wrap = proceed_wrap.child(
-            Button::new((card.id.clone(), "proceed"), tr!(cx, "artifact.proceed"))
-                .primary()
-                .size(UiSize::Sm)
-                .icon(IconName::Play)
-                .on_click(move |_ev: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_proceed(window, cx);
-                }),
-        );
-
-        actions = actions.child(proceed_wrap);
     }
 
     if can_open || can_proceed {
+        let mut actions = h_stack(8.0).justify_end().pt(px(2.0));
+
+        if let Some(on_open) = card.on_open.clone() {
+            actions = actions.child(
+                stop_prop_button(
+                    (card.id.clone(), "open"),
+                    tr!(cx, "artifact.open"),
+                    move |w, cx| {
+                        on_open(w, cx);
+                    },
+                )
+                .outline()
+                .size(UiSize::Sm)
+                .icon(IconName::ExternalLink),
+            );
+        }
+
+        if can_proceed && let Some(on_proceed) = card.on_proceed {
+            let shortcut = if cx.platform_info().os == OperatingSystem::Mac {
+                "⌘↩"
+            } else {
+                "Ctrl+Enter"
+            };
+
+            actions = actions.child(
+                h_stack(6.0).child(Kbd::new(shortcut)).child(
+                    stop_prop_button(
+                        (card.id.clone(), "proceed"),
+                        tr!(cx, "artifact.proceed"),
+                        move |w, cx| on_proceed(w, cx),
+                    )
+                    .primary()
+                    .size(UiSize::Sm)
+                    .icon(IconName::Play),
+                ),
+            );
+        }
+
         body = body.child(actions);
     }
 
     let artifact_dbg = card.data.artifact_id.clone();
 
-    let mut root = div()
+    let border = if can_proceed {
+        theme.warn.opacity(0.38)
+    } else {
+        theme.border_subtle
+    };
+
+    let mut root = card_shell(12.0, border, theme.elevated_surface(), theme)
         .id(card.id)
         .debug_selector(move || format!("plan-artifact-card:{artifact_dbg}"))
-        .relative()
-        .flex()
-        .flex_col()
-        .w_full()
         .my(px(6.0))
         .p(px(12.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(if can_proceed {
-            theme.warn.opacity(0.38)
-        } else {
-            theme.border_subtle
-        })
-        .bg(surface)
-        .shadow(theme.shadow_card.clone())
-        .child(SurfaceRim::inset_hairline(px(12.0), theme.surface_hairline))
         .child(body);
 
     if let Some(on_open) = card.on_open {
         root = root
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_ev: &ClickEvent, window, cx| {
-                on_open(window, cx);
-            });
+            .on_click(move |_ev: &ClickEvent, window, cx| on_open(window, cx));
     }
 
     root.into_any_element()
@@ -362,22 +315,9 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let can_proceed =
         card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
 
-    let mut text_col = div()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .flex_1()
-        .gap(px(1.0))
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(card.data.title.clone()),
-        );
+    let mut text_col = v_stack(1.0).min_w_0().flex_1().child(
+        trunc_text(13.0, theme.fg_primary, card.data.title.clone()).font_weight(FontWeight::MEDIUM),
+    );
 
     if let Some(summary) = card
         .data
@@ -386,57 +326,45 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let single_line = clamp_summary_lines(summary, 1, 110);
-
-        text_col = text_col.child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child(single_line),
-        );
+        text_col = text_col.child(trunc_text(
+            11.5,
+            theme.fg_muted,
+            clamp_summary_lines(summary, 1, 110),
+        ));
     }
 
-    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    let mut right = h_stack(6.0).flex_shrink_0();
 
-    if let Some(on_open) = card.on_open.clone() {
+    if let Some(on_open) = card.on_open {
         right = right.child(
-            Button::new((card.id.clone(), "bubble-open"), tr!(cx, "artifact.open"))
-                .outline()
-                .size(UiSize::Xs)
-                .stop_propagation()
-                .on_click(move |_ev: &ClickEvent, window, cx| {
-                    on_open(window, cx);
-                }),
+            stop_prop_button(
+                (card.id.clone(), "bubble-open"),
+                tr!(cx, "artifact.open"),
+                move |w, cx| on_open(w, cx),
+            )
+            .outline()
+            .size(UiSize::Xs),
         );
     }
 
     if can_proceed && let Some(on_proceed) = card.on_proceed {
         right = right.child(
-            Button::new(
+            stop_prop_button(
                 (card.id.clone(), "bubble-proceed"),
                 tr!(cx, "artifact.proceed"),
+                move |w, cx| on_proceed(w, cx),
             )
             .primary()
-            .size(UiSize::Xs)
-            .stop_propagation()
-            .on_click(move |_ev: &ClickEvent, window, cx| {
-                on_proceed(window, cx);
-            }),
+            .size(UiSize::Xs),
         );
     }
 
     let artifact_dbg = card.data.artifact_id.clone();
 
-    div()
+    h_between()
         .id(card.id)
         .debug_selector(move || format!("plan-artifact-bubble:{artifact_dbg}"))
         .relative()
-        .flex()
-        .items_center()
-        .justify_between()
         .gap(px(10.0))
         .w_full()
         .my(px(4.0))
@@ -451,23 +379,17 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
             theme.surface_specular_top,
         ))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
+            h_stack(10.0)
                 .min_w_0()
                 .flex_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(24.0))
-                        .rounded(px(8.0))
-                        .bg(icon_bg)
-                        .flex_shrink_0()
-                        .child(Icon::new(IconName::FileText).size(px(13.5)).color(icon_fg)),
-                )
+                .child(icon_badge_box(
+                    24.0,
+                    8.0,
+                    icon_bg,
+                    IconName::FileText,
+                    13.5,
+                    icon_fg,
+                ))
                 .child(text_col),
         )
         .child(right)
@@ -484,8 +406,7 @@ mod tests {
             clamp_summary_lines("  \n\n第一行\n第二行\n第三行\n第四行", 2, 40),
             "第一行\n第二行"
         );
-        let long_line = "中文字符".repeat(80);
-        let clamped = clamp_summary_lines(&long_line, 3, 20);
+        let clamped = clamp_summary_lines(&"中文字符".repeat(80), 3, 20);
         assert!(clamped.ends_with('…'));
         assert_eq!(clamped.chars().count(), 20);
     }

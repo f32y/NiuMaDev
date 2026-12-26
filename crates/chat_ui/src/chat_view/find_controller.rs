@@ -13,8 +13,10 @@ use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{ActiveTheme, FindBar, TextInputEvent, TextInputView};
 use rustc_hash::FxHashMap;
 
-use super::{ChatView, ChatViewEvent};
-use crate::chat_find::{ChatFindMatch, FindRowInputCache, RowFindHighlights, compute_find_index};
+use super::{ChatView, ChatViewEvent, bounds_intersects_viewport};
+use crate::chat_find::{
+    ChatFindMatch, FindIndexSnapshot, FindRowInputCache, RowFindHighlights, compute_find_index,
+};
 use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
 use crate::selection::FindHighlightSpec;
 
@@ -40,6 +42,15 @@ pub(super) enum FindPostAction {
     JumpToNewlyPrepended { prev_match_count: usize },
 }
 
+struct FindJob {
+    target_gen: u64,
+    query: String,
+    query_lower: String,
+    case_sensitive: bool,
+    snapshot: FindIndexSnapshot,
+}
+
+#[derive(Default)]
 pub(super) struct ChatFindState {
     pub open: bool,
     pub input: Option<Entity<TextInputView>>,
@@ -65,32 +76,34 @@ pub(super) struct ChatFindState {
     pub active_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-impl Default for ChatFindState {
-    fn default() -> Self {
+impl ChatFindState {
+    pub(super) fn new() -> Self {
         Self {
-            open: false,
-            input: None,
-            input_sub: None,
-            query: String::new(),
-            query_lower: String::new(),
-            case_sensitive: false,
-            matches: Vec::new(),
-            row_highlights: FxHashMap::default(),
-            active_index: None,
             indexed_generation: u64::MAX,
-            in_flight_generation: None,
-            pending_delayed_action: None,
-            pending_delayed_query_emit: false,
-            search_seq: 0,
-            search_task: None,
-            row_input_cache: FindRowInputCache::default(),
-            last_stream_index_at: None,
-            center_state: None,
-            earlier_match_count: 0,
-            loading_earlier_match: false,
-            pending_jump_earlier_after_prepend: false,
-            active_rect: Rc::new(Cell::new(None)),
+            ..Self::default()
         }
+    }
+
+    fn cancel_search(&mut self) {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.in_flight_generation = None;
+        self.pending_delayed_action = None;
+        self.pending_delayed_query_emit = false;
+        self.search_task = None;
+    }
+
+    fn reset_earlier(&mut self) {
+        self.earlier_match_count = 0;
+        self.loading_earlier_match = false;
+        self.pending_jump_earlier_after_prepend = false;
+    }
+
+    fn clear_matches(&mut self, content_gen: u64) {
+        self.cancel_search();
+        self.matches.clear();
+        self.row_highlights.clear();
+        self.active_index = None;
+        self.indexed_generation = content_gen;
     }
 }
 
@@ -146,11 +159,7 @@ impl ChatView {
         self.find.center_state = None;
         self.find.loading_earlier_match = false;
         self.find.pending_jump_earlier_after_prepend = false;
-        self.find.search_seq = self.find.search_seq.wrapping_add(1);
-        self.find.in_flight_generation = None;
-        self.find.pending_delayed_action = None;
-        self.find.pending_delayed_query_emit = false;
-        self.find.search_task = None;
+        self.find.cancel_search();
         self.find.active_rect.set(None);
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
@@ -176,20 +185,15 @@ impl ChatView {
 
         self.find.query_lower = next.to_lowercase();
         self.find.query = next;
-        self.find.earlier_match_count = 0;
-        self.find.loading_earlier_match = false;
-        self.find.pending_jump_earlier_after_prepend = false;
+        self.find.reset_earlier();
         self.find.indexed_generation = u64::MAX;
 
-        if self.find.query.is_empty() {
+        if self.find.query.is_empty() || delay.is_none() {
             self.rebuild_find_matches(true, cx);
             self.emit_find_query_changed(cx);
-        } else if delay.is_some() {
+        } else {
             self.find.last_stream_index_at = None;
             self.schedule_find_index(FindPostAction::ActivateFirst, delay, true, cx);
-        } else {
-            self.rebuild_find_matches(true, cx);
-            self.emit_find_query_changed(cx);
         }
 
         cx.notify();
@@ -197,9 +201,7 @@ impl ChatView {
 
     pub fn toggle_find_case(&mut self, cx: &mut Context<Self>) {
         self.find.case_sensitive = !self.find.case_sensitive;
-        self.find.earlier_match_count = 0;
-        self.find.loading_earlier_match = false;
-        self.find.pending_jump_earlier_after_prepend = false;
+        self.find.reset_earlier();
         self.rebuild_find_matches(true, cx);
         self.emit_find_query_changed(cx);
         cx.notify();
@@ -213,11 +215,7 @@ impl ChatView {
             return;
         }
 
-        let next_idx = match self.find.active_index {
-            Some(current) => (current + 1) % count,
-            None => 0,
-        };
-
+        let next_idx = self.find.active_index.map_or(0, |cur| (cur + 1) % count);
         self.activate_find_match(next_idx, cx);
     }
 
@@ -239,7 +237,7 @@ impl ChatView {
                 chat_id: self.chat_id.clone(),
                 query: self.find.query.clone(),
                 case_sensitive: self.find.case_sensitive,
-                before_index: self.cursor.start_index,
+                before_index: self.transcript.cursor.start_index,
             });
 
             cx.notify();
@@ -284,11 +282,9 @@ impl ChatView {
         self.find.pending_jump_earlier_after_prepend = false;
 
         if loaded {
-            let prev_len = self.find.matches.len();
-
             let action = if should_jump {
                 FindPostAction::JumpToNewlyPrepended {
-                    prev_match_count: prev_len,
+                    prev_match_count: self.find.matches.len(),
                 }
             } else {
                 FindPostAction::PreserveAnchor
@@ -304,9 +300,7 @@ impl ChatView {
     pub(super) fn sync_find_input_locale(&self, cx: &mut Context<Self>) {
         if let Some(input) = &self.find.input {
             let placeholder = translate_in_app(cx, "chat.find_placeholder");
-            input.update(cx, |view, cx| {
-                view.set_placeholder(placeholder, cx);
-            });
+            input.update(cx, |view, cx| view.set_placeholder(placeholder, cx));
         }
     }
 
@@ -332,25 +326,19 @@ impl ChatView {
             return;
         }
 
-        if self.find.indexed_generation == self.find_content_generation {
+        let content_gen = self.row_cache.find_content_generation;
+
+        if self.find.indexed_generation == content_gen {
             return;
         }
 
         if self.find.query.is_empty() {
-            self.find.matches.clear();
-            self.find.row_highlights.clear();
-            self.find.active_index = None;
-            self.find.indexed_generation = self.find_content_generation;
-            self.find.in_flight_generation = None;
-            self.find.pending_delayed_action = None;
-            self.find.pending_delayed_query_emit = false;
-            self.find.search_task = None;
-
+            self.find.clear_matches(content_gen);
             return;
         }
 
         if !force
-            && (self.find.in_flight_generation == Some(self.find_content_generation)
+            && (self.find.in_flight_generation == Some(content_gen)
                 || self.find.pending_delayed_action.is_some())
         {
             return;
@@ -435,7 +423,7 @@ impl ChatView {
             state.last_match_y = None;
         }
 
-        self.scrolling_to_bottom = false;
+        self.viewport.scrolling_to_bottom = false;
         self.list_state.freeze_scroll_position();
         let stuck_at_boundary = state
             .last_match_y
@@ -447,9 +435,6 @@ impl ChatView {
             && !stuck_at_boundary
         {
             let prev_offset = self.list_state.scroll_px_offset_for_scrollbar().y;
-
-            // `ListState::scroll_by` moves the viewport downward on positive distance (content
-            // moves upward), matching `delta = match_y - desired_y`.
             self.list_state.scroll_by(delta);
             let next_offset = self.list_state.scroll_px_offset_for_scrollbar().y;
             state.remaining_adjustments -= 1;
@@ -460,8 +445,7 @@ impl ChatView {
                 return;
             }
         } else {
-            // Match is already inside the visible band (or clamped at top/bottom): cancel any
-            // in-flight `scroll_to_smooth` so it does not keep coasting the match out of view.
+            // Cancel any in-flight `scroll_to_smooth` so it does not keep coasting out of view.
             let current = self.list_state.logical_scroll_top();
             self.list_state.scroll_to(current);
         }
@@ -524,7 +508,7 @@ impl ChatView {
             SharedString::new_static("")
         } else if loaded_count == 0 && earlier_count == 0 {
             tr!(cx, "chat.find_no_results")
-        } else if loaded_count == 0 && earlier_count > 0 {
+        } else if loaded_count == 0 {
             SharedString::from(format!("0 / +{earlier_count}"))
         } else {
             let current = self.find.active_index.map_or(1, |idx| idx + 1);
@@ -544,10 +528,7 @@ impl ChatView {
             .case_sensitive(self.find.case_sensitive)
             .match_case_tooltip(tr!(cx, "chat.find_match_case"))
             .on_capture_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                let key = event.keystroke.key.as_str();
-                let mods = event.keystroke.modifiers;
-
-                if key == "enter" && mods.shift {
+                if event.keystroke.key.as_str() == "enter" && event.keystroke.modifiers.shift {
                     cx.stop_propagation();
                     this.find_prev(cx);
                     return;
@@ -557,18 +538,10 @@ impl ChatView {
                     cx.stop_propagation();
                 }
             }))
-            .on_toggle_case(cx.listener(|this, _, _window, cx| {
-                this.toggle_find_case(cx);
-            }))
-            .on_prev(cx.listener(|this, _, _window, cx| {
-                this.find_prev(cx);
-            }))
-            .on_next(cx.listener(|this, _, _window, cx| {
-                this.find_next(cx);
-            }))
-            .on_close(cx.listener(|this, _, _window, cx| {
-                this.close_find(cx);
-            }));
+            .on_toggle_case(cx.listener(|this, _, _window, cx| this.toggle_find_case(cx)))
+            .on_prev(cx.listener(|this, _, _window, cx| this.find_prev(cx)))
+            .on_next(cx.listener(|this, _, _window, cx| this.find_next(cx)))
+            .on_close(cx.listener(|this, _, _window, cx| this.close_find(cx)));
 
         Some(bar.into_any_element())
     }
@@ -593,12 +566,8 @@ impl ChatView {
                 TextInputEvent::Changed(value) => {
                     this.set_find_query_debounced(value.to_string(), cx);
                 }
-                TextInputEvent::Submit(_) => {
-                    this.find_next(cx);
-                }
-                TextInputEvent::Escape => {
-                    this.close_find(cx);
-                }
+                TextInputEvent::Submit(_) => this.find_next(cx),
+                TextInputEvent::Escape => this.close_find(cx),
             },
         );
 
@@ -610,18 +579,10 @@ impl ChatView {
 
     fn rebuild_find_matches(&mut self, scroll_to_first: bool, cx: &mut Context<Self>) {
         if self.find.query.is_empty() {
-            self.find.search_seq = self.find.search_seq.wrapping_add(1);
-            self.find.in_flight_generation = None;
-            self.find.pending_delayed_action = None;
-            self.find.pending_delayed_query_emit = false;
-            self.find.search_task = None;
-            self.find.matches.clear();
-            self.find.row_highlights.clear();
-            self.find.active_index = None;
+            self.find
+                .clear_matches(self.row_cache.find_content_generation);
             self.find.center_state = None;
-            self.find.indexed_generation = self.find_content_generation;
             self.find.last_stream_index_at = None;
-
             return;
         }
 
@@ -633,6 +594,23 @@ impl ChatView {
 
         self.find.last_stream_index_at = None;
         self.schedule_find_index(action, None, false, cx);
+    }
+
+    fn capture_find_job(&mut self) -> FindJob {
+        let target_gen = self.row_cache.find_content_generation;
+        let snapshot = self
+            .find
+            .row_input_cache
+            .snapshot(self.transcript.grouper.rows());
+        self.find.in_flight_generation = Some(target_gen);
+
+        FindJob {
+            target_gen,
+            query: self.find.query.clone(),
+            query_lower: self.find.query_lower.clone(),
+            case_sensitive: self.find.case_sensitive,
+            snapshot,
+        }
     }
 
     fn schedule_find_index(
@@ -648,15 +626,7 @@ impl ChatView {
         let immediate = if delay.is_none() {
             self.find.pending_delayed_action = None;
             self.find.pending_delayed_query_emit = false;
-            let target_gen = self.find_content_generation;
-            let query = self.find.query.clone();
-            let query_lower = self.find.query_lower.clone();
-            let case_sensitive = self.find.case_sensitive;
-
-            let snapshot = self.find.row_input_cache.snapshot(self.grouper.rows());
-            self.find.in_flight_generation = Some(target_gen);
-
-            Some((target_gen, query, query_lower, case_sensitive, snapshot))
+            Some(self.capture_find_job())
         } else {
             self.find.in_flight_generation = None;
             self.find.pending_delayed_action = Some(post_action);
@@ -665,54 +635,52 @@ impl ChatView {
         };
 
         self.find.search_task = Some(cx.spawn(async move |this, cx| {
-            let (target_gen, query, query_lower, case_sensitive, snapshot) =
-                if let Some(prepared) = immediate {
-                    prepared
-                } else {
-                    if let Some(wait) = delay {
-                        cx.background_executor().timer(wait).await;
-                    }
+            let job = if let Some(prepared) = immediate {
+                prepared
+            } else {
+                if let Some(wait) = delay {
+                    cx.background_executor().timer(wait).await;
+                }
 
-                    let captured = this
-                        .update(cx, |this, cx| {
-                            if !this.find.open
-                                || this.find.search_seq != seq
-                                || this.find.query.is_empty()
-                            {
-                                return None;
-                            }
+                let captured = this
+                    .update(cx, |this, cx| {
+                        if !this.find.open
+                            || this.find.search_seq != seq
+                            || this.find.query.is_empty()
+                        {
+                            return None;
+                        }
 
-                            this.find.pending_delayed_action = None;
-                            let should_emit = this.find.pending_delayed_query_emit;
-                            this.find.pending_delayed_query_emit = false;
+                        this.find.pending_delayed_action = None;
+                        let should_emit = this.find.pending_delayed_query_emit;
+                        this.find.pending_delayed_query_emit = false;
 
-                            if should_emit {
-                                this.emit_find_query_changed(cx);
-                            }
+                        if should_emit {
+                            this.emit_find_query_changed(cx);
+                        }
 
-                            let target_gen = this.find_content_generation;
-                            let query = this.find.query.clone();
-                            let query_lower = this.find.query_lower.clone();
-                            let case_sensitive = this.find.case_sensitive;
+                        Some(this.capture_find_job())
+                    })
+                    .ok()
+                    .flatten();
 
-                            let snapshot = this.find.row_input_cache.snapshot(this.grouper.rows());
-                            this.find.in_flight_generation = Some(target_gen);
-
-                            Some((target_gen, query, query_lower, case_sensitive, snapshot))
-                        })
-                        .ok()
-                        .flatten();
-
-                    let Some(prepared) = captured else {
-                        return;
-                    };
-
-                    prepared
+                let Some(prepared) = captured else {
+                    return;
                 };
+
+                prepared
+            };
+
+            let target_gen = job.target_gen;
 
             let result = cx
                 .background_spawn(async move {
-                    compute_find_index(snapshot, &query, &query_lower, case_sensitive)
+                    compute_find_index(
+                        job.snapshot,
+                        &job.query,
+                        &job.query_lower,
+                        job.case_sensitive,
+                    )
                 })
                 .await;
 
@@ -745,13 +713,10 @@ impl ChatView {
                 }
 
                 match post_action {
-                    FindPostAction::ActivateFirst => {
-                        this.activate_find_match(0, cx);
-                    }
+                    FindPostAction::ActivateFirst => this.activate_find_match(0, cx),
                     FindPostAction::JumpToNewlyPrepended { prev_match_count } => {
                         let added = this.find.matches.len().saturating_sub(prev_match_count);
-                        let target_idx = if added > 0 { added - 1 } else { 0 };
-                        this.activate_find_match(target_idx, cx);
+                        this.activate_find_match(added.saturating_sub(1), cx);
                     }
                     FindPostAction::PreserveAnchor => {
                         this.find.active_index = prev_anchor
@@ -780,33 +745,28 @@ impl ChatView {
         let mut animated_expansion = false;
 
         if let Some(code_key) = &target.expand_code_block
-            && self.expanded_code_blocks.insert(code_key.clone())
+            && self
+                .disclosures
+                .expanded_code_blocks
+                .insert(code_key.clone())
         {
-            if self.is_turn_active() {
-                self.list_state.pause_following_tail();
-            }
+            self.pause_tail_if_active();
             if code_key.as_ref().ends_with("-user-expand") {
                 animated_expansion = true;
             }
-
-            self.rows_generation = self.rows_generation.wrapping_add(1);
+            self.row_cache.bump_rows_generation();
             self.remeasure_row_by_key(&target.row_key);
         }
 
         if target.expand_work_group.is_some() || target.expand_semantic_group.is_some() {
-            let was_exiting = target.expand_work_group.as_ref().is_some_and(|key| {
-                self.disclosures
-                    .is_kind_mounted(DisclosureKind::WorkGroup, key.as_ref())
-                    && !self
-                        .disclosures
-                        .is_kind_open(DisclosureKind::WorkGroup, key.as_ref())
-            }) || target.expand_semantic_group.as_ref().is_some_and(|key| {
-                self.disclosures
-                    .is_kind_mounted(DisclosureKind::SemanticGroup, key.as_ref())
-                    && !self
-                        .disclosures
-                        .is_kind_open(DisclosureKind::SemanticGroup, key.as_ref())
-            });
+            let is_exiting = |kind: DisclosureKind, key: &Option<SharedString>| {
+                key.as_ref().is_some_and(|k| {
+                    self.disclosures.animated.is_kind_mounted(kind, k.as_ref())
+                        && !self.disclosures.animated.is_kind_open(kind, k.as_ref())
+                })
+            };
+            let was_exiting = is_exiting(DisclosureKind::WorkGroup, &target.expand_work_group)
+                || is_exiting(DisclosureKind::SemanticGroup, &target.expand_semantic_group);
 
             if self.open_work_group_for_find(
                 &target.row_key,
@@ -818,8 +778,8 @@ impl ChatView {
             }
         }
 
-        self.pinned_jump_turn = None;
-        self.scrolling_to_bottom = false;
+        self.viewport.pinned_jump_turn = None;
+        self.viewport.scrolling_to_bottom = false;
         let settle_until = animated_expansion
             .then(|| cx.background_executor().now() + FIND_CENTER_ANIMATION_SETTLE);
 
@@ -830,26 +790,22 @@ impl ChatView {
         });
 
         self.find.active_rect.set(None);
+
         let viewport = self.list_state.viewport_bounds();
 
         let row_in_viewport = viewport.size.height > px(0.0)
             && self
                 .list_state
                 .bounds_for_item(target.row_index)
-                .is_some_and(|b| b.bottom() > viewport.top() && b.top() < viewport.bottom());
+                .is_some_and(|b| bounds_intersects_viewport(b, viewport));
 
         if row_in_viewport {
-            // Target row is already mounted in the viewport: stop any stale smooth scroll from a
-            // previous jump without dragging the viewport back to the row's top edge.
             self.list_state.freeze_scroll_position();
             let current = self.list_state.logical_scroll_top();
             self.list_state.scroll_to(current);
         } else {
-            // Jump directly by logical item index instead of `scroll_to_smooth`:
-            // 1. Avoids `ListAlignment::Bottom` + `FollowMode::Tail` snapping smooth scrolls back
-            //    to the tail on frame 0 when starting from the bottom of the transcript.
-            // 2. Immune to `estimate_unmeasured_heights` pixel drift across unmeasured rows so
-            //    the target row always mounts on the very next frame for `complete_find_center`.
+            // Jump directly by logical item index so `ListAlignment::Bottom` + `FollowMode::Tail`
+            // does not snap back to the tail and unmeasured height estimates do not cause drift.
             self.list_state.scroll_to(ListOffset {
                 item_ix: target.row_index,
                 offset_in_item: px(0.0),
@@ -872,25 +828,34 @@ impl ChatView {
             chat_id: self.chat_id.clone(),
             query: self.find.query.clone(),
             case_sensitive: self.find.case_sensitive,
-            before_index: self.cursor.start_index,
+            before_index: self.transcript.cursor.start_index,
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::Duration;
 
-    use gpui::{AppContext as _, ListOffset, SharedString, TestAppContext, WindowAppearance, px};
-    use nmd_base::id::{ChatId, TranscriptItemId};
+    use gpui::{
+        AppContext as _, Bounds, Entity, Focusable as _, ListOffset, Pixels, SharedString,
+        TestAppContext, VisualTestContext, WindowAppearance, px,
+    };
+    use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
     use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, UserMessageItem,
-        ViewCursor, ViewOp, ViewSlots,
+        AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ThoughtItem, ToolCallItem,
+        ToolCallStatus, ToolCallType, TranscriptItem, UserMessageItem, ViewCursor, ViewOp,
+        ViewSlots,
     };
     use nmd_protocol::state::ChatWidthPreference;
 
-    use super::{ChatView, FIND_INPUT_DEBOUNCE, STREAM_REINDEX_THROTTLE};
+    use super::{
+        ChatView, ChatViewEvent, FIND_BAR_BOTTOM_CLEARANCE_PX, FIND_BAR_TOP_CLEARANCE_PX,
+        FIND_INPUT_DEBOUNCE, STREAM_REINDEX_THROTTLE,
+    };
     use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 
     fn init_env(cx: &mut TestAppContext) {
@@ -900,6 +865,141 @@ mod tests {
         });
     }
 
+    fn user_item(id: &str, turn: u32, text: &str, created_at_ms: u64) -> TranscriptItem {
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms,
+        }))
+    }
+
+    fn assistant_item(
+        id: &str,
+        turn: u32,
+        text: impl Into<String>,
+        streaming: bool,
+        created_at_ms: u64,
+    ) -> TranscriptItem {
+        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.into(),
+            images: None,
+            async_questions: None,
+            streaming,
+            created_at_ms,
+        }))
+    }
+
+    fn thought_item(id: &str, turn: u32, text: &str, created_at_ms: u64) -> TranscriptItem {
+        TranscriptItem::Thought(Box::new(ThoughtItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.to_string(),
+            streaming: false,
+            created_at_ms,
+        }))
+    }
+
+    fn snapshot_of(chat_id: &ChatId, phase: ChatPhase, items: Vec<TranscriptItem>) -> ChatSnapshot {
+        let len = items.len();
+
+        ChatSnapshot {
+            chat_id: chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 1,
+                start_index: 0,
+                end_index: len,
+                total_items: len,
+            },
+            items,
+            slots: ViewSlots {
+                phase,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn append_patch(chat_id: &ChatId, from: u64, to: u64, item_id: &str, delta: &str) -> ChatPatch {
+        ChatPatch {
+            chat_id: chat_id.clone(),
+            from_revision: from,
+            to_revision: to,
+            ops: vec![ViewOp::AppendText {
+                item_id: TranscriptItemId::from(item_id),
+                delta: delta.to_string(),
+            }],
+        }
+    }
+
+    fn mount_window_view<'a>(
+        cx: &'a mut TestAppContext,
+        chat_id: &ChatId,
+    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+        let cid = chat_id.clone();
+        cx.add_window_view(move |_window, cx| {
+            ChatView::new(cid.clone(), "Test", ChatWidthPreference::Comfortable, cx)
+        })
+    }
+
+    fn pump_frames(visual_cx: &mut VisualTestContext, count: usize, step_ms: u64) {
+        visual_cx.run_until_parked();
+
+        for _ in 0..count {
+            if step_ms > 0 {
+                visual_cx
+                    .background_executor
+                    .advance_clock(Duration::from_millis(step_ms));
+            }
+
+            visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+            visual_cx.run_until_parked();
+        }
+    }
+
+    fn open_and_search(
+        view: &Entity<ChatView>,
+        visual_cx: &mut VisualTestContext,
+        query: &str,
+        frames: usize,
+        step_ms: u64,
+    ) {
+        let q = query.to_string();
+        view.update_in(visual_cx, |view, window, cx| {
+            view.open_find(window, cx);
+            view.set_find_query(q, cx);
+        });
+        pump_frames(visual_cx, frames, step_ms);
+    }
+
+    fn activate_and_pump(
+        view: &Entity<ChatView>,
+        visual_cx: &mut VisualTestContext,
+        idx: usize,
+        frames: usize,
+    ) {
+        view.update(visual_cx, |view, cx| view.activate_find_match(idx, cx));
+        pump_frames(visual_cx, frames, 20);
+    }
+
+    fn assert_idle_renders(view: &Entity<ChatView>, visual_cx: &mut VisualTestContext) {
+        let settled = view.read_with(visual_cx, |v, _| v.render_count());
+        visual_cx.run_until_parked();
+        assert_eq!(view.read_with(visual_cx, |v, _| v.render_count()), settled);
+    }
+
+    fn assert_within_clearance(rect: Bounds<Pixels>, viewport: Bounds<Pixels>, msg: &str) {
+        let top_limit = viewport.top() + px(FIND_BAR_TOP_CLEARANCE_PX);
+        let bottom_limit = viewport.bottom() - px(FIND_BAR_BOTTOM_CLEARANCE_PX);
+        assert!(
+            rect.top() >= top_limit && rect.bottom() <= bottom_limit,
+            "{msg}"
+        );
+    }
+
     #[gpui::test]
     async fn debounced_find_and_streaming_throttle_defer_row_snapshots_until_timer_fires(
         cx: &mut TestAppContext,
@@ -907,38 +1007,14 @@ mod tests {
         init_env(cx);
         let chat_id = ChatId::from("chat-find-debounce");
 
-        let snapshot = ChatSnapshot {
-            chat_id: chat_id.clone(),
-            cursor: ViewCursor {
-                revision: 1,
-                start_index: 0,
-                end_index: 2,
-                total_items: 2,
-            },
-            items: vec![
-                TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                    id: TranscriptItemId::from("u1"),
-                    turn: 1,
-                    text: "Find needle here".to_string(),
-                    attachments: Vec::new(),
-                    references: None,
-                    created_at_ms: 1_000,
-                })),
-                TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                    id: TranscriptItemId::from("a1"),
-                    turn: 1,
-                    text: "Initial needle reply".to_string(),
-                    images: None,
-                    async_questions: None,
-                    streaming: true,
-                    created_at_ms: 1_100,
-                })),
+        let snapshot = snapshot_of(
+            &chat_id,
+            ChatPhase::Prompting,
+            vec![
+                user_item("u1", 1, "Find needle here", 1_000),
+                assistant_item("a1", 1, "Initial needle reply", true, 1_100),
             ],
-            slots: ViewSlots {
-                phase: ChatPhase::Prompting,
-                ..Default::default()
-            },
-        };
+        );
 
         let view = cx.new(|cx| {
             let mut view = ChatView::new(
@@ -966,9 +1042,7 @@ mod tests {
         });
 
         // Closing before debounce completes cancels without ever scanning rows.
-        view.update(cx, |view, cx| {
-            view.close_find(cx);
-        });
+        view.update(cx, |view, cx| view.close_find(cx));
         cx.background_executor
             .advance_clock(FIND_INPUT_DEBOUNCE + Duration::from_millis(10));
         cx.run_until_parked();
@@ -978,7 +1052,6 @@ mod tests {
         view.update(cx, |view, cx| {
             view.find.open = true;
             view.find.query.clear();
-
             view.set_find_query_debounced("needle".to_string(), cx);
         });
 
@@ -987,23 +1060,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |v, _| v.find_match_count()), 2);
 
-        // 3. Streaming updates during the throttle window must keep a single pending throttle
-        // task alive (not starve or re-snapshot on every frame) and pick up all new matches once.
+        // 3. Streaming updates during the throttle window keep a single pending throttle task.
         view.update(cx, |view, cx| {
-            view.apply_patches_batch(
-                &[ChatPatch {
-                    chat_id: chat_id.clone(),
-                    from_revision: 1,
-                    to_revision: 2,
-                    ops: vec![ViewOp::AppendText {
-                        item_id: TranscriptItemId::from("a1"),
-                        delta: " extra needle".to_string(),
-                    }],
-                }],
-                cx,
-            );
+            view.apply_patches_batch(&[append_patch(&chat_id, 1, 2, "a1", " extra needle")], cx);
         });
-
         cx.run_until_parked();
         view.update(cx, |view, cx| {
             view.schedule_find_index_if_stale(false, cx);
@@ -1014,20 +1074,8 @@ mod tests {
             .advance_clock(Duration::from_millis(40));
 
         view.update(cx, |view, cx| {
-            view.apply_patches_batch(
-                &[ChatPatch {
-                    chat_id: chat_id.clone(),
-                    from_revision: 2,
-                    to_revision: 3,
-                    ops: vec![ViewOp::AppendText {
-                        item_id: TranscriptItemId::from("a1"),
-                        delta: " fourth needle".to_string(),
-                    }],
-                }],
-                cx,
-            );
+            view.apply_patches_batch(&[append_patch(&chat_id, 2, 3, "a1", " fourth needle")], cx);
         });
-
         cx.run_until_parked();
 
         view.update(cx, |view, cx| {
@@ -1044,21 +1092,6 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.find_match_count()), 4);
     }
 
-    fn pump_frames(visual_cx: &mut gpui::VisualTestContext, count: usize, step_ms: u64) {
-        visual_cx.run_until_parked();
-
-        for _ in 0..count {
-            if step_ms > 0 {
-                visual_cx
-                    .background_executor
-                    .advance_clock(Duration::from_millis(step_ms));
-            }
-
-            visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-            visual_cx.run_until_parked();
-        }
-    }
-
     #[gpui::test]
     async fn find_after_collapsed_code_table_mermaid_and_math_records_active_rect_without_shift(
         cx: &mut TestAppContext,
@@ -1069,15 +1102,7 @@ mod tests {
         init_env(cx);
         cx.update(clear_math_cache);
         let chat_id = ChatId::from("chat-find-mixed-blocks");
-
-        let (view, visual_cx) = cx.add_window_view(|_window, cx| {
-            ChatView::new(
-                chat_id.clone(),
-                "Test",
-                ChatWidthPreference::Comfortable,
-                cx,
-            )
-        });
+        let (view, visual_cx) = mount_window_view(cx, &chat_id);
 
         let mut md = String::from("```rust\nlet needle_head = 1;\n");
 
@@ -1098,57 +1123,30 @@ mod tests {
         md.push_str("$$\n\\text{needle} + x\n$$\n\n");
         md.push_str("Trailing paragraph with needle_trailing.");
 
-        let snapshot = ChatSnapshot {
-            chat_id: chat_id.clone(),
-            cursor: ViewCursor {
-                revision: 1,
-                start_index: 0,
-                end_index: 1,
-                total_items: 1,
-            },
-            items: vec![TranscriptItem::AssistantMessage(Box::new(
-                AssistantMessageItem {
-                    id: TranscriptItemId::from("a-mixed"),
-                    turn: 1,
-                    text: md,
-                    images: None,
-                    async_questions: None,
-                    streaming: false,
-                    created_at_ms: 1_000,
-                },
-            ))],
-            slots: ViewSlots {
-                phase: ChatPhase::Ready,
-                ..Default::default()
-            },
-        };
+        let snapshot = snapshot_of(
+            &chat_id,
+            ChatPhase::Ready,
+            vec![assistant_item("a-mixed", 1, md, false, 1_000)],
+        );
 
         view.update(visual_cx, |view, cx| {
             view.apply_snapshot(snapshot, cx);
-
             // Put the closed ```html block (block_idx 3) in Preview mode before searching.
-            view.markdown_view_toggles
+            view.disclosures
+                .markdown_view_toggles
                 .insert(SharedString::new_static("assistant-a-mixed-md-html-3"));
             cx.notify();
         });
 
         pump_frames(visual_cx, 4, 20);
-        view.update_in(visual_cx, |view, window, cx| {
-            view.open_find(window, cx);
-            view.set_find_query("needle", cx);
-        });
-        pump_frames(visual_cx, 4, 20);
+        open_and_search(&view, visual_cx, "needle", 4, 20);
 
         // 8 matches: code head, code hidden, table visible, table hidden, mermaid, html preview,
         // math, trailing paragraph.
         assert_eq!(view.read_with(visual_cx, |v, _| v.find_match_count()), 8);
 
-        // 1. Jump straight to the trailing paragraph (index 7) while code block & table are STILL
-        //    collapsed and Mermaid/HTML/Math are in diagram/preview/formula mode: zero drift.
-        view.update(visual_cx, |view, cx| {
-            view.activate_find_match(7, cx);
-        });
-        pump_frames(visual_cx, 4, 20);
+        // 1. Jump straight to the trailing paragraph (index 7): zero drift.
+        activate_and_pump(&view, visual_cx, 7, 4);
         let trailing_rect = view
             .read_with(visual_cx, |v, _| v.find.active_rect.get())
             .expect("trailing paragraph match must produce active_rect without ordinal shift");
@@ -1158,13 +1156,9 @@ mod tests {
             "trailing match ({trailing_rect:?}) must be scrolled into viewport ({viewport:?})"
         );
 
-        // 2. Jump to hidden match inside collapsed code block (index 1): expands immediately,
-        //    produces active_rect on the first render without spawning a redundant re-index.
+        // 2. Jump to hidden match inside collapsed code block (index 1).
         let seq_before_expand = view.read_with(visual_cx, |v, _| v.find.search_seq);
-        view.update(visual_cx, |view, cx| {
-            view.activate_find_match(1, cx);
-        });
-        pump_frames(visual_cx, 3, 20);
+        activate_and_pump(&view, visual_cx, 1, 3);
 
         assert_eq!(
             view.read_with(visual_cx, |v, _| v.find.search_seq),
@@ -1177,17 +1171,15 @@ mod tests {
             "newly expanded code block match must immediately highlight and report active_rect"
         );
 
-        // 3. Jump to Mermaid match (index 4): stays in Diagram mode (Option A) and reports card rect.
-        view.update(visual_cx, |view, cx| {
-            view.activate_find_match(4, cx);
-        });
-        pump_frames(visual_cx, 4, 20);
+        // 3. Jump to Mermaid match (index 4): stays in Diagram mode and reports card rect.
+        activate_and_pump(&view, visual_cx, 4, 4);
         let mermaid_rect = view
             .read_with(visual_cx, |v, _| v.find.active_rect.get())
             .expect("Mermaid diagram match must record card bounds to active_rect");
 
         assert!(
             !view.read_with(visual_cx, |v, _| v
+                .disclosures
                 .markdown_view_toggles
                 .contains(&SharedString::new_static("assistant-a-mixed-mermaid-2"))),
             "Mermaid hit must stay in Diagram mode instead of flipping to raw code"
@@ -1197,43 +1189,35 @@ mod tests {
             .debug_bounds("assistant-a-mixed-mermaid-card-2")
             .expect("mermaid card bounds");
 
-        // `active_find_rect_probe` fills the card's 1px-border content box.
         assert!(
-            (mermaid_rect.left() - mermaid_card.left()).abs() <= gpui::px(2.0)
-                && (mermaid_rect.top() - mermaid_card.top()).abs() <= gpui::px(2.0)
-                && (mermaid_rect.right() - mermaid_card.right()).abs() <= gpui::px(2.0)
-                && (mermaid_rect.bottom() - mermaid_card.bottom()).abs() <= gpui::px(2.0),
+            (mermaid_rect.left() - mermaid_card.left()).abs() <= px(2.0)
+                && (mermaid_rect.top() - mermaid_card.top()).abs() <= px(2.0)
+                && (mermaid_rect.right() - mermaid_card.right()).abs() <= px(2.0)
+                && (mermaid_rect.bottom() - mermaid_card.bottom()).abs() <= px(2.0),
             "mermaid active_rect ({mermaid_rect:?}) must align with mermaid card ({mermaid_card:?})"
         );
 
-        // 4. Jump to HTML Preview match (index 5): reports card bounds without shifting later blocks.
-        view.update(visual_cx, |view, cx| {
-            view.activate_find_match(5, cx);
-        });
-        pump_frames(visual_cx, 4, 20);
+        // 4 & 5. HTML Preview (index 5) and MathBlock (index 6) report card/source bounds.
+        for (idx, msg) in [
+            (
+                5,
+                "HTML preview block match must report card bounds to active_rect",
+            ),
+            (
+                6,
+                "display math block match must report bounds to active_rect",
+            ),
+        ] {
+            activate_and_pump(&view, visual_cx, idx, 4);
+            assert!(
+                view.read_with(visual_cx, |v, _| v.find.active_rect.get())
+                    .is_some(),
+                "{msg}"
+            );
+        }
 
-        assert!(
-            view.read_with(visual_cx, |v, _| v.find.active_rect.get())
-                .is_some(),
-            "HTML preview block match must report card bounds to active_rect"
-        );
-
-        // 5. Jump to display MathBlock match (index 6): reports card/source bounds to active_rect.
-        view.update(visual_cx, |view, cx| {
-            view.activate_find_match(6, cx);
-        });
-        pump_frames(visual_cx, 4, 20);
-
-        assert!(
-            view.read_with(visual_cx, |v, _| v.find.active_rect.get())
-                .is_some(),
-            "display math block match must report bounds to active_rect"
-        );
-
-        // 5. Idle stability: zero extra redraws once settled.
-        let settled = view.read_with(visual_cx, |v, _| v.render_count());
-        visual_cx.run_until_parked();
-        assert_eq!(view.read_with(visual_cx, |v, _| v.render_count()), settled);
+        // Idle stability: zero extra redraws once settled.
+        assert_idle_renders(&view, visual_cx);
         visual_cx.update(|_, cx| clear_math_cache(cx));
     }
 
@@ -1241,31 +1225,10 @@ mod tests {
     async fn find_in_collapsed_work_group_expands_semantic_group_and_keeps_find_focus(
         cx: &mut TestAppContext,
     ) {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        use gpui::Focusable as _;
-        use nmd_base::id::ToolCallId;
-        use nmd_protocol::chat::{ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType};
-
-        use super::ChatViewEvent;
-
         init_env(cx);
         let chat_id = ChatId::from("chat-find-work-group");
         let focus_composer_count = Rc::new(Cell::new(0usize));
-
-        let (view, visual_cx) = cx.add_window_view({
-            let chat_id = chat_id.clone();
-
-            move |_window, cx| {
-                ChatView::new(
-                    chat_id.clone(),
-                    "Test",
-                    ChatWidthPreference::Comfortable,
-                    cx,
-                )
-            }
-        });
+        let (view, visual_cx) = mount_window_view(cx, &chat_id);
 
         let focus_counter = Rc::clone(&focus_composer_count);
 
@@ -1277,26 +1240,13 @@ mod tests {
             })
         });
 
-        // Two Thought semantic groups separated by a Command group whose output matches the
-        // first thought verbatim (ensures non-indexed Tool I/O cannot collide with Thought hits).
         let shared_thought_text = "Inspecting needle_wg in first group";
 
-        let snapshot = ChatSnapshot {
-            chat_id: chat_id.clone(),
-            cursor: ViewCursor {
-                revision: 1,
-                start_index: 0,
-                end_index: 3,
-                total_items: 3,
-            },
-            items: vec![
-                TranscriptItem::Thought(Box::new(ThoughtItem {
-                    id: TranscriptItemId::from("th-1"),
-                    turn: 1,
-                    text: shared_thought_text.to_string(),
-                    streaming: false,
-                    created_at_ms: 1_000,
-                })),
+        let snapshot = snapshot_of(
+            &chat_id,
+            ChatPhase::Ready,
+            vec![
+                thought_item("th-1", 1, shared_thought_text, 1_000),
                 TranscriptItem::ToolCall(Box::new(ToolCallItem {
                     id: TranscriptItemId::from("tc-1"),
                     turn: 1,
@@ -1314,56 +1264,37 @@ mod tests {
                     html_render: None,
                     created_at_ms: 1_050,
                 })),
-                TranscriptItem::Thought(Box::new(ThoughtItem {
-                    id: TranscriptItemId::from("th-2"),
-                    turn: 1,
-                    text: "Second semantic group needle_wg hit".to_string(),
-                    streaming: false,
-                    created_at_ms: 1_100,
-                })),
+                thought_item("th-2", 1, "Second semantic group needle_wg hit", 1_100),
             ],
-            slots: ViewSlots {
-                phase: ChatPhase::Ready,
-                ..Default::default()
-            },
-        };
+        );
 
-        view.update(visual_cx, |view, cx| {
-            view.apply_snapshot(snapshot, cx);
-        });
+        view.update(visual_cx, |view, cx| view.apply_snapshot(snapshot, cx));
         pump_frames(visual_cx, 3, 20);
-        view.update_in(visual_cx, |view, window, cx| {
-            view.open_find(window, cx);
-            view.set_find_query("needle_wg", cx);
-        });
-        pump_frames(visual_cx, 4, 20);
+        open_and_search(&view, visual_cx, "needle_wg", 4, 20);
         assert_eq!(view.read_with(visual_cx, |v, _| v.find_match_count()), 2);
 
         let (work_key, sg0_id, sg1_id) = view.read_with(visual_cx, |v, _| {
-            let m0 = &v.find.matches[0];
-            let m1 = &v.find.matches[1];
-
             (
-                m0.expand_work_group.clone().expect("work_group key"),
-                m0.expand_semantic_group.clone().expect("sg0 id"),
-                m1.expand_semantic_group.clone().expect("sg1 id"),
+                v.find.matches[0]
+                    .expand_work_group
+                    .clone()
+                    .expect("work_group key"),
+                v.find.matches[0]
+                    .expand_semantic_group
+                    .clone()
+                    .expect("sg0 id"),
+                v.find.matches[1]
+                    .expand_semantic_group
+                    .clone()
+                    .expect("sg1 id"),
             )
         });
 
-        // Match 0 opened both outer WorkGroup and inner sg0, without emitting FocusComposer.
         view.read_with(visual_cx, |v, _| {
-            assert!(
-                v.disclosures
-                    .is_kind_open(DisclosureKind::WorkGroup, work_key.as_ref())
-            );
-            assert!(
-                v.disclosures
-                    .is_kind_open(DisclosureKind::SemanticGroup, sg0_id.as_ref())
-            );
-            assert!(
-                !v.disclosures
-                    .is_kind_open(DisclosureKind::SemanticGroup, sg1_id.as_ref())
-            );
+            let is_open = |k, s: &SharedString| v.disclosures.animated.is_kind_open(k, s.as_ref());
+            assert!(is_open(DisclosureKind::WorkGroup, &work_key));
+            assert!(is_open(DisclosureKind::SemanticGroup, &sg0_id));
+            assert!(!is_open(DisclosureKind::SemanticGroup, &sg1_id));
             assert!(v.find.active_rect.get().is_some());
         });
 
@@ -1385,10 +1316,10 @@ mod tests {
         });
         assert!(find_focused, "FindBar input must retain keyboard focus");
 
-        // Collapse sg0 so an earlier semantic_group is unmounted, then jump to Match 1 in sg1:
-        // sg1 must still open and report active_rect with zero ordinal shift.
+        // Collapse sg0 and jump to Match 1 in sg1.
         view.update(visual_cx, |view, cx| {
             view.disclosures
+                .animated
                 .close_kind_immediately(DisclosureKind::SemanticGroup, sg0_id.as_ref());
             view.find_next(cx);
         });
@@ -1399,6 +1330,7 @@ mod tests {
             assert_eq!(v.find.active_index, Some(1));
             assert!(
                 v.disclosures
+                    .animated
                     .is_kind_open(DisclosureKind::SemanticGroup, sg1_id.as_ref())
             );
             assert!(
@@ -1416,49 +1348,28 @@ mod tests {
     ) {
         init_env(cx);
         let chat_id = ChatId::from("chat-find-centering");
+        let (view, visual_cx) = mount_window_view(cx, &chat_id);
 
-        let (view, visual_cx) = cx.add_window_view(|_window, cx| {
-            ChatView::new(
-                chat_id.clone(),
-                "Test",
-                ChatWidthPreference::Comfortable,
-                cx,
-            )
-        });
+        let mut items = vec![assistant_item(
+            "a-top",
+            1,
+            "Top message with target_needle.",
+            false,
+            1_000,
+        )];
 
-        let mut items = Vec::new();
-
-        // Row 0: top match far above the tail.
-        items.push(TranscriptItem::AssistantMessage(Box::new(
-            AssistantMessageItem {
-                id: TranscriptItemId::from("a-top"),
-                turn: 1,
-                text: "Top message with target_needle.".to_string(),
-                images: None,
-                async_questions: None,
-                streaming: false,
-                created_at_ms: 1_000,
-            },
-        )));
-
-        // Many filler turns so the list scrolls well beyond one viewport.
         for turn in 2..=18u32 {
-            items.push(TranscriptItem::AssistantMessage(Box::new(
-                AssistantMessageItem {
-                    id: TranscriptItemId::from(format!("a-fill-{turn}")),
-                    turn,
-                    text: format!(
-                        "Filler turn {turn}\n\nParagraph A for turn {turn}.\n\nParagraph B for turn {turn}."
-                    ),
-                    images: None,
-                    async_questions: None,
-                    streaming: false,
-                    created_at_ms: 1_000 + u64::from(turn) * 100,
-                },
-            )));
+            items.push(assistant_item(
+                &format!("a-fill-{turn}"),
+                turn,
+                format!(
+                    "Filler turn {turn}\n\nParagraph A for turn {turn}.\n\nParagraph B for turn {turn}."
+                ),
+                false,
+                1_000 + u64::from(turn) * 100,
+            ));
         }
 
-        // One very tall reply (~2000px+) with matches at top, near middle, and bottom.
         let mut tall = String::from("Tall start target_needle_0.\n\n");
 
         for i in 0..35 {
@@ -1472,73 +1383,33 @@ mod tests {
         }
 
         tall.push_str("Tall end target_needle_3.");
+        items.push(assistant_item("a-tall", 19, tall, false, 5_000));
 
-        items.push(TranscriptItem::AssistantMessage(Box::new(
-            AssistantMessageItem {
-                id: TranscriptItemId::from("a-tall"),
-                turn: 19,
-                text: tall,
-                images: None,
-                async_questions: None,
-                streaming: false,
-                created_at_ms: 5_000,
-            },
-        )));
-
-        let total = items.len();
-
-        view.update(visual_cx, |view, cx| {
-            view.apply_snapshot(
-                ChatSnapshot {
-                    chat_id: chat_id.clone(),
-                    cursor: ViewCursor {
-                        revision: 1,
-                        start_index: 0,
-                        end_index: total,
-                        total_items: total,
-                    },
-                    items,
-                    slots: ViewSlots {
-                        phase: ChatPhase::Ready,
-                        ..Default::default()
-                    },
-                },
-                cx,
-            );
-        });
+        let snapshot = snapshot_of(&chat_id, ChatPhase::Ready, items);
+        view.update(visual_cx, |view, cx| view.apply_snapshot(snapshot, cx));
 
         pump_frames(visual_cx, 4, 20);
-        view.update_in(visual_cx, |view, window, cx| {
-            view.open_find(window, cx);
-            view.set_find_query("target_needle", cx);
-        });
-
-        // Allow jump to top match + centering to complete.
-        pump_frames(visual_cx, 6, 25);
+        open_and_search(&view, visual_cx, "target_needle", 6, 25);
         assert_eq!(view.read_with(visual_cx, |v, _| v.find_match_count()), 5);
 
-        // Step across all 5 matches (top -> tall start -> tall mid 1 -> tall mid 2 -> tall end)
-        // and verify every active match is visible inside the viewport and stays there after
-        // waiting past any smooth-scroll duration.
         for expected_idx in 0..5usize {
             if expected_idx > 0 {
-                view.update(visual_cx, |view, cx| {
-                    view.find_next(cx);
-                });
+                view.update(visual_cx, |view, cx| view.find_next(cx));
                 pump_frames(visual_cx, 25, 25);
             }
 
             let (active_idx, rect, viewport, center_done, scroll_top, item0_bounds, target_row) =
                 view.read_with(visual_cx, |v, _| {
+                    let row_ix = v.find.matches[expected_idx].row_index;
+
                     (
                         v.find.active_index,
                         v.find.active_rect.get(),
                         v.viewport_bounds(),
                         v.find.center_state.is_none(),
                         v.list_state.logical_scroll_top(),
-                        v.list_state
-                            .bounds_for_item(v.find.matches[expected_idx].row_index),
-                        v.find.matches[expected_idx].row_index,
+                        v.list_state.bounds_for_item(row_ix),
+                        row_ix,
                     )
                 });
             assert_eq!(active_idx, Some(expected_idx));
@@ -1558,25 +1429,17 @@ mod tests {
                 "match {expected_idx} centering must settle cleanly without looping"
             );
 
-            // Interior matches (mid 1 & mid 2 inside the tall message) must stay inside the
-            // unobstructed FindBar clearance band even after additional frames elapse.
             if matches!(expected_idx, 2 | 3) {
-                let top_limit = viewport.top() + gpui::px(super::FIND_BAR_TOP_CLEARANCE_PX);
-                let bottom_limit =
-                    viewport.bottom() - gpui::px(super::FIND_BAR_BOTTOM_CLEARANCE_PX);
-                assert!(
-                    rect.top() >= top_limit && rect.bottom() <= bottom_limit,
-                    "interior match {expected_idx} ({rect:?}) must stay within clearance [{top_limit:?}, {bottom_limit:?}]"
+                assert_within_clearance(
+                    rect,
+                    viewport,
+                    &format!("interior match {expected_idx} ({rect:?}) must stay within clearance"),
                 );
             }
         }
 
-        // Step backwards (tall end -> mid 2 -> mid 1) while injecting an in-flight smooth scroll
-        // toward row 0 right before moving to already-visible mid 1: centering must cancel that
-        // smooth scroll so mid 1 never gets dragged away.
-        view.update(visual_cx, |view, cx| {
-            view.find_prev(cx);
-        });
+        // Step backwards while injecting a stale smooth scroll toward row 0.
+        view.update(visual_cx, |view, cx| view.find_prev(cx));
         pump_frames(visual_cx, 6, 25);
 
         view.update(visual_cx, |view, cx| {
@@ -1600,17 +1463,15 @@ mod tests {
                 v.viewport_bounds(),
             )
         });
-        let top_limit = viewport.top() + gpui::px(super::FIND_BAR_TOP_CLEARANCE_PX);
-        let bottom_limit = viewport.bottom() - gpui::px(super::FIND_BAR_BOTTOM_CLEARANCE_PX);
 
-        assert!(
-            mid1_rect.top() >= top_limit && mid1_rect.bottom() <= bottom_limit,
-            "mid 1 match ({mid1_rect:?}) must remain centered after cancelling stale smooth scroll"
+        assert_within_clearance(
+            mid1_rect,
+            viewport,
+            &format!(
+                "mid 1 match ({mid1_rect:?}) must remain centered after cancelling stale smooth scroll"
+            ),
         );
 
-        // Idle redraw check: settled match must not spin redraws.
-        let settled = view.read_with(visual_cx, |v, _| v.render_count());
-        visual_cx.run_until_parked();
-        assert_eq!(view.read_with(visual_cx, |v, _| v.render_count()), settled);
+        assert_idle_renders(&view, visual_cx);
     }
 }

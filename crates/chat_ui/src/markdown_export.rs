@@ -25,16 +25,27 @@ pub struct ChatExportMetadata {
     pub exported_at_ms: u64,
 }
 
+fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn plural_image(count: usize) -> &'static str {
+    if count == 1 { "image" } else { "images" }
+}
+
 /// Converts a conversation title into a safe `.md` filename across macOS, Windows, and Linux.
 pub fn sanitize_export_filename(title: &str) -> String {
     let trimmed = title.trim();
 
-    let without_ext =
-        if trimmed.len() >= 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md") {
-            &trimmed[..trimmed.len() - 3]
-        } else {
-            trimmed
-        };
+    let without_ext = if trimmed
+        .as_bytes()
+        .get(trimmed.len().saturating_sub(3)..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(b".md"))
+    {
+        &trimmed[..trimmed.len() - 3]
+    } else {
+        trimmed
+    };
 
     let mut slug = String::with_capacity(without_ext.len().min(MAX_FILENAME_CHARS));
     let mut prev_sep = true;
@@ -69,46 +80,34 @@ pub fn sanitize_export_filename(title: &str) -> String {
 /// Renders a conversation's metadata and full transcript items into a portable Markdown document.
 pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptItem]) -> String {
     let mut out = String::with_capacity(items.len().saturating_mul(256) + 256);
-
-    let title = if meta.title.trim().is_empty() {
-        "Untitled Conversation"
-    } else {
-        meta.title.trim()
-    };
-
+    let title = non_empty_trimmed(Some(&meta.title)).unwrap_or("Untitled Conversation");
     let _ = writeln!(out, "# {title}\n");
     let mut wrote_meta = false;
 
-    if let Some(ws) = meta
-        .workspace_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let _ = writeln!(out, "- **Workspace:** {ws}");
-        wrote_meta = true;
-    }
-
-    if let Some(cwd) = meta.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let _ = writeln!(out, "- **Directory:** `{cwd}`");
-        wrote_meta = true;
-    }
-
-    if let Some(provider) = meta
-        .provider_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let _ = writeln!(out, "- **Provider:** {provider}");
-        wrote_meta = true;
-    }
-
-    if meta.exported_at_ms > 0
-        && let Some(formatted) = format_utc_timestamp(meta.exported_at_ms)
-    {
-        let _ = writeln!(out, "- **Exported:** {formatted}");
-        wrote_meta = true;
+    for (label, value) in [
+        (
+            "Workspace",
+            non_empty_trimmed(meta.workspace_name.as_deref()).map(str::to_string),
+        ),
+        (
+            "Directory",
+            non_empty_trimmed(meta.cwd.as_deref()).map(|cwd| format!("`{cwd}`")),
+        ),
+        (
+            "Provider",
+            non_empty_trimmed(meta.provider_name.as_deref()).map(str::to_string),
+        ),
+        (
+            "Exported",
+            (meta.exported_at_ms > 0)
+                .then(|| format_utc_timestamp(meta.exported_at_ms))
+                .flatten(),
+        ),
+    ] {
+        if let Some(value) = value {
+            let _ = writeln!(out, "- **{label}:** {value}");
+            wrote_meta = true;
+        }
     }
 
     if wrote_meta {
@@ -131,16 +130,12 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
             emitted_assistant_heading_for_turn = None;
         }
 
-        match item {
+        let emitted = match item {
             TranscriptItem::UserMessage(user) => {
-                current_turn = Some(user.turn);
                 emitted_assistant_heading_for_turn = None;
-                wrote_any_item = true;
                 out.push_str("## User\n\n");
 
-                if let Some(refs) = user.references.as_ref()
-                    && !refs.is_empty()
-                {
+                if let Some(refs) = user.references.as_ref().filter(|r| !r.is_empty()) {
                     let formatted_refs: Vec<String> = refs
                         .iter()
                         .map(|entry| format!("`{}`", entry.relative_path))
@@ -150,8 +145,7 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 
                 if !user.attachments.is_empty() {
                     let count = user.attachments.len();
-                    let noun = if count == 1 { "image" } else { "images" };
-                    let _ = writeln!(out, "> Attachments: {count} {noun}\n");
+                    let _ = writeln!(out, "> Attachments: {count} {}\n", plural_image(count));
                 }
 
                 let body = user.text.trim();
@@ -159,41 +153,34 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 if !body.is_empty() {
                     if let Some(replies) = parse_async_question_reply_message(body) {
                         out.push_str(&format_async_question_reply_display(&replies));
-                        out.push_str("\n\n");
                     } else {
                         out.push_str(body);
-                        out.push_str("\n\n");
                     }
+
+                    out.push_str("\n\n");
                 }
+
+                true
             }
             TranscriptItem::Thought(thought) => {
                 let body = thought.text.trim();
 
                 if body.is_empty() {
-                    continue;
+                    false
+                } else {
+                    let _ = write!(
+                        out,
+                        "<details>\n<summary>Thinking</summary>\n\n{body}\n\n</details>\n\n"
+                    );
+                    true
                 }
-
-                current_turn = Some(thought.turn);
-                wrote_any_item = true;
-                out.push_str("<details>\n<summary>Thinking</summary>\n\n");
-                out.push_str(body);
-                out.push_str("\n\n</details>\n\n");
             }
             TranscriptItem::ToolCall(tool) => {
-                current_turn = Some(tool.turn);
-                wrote_any_item = true;
                 append_tool_call_markdown(&mut out, tool);
+                true
             }
             TranscriptItem::QuestionAnswer(qa) => {
-                current_turn = Some(qa.turn);
-                wrote_any_item = true;
-
-                let label = qa
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Prompt");
+                let label = non_empty_trimmed(qa.title.as_deref()).unwrap_or("Prompt");
 
                 let outcome = match qa.outcome {
                     QuestionAnswerOutcome::Answered => "Answered",
@@ -219,78 +206,76 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 }
 
                 out.push('\n');
+
+                true
             }
             TranscriptItem::AssistantMessage(msg) => {
                 let body = msg.text.trim();
                 let image_count = msg.images.as_ref().map_or(0, Vec::len);
 
                 if body.is_empty() && image_count == 0 {
-                    continue;
-                }
+                    false
+                } else {
+                    if emitted_assistant_heading_for_turn != Some(msg.turn) {
+                        out.push_str("## Assistant\n\n");
+                        emitted_assistant_heading_for_turn = Some(msg.turn);
+                    }
+                    if !body.is_empty() {
+                        out.push_str(body);
+                        out.push_str("\n\n");
+                    }
 
-                current_turn = Some(msg.turn);
-                wrote_any_item = true;
+                    if image_count > 0 {
+                        let _ = writeln!(
+                            out,
+                            "> Generated {image_count} {}\n",
+                            plural_image(image_count)
+                        );
+                    }
 
-                if emitted_assistant_heading_for_turn != Some(msg.turn) {
-                    out.push_str("## Assistant\n\n");
-                    emitted_assistant_heading_for_turn = Some(msg.turn);
-                }
-                if !body.is_empty() {
-                    out.push_str(body);
-                    out.push_str("\n\n");
-                }
-                if image_count > 0 {
-                    let noun = if image_count == 1 { "image" } else { "images" };
-                    let _ = writeln!(out, "> Generated {image_count} {noun}\n");
+                    true
                 }
             }
             TranscriptItem::Notice(notice) => {
                 if notice.notice_type == NoticeType::ContextCompacted {
-                    current_turn = Some(notice.turn);
-                    wrote_any_item = true;
                     let _ = writeln!(out, "---\n\n*Conversation compacted*\n\n---\n");
-                    continue;
+                    true
+                } else {
+                    let body = notice.message.trim();
+
+                    if body.is_empty() {
+                        false
+                    } else {
+                        let prefix = match notice.level {
+                            NoticeLevel::Error => "Error",
+                            NoticeLevel::Warning => "Warning",
+                            NoticeLevel::Info => "Note",
+                        };
+
+                        let _ = writeln!(out, "> **{prefix}:** {body}\n");
+
+                        true
+                    }
                 }
-
-                let body = notice.message.trim();
-
-                if body.is_empty() {
-                    continue;
-                }
-
-                current_turn = Some(notice.turn);
-                wrote_any_item = true;
-
-                let prefix = match notice.level {
-                    NoticeLevel::Error => "Error",
-                    NoticeLevel::Warning => "Warning",
-                    NoticeLevel::Info => "Note",
-                };
-
-                let _ = writeln!(out, "> **{prefix}:** {body}\n");
             }
             TranscriptItem::Subagent(sub) => {
-                current_turn = Some(sub.summary.turn);
-                wrote_any_item = true;
                 append_subagent_markdown(&mut out, sub);
+                true
             }
             TranscriptItem::Artifact(artifact) => {
-                current_turn = Some(artifact.turn);
-                wrote_any_item = true;
                 let _ = writeln!(out, "> **Artifact:** {}", artifact.title);
-
-                if let Some(summary) = artifact
-                    .summary
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(summary) = non_empty_trimmed(artifact.summary.as_deref()) {
                     let _ = writeln!(out, "> {summary}");
                 }
-
                 out.push('\n');
+                true
             }
-            TranscriptItem::TurnStatus(_) | TranscriptItem::BackgroundTask(_) => {}
+            TranscriptItem::TurnStatus(_) | TranscriptItem::BackgroundTask(_) => false,
+        };
+
+        if emitted {
+            current_turn = Some(item_turn);
+            wrote_any_item = true;
         }
     }
 
@@ -306,11 +291,7 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 }
 
 fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
-    let label = if tool.title.trim().is_empty() {
-        tool.name.trim()
-    } else {
-        tool.title.trim()
-    };
+    let label = non_empty_trimmed(Some(&tool.title)).unwrap_or_else(|| tool.name.trim());
 
     let status = match tool.status {
         ToolCallStatus::Pending => "pending",
@@ -338,34 +319,19 @@ fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
         let _ = writeln!(out, "Files: {}\n", paths.join(", "));
     }
 
-    if let Some(code) = tool.exit_code
-        && code != 0
-    {
+    if let Some(code) = tool.exit_code.filter(|&c| c != 0) {
         let _ = writeln!(out, "Exit code: `{code}`\n");
     }
 
-    if let Some(input) = tool
-        .input_text
-        .as_deref()
-        .map(str::trim_end)
-        .filter(|s| !s.is_empty())
-    {
-        append_fenced_block(out, "", input);
-    }
-
-    if let Some(output) = tool
-        .output_text
-        .as_deref()
-        .map(str::trim_end)
-        .filter(|s| !s.is_empty())
-    {
-        append_fenced_block(out, "", output);
+    for text in [tool.input_text.as_deref(), tool.output_text.as_deref()] {
+        if let Some(body) = text.map(str::trim_end).filter(|s| !s.is_empty()) {
+            append_fenced_block(out, "", body);
+        }
     }
 
     if let Some(diffs) = tool.diffs.as_ref() {
         for diff in diffs {
-            let summary = compute_tool_diff_summary(diff);
-            let patch = summary.to_unified_patch();
+            let patch = compute_tool_diff_summary(diff).to_unified_patch();
             if !patch.trim().is_empty() {
                 append_fenced_block(out, "diff", patch.trim_end());
             }
@@ -377,7 +343,6 @@ fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
 
 fn append_fenced_block(out: &mut String, language: &str, body: &str) {
     let fence = safe_fence(body);
-
     let _ = writeln!(out, "{fence}{language}");
     out.push_str(body);
 
@@ -395,19 +360,13 @@ fn escape_html_summary(text: &str) -> String {
 }
 
 fn format_utc_timestamp(timestamp_ms: u64) -> Option<String> {
-    let millis = i64::try_from(timestamp_ms).ok()?;
-    let dt = DateTime::from_timestamp_millis(millis)?;
+    let dt = DateTime::from_timestamp_millis(i64::try_from(timestamp_ms).ok()?)?;
     Some(dt.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
 fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
     let summary = &sub.summary;
-
-    let label = if summary.label.trim().is_empty() {
-        "Subagent"
-    } else {
-        summary.label.trim()
-    };
+    let label = non_empty_trimmed(Some(&summary.label)).unwrap_or("Subagent");
 
     let status_text = match summary.status {
         SubagentStatus::Pending => "pending",
@@ -436,11 +395,8 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
         meta_parts.push(format!("{} tokens", format_compact_tokens(tokens)));
     }
 
-    let type_suffix = summary
-        .agent_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(label))
+    let type_suffix = non_empty_trimmed(summary.agent_type.as_deref())
+        .filter(|value| !value.eq_ignore_ascii_case(label))
         .map(|value| format!(" [{value}]"))
         .unwrap_or_default();
 
@@ -450,24 +406,11 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
         meta_parts.join(", ")
     );
 
-    if let Some(error) = summary
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        for line in error.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                let _ = writeln!(out, "> Error: {trimmed}");
-            }
+    if let Some(error) = non_empty_trimmed(summary.error.as_deref()) {
+        for line in error.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = writeln!(out, "> Error: {line}");
         }
-    } else if let Some(message) = summary
-        .last_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    } else if let Some(message) = non_empty_trimmed(summary.last_message.as_deref()) {
         for line in message.lines() {
             let _ = writeln!(out, "> {line}");
         }
@@ -491,19 +434,17 @@ mod tests {
 
     #[test]
     fn sanitize_filename_handles_invalid_chars_extension_and_unicode() {
-        assert_eq!(
-            sanitize_export_filename("Fix auth/login: edge *case*?"),
-            "Fix-auth-login-edge-case.md"
-        );
-        assert_eq!(
-            sanitize_export_filename("AlreadyNamed.MD"),
-            "AlreadyNamed.md"
-        );
-        assert_eq!(sanitize_export_filename("   ...///   "), "conversation.md");
-        assert_eq!(
-            sanitize_export_filename("流式渲染 优化"),
-            "流式渲染-优化.md"
-        );
+        for (input, expected) in [
+            (
+                "Fix auth/login: edge *case*?",
+                "Fix-auth-login-edge-case.md",
+            ),
+            ("AlreadyNamed.MD", "AlreadyNamed.md"),
+            ("   ...///   ", "conversation.md"),
+            ("流式渲染 优化", "流式渲染-优化.md"),
+        ] {
+            assert_eq!(sanitize_export_filename(input), expected);
+        }
     }
 
     #[test]
@@ -626,25 +567,31 @@ mod tests {
                 created_at_ms: 1_500,
             })),
         ];
-        let md = format_chat_as_markdown(&meta, &items);
 
+        let md = format_chat_as_markdown(&meta, &items);
         assert!(md.starts_with("# Refactor Auth\n\n"));
-        assert!(md.contains("- **Workspace:** NiuMaDev"));
-        assert!(md.contains("- **Provider:** Claude Code"));
-        assert!(md.contains("UTC"));
-        assert!(md.contains("## User"));
-        assert!(md.contains("> References: `src/login.rs`"));
-        assert!(md.contains("> Attachments: 1 image"));
-        assert!(md.contains("<summary>Thinking</summary>"));
-        assert!(md.contains("<summary>Tool: Edit &lt;login.rs&gt; (completed)</summary>"));
-        assert!(md.contains("````\nexample:\n```rust\nfn main() {}\n```\n````"));
-        assert!(md.contains("```diff\n--- a/src/login.rs\n+++ b/src/login.rs"));
-        assert!(md.contains("## Assistant\n\nUpdated `src/login.rs`"));
-        assert!(md.contains("---\n\n> **Deploy Target** (Answered)"));
-        assert!(md.contains("> **Warning:** Rate limit approaching"));
-        assert!(
-            md.contains("> **Subagent: Codebase Explorer** [Explore] (completed, 3s, 1.3k tokens)")
-        );
-        assert!(md.contains("> Found 2 matching auth handlers."));
+
+        for expected in [
+            "- **Workspace:** NiuMaDev",
+            "- **Provider:** Claude Code",
+            "UTC",
+            "## User",
+            "> References: `src/login.rs`",
+            "> Attachments: 1 image",
+            "<summary>Thinking</summary>",
+            "<summary>Tool: Edit &lt;login.rs&gt; (completed)</summary>",
+            "````\nexample:\n```rust\nfn main() {}\n```\n````",
+            "```diff\n--- a/src/login.rs\n+++ b/src/login.rs",
+            "## Assistant\n\nUpdated `src/login.rs`",
+            "---\n\n> **Deploy Target** (Answered)",
+            "> **Warning:** Rate limit approaching",
+            "> **Subagent: Codebase Explorer** [Explore] (completed, 3s, 1.3k tokens)",
+            "> Found 2 matching auth handlers.",
+        ] {
+            assert!(
+                md.contains(expected),
+                "missing expected markdown: {expected}"
+            );
+        }
     }
 }

@@ -93,6 +93,25 @@ pub(crate) struct AssistantParseJob {
     prefix: Option<AssistantStreamPrefix>,
 }
 
+fn parse_arc_blocks(text: &str, streaming: bool) -> Vec<Arc<MarkdownBlock>> {
+    parse_markdown_blocks(text, streaming)
+        .into_iter()
+        .map(Arc::new)
+        .collect()
+}
+
+fn scan_run(
+    items: &[TranscriptItem],
+    start: usize,
+    pred: impl Fn(&TranscriptItem) -> bool,
+) -> usize {
+    let mut end = start;
+    while end < items.len() && pred(&items[end]) {
+        end += 1;
+    }
+    end
+}
+
 impl AssistantParseJob {
     pub(crate) fn prepare(
         msg: &AssistantMessageItem,
@@ -105,108 +124,76 @@ impl AssistantParseJob {
                 && (msg.streaming || !prefix.prefix_has_footnote_marker)
         });
 
-        if let Some(prefix) = reusable_prefix {
-            Self {
-                item_id: msg.id.clone(),
-                item_version,
-                streaming: msg.streaming,
-                full_text_len: msg.text.len(),
-                unparsed_tail: msg.text[prefix.stable_prefix_len..].to_string(),
-                prefix: Some(prefix.clone()),
-            }
-        } else {
-            Self {
-                item_id: msg.id.clone(),
-                item_version,
-                streaming: msg.streaming,
-                full_text_len: msg.text.len(),
-                unparsed_tail: msg.text.clone(),
-                prefix: None,
-            }
+        let (unparsed_tail, prefix) = match reusable_prefix {
+            Some(prefix) => (
+                msg.text[prefix.stable_prefix_len..].to_string(),
+                Some(prefix.clone()),
+            ),
+            None => (msg.text.clone(), None),
+        };
+
+        Self {
+            item_id: msg.id.clone(),
+            item_version,
+            streaming: msg.streaming,
+            full_text_len: msg.text.len(),
+            unparsed_tail,
+            prefix,
         }
     }
 
     pub(crate) fn run(self) -> AssistantParsedResult {
-        if self.streaming {
+        let (blocks, stable_block_count, preview_text, next_prefix) = if self.streaming {
             let mut prefix = self.prefix.unwrap_or_default();
             let additional_split = find_stable_markdown_split(&self.unparsed_tail);
 
             if additional_split > 0 {
                 let newly_closed = &self.unparsed_tail[..additional_split];
                 prefix.prefix_has_footnote_marker |= newly_closed.contains("[^");
-
-                prefix.prefix_blocks.extend(
-                    parse_markdown_blocks(newly_closed, false)
-                        .into_iter()
-                        .map(Arc::new),
-                );
-
+                prefix
+                    .prefix_blocks
+                    .extend(parse_arc_blocks(newly_closed, false));
                 advance_prefix_preview(&mut prefix, newly_closed);
                 prefix.stable_prefix_len += additional_split;
             }
 
-            let stable_block_count = prefix.prefix_blocks.len();
+            let stable_count = prefix.prefix_blocks.len();
             let tail = &self.unparsed_tail[additional_split..];
-            let tail_blocks = parse_markdown_blocks(tail, true);
-            let preview_text = compose_preview_with_tail(&prefix, tail);
+            let tail_blocks = parse_arc_blocks(tail, true);
+            let preview = compose_preview_with_tail(&prefix, tail);
             let mut blocks = Vec::with_capacity(prefix.prefix_blocks.len() + tail_blocks.len());
             blocks.extend(prefix.prefix_blocks.iter().map(Arc::clone));
-            blocks.extend(tail_blocks.into_iter().map(Arc::new));
+            blocks.extend(tail_blocks);
 
-            AssistantParsedResult {
-                item_id: self.item_id,
-                item_version: self.item_version,
-                streaming: true,
-                text_len: self.full_text_len,
-                blocks,
-                stable_block_count,
-                preview_text,
-                next_prefix: Some(prefix),
-            }
+            (blocks, stable_count, preview, Some(prefix))
         } else if let Some(prefix) = self.prefix {
-            let preview_text = compose_preview_with_tail(&prefix, &self.unparsed_tail);
+            let preview = compose_preview_with_tail(&prefix, &self.unparsed_tail);
             let mut blocks = prefix.prefix_blocks;
 
             if !self.unparsed_tail.is_empty() {
-                blocks.extend(
-                    parse_markdown_blocks(&self.unparsed_tail, false)
-                        .into_iter()
-                        .map(Arc::new),
-                );
+                blocks.extend(parse_arc_blocks(&self.unparsed_tail, false));
             }
 
-            let stable_block_count = blocks.len();
-
-            AssistantParsedResult {
-                item_id: self.item_id,
-                item_version: self.item_version,
-                streaming: false,
-                text_len: self.full_text_len,
-                blocks,
-                stable_block_count,
-                preview_text,
-                next_prefix: None,
-            }
+            let stable_count = blocks.len();
+            (blocks, stable_count, preview, None)
         } else {
-            let blocks: Vec<Arc<MarkdownBlock>> = parse_markdown_blocks(&self.unparsed_tail, false)
-                .into_iter()
-                .map(Arc::new)
-                .collect();
-            let preview_text =
+            let blocks = parse_arc_blocks(&self.unparsed_tail, false);
+            let preview =
                 format_assistant_reply_preview(&self.unparsed_tail, OUTLINE_PREVIEW_MAX_CHARS)
                     .map(SharedString::from);
-            let stable_block_count = blocks.len();
+            let stable_count = blocks.len();
+            (blocks, stable_count, preview, None)
+        };
 
-            AssistantParsedResult {
-                item_id: self.item_id,
-                item_version: self.item_version,
-                streaming: false,
-                text_len: self.full_text_len,
-                blocks,
-                stable_block_count,
-                preview_text,
-                next_prefix: None,
-            }
+        AssistantParsedResult {
+            item_id: self.item_id,
+            item_version: self.item_version,
+            streaming: self.streaming,
+            text_len: self.full_text_len,
+            blocks,
+            stable_block_count,
+            preview_text,
+            next_prefix,
         }
     }
 }
@@ -243,28 +230,17 @@ fn compose_preview_with_tail(prefix: &AssistantStreamPrefix, tail: &str) -> Opti
         .then(|| format_assistant_reply_preview(tail, OUTLINE_PREVIEW_MAX_CHARS + 1))
         .flatten();
 
-    match (prefix.preview_raw.is_empty(), tail_preview) {
-        (true, None) => None,
-        (true, Some(tail_str)) => Some(SharedString::from(truncate_preview_text(
-            &tail_str,
-            OUTLINE_PREVIEW_MAX_CHARS,
-        ))),
-        (false, None) => Some(SharedString::from(truncate_preview_text(
-            &prefix.preview_raw,
-            OUTLINE_PREVIEW_MAX_CHARS,
-        ))),
-        (false, Some(tail_str)) => {
-            let mut combined = String::with_capacity(prefix.preview_raw.len() + 1 + tail_str.len());
-            combined.push_str(&prefix.preview_raw);
-            combined.push(' ');
-            combined.push_str(&tail_str);
+    let raw: Cow<'_, str> = match (prefix.preview_raw.is_empty(), tail_preview) {
+        (true, None) => return None,
+        (true, Some(tail_str)) => Cow::Owned(tail_str),
+        (false, None) => Cow::Borrowed(&prefix.preview_raw),
+        (false, Some(tail_str)) => Cow::Owned(format!("{} {tail_str}", prefix.preview_raw)),
+    };
 
-            Some(SharedString::from(truncate_preview_text(
-                &combined,
-                OUTLINE_PREVIEW_MAX_CHARS,
-            )))
-        }
-    }
+    Some(SharedString::from(truncate_preview_text(
+        &raw,
+        OUTLINE_PREVIEW_MAX_CHARS,
+    )))
 }
 
 #[derive(Clone, Debug)]
@@ -405,18 +381,10 @@ impl PreparsedTranscriptMarkdown {
         streaming: bool,
     ) -> Option<PreparsedAssistantMarkdown> {
         let trusted = self.is_trusted_index(item_idx);
-
-        let matches = self.assistant_blocks.get(item_id).is_some_and(|entry| {
+        take_matching(&mut self.assistant_blocks, item_id, |entry| {
             entry.streaming == streaming
-                && entry.text_len == text.len()
-                && (trusted || entry.digest == Some(ContentDigest::of_str(text)))
-        });
-
-        if matches {
-            self.assistant_blocks.remove(item_id)
-        } else {
-            None
-        }
+                && matches_preparsed_text(trusted, entry.text_len, entry.digest, text)
+        })
     }
 
     pub(super) fn take_subagent_preview(
@@ -426,22 +394,10 @@ impl PreparsedTranscriptMarkdown {
         trimmed_text: &str,
     ) -> Option<Vec<MarkdownBlock>> {
         let trusted = self.is_trusted_index(item_idx);
-
-        let matches = self
-            .subagent_previews
-            .get(item_id)
-            .is_some_and(|(len, digest, _)| {
-                *len == trimmed_text.len()
-                    && (trusted || *digest == Some(ContentDigest::of_str(trimmed_text)))
-            });
-
-        if matches {
-            self.subagent_previews
-                .remove(item_id)
-                .map(|(_, _, blocks)| blocks)
-        } else {
-            None
-        }
+        take_matching(&mut self.subagent_previews, item_id, |(len, digest, _)| {
+            matches_preparsed_text(trusted, *len, *digest, trimmed_text)
+        })
+        .map(|(_, _, blocks)| blocks)
     }
 
     fn take_async_user_reply(
@@ -451,16 +407,30 @@ impl PreparsedTranscriptMarkdown {
         text: &str,
     ) -> Option<PreparsedAsyncUserReply> {
         let trusted = self.is_trusted_index(item_idx);
-        let matches = self.async_user_replies.get(item_id).is_some_and(|entry| {
-            entry.text_len == text.len()
-                && (trusted || entry.digest == Some(ContentDigest::of_str(text)))
-        });
+        take_matching(&mut self.async_user_replies, item_id, |entry| {
+            matches_preparsed_text(trusted, entry.text_len, entry.digest, text)
+        })
+    }
+}
 
-        if matches {
-            self.async_user_replies.remove(item_id)
-        } else {
-            None
-        }
+fn matches_preparsed_text(
+    trusted: bool,
+    len: usize,
+    digest: Option<ContentDigest>,
+    text: &str,
+) -> bool {
+    len == text.len() && (trusted || digest == Some(ContentDigest::of_str(text)))
+}
+
+fn take_matching<V>(
+    map: &mut FxHashMap<TranscriptItemId, V>,
+    item_id: &TranscriptItemId,
+    pred: impl FnOnce(&V) -> bool,
+) -> Option<V> {
+    if map.get(item_id).is_some_and(pred) {
+        map.remove(item_id)
+    } else {
+        None
     }
 }
 
@@ -567,6 +537,202 @@ struct CachedAsyncUserReply {
 type PrevRowsByKey = FxHashMap<SharedString, (u64, Rc<PreparedRow>)>;
 
 type PrevAssistantStatesByKey = FxHashMap<SharedString, (u64, bool)>;
+
+pub(super) fn fingerprint_of(write: impl FnOnce(&mut DefaultHasher)) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    write(&mut hasher);
+    hasher.finish()
+}
+
+pub(super) fn hash_versioned_item<Id: Hash>(
+    hasher: &mut DefaultHasher,
+    id: &Id,
+    version: Option<u64>,
+    fallback: impl FnOnce(&mut DefaultHasher),
+) {
+    if let Some(ver) = version {
+        1u8.hash(hasher);
+        id.hash(hasher);
+        ver.hash(hasher);
+    } else {
+        0u8.hash(hasher);
+        id.hash(hasher);
+        fallback(hasher);
+    }
+}
+
+pub(super) fn hash_versioned_slice(
+    hasher: &mut DefaultHasher,
+    versions: Option<&[u64]>,
+    fallback: impl FnOnce(&mut DefaultHasher),
+) {
+    if let Some(vers) = versions {
+        1u8.hash(hasher);
+        vers.hash(hasher);
+    } else {
+        0u8.hash(hasher);
+        fallback(hasher);
+    }
+}
+
+pub(super) fn hash_plan_steps(steps: &[PlanStep], hasher: &mut DefaultHasher) {
+    for step in steps {
+        step.content.hash(hasher);
+        step.status.hash(hasher);
+        step.priority.hash(hasher);
+    }
+}
+
+pub(crate) fn count_completed_plan_steps(steps: &[PlanStep]) -> usize {
+    steps
+        .iter()
+        .filter(|step| step.status == PlanStepStatus::Completed)
+        .count()
+}
+
+struct TurnFooterAccumulator<'a> {
+    use_versions: bool,
+    has_copy_text: bool,
+    diffs: Vec<&'a ToolDiff>,
+    diff_versions: Vec<(u64, usize)>,
+    diff_indices: FxHashMap<&'a str, usize>,
+    last_ts: u64,
+    has_streaming: bool,
+    emitted: bool,
+}
+
+impl<'a> TurnFooterAccumulator<'a> {
+    fn new(use_versions: bool) -> Self {
+        Self {
+            use_versions,
+            has_copy_text: false,
+            diffs: Vec::new(),
+            diff_versions: Vec::new(),
+            diff_indices: FxHashMap::default(),
+            last_ts: 0,
+            has_streaming: false,
+            emitted: false,
+        }
+    }
+
+    fn record_diffs(&mut self, diffs: &'a [ToolDiff], entry_version: u64) {
+        for (diff_idx, diff) in diffs.iter().enumerate() {
+            let path_key = diff.path.as_str();
+
+            if let Some(&pos) = self.diff_indices.get(path_key) {
+                self.diffs[pos] = diff;
+                if self.use_versions {
+                    self.diff_versions[pos] = (entry_version, diff_idx);
+                }
+            } else {
+                let pos = self.diffs.len();
+                self.diff_indices.insert(path_key, pos);
+                self.diffs.push(diff);
+                if self.use_versions {
+                    self.diff_versions.push((entry_version, diff_idx));
+                }
+            }
+        }
+    }
+
+    fn clear_payload(&mut self) {
+        self.has_copy_text = false;
+        self.diffs.clear();
+        self.diff_versions.clear();
+        self.diff_indices.clear();
+    }
+
+    fn reset_turn(&mut self) {
+        self.clear_payload();
+        self.has_streaming = false;
+        self.emitted = false;
+        self.last_ts = 0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_implicit_turn(
+        &mut self,
+        next_cached: &mut Vec<CachedRow>,
+        prev_by_key: &PrevRowsByKey,
+        turn: u32,
+        fork_boundary_turn: Option<u32>,
+        fork_item_was_last_in_turn: bool,
+        fork_boundary_pos: &mut Option<usize>,
+    ) {
+        let ended_at_ms = self.last_ts;
+        self.flush(next_cached, prev_by_key, turn, ended_at_ms, None, None);
+
+        if fork_boundary_turn == Some(turn) && fork_item_was_last_in_turn {
+            *fork_boundary_pos = Some(next_cached.len());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush(
+        &mut self,
+        next_cached: &mut Vec<CachedRow>,
+        prev_by_key: &PrevRowsByKey,
+        turn: u32,
+        ended_at_ms: u64,
+        duration_ms: Option<u64>,
+        outcome: Option<TurnOutcome>,
+    ) {
+        if !self.has_copy_text && self.diffs.is_empty() {
+            return;
+        }
+
+        let key = SharedString::from(format!("turn-footer-{turn}"));
+
+        let fp = fingerprint_of(|hasher| {
+            turn.hash(hasher);
+            self.has_copy_text.hash(hasher);
+            ended_at_ms.hash(hasher);
+            duration_ms.hash(hasher);
+            outcome.hash(hasher);
+
+            if self.use_versions {
+                1u8.hash(hasher);
+                self.diff_versions.hash(hasher);
+            } else {
+                0u8.hash(hasher);
+                self.diffs.len().hash(hasher);
+                for diff in &self.diffs {
+                    hash_tool_diff_identity(diff, hasher);
+                }
+            }
+        });
+
+        let row_has_copy_text = self.has_copy_text;
+
+        let cached = reuse_or_build(key, fp, prev_by_key, |key| {
+            let mut total_added = 0usize;
+            let mut total_deleted = 0usize;
+            let mut files = Vec::with_capacity(self.diffs.len());
+
+            for diff in &self.diffs {
+                let summary = compute_tool_diff_summary(diff);
+                total_added += summary.added;
+                total_deleted += summary.deleted;
+                files.push(summary);
+            }
+
+            PreparedRow::TurnFooter(TurnFooterRow {
+                key: key.clone(),
+                turn,
+                has_copy_text: row_has_copy_text,
+                diff_files: files,
+                total_added,
+                total_deleted,
+                ended_at_ms,
+                duration_ms,
+                outcome,
+            })
+        });
+
+        self.clear_payload();
+        next_cached.push(cached);
+    }
+}
 
 pub(super) fn reuse_or_build(
     key: SharedString,
@@ -822,20 +988,11 @@ impl TranscriptGrouper {
         msg: &AssistantMessageItem,
         parsed: AssistantParsedResult,
     ) -> Option<GrouperUpdate> {
-        if parsed.streaming {
-            if let Some(prefix) = parsed.next_prefix.clone() {
-                self.stream_cache = Some(AssistantStreamCache {
-                    item_id: parsed.item_id.clone(),
-                    prefix,
-                });
-            }
-        } else if self
-            .stream_cache
-            .as_ref()
-            .is_some_and(|cache| cache.item_id == parsed.item_id)
-        {
-            self.stream_cache = None;
-        }
+        self.update_stream_cache(
+            &parsed.item_id,
+            parsed.streaming,
+            parsed.next_prefix.clone(),
+        );
 
         let target_idx = self.cached.iter().rposition(|entry| {
             matches!(
@@ -922,22 +1079,7 @@ impl TranscriptGrouper {
             return None;
         }
 
-        let mut tail_idx = self.cached.len();
-
-        while tail_idx > 0 {
-            match self.cached[tail_idx - 1].row.as_ref() {
-                PreparedRow::PendingStatus(_) | PreparedRow::PlanCard(_) => {
-                    tail_idx -= 1;
-                }
-                _ => break,
-            }
-        }
-
-        if tail_idx == 0 {
-            return None;
-        }
-
-        let target_idx = tail_idx - 1;
+        let target_idx = self.tail_non_ephemeral_row_index()?;
 
         let PreparedRow::WorkGroup(prev_wg) = self.cached[target_idx].row.as_ref() else {
             return None;
@@ -1188,84 +1330,8 @@ impl TranscriptGrouper {
         let mut fork_item_was_last_in_turn = false;
         let mut index = 0usize;
         let mut current_turn: Option<u32> = None;
-        let mut turn_has_copy_text = false;
-        let mut turn_diffs: Vec<&ToolDiff> = Vec::new();
-        let mut turn_diff_versions: Vec<(u64, usize)> = Vec::new();
-        let mut turn_diff_indices: FxHashMap<&str, usize> = FxHashMap::default();
-        let mut turn_last_ts: u64 = 0;
-        let mut turn_has_streaming = false;
-        let mut turn_footer_emitted = false;
+        let mut footer = TurnFooterAccumulator::new(versions.is_some());
         let mut active_stream_item_id: Option<TranscriptItemId> = None;
-        let use_versions = versions.is_some();
-
-        let flush_turn_footer = |next_cached: &mut Vec<CachedRow>,
-                                 prev_by_key: &PrevRowsByKey,
-                                 turn: u32,
-                                 has_copy_text: &mut bool,
-                                 diffs: &mut Vec<&ToolDiff>,
-                                 diff_versions: &mut Vec<(u64, usize)>,
-                                 diff_indices: &mut FxHashMap<&str, usize>,
-                                 ended_at_ms: u64,
-                                 duration_ms: Option<u64>,
-                                 outcome: Option<TurnOutcome>| {
-            if !*has_copy_text && diffs.is_empty() {
-                return;
-            }
-
-            let key = SharedString::from(format!("turn-footer-{turn}"));
-            let mut hasher = DefaultHasher::new();
-            turn.hash(&mut hasher);
-            has_copy_text.hash(&mut hasher);
-            ended_at_ms.hash(&mut hasher);
-            duration_ms.hash(&mut hasher);
-            outcome.hash(&mut hasher);
-
-            if use_versions {
-                1u8.hash(&mut hasher);
-                diff_versions.hash(&mut hasher);
-            } else {
-                0u8.hash(&mut hasher);
-                diffs.len().hash(&mut hasher);
-                for diff in diffs.iter() {
-                    hash_tool_diff_identity(diff, &mut hasher);
-                }
-            }
-
-            let fp = hasher.finish();
-            let row_has_copy_text = *has_copy_text;
-
-            let cached = reuse_or_build(key, fp, prev_by_key, |key| {
-                let mut total_added = 0usize;
-                let mut total_deleted = 0usize;
-                let mut files = Vec::with_capacity(diffs.len());
-
-                for diff in diffs.iter() {
-                    let summary = compute_tool_diff_summary(diff);
-                    total_added += summary.added;
-                    total_deleted += summary.deleted;
-                    files.push(summary);
-                }
-
-                PreparedRow::TurnFooter(TurnFooterRow {
-                    key: key.clone(),
-                    turn,
-                    has_copy_text: row_has_copy_text,
-                    diff_files: files,
-                    total_added,
-                    total_deleted,
-                    ended_at_ms,
-                    duration_ms,
-                    outcome,
-                })
-            });
-
-            *has_copy_text = false;
-            diffs.clear();
-            diff_versions.clear();
-            diff_indices.clear();
-
-            next_cached.push(cached);
-        };
 
         while index < items.len() {
             let item = &items[index];
@@ -1274,37 +1340,22 @@ impl TranscriptGrouper {
             if let Some(prev_turn) = current_turn
                 && prev_turn != item_turn
             {
-                if !turn_footer_emitted && !turn_has_streaming {
-                    flush_turn_footer(
+                if !footer.emitted && !footer.has_streaming {
+                    footer.flush_implicit_turn(
                         &mut next_cached,
                         &prev_by_key,
                         prev_turn,
-                        &mut turn_has_copy_text,
-                        &mut turn_diffs,
-                        &mut turn_diff_versions,
-                        &mut turn_diff_indices,
-                        turn_last_ts,
-                        None,
-                        None,
+                        fork_boundary_turn,
+                        fork_item_was_last_in_turn,
+                        &mut fork_boundary_pos,
                     );
-
-                    if fork_boundary_turn == Some(prev_turn) && fork_item_was_last_in_turn {
-                        fork_boundary_pos = Some(next_cached.len());
-                    }
-                } else {
-                    turn_has_copy_text = false;
-                    turn_diffs.clear();
-                    turn_diff_versions.clear();
-                    turn_diff_indices.clear();
                 }
 
-                turn_has_streaming = false;
-                turn_footer_emitted = false;
-                turn_last_ts = 0;
+                footer.reset_turn();
             }
 
             current_turn = Some(item_turn);
-            turn_last_ts = turn_last_ts.max(item.created_at_ms());
+            footer.last_ts = footer.last_ts.max(item.created_at_ms());
             let item_start = index;
             let is_turn_status = matches!(item, TranscriptItem::TurnStatus(_));
 
@@ -1334,11 +1385,11 @@ impl TranscriptGrouper {
                     let item_version = versions.map(|v| v[index]);
 
                     if msg.streaming {
-                        turn_has_streaming = true;
+                        footer.has_streaming = true;
                         active_stream_item_id = Some(msg.id.clone());
                     }
                     if !msg.text.is_empty() {
-                        turn_has_copy_text = true;
+                        footer.has_copy_text = true;
                     }
 
                     let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
@@ -1379,15 +1430,13 @@ impl TranscriptGrouper {
                 TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_) => {
                     let start = index;
 
-                    while index < items.len()
-                        && items[index].turn() == item_turn
-                        && matches!(
-                            items[index],
-                            TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_)
-                        )
-                    {
-                        index += 1;
-                    }
+                    index = scan_run(items, start, |item| {
+                        item.turn() == item_turn
+                            && matches!(
+                                item,
+                                TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_)
+                            )
+                    });
 
                     let slice = &items[start..index];
                     let next_item_ts = items
@@ -1409,17 +1458,9 @@ impl TranscriptGrouper {
                     let (show_plan_done, show_plan_total, work_plan_steps) =
                         if let Some(steps) = attached_turn_plan {
                             turn_plan_attached.insert(item_turn);
-                            let completed = steps
-                                .iter()
-                                .filter(|step| step.status == PlanStepStatus::Completed)
-                                .count();
-                            (completed, steps.len(), steps)
+                            (count_completed_plan_steps(steps), steps.len(), steps)
                         } else if is_last_work_in_turn && turn_is_live_latest {
-                            let completed = plan
-                                .iter()
-                                .filter(|step| step.status == PlanStepStatus::Completed)
-                                .count();
-                            (completed, plan.len(), &[][..])
+                            (count_completed_plan_steps(plan), plan.len(), &[][..])
                         } else {
                             (0, 0, &[][..])
                         };
@@ -1427,37 +1468,20 @@ impl TranscriptGrouper {
                     for (offset, entry) in slice.iter().enumerate() {
                         match entry {
                             TranscriptItem::Thought(thought) if thought.streaming => {
-                                turn_has_streaming = true;
+                                footer.has_streaming = true;
                             }
                             TranscriptItem::ToolCall(tool) => {
                                 if matches!(
                                     tool.status,
                                     ToolCallStatus::Pending | ToolCallStatus::InProgress
                                 ) {
-                                    turn_has_streaming = true;
+                                    footer.has_streaming = true;
                                 }
 
                                 if let Some(diffs) = &tool.diffs {
                                     let entry_version =
                                         versions.map(|v| v[start + offset]).unwrap_or(0);
-
-                                    for (diff_idx, diff) in diffs.iter().enumerate() {
-                                        let path_key = diff.path.as_str();
-
-                                        if let Some(&pos) = turn_diff_indices.get(path_key) {
-                                            turn_diffs[pos] = diff;
-                                            if use_versions {
-                                                turn_diff_versions[pos] = (entry_version, diff_idx);
-                                            }
-                                        } else {
-                                            let pos = turn_diffs.len();
-                                            turn_diff_indices.insert(path_key, pos);
-                                            turn_diffs.push(diff);
-                                            if use_versions {
-                                                turn_diff_versions.push((entry_version, diff_idx));
-                                            }
-                                        }
-                                    }
+                                    footer.record_diffs(diffs, entry_version);
                                 }
                             }
                             _ => {}
@@ -1517,16 +1541,14 @@ impl TranscriptGrouper {
                     let anchor_id = first.id.clone();
                     let start = index;
 
-                    while index < items.len() {
-                        if let TranscriptItem::Subagent(sub) = &items[index]
-                            && sub.summary.turn == turn
-                            && sub.summary.parent_subagent_id == parent_id
-                        {
-                            index += 1;
-                        } else {
-                            break;
-                        }
-                    }
+                    index = scan_run(items, start, |item| {
+                        matches!(
+                            item,
+                            TranscriptItem::Subagent(sub)
+                                if sub.summary.turn == turn
+                                    && sub.summary.parent_subagent_id == parent_id
+                        )
+                    });
 
                     next_cached.push(build_or_reuse_subagent_group(
                         &items[start..index],
@@ -1544,15 +1566,12 @@ impl TranscriptGrouper {
                     let turn = first.turn;
                     let start = index;
 
-                    while index < items.len() {
-                        if let TranscriptItem::BackgroundTask(task) = &items[index]
-                            && task.group_id == group_id
-                        {
-                            index += 1;
-                        } else {
-                            break;
-                        }
-                    }
+                    index = scan_run(items, start, |item| {
+                        matches!(
+                            item,
+                            TranscriptItem::BackgroundTask(task) if task.group_id == group_id
+                        )
+                    });
 
                     next_cached.push(build_or_reuse_background_group(
                         &items[start..index],
@@ -1580,20 +1599,16 @@ impl TranscriptGrouper {
                         ));
                     }
 
-                    flush_turn_footer(
+                    footer.flush(
                         &mut next_cached,
                         &prev_by_key,
                         status.turn,
-                        &mut turn_has_copy_text,
-                        &mut turn_diffs,
-                        &mut turn_diff_versions,
-                        &mut turn_diff_indices,
                         status.ended_at_ms,
                         Some(status.duration_ms),
                         Some(status.status),
                     );
 
-                    turn_footer_emitted = true;
+                    footer.emitted = true;
                     index += 1;
                 }
             }
@@ -1607,13 +1622,12 @@ impl TranscriptGrouper {
                 fork_item_was_last_in_turn = false;
             }
 
-            if let Some(target_id) = target_fork_item {
-                if processed.iter().any(|entry| entry.id() == target_id) {
-                    fork_boundary_pos = Some(next_cached.len());
-                    fork_boundary_turn = Some(item_turn);
-                    fork_item_was_last_in_turn = true;
-                }
-            } else if target_fork_turn == Some(item_turn) {
+            let matched_fork = match target_fork_item {
+                Some(target_id) => processed.iter().any(|entry| entry.id() == target_id),
+                None => target_fork_turn == Some(item_turn),
+            };
+
+            if matched_fork {
                 fork_boundary_pos = Some(next_cached.len());
                 fork_boundary_turn = Some(item_turn);
                 fork_item_was_last_in_turn = true;
@@ -1626,26 +1640,18 @@ impl TranscriptGrouper {
         }
 
         if let Some(last_turn) = current_turn
-            && !turn_footer_emitted
-            && !turn_has_streaming
+            && !footer.emitted
+            && !footer.has_streaming
             && !turn_active
         {
-            flush_turn_footer(
+            footer.flush_implicit_turn(
                 &mut next_cached,
                 &prev_by_key,
                 last_turn,
-                &mut turn_has_copy_text,
-                &mut turn_diffs,
-                &mut turn_diff_versions,
-                &mut turn_diff_indices,
-                turn_last_ts,
-                None,
-                None,
+                fork_boundary_turn,
+                fork_item_was_last_in_turn,
+                &mut fork_boundary_pos,
             );
-
-            if fork_boundary_turn == Some(last_turn) && fork_item_was_last_in_turn {
-                fork_boundary_pos = Some(next_cached.len());
-            }
         }
 
         if let Some(insert_pos) = fork_boundary_pos {
@@ -1684,7 +1690,7 @@ impl TranscriptGrouper {
             next_cached.insert(insert_pos, plan_cached);
         }
 
-        // Settled turns that recorded a plan without any WorkGroup still surface a standalone
+        // Settled turns that recorded a plan without any WorkGroup still show a standalone
         // collapsible plan chip above their trailing assistant reply.
         for (&turn, steps) in &turn_plans {
             if turn_plan_attached.contains(&turn) {
@@ -1705,13 +1711,14 @@ impl TranscriptGrouper {
             && (!tail_is_streaming_work_group || status.stopping)
         {
             let key = SharedString::from("pending-agent-status");
-            let mut hasher = DefaultHasher::new();
-            status.label.hash(&mut hasher);
-            status.started_at_ms.hash(&mut hasher);
-            status.stopping.hash(&mut hasher);
-            status.waiting_approval.hash(&mut hasher);
-            status.waiting_input.hash(&mut hasher);
-            let fp = hasher.finish();
+
+            let fp = fingerprint_of(|hasher| {
+                status.label.hash(hasher);
+                status.started_at_ms.hash(hasher);
+                status.stopping.hash(hasher);
+                status.waiting_approval.hash(hasher);
+                status.waiting_input.hash(hasher);
+            });
 
             next_cached.push(reuse_or_build(key, fp, &prev_by_key, |key| {
                 PreparedRow::PendingStatus(PendingStatusRow {
@@ -1913,18 +1920,9 @@ impl TranscriptGrouper {
         item_version: Option<u64>,
         streaming: bool,
     ) -> Option<AssistantParsedResult> {
-        let matches = self
-            .ready_background_parses
-            .get(item_id)
-            .is_some_and(|res| {
-                res.streaming == streaming && item_version.is_none_or(|ver| res.item_version == ver)
-            });
-
-        if matches {
-            self.ready_background_parses.remove(item_id)
-        } else {
-            None
-        }
+        take_matching(&mut self.ready_background_parses, item_id, |res| {
+            res.streaming == streaming && item_version.is_none_or(|ver| res.item_version == ver)
+        })
     }
 }
 
@@ -1937,37 +1935,28 @@ fn fingerprint_assistant_message_with_questions(
     async_questions: Option<&AssistantAsyncQuestionsRow>,
     version: Option<u64>,
 ) -> u64 {
-    let mut hasher = DefaultHasher::new();
-
-    if let Some(aq) = async_questions {
-        1u8.hash(&mut hasher);
-        aq.message_id.hash(&mut hasher);
-        aq.question_count.hash(&mut hasher);
-        aq.answered.hash(&mut hasher);
-    } else {
-        0u8.hash(&mut hasher);
-    }
-
-    if let Some(ver) = version {
-        1u8.hash(&mut hasher);
-        msg.id.hash(&mut hasher);
-        ver.hash(&mut hasher);
-        return hasher.finish();
-    }
-
-    0u8.hash(&mut hasher);
-    msg.id.hash(&mut hasher);
-    msg.text.hash(&mut hasher);
-    msg.streaming.hash(&mut hasher);
-
-    if let Some(images) = &msg.images {
-        images.len().hash(&mut hasher);
-        for blob in images {
-            blob.blob_id.hash(&mut hasher);
+    fingerprint_of(|hasher| {
+        if let Some(aq) = async_questions {
+            1u8.hash(hasher);
+            aq.message_id.hash(hasher);
+            aq.question_count.hash(hasher);
+            aq.answered.hash(hasher);
+        } else {
+            0u8.hash(hasher);
         }
-    }
 
-    hasher.finish()
+        hash_versioned_item(hasher, &msg.id, version, |hasher| {
+            msg.text.hash(hasher);
+            msg.streaming.hash(hasher);
+
+            if let Some(images) = &msg.images {
+                images.len().hash(hasher);
+                for blob in images {
+                    blob.blob_id.hash(hasher);
+                }
+            }
+        });
+    })
 }
 
 fn diff_row_lists(old: &[Rc<PreparedRow>], new: &[Rc<PreparedRow>]) -> GrouperUpdate {

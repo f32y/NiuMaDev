@@ -6,14 +6,16 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, canvas,
-    div, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{NoticeLevel, NoticeType, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
-use nmd_ui::{ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, UiSize, UiTone};
+use nmd_ui::{
+    ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, UiSize, UiTone, h_between,
+    h_flex, h_stack, v_flex, v_stack,
+};
 
 use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
 use crate::artifact_card::{
@@ -53,29 +55,24 @@ impl ChatView {
         pending: &mut PendingAssetQueues,
         cx: &App,
     ) -> AnyElement {
-        let Some(row) = self.grouper.get(index).cloned() else {
+        let Some(row) = self.transcript.grouper.get(index).cloned() else {
             return div().into_any_element();
         };
 
         let active_target = self.active_action_target();
         let selection_bg = cx.theme().accent.opacity(0.24);
         let cbs = &self.row_callbacks;
+        let fade_duration_ms = self.stream.fade_duration_ms(cx);
 
-        let fade_duration_ms = if !self.window_visible || cx.reduce_motion() {
-            0
-        } else {
-            cx.theme().motion.stream_fade_ms
-        };
-
-        let fade_frame_interval = match self.frame_rate_limit {
+        let fade_frame_interval = match self.stream.frame_rate_limit {
             FrameRateLimit::Vsync => None,
-            limit => Some(limit.frame_interval(self.display_refresh_interval)),
+            limit => Some(limit.frame_interval(self.stream.display_refresh_interval)),
         };
 
-        let fade_lookup = (!self.stream_fade_items.is_empty() && fade_duration_ms > 0).then(|| {
+        let fade_lookup = (!self.stream.fade_items.is_empty() && fade_duration_ms > 0).then(|| {
             StreamFadeLookup {
-                items: &self.stream_fade_items,
-                states: &self.stream_fade_states,
+                items: &self.stream.fade_items,
+                states: &self.stream.fade_states,
                 now: cx.background_executor().now(),
                 duration_ms: fade_duration_ms,
                 frame_interval: fade_frame_interval,
@@ -85,18 +82,16 @@ impl ChatView {
         let sel_ctx = SelectionRenderContext::new(
             row.key().clone(),
             index,
-            self.selection.as_ref(),
+            self.selection.range.as_ref(),
             selection_bg,
-            Rc::clone(&self.selection_registry),
+            Rc::clone(&self.selection.registry),
         )
         .with_find(self.find_highlight_for_row(index, row.key(), cx));
 
         let agent_hover_target = match row.as_ref() {
-            PreparedRow::AssistantMarkdown(assistant) => {
-                Some((assistant.key.clone(), assistant.turn))
-            }
-            PreparedRow::WorkGroup(work) => Some((work.key.clone(), work.turn)),
-            PreparedRow::TurnFooter(footer) => Some((footer.key.clone(), footer.turn)),
+            PreparedRow::AssistantMarkdown(r) => Some((r.key.clone(), r.turn)),
+            PreparedRow::WorkGroup(r) => Some((r.key.clone(), r.turn)),
+            PreparedRow::TurnFooter(r) => Some((r.key.clone(), r.turn)),
             _ => None,
         };
 
@@ -117,6 +112,7 @@ impl ChatView {
             PreparedRow::PlanChip(plan_chip) => {
                 let state = self
                     .disclosures
+                    .animated
                     .kind_state(DisclosureKind::PlanChip, plan_chip.key.as_ref());
 
                 render_standalone_plan_chip(
@@ -142,8 +138,8 @@ impl ChatView {
                     owner_id: Some(entity.entity_id()),
                     workspace_root: self.workspace_root.as_deref(),
                     local_media_epoch: self.local_media_epoch,
-                    disclosures: &self.disclosures,
-                    markdown_view_toggles: Some(&self.markdown_view_toggles),
+                    disclosures: &self.disclosures.animated,
+                    markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
                     selection: Some(&sel_ctx),
                     stream_fade: fade_lookup,
                     on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
@@ -165,16 +161,14 @@ impl ChatView {
                 )
             }
             PreparedRow::TurnFooter(footer) => {
-                let show_actions =
-                    active_target.as_ref() == Some(&MessageActionTarget::AgentTurn(footer.turn));
-
                 let footer_ctx = TurnFooterRenderContext {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
-                    show_actions,
-                    disclosures: &self.disclosures,
-                    expanded_diff_file_lists: &self.expanded_diff_file_lists,
-                    markdown_view_toggles: Some(&self.markdown_view_toggles),
+                    show_actions: active_target.as_ref()
+                        == Some(&MessageActionTarget::AgentTurn(footer.turn)),
+                    disclosures: &self.disclosures.animated,
+                    expanded_diff_file_lists: &self.disclosures.expanded_diff_file_lists,
+                    markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
                     on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
                     on_review_footer: Some(Rc::clone(&cbs.on_review_diff_footer)),
                     on_show_all_files: Some(Rc::clone(&cbs.on_show_all_diff_files)),
@@ -191,7 +185,6 @@ impl ChatView {
             PreparedRow::TurnInterrupted(interrupted) => render_transcript_divider(
                 format!("turn-interrupted:{}", interrupted.key),
                 tr!(cx, "chat.interrupted"),
-                cx,
             ),
             PreparedRow::Notice(notice) => render_notice_row(notice, Some(&sel_ctx), cx),
             PreparedRow::QuestionAnswer(qa) => render_question_answer_row(qa, Some(&sel_ctx), cx),
@@ -199,12 +192,12 @@ impl ChatView {
                 let sub_ctx = SubagentCardRenderContext {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
-                    attention_subagents: &self.attention_subagents,
-                    disclosures: &self.disclosures,
-                    expanded_code_blocks: &self.expanded_code_blocks,
-                    markdown_view_toggles: Some(&self.markdown_view_toggles),
-                    table_col_widths: (!self.table_col_widths.is_empty())
-                        .then_some(&self.table_col_widths),
+                    attention_subagents: &self.transcript.attention_subagents,
+                    disclosures: &self.disclosures.animated,
+                    expanded_code_blocks: &self.disclosures.expanded_code_blocks,
+                    markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
+                    table_col_widths: (!self.disclosures.table_col_widths.is_empty())
+                        .then_some(&self.disclosures.table_col_widths),
                     on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
                     on_open_subagent: Some(Rc::clone(&cbs.on_open_subagent)),
                     on_stop_subagent: Some(Rc::clone(&cbs.on_stop_subagent)),
@@ -222,8 +215,8 @@ impl ChatView {
                 let bg_ctx = BackgroundTaskCardRenderContext {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
-                    disclosures: &self.disclosures,
-                    output_states: &self.bg_task_outputs,
+                    disclosures: &self.disclosures.animated,
+                    output_states: &self.disclosures.bg_task_outputs,
                     on_toggle_entry: Some(Rc::clone(&cbs.on_toggle_background_task_entry)),
                     on_open_task: Some(Rc::clone(&cbs.on_open_background_task)),
                     on_stop_task: Some(Rc::clone(&cbs.on_stop_background_task)),
@@ -282,11 +275,14 @@ impl ChatView {
         cx: &App,
     ) -> AnyElement {
         let cbs = &self.row_callbacks;
-        let entity_hover = entity.clone();
-        let hover_key = user.key.clone();
         let show_actions =
             active_target.as_ref() == Some(&MessageActionTarget::User(user.key.clone()));
-        let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
+
+        let rewind_caps = self
+            .transcript
+            .slots
+            .rewind_capabilities
+            .unwrap_or_default();
 
         let on_rewind = (!self.compact_subagent_mode
             && !self.is_turn_active()
@@ -311,9 +307,13 @@ impl ChatView {
                 });
             }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
         });
+
         let has_actions = !user.text.is_empty() || user.created_at_ms > 0 || on_rewind.is_some();
 
         let on_hover = has_actions.then(|| {
+            let entity_hover = entity.clone();
+            let hover_key = user.key.clone();
+
             Rc::new(move |hovered: bool, _window: &mut Window, cx: &mut App| {
                 let key = hover_key.clone();
 
@@ -333,8 +333,11 @@ impl ChatView {
         let user_ctx = UserBubbleRenderContext {
             now_ms: frame_now_ms,
             show_actions,
-            is_expanded: self.expanded_code_blocks.contains(&user_expand_key),
-            animate_transitions: self.window_visible && !cx.reduce_motion(),
+            is_expanded: self
+                .disclosures
+                .expanded_code_blocks
+                .contains(&user_expand_key),
+            animate_transitions: self.stream.window_visible && !cx.reduce_motion(),
             frame_interval: fade_frame_interval,
             selection: Some(sel_ctx),
             on_hover,
@@ -366,13 +369,10 @@ impl ChatView {
             self.workspace_root.as_deref(),
             cx.theme().is_dark(),
             self.auto_load_external_images,
-            Some(&self.markdown_view_toggles),
+            Some(&self.disclosures.markdown_view_toggles),
         );
-
-        let message_gallery = image_bundle
-            .as_ref()
-            .and_then(|bundle| bundle.gallery.clone());
-        let resolved_markdown_images = image_bundle.as_ref().map(|bundle| &bundle.resolved_blocks);
+        let message_gallery = image_bundle.as_ref().and_then(|b| b.gallery.clone());
+        let resolved_markdown_images = image_bundle.as_ref().map(|b| &b.resolved_blocks);
 
         let md_ctx = MarkdownRenderContext {
             row_key: assistant.key.as_ref(),
@@ -382,9 +382,10 @@ impl ChatView {
             auto_load_external_images: self.auto_load_external_images,
             message_image_gallery: message_gallery.clone(),
             resolved_markdown_images,
-            expanded_code_blocks: &self.expanded_code_blocks,
-            markdown_view_toggles: Some(&self.markdown_view_toggles),
-            table_col_widths: (!self.table_col_widths.is_empty()).then_some(&self.table_col_widths),
+            expanded_code_blocks: &self.disclosures.expanded_code_blocks,
+            markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
+            table_col_widths: (!self.disclosures.table_col_widths.is_empty())
+                .then_some(&self.disclosures.table_col_widths),
             selection: Some(sel_ctx),
             stream_fade: fade_lookup.and_then(|lookup| lookup.binding_for(&assistant.item_id)),
             stable_block_count: assistant.stable_block_count,
@@ -401,7 +402,7 @@ impl ChatView {
             on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
         };
 
-        let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
+        let mut body = v_stack(8.0).w_full().py(px(4.0));
 
         if !assistant.blocks.is_empty() {
             let mut pending_md = pending.as_markdown_pending();
@@ -415,15 +416,14 @@ impl ChatView {
         }
 
         if !assistant.images.is_empty() {
-            let mut gallery_items: Vec<ImageGalleryItem> =
-                Vec::with_capacity(assistant.images.len());
+            let mut gallery_items = Vec::with_capacity(assistant.images.len());
 
             for blob in &assistant.images {
                 let candidate = ImageGalleryItem::from_blob_ref(blob);
 
                 if !gallery_items
                     .iter()
-                    .any(|existing| existing.source == candidate.source)
+                    .any(|e: &ImageGalleryItem| e.source == candidate.source)
                 {
                     gallery_items.push(candidate);
                 }
@@ -470,17 +470,18 @@ impl ChatView {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let count_label = if async_q.question_count == 1 {
-            tr!(cx, "prompt.questions_count_one")
-        } else {
-            tr!(cx, "prompt.questions_count", count = async_q.question_count)
-        };
+        let count_label = questions_count_label(async_q.question_count, cx);
 
-        let queued = self.slots.queued_prompts.as_deref().is_some_and(|items| {
-            items.iter().any(|item| {
-                item.async_question_message_id.as_deref() == Some(async_q.message_id.as_ref())
-            })
-        });
+        let queued = self
+            .transcript
+            .slots
+            .queued_prompts
+            .as_deref()
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.async_question_message_id.as_deref() == Some(async_q.message_id.as_ref())
+                })
+            });
 
         let status_badge = if async_q.answered {
             Badge::new(tr!(cx, "prompt.outcome_answered")).tone(UiTone::Neutral)
@@ -490,14 +491,11 @@ impl ChatView {
             Badge::new(tr!(cx, "prompt.unanswered_badge")).tone(UiTone::Accent)
         };
 
-        let mut bar = div()
+        let mut bar = h_between()
             .debug_selector({
                 let msg_id = async_q.message_id.clone();
                 move || format!("assistant-async-questions-bar:{msg_id}")
             })
-            .flex()
-            .items_center()
-            .justify_between()
             .gap(px(8.0))
             .w_full()
             .px(px(10.0))
@@ -507,10 +505,7 @@ impl ChatView {
             .border_color(theme.border_subtle)
             .bg(theme.bg_control.opacity(0.45))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .min_w_0()
                     .child(
                         Icon::new(IconName::LiveHelp)
@@ -574,48 +569,27 @@ impl ChatView {
             status: artifact.status,
         };
 
-        let chat_id_proceed = self.chat_id.clone();
-        let artifact_id_proceed = artifact.artifact_id.clone();
-        let title_proceed = artifact.title.clone();
-        let path_proceed = artifact.path.clone();
-        let entity_proceed = entity.clone();
+        let emit_action = |event: ChatViewEvent| -> ArtifactActionHandler {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                let event = event.clone();
+                entity.update(cx, |_this, cx| cx.emit(event));
+            })
+        };
 
-        let on_proceed: Option<ArtifactActionHandler> =
-            Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                let chat_id = chat_id_proceed.clone();
-                let artifact_id = artifact_id_proceed.clone();
-                let title = title_proceed.clone();
-                let path = path_proceed.clone();
+        let on_proceed = Some(emit_action(ChatViewEvent::ProceedArtifact {
+            chat_id: self.chat_id.clone(),
+            artifact_id: artifact.artifact_id.clone(),
+            title: artifact.title.clone(),
+            path: artifact.path.clone(),
+        }));
 
-                entity_proceed.update(cx, |_this, cx| {
-                    cx.emit(ChatViewEvent::ProceedArtifact {
-                        chat_id,
-                        artifact_id,
-                        title,
-                        path,
-                    });
-                });
-            }));
-
-        let chat_id_open = self.chat_id.clone();
-        let title_open = artifact.title.clone();
-        let path_open = artifact.path.clone();
-        let entity_open = entity.clone();
-
-        let on_open: Option<ArtifactActionHandler> = artifact.path.as_ref().map(|_| {
-            Rc::new(move |_window: &mut Window, cx: &mut App| {
-                let chat_id = chat_id_open.clone();
-                let title = title_open.clone();
-                let path = path_open.clone();
-
-                entity_open.update(cx, |_this, cx| {
-                    cx.emit(ChatViewEvent::OpenArtifact {
-                        chat_id,
-                        title,
-                        path,
-                    });
-                });
-            }) as ArtifactActionHandler
+        let on_open = artifact.path.as_ref().map(|_| {
+            emit_action(ChatViewEvent::OpenArtifact {
+                chat_id: self.chat_id.clone(),
+                title: artifact.title.clone(),
+                path: artifact.path.clone(),
+            })
         });
 
         PlanArtifactCard::new(artifact.key.clone(), data)
@@ -638,16 +612,13 @@ impl ChatView {
             && matches!(
                 row,
                 PreparedRow::SubagentGroup(group)
-                    if group
-                        .entries
-                        .iter()
-                        .any(|entry| entry.summary.status.is_active())
+                    if group.entries.iter().any(|e| e.summary.status.is_active())
             );
 
-        let record_minimap_row = self.minimap_turns.len() >= MINIMAP_MIN_TURNS;
+        let record_minimap_row = self.viewport.minimap_turns.len() >= MINIMAP_MIN_TURNS;
 
         if record_plan_card || record_active_subagent || record_minimap_row {
-            let probe = Rc::clone(&self.frame_probe);
+            let probe = Rc::clone(&self.viewport.frame_probe);
 
             wrapper = wrapper.relative().child(
                 canvas(
@@ -680,6 +651,23 @@ impl ChatView {
     }
 }
 
+fn wrap_selectable_plain(
+    text: &str,
+    selection: Option<&SelectionRenderContext<'_>>,
+    key: FindSegmentKey,
+) -> AnyElement {
+    if let Some(sel_ctx) = selection {
+        sel_ctx
+            .wrap_plain_text(
+                SharedString::from(text.to_owned()),
+                Some(FindSegmentLookup::Full(key)),
+            )
+            .into_any_element()
+    } else {
+        text.to_owned().into_any_element()
+    }
+}
+
 fn render_pending_status_row(status: &PendingStatusRow, frame_now_ms: u64, cx: &App) -> AnyElement {
     if status.waiting_approval {
         let theme = cx.theme();
@@ -694,10 +682,7 @@ fn render_pending_status_row(status: &PendingStatusRow, frame_now_ms: u64, cx: &
             )
         };
 
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
+        h_stack(5.0)
             .min_h(px(24.0))
             .my(px(6.0))
             .text_size(px(13.0))
@@ -718,9 +703,7 @@ fn render_pending_status_row(status: &PendingStatusRow, frame_now_ms: u64, cx: &
             tr!(cx, "chat.working")
         };
 
-        div()
-            .flex()
-            .items_center()
+        h_flex()
             .min_w_0()
             .max_w_full()
             .min_h(px(24.0))
@@ -744,7 +727,6 @@ fn render_notice_row(
         return render_transcript_divider(
             format!("context-compacted:{}", notice.key),
             tr!(cx, "chat.context_compacted"),
-            cx,
         );
     }
 
@@ -756,20 +738,10 @@ fn render_notice_row(
         NoticeLevel::Error => (IconName::CircleAlert, theme.danger, theme.danger_soft),
     };
 
-    let msg_el: AnyElement = if !notice.message.is_empty()
-        && let Some(sel_ctx) = selection
-    {
-        sel_ctx
-            .wrap_text(
-                StyledText::new(notice.message.clone()),
-                notice.message.clone(),
-                Vec::new(),
-                None,
-                Some(FindSegmentLookup::Full(FindSegmentKey::notice_message())),
-            )
-            .into_any_element()
-    } else {
+    let msg_el = if notice.message.is_empty() {
         notice.message.clone().into_any_element()
+    } else {
+        wrap_selectable_plain(&notice.message, selection, FindSegmentKey::notice_message())
     };
 
     div()
@@ -805,11 +777,7 @@ fn render_question_answer_row(
     let has_entries = !qa.entries.is_empty();
 
     let header_title: SharedString = if has_entries {
-        if qa.entries.len() == 1 {
-            tr!(cx, "prompt.questions_count_one")
-        } else {
-            tr!(cx, "prompt.questions_count", count = qa.entries.len())
-        }
+        questions_count_label(qa.entries.len(), cx)
     } else {
         qa.title
             .clone()
@@ -823,16 +791,16 @@ fn render_question_answer_row(
         QuestionAnswerOutcome::Cancelled => tr!(cx, "prompt.outcome_cancelled"),
     };
 
-    let show_outcome = !has_entries || qa.outcome != QuestionAnswerOutcome::Answered;
+    let qa_sel = |kind: &'static str, idx: Option<usize>| {
+        let key = qa.key.clone();
+        move || match idx {
+            Some(i) => format!("question-answer-{kind}:{key}:{i}"),
+            None => format!("question-answer-{kind}:{key}"),
+        }
+    };
 
-    let mut header = div()
-        .debug_selector({
-            let key = qa.key.clone();
-            move || format!("question-answer-header:{key}")
-        })
-        .flex()
-        .items_center()
-        .justify_between()
+    let mut header = h_between()
+        .debug_selector(qa_sel("header", None))
         .gap(px(8.0))
         .w_full()
         .min_w_0()
@@ -842,10 +810,7 @@ fn render_question_answer_row(
         .line_height(px(16.0))
         .text_color(theme.fg_secondary)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+            h_stack(6.0)
                 .min_w_0()
                 .flex_1()
                 .child(
@@ -856,7 +821,7 @@ fn render_question_answer_row(
                 .child(div().min_w_0().flex_1().child(header_title)),
         );
 
-    if show_outcome {
+    if !has_entries || qa.outcome != QuestionAnswerOutcome::Answered {
         header = header.child(
             div()
                 .flex_shrink_0()
@@ -869,13 +834,8 @@ fn render_question_answer_row(
         header = header.border_b_1().border_color(theme.border_subtle);
     }
 
-    let mut card = div()
-        .debug_selector({
-            let key = qa.key.clone();
-            move || format!("question-answer-card:{key}")
-        })
-        .flex()
-        .flex_col()
+    let mut card = v_flex()
+        .debug_selector(qa_sel("card", None))
         .w_full()
         .min_w_0()
         .overflow_hidden()
@@ -888,19 +848,13 @@ fn render_question_answer_row(
         .child(header);
 
     if has_entries {
-        let mut list = div().flex().flex_col().w_full().min_w_0();
+        let mut list = v_flex().w_full().min_w_0();
 
         for (idx, entry) in qa.entries.iter().enumerate() {
-            let mut row = div()
-                .debug_selector({
-                    let key = qa.key.clone();
-                    move || format!("question-answer-entry:{key}:{idx}")
-                })
-                .flex()
-                .flex_col()
+            let mut row = v_stack(2.0)
+                .debug_selector(qa_sel("entry", Some(idx)))
                 .w_full()
                 .min_w_0()
-                .gap(px(2.0))
                 .p(px(8.0));
 
             if idx > 0 {
@@ -908,46 +862,28 @@ fn render_question_answer_row(
             }
 
             if !entry.question.is_empty() {
-                let q_el: AnyElement = if let Some(sel_ctx) = selection {
-                    sel_ctx
-                        .wrap_plain_text(
-                            SharedString::from(entry.question.clone()),
-                            Some(FindSegmentLookup::Full(FindSegmentKey::qa_question(idx))),
-                        )
-                        .into_any_element()
-                } else {
-                    entry.question.clone().into_any_element()
-                };
-
                 row = row.child(
                     div()
-                        .debug_selector({
-                            let key = qa.key.clone();
-                            move || format!("question-answer-q:{key}:{idx}")
-                        })
+                        .debug_selector(qa_sel("q", Some(idx)))
                         .w_full()
                         .min_w_0()
                         .text_size(px(chat_size))
                         .line_height(chat_line_height)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg_primary)
-                        .child(q_el),
+                        .child(wrap_selectable_plain(
+                            &entry.question,
+                            selection,
+                            FindSegmentKey::qa_question(idx),
+                        )),
                 );
             }
 
-            let (answer_fg, answer_el): (_, AnyElement) = if !entry.answer.is_empty() {
-                let a_el: AnyElement = if let Some(sel_ctx) = selection {
-                    sel_ctx
-                        .wrap_plain_text(
-                            SharedString::from(entry.answer.clone()),
-                            Some(FindSegmentLookup::Full(FindSegmentKey::qa_answer(idx))),
-                        )
-                        .into_any_element()
-                } else {
-                    entry.answer.clone().into_any_element()
-                };
-
-                (theme.fg_secondary, a_el)
+            let (answer_fg, answer_el) = if !entry.answer.is_empty() {
+                (
+                    theme.fg_secondary,
+                    wrap_selectable_plain(&entry.answer, selection, FindSegmentKey::qa_answer(idx)),
+                )
             } else if entry.skipped == Some(true) {
                 (
                     theme.fg_muted,
@@ -962,10 +898,7 @@ fn render_question_answer_row(
 
             row = row.child(
                 div()
-                    .debug_selector({
-                        let key = qa.key.clone();
-                        move || format!("question-answer-a:{key}:{idx}")
-                    })
+                    .debug_selector(qa_sel("a", Some(idx)))
                     .w_full()
                     .min_w_0()
                     .text_size(px(chat_size))
@@ -1000,9 +933,7 @@ pub(super) fn render_fork_banner(
         tr!(cx, "chat.branched_from_deleted_parent")
     };
 
-    let mut summary_text = div()
-        .flex()
-        .items_center()
+    let mut summary_text = h_flex()
         .min_w_0()
         .flex_1()
         .text_size(px(12.0))
@@ -1016,9 +947,7 @@ pub(super) fn render_fork_banner(
         .child(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if info.parent_available {
                     theme.fg_primary
@@ -1037,24 +966,8 @@ pub(super) fn render_fork_banner(
             )));
     }
 
-    let summary = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .min_w_0()
-        .flex_1()
-        .child(
-            Icon::new(IconName::GitFork)
-                .size(px(13.5))
-                .color(theme.accent),
-        )
-        .child(summary_text);
-
-    let mut banner = div()
+    let mut banner = h_between()
         .debug_selector(|| "fork-context-banner".to_owned())
-        .flex()
-        .items_center()
-        .justify_between()
         .gap(px(12.0))
         .w_full()
         .mb(px(10.0))
@@ -1064,18 +977,25 @@ pub(super) fn render_fork_banner(
         .border_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_control.opacity(0.65))
-        .child(summary);
+        .child(
+            h_stack(6.0)
+                .min_w_0()
+                .flex_1()
+                .child(
+                    Icon::new(IconName::GitFork)
+                        .size(px(13.5))
+                        .color(theme.accent),
+                )
+                .child(summary_text),
+        );
 
     if info.parent_available {
         let parent_id = info.parent_chat_id.clone();
 
         banner = banner.child(
-            div()
+            h_stack(4.0)
                 .id("fork-open-parent-btn")
                 .debug_selector(|| "fork-open-parent-btn".to_owned())
-                .flex()
-                .items_center()
-                .gap(px(4.0))
                 .flex_shrink_0()
                 .px(px(8.0))
                 .py(px(3.0))
@@ -1086,9 +1006,7 @@ pub(super) fn render_fork_banner(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent)
                 .hover(|style| style.bg(theme.accent_soft))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_event, _window, cx| {
                     cx.stop_propagation();
                     let target = parent_id.clone();
@@ -1120,11 +1038,15 @@ fn render_fork_boundary(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_transcript_divider(
-    debug_selector: String,
-    label: impl Into<SharedString>,
-    _cx: &App,
-) -> AnyElement {
+fn questions_count_label(count: usize, cx: &App) -> SharedString {
+    if count == 1 {
+        tr!(cx, "prompt.questions_count_one")
+    } else {
+        tr!(cx, "prompt.questions_count", count = count)
+    }
+}
+
+fn render_transcript_divider(debug_selector: String, label: impl Into<SharedString>) -> AnyElement {
     div()
         .debug_selector(move || debug_selector.clone())
         .w_full()

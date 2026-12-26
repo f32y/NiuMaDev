@@ -4,15 +4,15 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AppContext, ClickEvent, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, OperatingSystem, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, Context, EventEmitter, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, OperatingSystem, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{QueuePauseReason, QueuedPromptItem};
 use nmd_ui::{
     ActiveTheme, Badge, Disableable, DragGrip, DragPreviewPill, Icon, IconButton, IconName,
-    ScrollArea, Theme, UiSize, UiTone, tooltip_text,
+    ScrollArea, StyledExt, Theme, UiSize, UiTone, h_between, h_stack, tooltip_text, v_stack,
 };
 
 pub const VISIBLE_QUEUE_ROWS: usize = 4;
@@ -23,6 +23,19 @@ const MAX_QUEUED_PREVIEW_CHARS: usize = 240;
 struct PreparedQueuedPrompt {
     expandable: bool,
     preview: SharedString,
+}
+
+impl PreparedQueuedPrompt {
+    fn from_item(item: &QueuedPromptItem) -> Self {
+        Self {
+            expandable: is_queued_item_expandable(&item.text),
+            preview: build_queued_single_line_preview(
+                &item.text,
+                item.attachments.len(),
+                item.references.as_ref().map_or(0, Vec::len),
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -83,9 +96,6 @@ impl EventEmitter<QueuedPromptsPanelEvent> for QueuedPromptsPanel {}
 
 impl QueuedPromptsPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
-
         Self {
             items: Vec::new(),
             prepared_items: Vec::new(),
@@ -95,7 +105,10 @@ impl QueuedPromptsPanel {
             cancelling: false,
             show_all: false,
             expanded_ids: HashSet::new(),
-            _subscriptions: vec![theme_sub, locale_sub],
+            _subscriptions: vec![
+                cx.observe_global::<Theme>(|_, cx| cx.notify()),
+                cx.observe_global::<UiLocale>(|_, cx| cx.notify()),
+            ],
         }
     }
 
@@ -110,28 +123,17 @@ impl QueuedPromptsPanel {
     ) {
         let items_changed = self.items != items;
 
-        let mut changed = items_changed
-            || self.paused_reason != paused_reason
-            || self.editing_id != editing_id
-            || self.running != running
-            || self.cancelling != cancelling;
-
-        if !changed {
+        if !items_changed
+            && self.paused_reason == paused_reason
+            && self.editing_id == editing_id
+            && self.running == running
+            && self.cancelling == cancelling
+        {
             return;
         }
 
         if items_changed {
-            self.prepared_items = items
-                .iter()
-                .map(|item| PreparedQueuedPrompt {
-                    expandable: is_queued_item_expandable(&item.text),
-                    preview: build_queued_single_line_preview(
-                        &item.text,
-                        item.attachments.len(),
-                        item.references.as_ref().map_or(0, Vec::len),
-                    ),
-                })
-                .collect();
+            self.prepared_items = items.iter().map(PreparedQueuedPrompt::from_item).collect();
         }
 
         self.items = items;
@@ -139,19 +141,14 @@ impl QueuedPromptsPanel {
         self.editing_id = editing_id;
         self.running = running;
         self.cancelling = cancelling;
-        let prev_expanded_len = self.expanded_ids.len();
         self.expanded_ids
             .retain(|id| self.items.iter().any(|item| &item.id == id));
 
-        if self.expanded_ids.len() != prev_expanded_len {
-            changed = true;
-        }
-        if self.items.len() <= VISIBLE_QUEUE_ROWS && self.show_all {
+        if self.items.len() <= VISIBLE_QUEUE_ROWS {
             self.show_all = false;
         }
-        if changed {
-            cx.notify();
-        }
+
+        cx.notify();
     }
 
     pub fn reset_for_chat_switch(&mut self, cx: &mut Context<Self>) {
@@ -179,24 +176,23 @@ impl QueuedPromptsPanel {
     }
 
     pub fn handle_drop(&mut self, dragged_id: &str, target_idx: usize, cx: &mut Context<Self>) {
-        let Some(current_from) = self.items.iter().position(|entry| entry.id == dragged_id) else {
+        let Some(from) = self.items.iter().position(|e| e.id == dragged_id) else {
             return;
         };
-        if current_from == target_idx || target_idx >= self.items.len() {
-            return;
-        }
 
-        let delta = target_idx as isize - current_from as isize;
-        cx.emit(QueuedPromptsPanelEvent::Move {
-            item_id: dragged_id.to_string(),
-            delta,
-        });
+        if from != target_idx && target_idx < self.items.len() {
+            cx.emit(QueuedPromptsPanelEvent::Move {
+                item_id: dragged_id.to_string(),
+                delta: target_idx as isize - from as isize,
+            });
+        }
     }
 
     fn toggle_expanded(&mut self, item_id: String, cx: &mut Context<Self>) {
         if !self.expanded_ids.remove(&item_id) {
             self.expanded_ids.insert(item_id);
         }
+
         cx.emit(QueuedPromptsPanelEvent::HeightChanged);
         cx.notify();
     }
@@ -210,12 +206,9 @@ impl Render for QueuedPromptsPanel {
 
         let theme = cx.theme();
         let count = self.items.len();
-        let paused_reason = self.paused_reason;
-        let running = self.running;
-        let cancelling = self.cancelling;
         let hover_bg = theme.bg_control_hover;
 
-        let paused_badge = paused_reason.map(|reason| {
+        let paused_badge = self.paused_reason.map(|reason| {
             let (label, tone) = match reason {
                 QueuePauseReason::Cancelled => {
                     (tr!(cx, "composer.queue_paused_cancelled"), UiTone::Warn)
@@ -229,84 +222,69 @@ impl Render for QueuedPromptsPanel {
             Badge::new(label).tone(tone)
         });
 
-        let mut header_actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+        let header_pills = [
+            if self.paused_reason.is_some() {
+                (
+                    "composer-resume-queue",
+                    "queued-resume",
+                    tr!(cx, "composer.resume_queue"),
+                    Some(IconName::Play),
+                    Some(theme.accent_soft),
+                    theme.accent,
+                    QueuedPromptsPanelEvent::Resume,
+                )
+            } else {
+                (
+                    "composer-pause-queue",
+                    "queued-pause",
+                    tr!(cx, "composer.pause_queue"),
+                    None,
+                    None,
+                    theme.fg_secondary,
+                    QueuedPromptsPanelEvent::Pause,
+                )
+            },
+            (
+                "composer-clear-queue",
+                "queued-clear",
+                tr!(cx, "composer.clear_queue"),
+                None,
+                None,
+                theme.fg_muted,
+                QueuedPromptsPanelEvent::Clear,
+            ),
+        ];
 
-        if paused_reason.is_some() {
-            header_actions = header_actions.child(
-                div()
-                    .id("composer-resume-queue")
-                    .debug_selector(|| "queued-resume".to_string())
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .rounded_full()
-                    .bg(theme.accent_soft)
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.accent)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
-                        cx.emit(QueuedPromptsPanelEvent::Resume);
-                    }))
-                    .child(Icon::new(IconName::Play).size(px(11.0)).color(theme.accent))
-                    .child(tr!(cx, "composer.resume_queue")),
-            );
-        } else {
-            header_actions = header_actions.child(
-                div()
-                    .id("composer-pause-queue")
-                    .debug_selector(|| "queued-pause".to_string())
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .rounded_full()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_secondary)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
-                        cx.emit(QueuedPromptsPanelEvent::Pause);
-                    }))
-                    .child(tr!(cx, "composer.pause_queue")),
-            );
-        }
+        let mut header_actions = h_stack(4.0).flex_shrink_0();
 
-        header_actions = header_actions.child(
-            div()
-                .id("composer-clear-queue")
-                .debug_selector(|| "queued-clear".to_string())
-                .flex()
-                .items_center()
+        for (id, sel, label, icon, bg, fg, event) in header_pills {
+            let mut pill = h_stack(4.0)
+                .id(id)
+                .debug_selector(move || sel.to_string())
                 .h(px(22.0))
                 .px(px(8.0))
                 .rounded_full()
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
+                .text_color(fg)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
-                    cx.emit(QueuedPromptsPanelEvent::Clear);
-                }))
-                .child(tr!(cx, "composer.clear_queue")),
-        );
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())));
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
+            if let Some(bg) = bg {
+                pill = pill.bg(bg);
+            }
+            if let Some(icon) = icon {
+                pill = pill.child(Icon::new(icon).size(px(11.0)).color(fg));
+            }
+
+            header_actions = header_actions.child(pill.child(label));
+        }
+
+        let header = h_between()
             .gap(px(8.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .min_w_0()
                     .child(
                         div()
@@ -325,7 +303,6 @@ impl Render for QueuedPromptsPanel {
             count.min(VISIBLE_QUEUE_ROWS)
         };
 
-        let mut list = div().flex().flex_col().gap(px(4.0)).w_full();
         let move_up_tip = tr!(cx, "composer.move_queued_up");
         let move_down_tip = tr!(cx, "composer.move_queued_down");
         let edit_tip = tr!(cx, "composer.edit_queued");
@@ -333,15 +310,14 @@ impl Render for QueuedPromptsPanel {
         let drag_tip = tr!(cx, "composer.drag_to_reorder");
         let expand_tip = tr!(cx, "composer.expand_queued");
         let collapse_tip = tr!(cx, "composer.collapse_queued");
-        let drop_accent = theme.accent;
 
-        let steer_tip = if running {
+        let steer_tip = if self.running {
             tr!(cx, "composer.steer_queued_interrupt")
         } else {
             tr!(cx, "composer.steer_queued")
         };
 
-        let first_steer_tip = if running {
+        let first_steer_tip = if self.running {
             tr!(
                 cx,
                 "composer.steer_queued_interrupt_shortcut",
@@ -351,45 +327,37 @@ impl Render for QueuedPromptsPanel {
             steer_tip.clone()
         };
 
+        let mut list = v_stack(4.0).w_full();
+
         for (idx, item) in self.items.iter().take(visible_count).enumerate() {
             let is_editing =
                 self.editing_id.as_deref() == Some(item.id.as_str()) || item.editing == Some(true);
 
-            let (expandable, preview_text) = match self.prepared_items.get(idx) {
-                Some(prepared) => (prepared.expandable, prepared.preview.clone()),
-                None => (
-                    is_queued_item_expandable(&item.text),
-                    build_queued_single_line_preview(
-                        &item.text,
-                        item.attachments.len(),
-                        item.references.as_ref().map_or(0, Vec::len),
-                    ),
-                ),
-            };
-
-            let is_expanded = expandable && self.expanded_ids.contains(&item.id);
+            let prepared = self
+                .prepared_items
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| PreparedQueuedPrompt::from_item(item));
+            let is_expanded = prepared.expandable && self.expanded_ids.contains(&item.id);
             let att_count = item.attachments.len();
             let ref_count = item.references.as_ref().map_or(0, Vec::len);
-            let mut row_left = div().flex().items_center().gap(px(6.0)).min_w_0().flex_1();
+
+            let mut row_left = h_stack(6.0).min_w_0().flex_1();
 
             if count > 1 {
-                let mut grip = div()
+                let grip = h_stack(0.0)
                     .id(SharedString::from(format!("queued-grip-{}", item.id)))
                     .debug_selector(move || format!("queued-drag-handle:{idx}"))
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .flex_shrink_0()
                     .size(px(14.0))
                     .child(DragGrip::new(theme.fg_muted));
 
-                if is_editing {
-                    grip = grip.opacity(0.3);
+                row_left = row_left.child(if is_editing {
+                    grip.opacity(0.3)
                 } else {
-                    grip = grip.opacity(0.65).tooltip(tooltip_text(drag_tip.clone()));
-                }
-
-                row_left = row_left.child(grip);
+                    grip.opacity(0.65).tooltip(tooltip_text(drag_tip.clone()))
+                });
             }
 
             row_left = row_left
@@ -403,215 +371,148 @@ impl Render for QueuedPromptsPanel {
                 )
                 .child(
                     div()
-                        .min_w_0()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .ellipsis()
                         .text_size(px(12.5))
                         .text_color(theme.fg_primary)
-                        .child(preview_text.clone()),
+                        .child(prepared.preview.clone()),
                 );
 
             if is_editing {
                 row_left = row_left
                     .child(Badge::new(tr!(cx, "composer.editing_badge")).tone(UiTone::Accent));
             }
-
             if att_count > 0 {
-                row_left =
-                    row_left.child(render_queued_count_pill(IconName::Image, att_count, theme));
+                row_left = row_left.child(render_count_pill(IconName::Image, att_count, theme));
+            }
+            if ref_count > 0 {
+                row_left = row_left.child(render_count_pill(IconName::FileText, ref_count, theme));
             }
 
-            if ref_count > 0 {
-                row_left = row_left.child(render_queued_count_pill(
-                    IconName::FileText,
-                    ref_count,
-                    theme,
+            let mut actions = h_stack(2.0)
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            if prepared.expandable {
+                let expand_id = item.id.clone();
+
+                let (icon, tip, color) = if is_expanded {
+                    (IconName::ChevronUp, collapse_tip.clone(), theme.accent)
+                } else {
+                    (IconName::ChevronDown, expand_tip.clone(), theme.fg_muted)
+                };
+
+                actions = actions.child(queued_action_btn(
+                    "expand",
+                    &item.id,
+                    idx,
+                    icon,
+                    false,
+                    Some(color),
+                    tip,
+                    cx.listener(move |this, _, _, cx| this.toggle_expanded(expand_id.clone(), cx)),
                 ));
             }
 
-            let mut actions = div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .flex_shrink_0()
-                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                    cx.stop_propagation();
-                });
+            let can_steer = !is_editing && !self.cancelling;
 
-            if expandable {
-                let expand_id = item.id.clone();
-
-                let (expand_icon, tip) = if is_expanded {
-                    (IconName::ChevronUp, collapse_tip.clone())
-                } else {
-                    (IconName::ChevronDown, expand_tip.clone())
-                };
-
-                actions = actions.child(
-                    IconButton::new(
-                        SharedString::from(format!("queued-expand-{}", item.id)),
-                        expand_icon,
-                    )
-                    .debug_selector(move || format!("queued-expand:{idx}"))
-                    .size(UiSize::Xxs)
-                    .ghost()
-                    .icon_color(if is_expanded {
+            let row_events = [
+                (
+                    "up",
+                    IconName::ChevronUp,
+                    !(idx > 0 && !is_editing),
+                    None,
+                    move_up_tip.clone(),
+                    (count > 1).then(|| QueuedPromptsPanelEvent::Move {
+                        item_id: item.id.clone(),
+                        delta: -1,
+                    }),
+                ),
+                (
+                    "down",
+                    IconName::ChevronDown,
+                    !(idx + 1 < count && !is_editing),
+                    None,
+                    move_down_tip.clone(),
+                    (count > 1).then(|| QueuedPromptsPanelEvent::Move {
+                        item_id: item.id.clone(),
+                        delta: 1,
+                    }),
+                ),
+                (
+                    "edit",
+                    IconName::Pencil,
+                    false,
+                    Some(if is_editing {
                         theme.accent
                     } else {
                         theme.fg_muted
-                    })
-                    .tooltip(tooltip_text(tip))
-                    .on_click(cx.listener(
-                        move |this, _event: &ClickEvent, _window, cx| {
-                            this.toggle_expanded(expand_id.clone(), cx);
-                        },
-                    )),
-                );
+                    }),
+                    edit_tip.clone(),
+                    Some(QueuedPromptsPanelEvent::Edit(item.id.clone())),
+                ),
+                (
+                    "steer",
+                    IconName::ArrowUp,
+                    !can_steer,
+                    Some(if can_steer {
+                        theme.accent
+                    } else {
+                        theme.fg_muted
+                    }),
+                    if idx == 0 {
+                        first_steer_tip.clone()
+                    } else {
+                        steer_tip.clone()
+                    },
+                    Some(QueuedPromptsPanelEvent::Steer(item.id.clone())),
+                ),
+                (
+                    "remove",
+                    IconName::X,
+                    false,
+                    None,
+                    remove_tip.clone(),
+                    Some(QueuedPromptsPanelEvent::Remove(item.id.clone())),
+                ),
+            ];
+
+            for (key, icon, disabled, color, tip, event) in row_events {
+                if let Some(event) = event {
+                    actions = actions.child(queued_action_btn(
+                        key,
+                        &item.id,
+                        idx,
+                        icon,
+                        disabled,
+                        color,
+                        tip,
+                        cx.listener(move |_, _, _, cx| cx.emit(event.clone())),
+                    ));
+                }
             }
 
-            if count > 1 {
-                let can_move_up = idx > 0 && !is_editing;
-                let up_id = item.id.clone();
-
-                let up_btn = IconButton::new(
-                    SharedString::from(format!("queued-up-{}", item.id)),
-                    IconName::ChevronUp,
-                )
-                .debug_selector(move || format!("queued-up:{idx}"))
-                .size(UiSize::Xxs)
-                .ghost()
-                .disabled(!can_move_up)
-                .tooltip(tooltip_text(move_up_tip.clone()))
-                .on_click(cx.listener(
-                    move |_this, _event: &ClickEvent, _window, cx| {
-                        cx.emit(QueuedPromptsPanelEvent::Move {
-                            item_id: up_id.clone(),
-                            delta: -1,
-                        });
-                    },
-                ));
-
-                let can_move_down = idx + 1 < count && !is_editing;
-                let down_id = item.id.clone();
-
-                let down_btn = IconButton::new(
-                    SharedString::from(format!("queued-down-{}", item.id)),
-                    IconName::ChevronDown,
-                )
-                .debug_selector(move || format!("queued-down:{idx}"))
-                .size(UiSize::Xxs)
-                .ghost()
-                .disabled(!can_move_down)
-                .tooltip(tooltip_text(move_down_tip.clone()))
-                .on_click(cx.listener(
-                    move |_this, _event: &ClickEvent, _window, cx| {
-                        cx.emit(QueuedPromptsPanelEvent::Move {
-                            item_id: down_id.clone(),
-                            delta: 1,
-                        });
-                    },
-                ));
-
-                actions = actions.child(up_btn).child(down_btn);
-            }
-
-            let edit_id = item.id.clone();
-
-            let edit_btn = IconButton::new(
-                SharedString::from(format!("queued-edit-{}", item.id)),
-                IconName::Pencil,
-            )
-            .debug_selector(move || format!("queued-edit:{idx}"))
-            .size(UiSize::Xxs)
-            .ghost()
-            .icon_color(if is_editing {
-                theme.accent
+            let (row_bg, row_border) = if is_editing {
+                (theme.accent_soft, theme.accent)
             } else {
-                theme.fg_muted
-            })
-            .tooltip(tooltip_text(edit_tip.clone()))
-            .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
-                cx.emit(QueuedPromptsPanelEvent::Edit(edit_id.clone()));
-            }));
-
-            let can_steer = !is_editing && !cancelling;
-            let steer_id = item.id.clone();
-
-            let row_steer_tip = if idx == 0 {
-                first_steer_tip.clone()
-            } else {
-                steer_tip.clone()
+                (theme.bg_control, theme.border_subtle.opacity(0.6))
             };
 
-            let steer_btn = IconButton::new(
-                SharedString::from(format!("queued-steer-{}", item.id)),
-                IconName::ArrowUp,
-            )
-            .debug_selector(move || format!("queued-steer:{idx}"))
-            .size(UiSize::Xxs)
-            .ghost()
-            .disabled(!can_steer)
-            .icon_color(if can_steer {
-                theme.accent
-            } else {
-                theme.fg_muted
-            })
-            .tooltip(tooltip_text(row_steer_tip))
-            .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
-                cx.emit(QueuedPromptsPanelEvent::Steer(steer_id.clone()));
-            }));
-
-            let remove_id = item.id.clone();
-
-            let remove_btn = IconButton::new(
-                SharedString::from(format!("queued-remove-{}", item.id)),
-                IconName::X,
-            )
-            .debug_selector(move || format!("queued-remove:{idx}"))
-            .size(UiSize::Xxs)
-            .ghost()
-            .tooltip(tooltip_text(remove_tip.clone()))
-            .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
-                cx.emit(QueuedPromptsPanelEvent::Remove(remove_id.clone()));
-            }));
-            actions = actions.child(edit_btn).child(steer_btn).child(remove_btn);
-
-            let row_bg = if is_editing {
-                theme.accent_soft
-            } else {
-                theme.bg_control
-            };
-
-            let row_border = if is_editing {
-                theme.accent
-            } else {
-                theme.border_subtle.opacity(0.6)
-            };
-
-            let top_line = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .w_full()
-                .child(row_left)
-                .child(actions);
-
-            let mut row = div()
+            let mut row = v_stack(4.0)
                 .id(SharedString::from(format!("queued-row-{}", item.id)))
                 .debug_selector(move || format!("queued-row:{idx}"))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
                 .px(px(8.0))
                 .py(px(5.0))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(row_border)
                 .bg(row_bg)
-                .child(top_line);
+                .child(
+                    h_between()
+                        .gap(px(6.0))
+                        .w_full()
+                        .child(row_left)
+                        .child(actions),
+                );
 
             if is_expanded {
                 row = row.child(
@@ -623,9 +524,7 @@ impl Render for QueuedPromptsPanel {
                         .border_color(theme.border_subtle)
                         .bg(theme.bg_panel)
                         .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                            cx.stop_propagation();
-                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             ScrollArea::keyed(SharedString::from(format!(
                                 "queued-expanded-{}",
@@ -649,47 +548,42 @@ impl Render for QueuedPromptsPanel {
 
             if count > 1 {
                 if !is_editing {
-                    let drag_payload = DraggedQueuedPrompt {
+                    let payload = DraggedQueuedPrompt {
                         item_id: item.id.clone(),
-                        preview: preview_text,
+                        preview: prepared.preview,
                         index: idx,
                     };
 
-                    row = row
-                        .cursor_grab()
-                        .on_drag(drag_payload, |dragged, _pos, _window, cx| {
-                            cx.new(|_| DraggedQueuedPreview {
-                                preview: dragged.preview.clone(),
-                                index: dragged.index,
-                            })
-                        });
+                    row = row.cursor_grab().on_drag(payload, |d, _, _, cx| {
+                        cx.new(|_| DraggedQueuedPreview {
+                            preview: d.preview.clone(),
+                            index: d.index,
+                        })
+                    });
                 }
 
+                let drop_accent = theme.accent;
+
                 row = row
-                    .can_drop(|value, _window, _cx| value.is::<DraggedQueuedPrompt>())
-                    .drag_over::<DraggedQueuedPrompt>(move |style, dragged, _window, _cx| {
-                        if dragged.index > idx {
+                    .can_drop(|v, _, _| v.is::<DraggedQueuedPrompt>())
+                    .drag_over::<DraggedQueuedPrompt>(move |style, d, _, _| {
+                        if d.index > idx {
                             style.border_t_2().border_color(drop_accent)
-                        } else if dragged.index < idx {
+                        } else if d.index < idx {
                             style.border_b_2().border_color(drop_accent)
                         } else {
                             style
                         }
                     })
-                    .on_drop(cx.listener(
-                        move |this, dragged: &DraggedQueuedPrompt, _window, cx| {
-                            this.handle_drop(&dragged.item_id, idx, cx);
-                        },
-                    ));
+                    .on_drop(cx.listener(move |this, d: &DraggedQueuedPrompt, _, cx| {
+                        this.handle_drop(&d.item_id, idx, cx);
+                    }));
             }
 
             list = list.child(row);
         }
 
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
+        let mut panel = v_stack(6.0)
             .w_full()
             .mb(px(8.0))
             .px(px(12.0))
@@ -702,25 +596,24 @@ impl Render for QueuedPromptsPanel {
             .child(list);
 
         if count > VISIBLE_QUEUE_ROWS {
-            let hidden = count.saturating_sub(VISIBLE_QUEUE_ROWS);
-
-            let (toggle_icon, toggle_label) = if self.show_all {
+            let (icon, label) = if self.show_all {
                 (IconName::ChevronUp, tr!(cx, "composer.queued_show_fewer"))
             } else {
                 (
                     IconName::ChevronDown,
-                    tr!(cx, "composer.queued_show_more", count = hidden),
+                    tr!(
+                        cx,
+                        "composer.queued_show_more",
+                        count = count.saturating_sub(VISIBLE_QUEUE_ROWS)
+                    ),
                 )
             };
 
             panel = panel.child(
-                div()
+                h_stack(4.0)
                     .id("composer-queued-toggle-all")
                     .debug_selector(|| "queued-show-more".to_string())
-                    .flex()
-                    .items_center()
                     .justify_center()
-                    .gap(px(4.0))
                     .h(px(22.0))
                     .rounded(px(6.0))
                     .text_size(px(11.5))
@@ -728,13 +621,13 @@ impl Render for QueuedPromptsPanel {
                     .text_color(theme.fg_secondary)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.show_all = !this.show_all;
                         cx.emit(QueuedPromptsPanelEvent::HeightChanged);
                         cx.notify();
                     }))
-                    .child(Icon::new(toggle_icon).size(px(12.0)).color(theme.fg_muted))
-                    .child(toggle_label),
+                    .child(Icon::new(icon).size(px(12.0)).color(theme.fg_muted))
+                    .child(label),
             );
         }
 
@@ -743,21 +636,10 @@ impl Render for QueuedPromptsPanel {
 }
 
 pub fn is_queued_item_expandable(text: &str) -> bool {
-    let mut chars = 0usize;
-
-    for ch in text.chars() {
-        if ch == '\n' {
-            return true;
-        }
-
-        chars += 1;
-
-        if chars > EXPANDABLE_QUEUE_TEXT_CHARS {
-            return true;
-        }
-    }
-
-    false
+    text.chars()
+        .take(EXPANDABLE_QUEUE_TEXT_CHARS + 1)
+        .enumerate()
+        .any(|(idx, ch)| ch == '\n' || idx >= EXPANDABLE_QUEUE_TEXT_CHARS)
 }
 
 fn build_queued_single_line_preview(
@@ -765,38 +647,55 @@ fn build_queued_single_line_preview(
     att_count: usize,
     ref_count: usize,
 ) -> SharedString {
-    let trimmed_start = text.trim_start();
+    let trimmed = text.trim_start();
 
-    if trimmed_start.is_empty() {
-        let fallback = if att_count > 0 && ref_count > 0 {
-            format!("{att_count} images, {ref_count} files")
-        } else if att_count > 0 {
-            format!("{att_count} images")
-        } else {
-            format!("{ref_count} files")
-        };
-
-        return SharedString::from(fallback);
+    if trimmed.is_empty() {
+        return SharedString::from(match (att_count > 0, ref_count > 0) {
+            (true, true) => format!("{att_count} images, {ref_count} files"),
+            (true, false) => format!("{att_count} images"),
+            _ => format!("{ref_count} files"),
+        });
     }
 
-    let mut out = String::with_capacity(trimmed_start.len().min(MAX_QUEUED_PREVIEW_CHARS * 2));
-
-    for ch in trimmed_start.chars().take(MAX_QUEUED_PREVIEW_CHARS) {
-        if ch == '\n' {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-
-    SharedString::from(out)
+    SharedString::from(
+        trimmed
+            .chars()
+            .take(MAX_QUEUED_PREVIEW_CHARS)
+            .map(|ch| if ch == '\n' { ' ' } else { ch })
+            .collect::<String>(),
+    )
 }
 
-fn render_queued_count_pill(icon: IconName, count: usize, theme: &Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
+#[allow(clippy::too_many_arguments)]
+fn queued_action_btn(
+    key: &str,
+    item_id: &str,
+    idx: usize,
+    icon: IconName,
+    disabled: bool,
+    color: Option<Hsla>,
+    tip: SharedString,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let sel = format!("queued-{key}:{idx}");
+
+    let mut btn = IconButton::new(SharedString::from(format!("queued-{key}-{item_id}")), icon)
+        .debug_selector(move || sel.clone())
+        .size(UiSize::Xxs)
+        .ghost()
+        .disabled(disabled)
+        .tooltip(tooltip_text(tip))
+        .on_click(on_click);
+
+    if let Some(color) = color {
+        btn = btn.icon_color(color);
+    }
+
+    btn.into_any_element()
+}
+
+fn render_count_pill(icon: IconName, count: usize, theme: &Theme) -> impl IntoElement {
+    h_stack(3.0)
         .flex_shrink_0()
         .px(px(5.0))
         .h(px(18.0))
@@ -832,11 +731,14 @@ mod tests {
             &"a".repeat(EXPANDABLE_QUEUE_TEXT_CHARS + 1)
         ));
         assert!(is_queued_item_expandable("short\nline"));
-        let long_multiline = format!("first\n{}", "x".repeat(MAX_QUEUED_PREVIEW_CHARS * 4));
-        let preview = build_queued_single_line_preview(&long_multiline, 0, 0);
+
+        let preview = build_queued_single_line_preview(
+            &format!("first\n{}", "x".repeat(MAX_QUEUED_PREVIEW_CHARS * 4)),
+            0,
+            0,
+        );
         assert!(!preview.contains('\n'));
         assert_eq!(preview.chars().count(), MAX_QUEUED_PREVIEW_CHARS);
-
         assert_eq!(
             build_queued_single_line_preview("   \n\t ", 2, 1).as_ref(),
             "2 images, 1 files"

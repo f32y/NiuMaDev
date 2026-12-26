@@ -2,31 +2,30 @@
 //!
 //! Only instantiated when a paragraph/heading/list-item/table-cell has at least one `Ready`
 //! inline formula; all other text stays on `SelectableTextElement`'s fast path.
-//!
-//! Layout runs once per unique wrap width via a UI-thread `Rc<RefCell<...>>` cache handed from
-//! `request_measured_layout` to `prepaint`, avoiding duplicate shaping across Taffy measurement
-//! probes and prepaint without introducing any `Arc`/`Mutex` or extra GPUI redraws.
 
 use std::cell::RefCell;
+use std::iter::Peekable;
 use std::mem;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
+use std::str::CharIndices;
 use std::sync::Arc;
 
 use gpui::{
-    App, AvailableSpace, Bounds, Corners, CursorStyle, Element, ElementId, Font, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
+    App, AvailableSpace, Bounds, Corners, Element, ElementId, Font, GlobalElementId,
+    HighlightStyle, Hsla, InspectorElementId, LayoutId, Pixels, ShapedLine, SharedString, Style,
+    TextAlign, Window, point, px, relative, size,
 };
 use nmd_base::text::is_cjk;
 
+use super::is_cjk_closing_punct;
 use crate::diff_body::build_code_text_runs;
 use crate::highlight::HighlightRun;
 use crate::math::RenderedMath;
 use crate::selection::{
-    InlineMathLayout, InlineMathLayoutLine, InlineMathLayoutPiece, RegisteredTextSegment,
-    SegmentLayout, TextSegmentId, TextSelectionBinding,
+    InlineMathLayout, InlineMathLayoutLine, InlineMathLayoutPiece, SegmentLayout,
+    SelectableRunPaintHelper, SelectableRunPaintState, TextSelectionBinding,
 };
 
 const INLINE_MATH_PAD_X_PX: f32 = 1.5;
@@ -113,11 +112,7 @@ pub(super) struct InlineMathRequestState {
 
 pub(super) struct InlineMathPrepaintState {
     flow: WrappedInlineFlow,
-    text_hitbox: Option<Hitbox>,
-    link_hitboxes: Vec<Hitbox>,
-    find_rects: Vec<(Bounds<Pixels>, Hsla)>,
-    selection_rects: Vec<Bounds<Pixels>>,
-    selection_bg: Hsla,
+    paint: Option<SelectableRunPaintState>,
 }
 
 impl Element for InlineMathTextElement {
@@ -160,40 +155,48 @@ impl Element for InlineMathTextElement {
 
         let measured: Rc<RefCell<Option<(Pixels, WrappedInlineFlow)>>> =
             Rc::new(RefCell::new(None));
-        let input_for_measure = Rc::clone(&input);
-        let measured_for_cb = Rc::clone(&measured);
+        let input_cb = Rc::clone(&input);
+        let measured_cb = Rc::clone(&measured);
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
 
         let layout_id = window.request_measured_layout(
             style,
             move |known_dims, available_space, window, _cx| {
-                let wrap_width = match (known_dims.width, available_space.width) {
-                    (Some(w), _) => w.max(px(1.0)),
-                    (None, AvailableSpace::Definite(w)) => w.max(px(1.0)),
-                    (None, AvailableSpace::MinContent) => px(1.0),
-                    (None, AvailableSpace::MaxContent) => px(f32::INFINITY),
-                };
+                let wrap_width = SelectableRunPaintHelper::resolve_definite_wrap_width(
+                    known_dims.width,
+                    available_space.width,
+                )
+                .unwrap_or(match available_space.width {
+                    AvailableSpace::MinContent => px(1.0),
+                    _ => px(f32::INFINITY),
+                });
 
-                let mut slot = measured_for_cb.borrow_mut();
+                let mut slot = measured_cb.borrow_mut();
 
                 if let Some((cached_w, flow)) = slot.as_ref()
-                    && widths_match(*cached_w, wrap_width)
+                    && SelectableRunPaintHelper::widths_approx_equal(*cached_w, wrap_width)
                 {
-                    let out_w = known_dims
-                        .width
-                        .unwrap_or_else(|| flow.content_width.min(wrap_width));
-                    return size(out_w, flow.total_height);
+                    return size(
+                        known_dims
+                            .width
+                            .unwrap_or_else(|| flow.content_width.min(wrap_width)),
+                        flow.total_height,
+                    );
                 }
 
-                let flow = layout_inline_math_flow(&input_for_measure, wrap_width, window);
-                let out_w = known_dims
-                    .width
-                    .unwrap_or_else(|| flow.content_width.min(wrap_width));
-                let out_h = flow.total_height;
+                let flow = layout_inline_math_flow(&input_cb, wrap_width, window);
+
+                let out_size = size(
+                    known_dims
+                        .width
+                        .unwrap_or_else(|| flow.content_width.min(wrap_width)),
+                    flow.total_height,
+                );
+
                 *slot = Some((wrap_width, flow));
 
-                size(out_w, out_h)
+                out_size
             },
         );
 
@@ -215,114 +218,53 @@ impl Element for InlineMathTextElement {
             .measured
             .borrow_mut()
             .take()
-            .filter(|(cached_w, _)| widths_match(*cached_w, wrap_width))
+            .filter(|(w, _)| SelectableRunPaintHelper::widths_approx_equal(*w, wrap_width))
             .map(|(_, flow)| flow)
             .unwrap_or_else(|| layout_inline_math_flow(&layout_state.input, wrap_width, window));
-        let mut layout_lines = Vec::with_capacity(flow.lines.len());
 
-        for line in &flow.lines {
-            let abs_top = bounds.origin.y + line.top;
-            let mut pieces = Vec::with_capacity(line.items.len());
+        let paint = self.selection.take().map(|binding| {
+            let layout_lines = flow
+                .lines
+                .iter()
+                .map(|line| InlineMathLayoutLine {
+                    top: bounds.origin.y + line.top,
+                    height: line.height,
+                    pieces: line
+                        .items
+                        .iter()
+                        .map(|item| match item {
+                            WrappedItem::Text(t) => InlineMathLayoutPiece::Text {
+                                byte_range: t.byte_range.clone(),
+                                x: bounds.origin.x + t.x,
+                                width: t.shaped.width,
+                                shaped: Box::new(t.shaped.clone()),
+                            },
+                            WrappedItem::Math(m) => InlineMathLayoutPiece::Math {
+                                byte_range: m.byte_range.clone(),
+                                x: bounds.origin.x + m.x,
+                                width: m.box_width,
+                            },
+                        })
+                        .collect(),
+                })
+                .collect();
 
-            for item in &line.items {
-                match item {
-                    WrappedItem::Text(text_item) => {
-                        pieces.push(InlineMathLayoutPiece::Text {
-                            byte_range: text_item.byte_range.clone(),
-                            x: bounds.origin.x + text_item.x,
-                            width: text_item.shaped.width,
-                            shaped: Box::new(text_item.shaped.clone()),
-                        });
-                    }
-                    WrappedItem::Math(math_item) => {
-                        pieces.push(InlineMathLayoutPiece::Math {
-                            byte_range: math_item.byte_range.clone(),
-                            x: bounds.origin.x + math_item.x,
-                            width: math_item.box_width,
-                        });
-                    }
-                }
-            }
-
-            layout_lines.push(InlineMathLayoutLine {
-                top: abs_top,
-                height: line.height,
-                pieces,
-            });
-        }
-
-        let math_layout = InlineMathLayout {
-            lines: layout_lines,
-        };
-        let mut text_hitbox = None;
-        let mut link_hitboxes = Vec::new();
-        let mut find_rects = Vec::new();
-        let mut selection_rects = Vec::new();
-        let mut selection_bg = Hsla::default();
-
-        if let Some(mut binding) = self.selection.take() {
-            text_hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
-
-            if !self.links.is_empty() {
-                for (range, _) in &self.links {
-                    for rect in math_layout.compute_range_rects(self.text.as_ref(), range.clone()) {
-                        link_hitboxes.push(window.insert_hitbox(rect, HitboxBehavior::Normal));
-                    }
-                }
-            }
-
-            if let Some(cfg) = &binding.find_paint {
-                for (range, is_active) in &cfg.ranges {
-                    let rects = math_layout.compute_range_rects(self.text.as_ref(), range.clone());
-
-                    if *is_active && let Some(first_rect) = rects.first() {
-                        cfg.active_rect_out.set(Some(*first_rect));
-                    }
-
-                    let color = if *is_active {
-                        cfg.active_match_bg
-                    } else {
-                        cfg.match_bg
-                    };
-
-                    for rect in rects {
-                        find_rects.push((rect, color));
-                    }
-                }
-            }
-
-            selection_rects = binding
-                .selection_range
-                .as_ref()
-                .map(|range| math_layout.compute_range_rects(self.text.as_ref(), range.clone()))
-                .unwrap_or_default();
-
-            selection_bg = binding.selection_bg;
-
-            binding.registry.borrow_mut().push(RegisteredTextSegment {
-                id: TextSegmentId {
-                    row_key: mem::take(&mut binding.segment_id.row_key),
-                    segment_index: binding.segment_id.segment_index,
-                },
-                row_index: binding.row_index,
-                layout: SegmentLayout::InlineMath(math_layout),
-                text: mem::take(&mut self.text),
+            SelectableRunPaintHelper::prepaint_segment(
+                binding,
+                SegmentLayout::InlineMath(InlineMathLayout {
+                    lines: layout_lines,
+                }),
                 bounds,
-                clipped: false,
-                links: mem::take(&mut self.links),
-                code_language: None,
-                min_fade_alpha: None,
-            });
-        }
+                None,
+                mem::take(&mut self.text),
+                mem::take(&mut self.links),
+                None,
+                None,
+                window,
+            )
+        });
 
-        InlineMathPrepaintState {
-            flow,
-            text_hitbox,
-            link_hitboxes,
-            find_rects,
-            selection_rects,
-            selection_bg,
-        }
+        InlineMathPrepaintState { flow, paint }
     }
 
     fn paint(
@@ -335,101 +277,79 @@ impl Element for InlineMathTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(ref hitbox) = prepaint.text_hitbox {
-            window.set_cursor_style(CursorStyle::IBeam, hitbox);
-        }
-
-        for link_hitbox in &prepaint.link_hitboxes {
-            window.set_cursor_style(CursorStyle::PointingHand, link_hitbox);
-        }
-
         let base_lh = prepaint.flow.base_line_height;
+        let flow = &prepaint.flow;
 
-        // 1. Text-run background pills (e.g. inline code) beneath selection/find highlights.
-        for line in &prepaint.flow.lines {
-            let line_top = bounds.origin.y + line.top;
+        SelectableRunPaintHelper::paint_layers(
+            prepaint.paint.as_ref(),
+            window,
+            cx,
+            |window, cx| {
+                for line in &flow.lines {
+                    let line_top = bounds.origin.y + line.top;
 
-            for item in &line.items {
-                if let WrappedItem::Text(text_item) = item {
-                    let origin = point(
-                        bounds.origin.x + text_item.x,
-                        line_top + text_item.paint_y_offset,
-                    );
+                    for item in &line.items {
+                        if let WrappedItem::Text(t) = item {
+                            let origin = point(bounds.origin.x + t.x, line_top + t.paint_y_offset);
 
-                    let _ = text_item.shaped.paint_background(
-                        origin,
-                        base_lh,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
-                }
-            }
-        }
-
-        // 2. Find & selection highlight bars.
-        for (rect, color) in &prepaint.find_rects {
-            window.paint_quad(fill(*rect, *color).corner_radii(Corners::all(px(3.0))));
-        }
-
-        for rect in &prepaint.selection_rects {
-            window
-                .paint_quad(fill(*rect, prepaint.selection_bg).corner_radii(Corners::all(px(3.0))));
-        }
-
-        // 3. Foreground text glyphs and baseline-aligned inline math images.
-        for line in &prepaint.flow.lines {
-            let line_top = bounds.origin.y + line.top;
-
-            for item in &line.items {
-                match item {
-                    WrappedItem::Text(text_item) => {
-                        let origin = point(
-                            bounds.origin.x + text_item.x,
-                            line_top + text_item.paint_y_offset,
-                        );
-
-                        let _ = text_item.shaped.paint(
-                            origin,
-                            base_lh,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                    WrappedItem::Math(math_item) => {
-                        let img_bounds = Bounds::new(
-                            point(
-                                bounds.origin.x + math_item.x + px(INLINE_MATH_PAD_X_PX),
-                                line_top + math_item.img_y_offset,
-                            ),
-                            size(
-                                px(math_item.rendered.metrics.width_px),
-                                px(math_item.rendered.metrics.height_px),
-                            ),
-                        );
-
-                        let _ = window.paint_image(
-                            img_bounds,
-                            img_bounds,
-                            Corners::default(),
-                            Arc::clone(&math_item.rendered.render_image),
-                            0,
-                            false,
-                        );
+                            let _ = t.shaped.paint_background(
+                                origin,
+                                base_lh,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
                     }
                 }
-            }
-        }
+            },
+            |window, cx| {
+                for line in &flow.lines {
+                    let line_top = bounds.origin.y + line.top;
+
+                    for item in &line.items {
+                        match item {
+                            WrappedItem::Text(t) => {
+                                let origin =
+                                    point(bounds.origin.x + t.x, line_top + t.paint_y_offset);
+
+                                let _ = t.shaped.paint(
+                                    origin,
+                                    base_lh,
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            WrappedItem::Math(m) => {
+                                let img_bounds = Bounds::new(
+                                    point(
+                                        bounds.origin.x + m.x + px(INLINE_MATH_PAD_X_PX),
+                                        line_top + m.img_y_offset,
+                                    ),
+                                    size(
+                                        px(m.rendered.metrics.width_px),
+                                        px(m.rendered.metrics.height_px),
+                                    ),
+                                );
+
+                                let _ = window.paint_image(
+                                    img_bounds,
+                                    img_bounds,
+                                    Corners::default(),
+                                    Arc::clone(&m.rendered.render_image),
+                                    0,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+            },
+        );
     }
-}
-
-fn widths_match(a: Pixels, b: Pixels) -> bool {
-    let af = f32::from(a);
-    let bf = f32::from(b);
-    (af.is_infinite() && bf.is_infinite()) || (af - bf).abs() < 0.5
 }
 
 enum FlowToken {
@@ -467,13 +387,23 @@ fn tokenize_flow_items(
     tokens
 }
 
-/// Splits plain text slice `range` into wrap-friendly byte sub-ranges: hard `\n` breaks,
-/// individual CJK/fullwidth characters (so CJK wraps smoothly without large gaps), and
-/// non-whitespace Latin words with their single trailing space attached.
+fn consume_while(
+    iter: &mut Peekable<CharIndices<'_>>,
+    rel_end: &mut usize,
+    mut pred: impl FnMut(char) -> bool,
+) {
+    while let Some(&(next_rel, next_ch)) = iter.peek() {
+        if !pred(next_ch) {
+            break;
+        }
+        iter.next();
+        *rel_end = next_rel + next_ch.len_utf8();
+    }
+}
+
 fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
-    let slice = &text[range.clone()];
     let base = range.start;
-    let mut iter = slice.char_indices().peekable();
+    let mut iter = text[range].char_indices().peekable();
 
     while let Some((rel_start, ch)) = iter.next() {
         if ch == '\n' {
@@ -481,66 +411,26 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
             continue;
         }
 
+        let mut rel_end = rel_start + ch.len_utf8();
+
         if ch.is_whitespace() {
-            let mut rel_end = rel_start + ch.len_utf8();
-
-            while let Some(&(next_rel, next_ch)) = iter.peek() {
-                if next_ch == '\n' || !next_ch.is_whitespace() {
-                    break;
-                }
-                iter.next();
-                rel_end = next_rel + next_ch.len_utf8();
-            }
-
-            out.push(FlowToken::Text((base + rel_start)..(base + rel_end)));
-
-            continue;
-        }
-
-        if is_cjk(ch) {
-            let mut rel_end = rel_start + ch.len_utf8();
-
-            // Keep immediate closing punctuation attached to the preceding CJK character.
+            consume_while(&mut iter, &mut rel_end, |c| c != '\n' && c.is_whitespace());
+        } else if is_cjk(ch) {
             if let Some(&(next_rel, next_ch)) = iter.peek()
-                && is_closing_cjk_punct(next_ch)
+                && is_cjk_closing_punct(next_ch)
             {
                 iter.next();
                 rel_end = next_rel + next_ch.len_utf8();
             }
-
-            out.push(FlowToken::Text((base + rel_start)..(base + rel_end)));
-
-            continue;
-        }
-
-        let mut rel_end = rel_start + ch.len_utf8();
-
-        while let Some(&(next_rel, next_ch)) = iter.peek() {
-            if next_ch == '\n' || next_ch.is_whitespace() || is_cjk(next_ch) {
-                break;
-            }
-            iter.next();
-            rel_end = next_rel + next_ch.len_utf8();
-        }
-
-        // Attach trailing horizontal spaces to the word so line wraps don't start with a space.
-        while let Some(&(next_rel, next_ch)) = iter.peek() {
-            if next_ch == '\n' || !next_ch.is_whitespace() {
-                break;
-            }
-            iter.next();
-            rel_end = next_rel + next_ch.len_utf8();
+        } else {
+            consume_while(&mut iter, &mut rel_end, |c| {
+                c != '\n' && !c.is_whitespace() && !is_cjk(c)
+            });
+            consume_while(&mut iter, &mut rel_end, |c| c != '\n' && c.is_whitespace());
         }
 
         out.push(FlowToken::Text((base + rel_start)..(base + rel_end)));
     }
-}
-
-fn is_closing_cjk_punct(ch: char) -> bool {
-    matches!(
-        ch,
-        '，' | '。' | '、' | '；' | '：' | '！' | '？' | '）' | '】' | '》' | '」' | '』'
-    )
 }
 
 enum LineSlot {
@@ -548,17 +438,11 @@ enum LineSlot {
     Math(Range<usize>, RenderedMath),
 }
 
-fn slice_highlights_for_range(
-    highlights: &[(Range<usize>, HighlightStyle)],
-    sub: Range<usize>,
-) -> Vec<HighlightRun> {
-    if highlights.is_empty() || sub.start >= sub.end {
-        return Vec::new();
-    }
+fn shape_slice(input: &InlineMathMeasureInput, sub: Range<usize>, window: &Window) -> ShapedLine {
+    let slice = &input.text[sub.clone()];
+    let mut sliced_hl: Vec<HighlightRun> = Vec::new();
 
-    let mut out = Vec::new();
-
-    for (range, style) in highlights {
+    for (range, style) in &input.highlights {
         if range.end <= sub.start {
             continue;
         }
@@ -570,18 +454,11 @@ fn slice_highlights_for_range(
         let end = range.end.min(sub.end) - sub.start;
 
         if start < end {
-            out.push((start..end, *style));
+            sliced_hl.push((start..end, *style));
         }
     }
 
-    out
-}
-
-fn shape_slice(input: &InlineMathMeasureInput, range: Range<usize>, window: &Window) -> ShapedLine {
-    let slice = &input.text[range.clone()];
-    let sliced_hl = slice_highlights_for_range(&input.highlights, range);
     let hl_opt = (!sliced_hl.is_empty()).then_some(sliced_hl.as_slice());
-
     let runs = build_code_text_runs(slice, hl_opt, &input.font, input.default_fg);
 
     window.text_system().shape_line(
@@ -592,6 +469,16 @@ fn shape_slice(input: &InlineMathMeasureInput, range: Range<usize>, window: &Win
     )
 }
 
+fn push_merged_text_slot(line: &mut Vec<LineSlot>, range: Range<usize>) {
+    if let Some(LineSlot::Text(prev)) = line.last_mut()
+        && prev.end == range.start
+    {
+        prev.end = range.end;
+    } else {
+        line.push(LineSlot::Text(range));
+    }
+}
+
 fn layout_inline_math_flow(
     input: &InlineMathMeasureInput,
     wrap_width: Pixels,
@@ -600,71 +487,55 @@ fn layout_inline_math_flow(
     let base_lh = input.base_line_height;
     let max_w = f32::from(wrap_width);
 
-    // Measure font ascent/descent once to compute GPUI's exact text baseline inside `base_lh`.
-    let sample_run = TextRun {
-        len: 2,
-        font: input.font.clone(),
-        color: input.default_fg,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-
-    let sample = window.text_system().shape_line(
+    let sample = SelectableRunPaintHelper::shape_single_run_line(
+        window,
         SharedString::new_static("Hg"),
+        &input.font,
         input.font_size,
-        &[sample_run],
-        None,
+        input.default_fg,
     );
-    let text_ascent = f32::from(sample.ascent);
-    let text_descent = f32::from(sample.descent);
-    let text_baseline_in_box =
-        ((f32::from(base_lh) - text_ascent - text_descent) * 0.5 + text_ascent).max(text_ascent);
-    let text_below_baseline = (f32::from(base_lh) - text_baseline_in_box).max(text_descent);
+    let (ascent, descent) = (f32::from(sample.ascent), f32::from(sample.descent));
+    let text_baseline = ((f32::from(base_lh) - ascent - descent) * 0.5 + ascent).max(ascent);
+    let text_below = (f32::from(base_lh) - text_baseline).max(descent);
 
-    let tokens = tokenize_flow_items(input.text.as_ref(), &input.resolved_maths);
     let mut raw_lines: Vec<Vec<LineSlot>> = vec![Vec::new()];
     let mut cur_x: f32 = 0.0;
+    let new_line = |raw_lines: &mut Vec<Vec<LineSlot>>, cur_x: &mut f32| {
+        raw_lines.push(Vec::new());
+        *cur_x = 0.0;
+    };
 
-    for token in tokens {
+    for token in tokenize_flow_items(input.text.as_ref(), &input.resolved_maths) {
         match token {
-            FlowToken::HardBreak => {
-                raw_lines.push(Vec::new());
-                cur_x = 0.0;
-            }
+            FlowToken::HardBreak => new_line(&mut raw_lines, &mut cur_x),
             FlowToken::Math(range, rendered) => {
                 let box_w = rendered.metrics.width_px + 2.0 * INLINE_MATH_PAD_X_PX;
 
                 if cur_x > 0.0 && cur_x + box_w > max_w {
-                    raw_lines.push(Vec::new());
-                    cur_x = 0.0;
+                    new_line(&mut raw_lines, &mut cur_x);
                 }
 
                 raw_lines
                     .last_mut()
-                    .expect("non-empty raw_lines")
+                    .expect("non-empty")
                     .push(LineSlot::Math(range, rendered));
                 cur_x += box_w;
             }
             FlowToken::Text(range) => {
                 let shaped = shape_slice(input, range.clone(), window);
                 let token_w = f32::from(shaped.width);
+                let trimmed = input.text[range.clone()].trim_end_matches(' ');
 
-                // Ignore trailing-space overflow when measuring if the non-space core still fits.
-                let trimmed_slice = input.text[range.clone()].trim_end_matches(' ');
-
-                let core_w = if trimmed_slice.len() < range.len() && !trimmed_slice.is_empty() {
-                    f32::from(shaped.x_for_index(trimmed_slice.len()))
+                let core_w = if trimmed.len() < range.len() && !trimmed.is_empty() {
+                    f32::from(shaped.x_for_index(trimmed.len()))
                 } else {
                     token_w
                 };
 
                 if cur_x > 0.0 && cur_x + core_w > max_w {
-                    raw_lines.push(Vec::new());
-                    cur_x = 0.0;
+                    new_line(&mut raw_lines, &mut cur_x);
                 }
 
-                // Split an oversized single token (e.g. a long URL) on character boundaries.
                 if cur_x == 0.0 && max_w.is_finite() && token_w > max_w && range.len() > 1 {
                     let mut split_start = range.start;
 
@@ -673,41 +544,36 @@ fn layout_inline_math_flow(
                         let sub_shaped = shape_slice(input, sub.clone(), window);
 
                         if f32::from(sub_shaped.width) <= max_w {
-                            push_merged_text_slot(
-                                raw_lines.last_mut().expect("non-empty raw_lines"),
-                                sub,
-                            );
+                            push_merged_text_slot(raw_lines.last_mut().expect("non-empty"), sub);
                             cur_x = f32::from(sub_shaped.width);
                             break;
                         }
 
-                        let mut cut = sub_shaped.index_for_x(px(max_w)).unwrap_or(1).max(1);
-
-                        // Advance at least one full UTF-8 char to guarantee forward progress.
+                        let cut_raw = sub_shaped.index_for_x(px(max_w)).unwrap_or(1).max(1);
                         let slice_str = &input.text[split_start..range.end];
-                        let mut char_cut = slice_str.floor_char_boundary(cut.min(slice_str.len()));
+                        let mut char_cut =
+                            slice_str.floor_char_boundary(cut_raw.min(slice_str.len()));
 
                         if char_cut == 0 {
                             char_cut = slice_str.chars().next().map_or(1, char::len_utf8);
                         }
 
-                        cut = split_start + char_cut;
+                        let cut = split_start + char_cut;
                         push_merged_text_slot(
-                            raw_lines.last_mut().expect("non-empty raw_lines"),
+                            raw_lines.last_mut().expect("non-empty"),
                             split_start..cut,
                         );
                         split_start = cut;
 
                         if split_start < range.end {
-                            raw_lines.push(Vec::new());
-                            cur_x = 0.0;
+                            new_line(&mut raw_lines, &mut cur_x);
                         }
                     }
 
                     continue;
                 }
 
-                push_merged_text_slot(raw_lines.last_mut().expect("non-empty raw_lines"), range);
+                push_merged_text_slot(raw_lines.last_mut().expect("non-empty"), range);
                 cur_x += token_w;
             }
         }
@@ -718,8 +584,7 @@ fn layout_inline_math_flow(
     let mut max_line_width: f32 = 0.0;
 
     for slots in raw_lines {
-        let mut line_ascent = text_baseline_in_box;
-        let mut line_descent = text_below_baseline;
+        let (mut line_ascent, mut line_descent) = (text_baseline, text_below);
 
         for slot in &slots {
             if let LineSlot::Math(_, rendered) = slot {
@@ -729,7 +594,7 @@ fn layout_inline_math_flow(
         }
 
         let line_height = (line_ascent + line_descent).max(f32::from(base_lh));
-        let text_paint_y_offset = line_ascent - text_baseline_in_box;
+        let text_paint_y_offset = line_ascent - text_baseline;
         let mut items = Vec::with_capacity(slots.len());
         let mut x_cursor: f32 = 0.0;
 
@@ -750,13 +615,12 @@ fn layout_inline_math_flow(
                 }
                 LineSlot::Math(range, rendered) => {
                     let box_w = rendered.metrics.width_px + 2.0 * INLINE_MATH_PAD_X_PX;
-                    let img_y_offset = line_ascent - rendered.metrics.baseline_px;
 
                     items.push(WrappedItem::Math(WrappedMathItem {
                         byte_range: range,
                         x: px(x_cursor),
                         box_width: px(box_w),
-                        img_y_offset: px(img_y_offset),
+                        img_y_offset: px(line_ascent - rendered.metrics.baseline_px),
                         rendered,
                     }));
 
@@ -781,16 +645,6 @@ fn layout_inline_math_flow(
         total_height: px(y_cursor.max(f32::from(base_lh)).ceil()),
         base_line_height: base_lh,
         lines,
-    }
-}
-
-fn push_merged_text_slot(line: &mut Vec<LineSlot>, range: Range<usize>) {
-    if let Some(LineSlot::Text(prev)) = line.last_mut()
-        && prev.end == range.start
-    {
-        prev.end = range.end;
-    } else {
-        line.push(LineSlot::Text(range));
     }
 }
 

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, EntityId, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Div, EntityId, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmd_base::id::TranscriptItemId;
@@ -12,7 +12,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, DotPulseSpinner, FileIcon, FileIconId, Icon, IconName,
-    ShimmerText, Theme, render_rotating_chevron,
+    ShimmerText, Theme, h_between, h_stack, render_rotating_chevron, v_flex, v_stack,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -42,6 +42,7 @@ use crate::image_cache::{
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
 use crate::selection::{FindSegmentLookup, SelectionRenderContext};
 use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
+use crate::utils::{disclosure_reveal_box, inset_card, shrink0_text, text_el, trunc_text};
 
 const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
@@ -128,10 +129,7 @@ pub fn render_work_group(
     let elapsed_label = format_elapsed_duration(elapsed_ms);
 
     let header_title: AnyElement = if row.streaming && row.waiting_approval {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
+        h_stack(5.0)
             .text_size(px(typo.primary))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.warn)
@@ -144,10 +142,7 @@ pub fn render_work_group(
             .into_any_element()
     } else if row.streaming {
         if !row.focus_label.is_empty() {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .min_w_0()
                 .child(
                     ShimmerText::new(
@@ -186,43 +181,32 @@ pub fn render_work_group(
             }
         };
 
-        div()
-            .text_size(px(typo.primary))
-            .text_color(theme.fg_muted)
-            .child(settled_label)
-            .into_any_element()
+        text_el(typo.primary, theme.fg_muted, settled_label).into_any_element()
     };
 
-    let group_key = row.key.clone();
+    let hdr_key = row.key.clone();
 
-    let mut header = div()
-        .id(SharedString::from(format!("{}-header", row.key)))
-        .debug_selector({
-            let key = row.key.clone();
-            move || format!("work-group-header:{key}")
-        })
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .min_w_0()
-        .max_w_full()
-        .min_h(px(24.0))
-        .cursor_pointer()
-        .text_color(theme.fg_muted)
-        .hover(move |s| s.text_color(hover_fg))
-        .child(header_title)
-        .child(render_rotating_chevron(
-            SharedString::from(format!("{}-chevron", row.key)),
-            disclosure.open,
-            px(typo.header_chevron),
-            theme.fg_muted,
-        ));
-
-    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-        header = header.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(DisclosureKind::WorkGroup, group_key.clone(), window, cx);
-        });
-    }
+    let header = attach_disclosure_toggle(
+        h_stack(6.0)
+            .id(SharedString::from(format!("{}-header", row.key)))
+            .debug_selector(move || format!("work-group-header:{hdr_key}"))
+            .min_w_0()
+            .max_w_full()
+            .min_h(px(24.0))
+            .cursor_pointer()
+            .text_color(theme.fg_muted)
+            .hover(move |s| s.text_color(hover_fg))
+            .child(header_title)
+            .child(render_rotating_chevron(
+                SharedString::from(format!("{}-chevron", row.key)),
+                disclosure.open,
+                px(typo.header_chevron),
+                theme.fg_muted,
+            )),
+        DisclosureKind::WorkGroup,
+        row.key.clone(),
+        ctx.on_toggle_disclosure.as_ref(),
+    );
 
     let show_plan_chip = !row.streaming && !row.plan_steps.is_empty();
 
@@ -233,13 +217,7 @@ pub fn render_work_group(
         DisclosureState::default()
     };
 
-    let mut header_row = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(8.0))
-        .w_full()
-        .child(header);
+    let mut header_row = h_stack(8.0).flex_wrap().w_full().child(header);
 
     if show_plan_chip {
         header_row = header_row.child(render_plan_progress_chip(
@@ -254,10 +232,8 @@ pub fn render_work_group(
 
     let root_selector = row.key.clone();
 
-    let mut root = div()
+    let mut root = v_flex()
         .debug_selector(move || format!("work-group-root:{root_selector}"))
-        .flex()
-        .flex_col()
         .w_full()
         .my(px(6.0))
         .child(header_row);
@@ -273,39 +249,35 @@ pub fn render_work_group(
     }
 
     if disclosure.mounted {
-        let mut tree = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .w_full()
-            .pt(px(4.0))
-            .pl(px(8.0));
+        let env = StepEnv {
+            typo,
+            ctx,
+            theme,
+            cx,
+        };
+
+        let mut tree = v_stack(4.0).w_full().pt(px(4.0)).pl(px(8.0));
 
         for (group_idx, group) in row.semantic_groups.iter().enumerate() {
             tree = tree.child(render_semantic_group(
                 group,
                 group_idx,
-                typo,
-                ctx,
-                theme,
+                &env,
                 pending_highlights,
                 pending_images,
-                cx,
             ));
         }
 
         let reveal_selector = row.key.clone();
 
-        root = root.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("work-group-reveal:{reveal_selector}"))
-                .child(disclosure.reveal(format!("{}-reveal", row.key), tree)),
-        );
+        root = root.child(disclosure_reveal_box(
+            move || format!("work-group-reveal:{reveal_selector}"),
+            format!("{}-reveal", row.key),
+            disclosure,
+            tree,
+        ));
     }
 
-    // Keep viewed/emitted tool images visible below the collapsible step tree in both
-    // collapsed and expanded states so toggling details never drops inline previews.
     if !row.viewed_images.is_empty() {
         let viewed_items: Vec<ViewedImageStripItem> = row
             .viewed_images
@@ -352,15 +324,9 @@ pub fn render_work_group(
         }
     }
 
-    // Keep built-in `html_render` artifact cards visible below the step tree in both collapsed
-    // and expanded states. Cards default to an unloaded placeholder until manually previewed.
     if !row.html_renders.is_empty() {
         let html_selector = row.key.clone();
-
-        let mut stack = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        let mut stack = v_stack(8.0)
             .w_full()
             .pt(px(8.0))
             .debug_selector(move || format!("work-group-html-renders:{html_selector}"));
@@ -399,99 +365,140 @@ pub fn render_work_group(
     root.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct StepEnv<'a, 'b> {
+    typo: WorkGroupTypography,
+    ctx: &'a WorkGroupRenderContext<'b>,
+    theme: &'a Theme,
+    cx: &'a App,
+}
+
+struct ToolIoSpec<'a> {
+    input: Option<&'a SharedString>,
+    input_display: Option<&'a SharedString>,
+    input_label: SharedString,
+    output: Option<&'a SharedString>,
+    output_display: Option<&'a SharedString>,
+    show_empty_placeholder: bool,
+}
+
 fn render_semantic_group(
     group: &SemanticWorkGroup,
     group_idx: usize,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
     pending_highlights: &mut Vec<HighlightRequest>,
     pending_images: &mut Vec<ImageDecodeRequest>,
-    cx: &App,
 ) -> AnyElement {
-    let disclosure = ctx
+    let disclosure = env
+        .ctx
         .disclosures
         .kind_state(DisclosureKind::SemanticGroup, group.id.as_ref());
-
-    let hover_fg = theme.fg_primary;
+    let hover_fg = env.theme.fg_primary;
 
     let header = attach_disclosure_toggle(
-        div()
+        h_stack(5.0)
             .id(SharedString::from(format!("{}-sg-hdr", group.id)))
-            .flex()
-            .items_center()
-            .gap(px(5.0))
             .min_h(px(24.0))
             .cursor_pointer()
-            .text_size(px(typo.primary))
-            .text_color(theme.fg_muted)
+            .text_size(px(env.typo.primary))
+            .text_color(env.theme.fg_muted)
             .hover(move |s| s.text_color(hover_fg))
             .child(group.summary.clone())
             .child(render_rotating_chevron(
                 SharedString::from(format!("{}-sg-chevron", group.id)),
                 disclosure.open,
-                px(typo.group_chevron),
-                theme.fg_muted,
+                px(env.typo.group_chevron),
+                env.theme.fg_muted,
             )),
         DisclosureKind::SemanticGroup,
         group.id.clone(),
-        ctx.on_toggle_disclosure.as_ref(),
+        env.ctx.on_toggle_disclosure.as_ref(),
     );
 
-    let mut container = div().flex().flex_col().w_full().child(header);
+    let mut container = v_flex().w_full().child(header);
 
     if disclosure.mounted {
-        let mut steps_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .w_full()
-            .pt(px(3.0))
-            .pl(px(12.0));
+        let mut steps_col = v_stack(4.0).w_full().pt(px(3.0)).pl(px(12.0));
 
         for (step_idx, step) in group.steps.iter().enumerate() {
             steps_col = steps_col.child(render_work_step(
                 step,
                 group_idx,
                 step_idx,
-                typo,
-                ctx,
-                theme,
+                env,
                 pending_highlights,
                 pending_images,
-                cx,
             ));
         }
 
         let reveal_selector = group.id.clone();
 
-        container = container.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("semantic-group-reveal:{reveal_selector}"))
-                .child(disclosure.reveal(format!("{}-sg-reveal", group.id), steps_col)),
-        );
+        container = container.child(disclosure_reveal_box(
+            move || format!("semantic-group-reveal:{reveal_selector}"),
+            format!("{}-sg-reveal", group.id),
+            disclosure,
+            steps_col,
+        ));
     }
 
     container.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+fn step_verb_el(verb: SharedString, env: &StepEnv<'_, '_>) -> Div {
+    shrink0_text(env.typo.step, env.theme.fg_muted, verb)
+}
+
+fn step_target_el(text: SharedString, env: &StepEnv<'_, '_>) -> Div {
+    trunc_text(env.typo.step, env.theme.fg_secondary, text)
+}
+
+fn step_image_count_badge(count: usize, env: &StepEnv<'_, '_>) -> Div {
+    h_stack(3.0)
+        .flex_shrink_0()
+        .text_size(px(env.typo.meta))
+        .text_color(env.theme.fg_muted)
+        .child(
+            Icon::new(IconName::Image)
+                .size(px(env.typo.meta))
+                .color(env.theme.fg_muted),
+        )
+        .child(count.to_string())
+}
+
+fn step_active_or_error_icon(
+    id: &SharedString,
+    dots_suffix: &str,
+    status: ToolCallStatus,
+    theme: &Theme,
+) -> Option<AnyElement> {
+    match status {
+        ToolCallStatus::Pending | ToolCallStatus::InProgress => Some(
+            DotPulseSpinner::new(SharedString::from(format!("{id}-{dots_suffix}")))
+                .size(px(12.0))
+                .color(theme.fg_muted)
+                .into_any_element(),
+        ),
+        ToolCallStatus::Failed | ToolCallStatus::Cancelled => Some(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(12.0))
+                .color(theme.danger)
+                .into_any_element(),
+        ),
+        ToolCallStatus::Completed => None,
+    }
+}
+
 fn render_work_step(
     step: &WorkStep,
     group_idx: usize,
     step_idx: usize,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
     pending_highlights: &mut Vec<HighlightRequest>,
     pending_images: &mut Vec<ImageDecodeRequest>,
-    cx: &App,
 ) -> AnyElement {
     match step {
         WorkStep::Thought { id, item_id, text } => {
-            render_thought_step(id, item_id, text, group_idx, step_idx, typo, ctx, theme)
+            render_thought_step(id, item_id, text, group_idx, step_idx, env)
         }
         WorkStep::Command {
             id,
@@ -508,16 +515,17 @@ fn render_work_step(
             summary,
             *status,
             *exit_code,
-            input.as_ref(),
-            input_display.as_ref(),
-            output.as_ref(),
-            output_display.as_ref(),
+            ToolIoSpec {
+                input: input.as_ref(),
+                input_display: input_display.as_ref(),
+                input_label: tr!(env.cx, "chat.command_label"),
+                output: output.as_ref(),
+                output_display: output_display.as_ref(),
+                show_empty_placeholder: true,
+            },
             images,
-            typo,
-            ctx,
-            theme,
+            env,
             pending_images,
-            cx,
         ),
         WorkStep::Read {
             id,
@@ -533,26 +541,14 @@ fn render_work_step(
             line_hint.as_ref(),
             *icon,
             *status,
-            typo,
-            ctx,
-            theme,
+            env,
             pending_images,
-            cx,
         ),
         WorkStep::Edit {
             id,
             summary,
             status,
-        } => render_edit_step(
-            id,
-            summary,
-            *status,
-            typo,
-            ctx,
-            theme,
-            pending_highlights,
-            cx,
-        ),
+        } => render_edit_step(id, summary, *status, env, pending_highlights),
         WorkStep::GenericTool {
             id,
             ty,
@@ -569,36 +565,35 @@ fn render_work_step(
             *ty,
             label,
             *status,
-            input.as_ref(),
-            input_display.as_ref(),
-            output.as_ref(),
-            output_display.as_ref(),
+            ToolIoSpec {
+                input: input.as_ref(),
+                input_display: input_display.as_ref(),
+                input_label: tr!(env.cx, "chat.input_label"),
+                output: output.as_ref(),
+                output_display: output_display.as_ref(),
+                show_empty_placeholder: false,
+            },
             images,
             local_image_paths,
-            typo,
-            ctx,
-            theme,
+            env,
             pending_images,
-            cx,
         ),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_thought_step(
     id: &SharedString,
     item_id: &TranscriptItemId,
     text: &SharedString,
     group_idx: usize,
     step_idx: usize,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
 ) -> AnyElement {
     let text_el: AnyElement = if !text.is_empty()
-        && let Some(sel_ctx) = ctx.selection
+        && let Some(sel_ctx) = env.ctx.selection
     {
-        let fade_spec = ctx
+        let fade_spec = env
+            .ctx
             .stream_fade
             .and_then(|lookup| lookup.binding_for(item_id))
             .map(|binding| StreamFadeSpec::Keyed {
@@ -627,12 +622,68 @@ fn render_thought_step(
         .pl(px(10.0))
         .py(px(2.0))
         .border_l_2()
-        .border_color(theme.border_subtle)
-        .text_size(px(typo.primary))
-        .line_height(px(typo.thought_line_height))
-        .text_color(theme.fg_muted)
+        .border_color(env.theme.border_subtle)
+        .text_size(px(env.typo.primary))
+        .line_height(px(env.typo.thought_line_height))
+        .text_color(env.theme.fg_muted)
         .child(text_el)
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wrap_tool_step_reveal(
+    row: impl IntoElement,
+    id: &SharedString,
+    reveal_suffix: &str,
+    thumb_suffix: &str,
+    disclosure: DisclosureState,
+    io: &ToolIoSpec<'_>,
+    build_gallery: impl FnOnce() -> Vec<ImageGalleryItem>,
+    env: &StepEnv<'_, '_>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+) -> AnyElement {
+    let mut col = v_flex().w_full().child(row);
+
+    if disclosure.mounted {
+        let gallery_items = build_gallery();
+        let mut body = v_stack(6.0).w_full().pt(px(4.0));
+
+        if io.input.is_some()
+            || io.output.is_some()
+            || (io.show_empty_placeholder && gallery_items.is_empty())
+        {
+            body = body.child(render_tool_io_box(
+                id,
+                io,
+                io.show_empty_placeholder && gallery_items.is_empty(),
+                env,
+            ));
+        }
+
+        if !gallery_items.is_empty() {
+            body = body.child(render_image_thumbnail_strip_with_epoch(
+                &format!("{id}-{thumb_suffix}"),
+                &gallery_items,
+                88.0,
+                env.ctx.local_media_epoch,
+                pending_images,
+                env.ctx.on_open_image.as_ref(),
+                env.ctx.on_image_context_menu.as_ref(),
+                env.cx,
+            ));
+        }
+
+        let reveal_selector = id.clone();
+
+        col = col.child(disclosure_reveal_box(
+            move || format!("tool-step-reveal:{reveal_selector}"),
+            format!("{id}-{reveal_suffix}"),
+            disclosure,
+            body,
+        ));
+    }
+
+    col.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -641,155 +692,71 @@ fn render_command_step(
     summary: &SharedString,
     status: ToolCallStatus,
     exit_code: Option<i32>,
-    input: Option<&SharedString>,
-    input_display: Option<&SharedString>,
-    output: Option<&SharedString>,
-    output_display: Option<&SharedString>,
+    io: ToolIoSpec<'_>,
     images: &[BlobRef],
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
     pending_images: &mut Vec<ImageDecodeRequest>,
-    cx: &App,
 ) -> AnyElement {
-    let hover_fg = theme.fg_primary;
-    let disclosure = ctx
+    let hover_fg = env.theme.fg_primary;
+    let disclosure = env
+        .ctx
         .disclosures
         .kind_state(DisclosureKind::ToolStep, id.as_ref());
 
-    let status_icon: AnyElement = match status {
-        ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-            DotPulseSpinner::new(SharedString::from(format!("{id}-cmd-dots")))
+    let status_icon =
+        step_active_or_error_icon(id, "cmd-dots", status, env.theme).unwrap_or_else(|| {
+            Icon::new(IconName::Shield)
                 .size(px(12.0))
-                .color(theme.fg_muted)
+                .color(env.theme.fg_muted)
                 .into_any_element()
-        }
-        ToolCallStatus::Failed | ToolCallStatus::Cancelled => Icon::new(IconName::TriangleAlert)
-            .size(px(12.0))
-            .color(theme.danger)
-            .into_any_element(),
-        ToolCallStatus::Completed => Icon::new(IconName::Shield)
-            .size(px(12.0))
-            .color(theme.fg_muted)
-            .into_any_element(),
-    };
+        });
 
-    let mut row = div()
+    let mut row = h_stack(6.0)
         .id(SharedString::from(format!("{id}-row")))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
         .min_h(px(24.0))
         .cursor_pointer()
         .hover(move |s| s.text_color(hover_fg))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "chat.ran_command")),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_secondary)
-                .child(summary.clone()),
-        )
+        .child(step_verb_el(tr!(env.cx, "chat.ran_command"), env))
+        .child(step_target_el(summary.clone(), env))
         .child(status_icon);
 
     if let Some(code) = exit_code
         && code != 0
     {
-        row = row.child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(typo.io_code))
-                .text_color(theme.danger)
-                .child(tr!(cx, "background_task.exit_code", code = code)),
-        );
+        row = row.child(shrink0_text(
+            env.typo.io_code,
+            env.theme.danger,
+            tr!(env.cx, "background_task.exit_code", code = code),
+        ));
     }
 
     if !images.is_empty() {
-        row = row.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .flex_shrink_0()
-                .text_size(px(typo.meta))
-                .text_color(theme.fg_muted)
-                .child(
-                    Icon::new(IconName::Image)
-                        .size(px(typo.meta))
-                        .color(theme.fg_muted),
-                )
-                .child(images.len().to_string()),
-        );
+        row = row.child(step_image_count_badge(images.len(), env));
     }
 
-    row = attach_disclosure_toggle(
+    let row = attach_disclosure_toggle(
         row.child(render_rotating_chevron(
             SharedString::from(format!("{id}-cmd-chevron")),
             disclosure.open,
             px(12.0),
-            theme.fg_muted,
+            env.theme.fg_muted,
         )),
         DisclosureKind::ToolStep,
         id.clone(),
-        ctx.on_toggle_disclosure.as_ref(),
+        env.ctx.on_toggle_disclosure.as_ref(),
     );
 
-    let mut col = div().flex().flex_col().w_full().child(row);
-
-    if disclosure.mounted {
-        let reveal_selector = id.clone();
-        let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
-
-        if input.is_some() || output.is_some() || images.is_empty() {
-            body = body.child(render_tool_io_box(
-                id,
-                input,
-                input_display,
-                tr!(cx, "chat.command_label"),
-                output,
-                output_display,
-                images.is_empty(),
-                typo,
-                ctx,
-                theme,
-                cx,
-            ));
-        }
-
-        if !images.is_empty() {
-            let gallery_items: Vec<ImageGalleryItem> =
-                images.iter().map(ImageGalleryItem::from_blob_ref).collect();
-
-            body = body.child(render_image_thumbnail_strip_with_epoch(
-                &format!("{id}-cmd"),
-                &gallery_items,
-                88.0,
-                ctx.local_media_epoch,
-                pending_images,
-                ctx.on_open_image.as_ref(),
-                ctx.on_image_context_menu.as_ref(),
-                cx,
-            ));
-        }
-
-        col = col.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                .child(disclosure.reveal(format!("{id}-cmd-reveal"), body)),
-        );
-    }
-
-    col.into_any_element()
+    wrap_tool_step_reveal(
+        row,
+        id,
+        "cmd-reveal",
+        "cmd",
+        disclosure,
+        &io,
+        || images.iter().map(ImageGalleryItem::from_blob_ref).collect(),
+        env,
+        pending_images,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -800,80 +767,45 @@ fn render_read_step(
     line_hint: Option<&SharedString>,
     icon: FileIconId,
     status: ToolCallStatus,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
     pending_images: &mut Vec<ImageDecodeRequest>,
-    cx: &App,
 ) -> AnyElement {
-    let local_image = if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-        None
-    } else {
-        resolve_local_image_gallery_item(
-            path.as_ref(),
-            ctx.workspace_root,
-            Some(display_name.clone()),
-        )
-    };
+    let local_image = (!matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled))
+        .then(|| {
+            resolve_local_image_gallery_item(
+                path.as_ref(),
+                env.ctx.workspace_root,
+                Some(display_name.clone()),
+            )
+        })
+        .flatten();
 
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
+    let mut row = h_stack(6.0)
         .min_h(px(24.0))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "chat.analyzed_file")),
-        )
-        .child(FileIcon::new(icon).size(px(typo.file_icon)))
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_secondary)
-                .child(display_name.clone()),
-        );
+        .child(step_verb_el(tr!(env.cx, "chat.analyzed_file"), env))
+        .child(FileIcon::new(icon).size(px(env.typo.file_icon)))
+        .child(step_target_el(display_name.clone(), env));
 
     if let Some(hint) = line_hint {
-        row = row.child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(typo.detail))
-                .text_color(theme.fg_muted)
-                .child(hint.clone()),
-        );
+        row = row.child(shrink0_text(
+            env.typo.detail,
+            env.theme.fg_muted,
+            hint.clone(),
+        ));
     }
 
-    if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-        row = row.child(
-            DotPulseSpinner::new(SharedString::from(format!("{id}-read-dots")))
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        );
-    } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-        row = row.child(
-            Icon::new(IconName::TriangleAlert)
-                .size(px(12.0))
-                .color(theme.danger),
-        );
+    if let Some(icon_el) = step_active_or_error_icon(id, "read-dots", status, env.theme) {
+        row = row.child(icon_el);
     } else if local_image.is_some() {
         row = row.child(
             Icon::new(IconName::Image)
                 .size(px(11.5))
-                .color(theme.fg_muted),
+                .color(env.theme.fg_muted),
         );
     }
 
     if let Some(image_item) = local_image {
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .w_full()
             .child(row)
             .child(div().w_full().pt(px(4.0)).pl(px(12.0)).child(
@@ -881,11 +813,11 @@ fn render_read_step(
                     &format!("{id}-local"),
                     &[image_item],
                     88.0,
-                    ctx.local_media_epoch,
+                    env.ctx.local_media_epoch,
                     pending_images,
-                    ctx.on_open_image.as_ref(),
-                    ctx.on_image_context_menu.as_ref(),
-                    cx,
+                    env.ctx.on_open_image.as_ref(),
+                    env.ctx.on_image_context_menu.as_ref(),
+                    env.cx,
                 ),
             ))
             .into_any_element()
@@ -894,80 +826,61 @@ fn render_read_step(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_edit_step(
     id: &SharedString,
     summary: &FileDiffSummary,
     status: ToolCallStatus,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
     pending_highlights: &mut Vec<HighlightRequest>,
-    cx: &App,
 ) -> AnyElement {
-    let disclosure = ctx
+    let disclosure = env
+        .ctx
         .disclosures
         .kind_state(DisclosureKind::ToolStep, id.as_ref());
     let row_group = SharedString::from(format!("{id}-edit-hover-group"));
     let can_open = summary.change_type != ToolDiffChangeType::Deleted;
 
     let verb = match summary.change_type {
-        ToolDiffChangeType::Added => tr!(cx, "chat.created_file"),
-        ToolDiffChangeType::Deleted => tr!(cx, "chat.deleted_file"),
-        ToolDiffChangeType::Edited => tr!(cx, "chat.edited_file"),
+        ToolDiffChangeType::Added => tr!(env.cx, "chat.created_file"),
+        ToolDiffChangeType::Deleted => tr!(env.cx, "chat.deleted_file"),
+        ToolDiffChangeType::Edited => tr!(env.cx, "chat.edited_file"),
     };
 
-    let mut file_icon = FileIcon::new(summary.icon).size(px(typo.file_icon));
+    let mut file_icon = FileIcon::new(summary.icon).size(px(env.typo.file_icon));
 
     if !can_open {
         file_icon = file_icon.opacity(0.65);
     }
 
-    let mut left = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
+    let trailing: AnyElement =
+        if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+            DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
+                .size(px(12.0))
+                .color(env.theme.fg_muted)
+                .into_any_element()
+        } else {
+            render_rotating_chevron(
+                SharedString::from(format!("{id}-edit-chevron")),
+                disclosure.open,
+                px(12.0),
+                env.theme.fg_muted,
+            )
+            .into_any_element()
+        };
+
+    let left = h_stack(6.0)
         .min_w_0()
         .flex_1()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_muted)
-                .child(verb),
-        )
+        .child(step_verb_el(verb, env))
         .child(file_icon)
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_secondary)
-                .child(summary.display_name.clone()),
-        )
+        .child(step_target_el(summary.display_name.clone(), env))
         .child(render_diff_stat_counts(
             summary.added,
             summary.deleted,
-            px(typo.detail),
-            cx.diff_theme(),
-        ));
-
-    if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-        left = left.child(
-            DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        );
-    } else {
-        left = left.child(render_rotating_chevron(
-            SharedString::from(format!("{id}-edit-chevron")),
-            disclosure.open,
-            px(12.0),
-            theme.fg_muted,
-        ));
-    }
+            px(env.typo.detail),
+            env.cx.diff_theme(),
+        ))
+        .child(trailing);
 
     let quick_actions = render_diff_quick_actions(
         id,
@@ -979,20 +892,17 @@ fn render_edit_step(
         "diff-open",
         "reveal-file",
         "diff-reveal",
-        ctx.on_copy_output.as_ref(),
-        ctx.on_open_file.as_ref(),
-        ctx.on_reveal_file.as_ref(),
-        theme,
-        cx,
+        env.ctx.on_copy_output.as_ref(),
+        env.ctx.on_open_file.as_ref(),
+        env.ctx.on_reveal_file.as_ref(),
+        env.theme,
+        env.cx,
     );
 
     let row = attach_disclosure_toggle(
-        div()
+        h_between()
             .id(SharedString::from(format!("{id}-edit-row")))
             .group(row_group)
-            .flex()
-            .items_center()
-            .justify_between()
             .gap(px(8.0))
             .w_full()
             .min_h(px(24.0))
@@ -1001,40 +911,38 @@ fn render_edit_step(
             .child(quick_actions),
         DisclosureKind::ToolStep,
         id.clone(),
-        ctx.on_toggle_disclosure.as_ref(),
+        env.ctx.on_toggle_disclosure.as_ref(),
     );
 
-    let mut col = div().flex().flex_col().w_full().child(row);
+    let mut col = v_flex().w_full().child(row);
 
     if disclosure.mounted {
         let diff_toggle_key = diff_body_toggle_key(id.as_ref());
 
         let diff_ctx = DiffCardRenderContext {
             card_key: id.clone(),
-            expanded_all: ctx
+            expanded_all: env
+                .ctx
                 .markdown_view_toggles
                 .is_some_and(|set| set.contains(&diff_toggle_key)),
-            on_toggle_expand_all: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
+            on_toggle_expand_all: env.ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
         };
 
-        let body = div().w_full().pt(px(4.0)).child(
-            div()
-                .w_full()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .overflow_hidden()
-                .child(render_diff_card(summary, &diff_ctx, pending_highlights, cx)),
-        );
+        let body =
+            div().w_full().pt(px(4.0)).child(
+                inset_card(8.0, env.theme.border_subtle, env.theme.bg_code).child(
+                    render_diff_card(summary, &diff_ctx, pending_highlights, env.cx),
+                ),
+            );
 
         let reveal_selector = id.clone();
 
-        col = col.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                .child(disclosure.reveal(format!("{id}-edit-reveal"), body)),
-        );
+        col = col.child(disclosure_reveal_box(
+            move || format!("tool-step-reveal:{reveal_selector}"),
+            format!("{id}-edit-reveal"),
+            disclosure,
+            body,
+        ));
     }
 
     col.into_any_element()
@@ -1046,17 +954,11 @@ fn render_generic_tool_step(
     ty: ToolCallType,
     label: &SharedString,
     status: ToolCallStatus,
-    input: Option<&SharedString>,
-    input_display: Option<&SharedString>,
-    output: Option<&SharedString>,
-    output_display: Option<&SharedString>,
+    io: ToolIoSpec<'_>,
     images: &[BlobRef],
     local_image_paths: &[SharedString],
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
+    env: &StepEnv<'_, '_>,
     pending_images: &mut Vec<ImageDecodeRequest>,
-    cx: &App,
 ) -> AnyElement {
     let gallery_items: Vec<ImageGalleryItem> = if !images.is_empty() {
         images.iter().map(ImageGalleryItem::from_blob_ref).collect()
@@ -1066,80 +968,39 @@ fn render_generic_tool_step(
         local_image_paths
             .iter()
             .filter_map(|path| {
-                resolve_local_image_gallery_item(path.as_ref(), ctx.workspace_root, None)
+                resolve_local_image_gallery_item(path.as_ref(), env.ctx.workspace_root, None)
             })
             .collect()
     };
 
-    let has_detail = input.is_some() || output.is_some() || !gallery_items.is_empty();
+    let has_detail = io.input.is_some() || io.output.is_some() || !gallery_items.is_empty();
 
     let disclosure = if has_detail {
-        ctx.disclosures
+        env.ctx
+            .disclosures
             .kind_state(DisclosureKind::ToolStep, id.as_ref())
     } else {
         DisclosureState::default()
     };
 
     let verb = match ty {
-        ToolCallType::Read => tr!(cx, "chat.analyzed_file"),
-        ToolCallType::Search => tr!(cx, "chat.searched"),
-        ToolCallType::Fetch => tr!(cx, "chat.fetched"),
-        _ => tr!(cx, "chat.called_tool"),
+        ToolCallType::Read => tr!(env.cx, "chat.analyzed_file"),
+        ToolCallType::Search => tr!(env.cx, "chat.searched"),
+        ToolCallType::Fetch => tr!(env.cx, "chat.fetched"),
+        _ => tr!(env.cx, "chat.called_tool"),
     };
 
-    let mut row = div()
+    let mut row = h_stack(6.0)
         .id(SharedString::from(format!("{id}-gen-row")))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
         .min_h(px(24.0))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_muted)
-                .child(verb),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(typo.step))
-                .text_color(theme.fg_secondary)
-                .child(label.clone()),
-        );
+        .child(step_verb_el(verb, env))
+        .child(step_target_el(label.clone(), env));
 
-    if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-        row = row.child(
-            DotPulseSpinner::new(SharedString::from(format!("{id}-tool-dots")))
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        );
-    } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
-        row = row.child(
-            Icon::new(IconName::TriangleAlert)
-                .size(px(12.0))
-                .color(theme.danger),
-        );
+    if let Some(icon_el) = step_active_or_error_icon(id, "tool-dots", status, env.theme) {
+        row = row.child(icon_el);
     } else if has_detail {
         if !gallery_items.is_empty() {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.0))
-                    .flex_shrink_0()
-                    .text_size(px(typo.meta))
-                    .text_color(theme.fg_muted)
-                    .child(
-                        Icon::new(IconName::Image)
-                            .size(px(typo.meta))
-                            .color(theme.fg_muted),
-                    )
-                    .child(gallery_items.len().to_string()),
-            );
+            row = row.child(step_image_count_badge(gallery_items.len(), env));
         }
 
         row = attach_disclosure_toggle(
@@ -1147,58 +1008,25 @@ fn render_generic_tool_step(
                 SharedString::from(format!("{id}-gen-chevron")),
                 disclosure.open,
                 px(12.0),
-                theme.fg_muted,
+                env.theme.fg_muted,
             )),
             DisclosureKind::ToolStep,
             id.clone(),
-            ctx.on_toggle_disclosure.as_ref(),
+            env.ctx.on_toggle_disclosure.as_ref(),
         );
     }
 
-    let mut col = div().flex().flex_col().w_full().child(row);
-
-    if disclosure.mounted {
-        let reveal_selector = id.clone();
-        let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
-
-        if input.is_some() || output.is_some() {
-            body = body.child(render_tool_io_box(
-                id,
-                input,
-                input_display,
-                tr!(cx, "chat.input_label"),
-                output,
-                output_display,
-                false,
-                typo,
-                ctx,
-                theme,
-                cx,
-            ));
-        }
-
-        if !gallery_items.is_empty() {
-            body = body.child(render_image_thumbnail_strip_with_epoch(
-                &format!("{id}-gen"),
-                &gallery_items,
-                88.0,
-                ctx.local_media_epoch,
-                pending_images,
-                ctx.on_open_image.as_ref(),
-                ctx.on_image_context_menu.as_ref(),
-                cx,
-            ));
-        }
-
-        col = col.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
-                .child(disclosure.reveal(format!("{id}-gen-reveal"), body)),
-        );
-    }
-
-    col.into_any_element()
+    wrap_tool_step_reveal(
+        row,
+        id,
+        "gen-reveal",
+        "gen",
+        disclosure,
+        &io,
+        || gallery_items,
+        env,
+        pending_images,
+    )
 }
 
 /// Formats truncated tool input identically for rendering and selection extraction.
@@ -1237,34 +1065,28 @@ fn format_preview_lines(text: &SharedString, max_lines: usize) -> SharedString {
 fn render_io_copy_button(
     button_id: SharedString,
     copy_payload: SharedString,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
-    cx: &App,
+    env: &StepEnv<'_, '_>,
 ) -> AnyElement {
-    let hover_bg = theme.bg_control_hover;
+    let hover_bg = env.theme.bg_control_hover;
 
-    let mut copy_btn = div()
+    let mut copy_btn = h_stack(4.0)
         .id(button_id)
-        .flex()
-        .items_center()
-        .gap(px(4.0))
         .min_h(px(20.0))
         .px(px(6.0))
         .py(px(2.0))
         .rounded(px(5.0))
-        .text_size(px(typo.meta))
-        .text_color(theme.fg_muted)
+        .text_size(px(env.typo.meta))
+        .text_color(env.theme.fg_muted)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .child(
             Icon::new(IconName::Copy)
-                .size(px(typo.meta))
-                .color(theme.fg_muted),
+                .size(px(env.typo.meta))
+                .color(env.theme.fg_muted),
         )
-        .child(tr!(cx, "chat.copy"));
+        .child(tr!(env.cx, "chat.copy"));
 
-    if let Some(on_copy) = ctx.on_copy_output.as_ref().map(Rc::clone) {
+    if let Some(on_copy) = env.ctx.on_copy_output.as_ref().map(Rc::clone) {
         copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
             on_copy(copy_payload.clone(), window, cx);
         });
@@ -1295,155 +1117,109 @@ fn render_selectable_mono_text(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_tool_io_box(
-    id: &SharedString,
-    input: Option<&SharedString>,
-    input_display: Option<&SharedString>,
-    input_label: SharedString,
-    output: Option<&SharedString>,
-    output_display: Option<&SharedString>,
-    show_no_output_placeholder: bool,
-    typo: WorkGroupTypography,
-    ctx: &WorkGroupRenderContext<'_>,
-    theme: &Theme,
-    cx: &App,
-) -> AnyElement {
-    if input.is_none() && output.is_none() {
-        return div()
+fn append_io_section(
+    card: Div,
+    btn_id: SharedString,
+    label: Option<SharedString>,
+    top_border: bool,
+    raw_text: &SharedString,
+    preformatted: Option<&SharedString>,
+    fallback_fmt: fn(&SharedString) -> SharedString,
+    text_color: Hsla,
+    env: &StepEnv<'_, '_>,
+) -> Div {
+    let display = preformatted
+        .cloned()
+        .unwrap_or_else(|| fallback_fmt(raw_text));
+    let copy_btn = render_io_copy_button(btn_id, raw_text.clone(), env);
+
+    let mut header = div()
+        .flex()
+        .items_center()
+        .min_h(px(26.0))
+        .px(px(10.0))
+        .py(px(3.0))
+        .border_b_1()
+        .border_color(env.theme.border_subtle);
+
+    if top_border {
+        header = header.border_t_1();
+    }
+
+    header = match label {
+        Some(title) => header
+            .justify_between()
+            .child(
+                text_el(env.typo.meta, env.theme.fg_muted, title).font_weight(FontWeight::MEDIUM),
+            )
+            .child(copy_btn),
+        None => header.justify_end().child(copy_btn),
+    };
+
+    card.child(header).child(
+        div()
             .w_full()
             .px(px(10.0))
             .py(px(8.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_code)
-            .text_size(px(typo.detail))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat.no_output"))
-            .into_any_element();
-    }
+            .font_family(env.theme.mono_font_family.clone())
+            .text_size(px(env.typo.io_code))
+            .line_height(px(env.typo.io_line_height))
+            .text_color(text_color)
+            .child(render_selectable_mono_text(display, env.ctx)),
+    )
+}
 
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_code)
-        .overflow_hidden();
+fn render_tool_io_box(
+    id: &SharedString,
+    io: &ToolIoSpec<'_>,
+    show_no_output_placeholder: bool,
+    env: &StepEnv<'_, '_>,
+) -> AnyElement {
+    let mut card = inset_card(8.0, env.theme.border_subtle, env.theme.bg_code);
 
-    if let Some(input_text) = input {
-        let display_input = input_display
-            .cloned()
-            .unwrap_or_else(|| format_tool_input_display(input_text));
-        let input_el = render_selectable_mono_text(display_input, ctx);
-
-        let copy_btn = render_io_copy_button(
+    if let Some(input_text) = io.input {
+        card = append_io_section(
+            card,
             SharedString::from(format!("{id}-in-copy")),
-            input_text.clone(),
-            typo,
-            ctx,
-            theme,
-            cx,
+            Some(io.input_label.clone()),
+            false,
+            input_text,
+            io.input_display,
+            format_tool_input_display,
+            env.theme.fg_primary,
+            env,
         );
-
-        card = card
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .min_h(px(26.0))
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .border_b_1()
-                    .border_color(theme.border_subtle)
-                    .child(
-                        div()
-                            .text_size(px(typo.meta))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(input_label),
-                    )
-                    .child(copy_btn),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(typo.io_code))
-                    .line_height(px(typo.io_line_height))
-                    .text_color(theme.fg_primary)
-                    .child(input_el),
-            );
     }
 
-    if let Some(output_text) = output {
-        let display_output = output_display
-            .cloned()
-            .unwrap_or_else(|| format_command_output_display(output_text));
-        let output_el = render_selectable_mono_text(display_output, ctx);
-
-        let copy_btn = render_io_copy_button(
+    if let Some(output_text) = io.output {
+        card = append_io_section(
+            card,
             SharedString::from(format!("{id}-out-copy")),
-            output_text.clone(),
-            typo,
-            ctx,
-            theme,
-            cx,
+            io.input.is_some().then(|| tr!(env.cx, "chat.output_label")),
+            io.input.is_some(),
+            output_text,
+            io.output_display,
+            format_command_output_display,
+            env.theme.fg_secondary,
+            env,
         );
+    } else if io.input.is_none() || show_no_output_placeholder {
+        let mut placeholder = text_el(
+            env.typo.detail,
+            env.theme.fg_muted,
+            tr!(env.cx, "chat.no_output"),
+        )
+        .w_full()
+        .px(px(10.0))
+        .py(px(8.0));
 
-        let mut header = div()
-            .flex()
-            .items_center()
-            .min_h(px(26.0))
-            .px(px(10.0))
-            .py(px(3.0))
-            .border_b_1()
-            .border_color(theme.border_subtle);
-
-        if input.is_some() {
-            header = header
+        if io.input.is_some() {
+            placeholder = placeholder
                 .border_t_1()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(typo.meta))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "chat.output_label")),
-                )
-                .child(copy_btn);
-        } else {
-            header = header.justify_end().child(copy_btn);
+                .border_color(env.theme.border_subtle);
         }
 
-        card = card.child(header).child(
-            div()
-                .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(typo.io_code))
-                .line_height(px(typo.io_line_height))
-                .text_color(theme.fg_secondary)
-                .child(output_el),
-        );
-    } else if show_no_output_placeholder {
-        card = card.child(
-            div()
-                .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .text_size(px(typo.detail))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "chat.no_output")),
-        );
+        card = card.child(placeholder);
     }
 
     card.into_any_element()
@@ -1459,38 +1235,27 @@ mod tests {
 
     use super::WorkGroupTypography;
 
-    fn theme_with_transcript_size(size: f32) -> Theme {
-        Theme::default_light().with_typography(TypographyScale::new(CHAT_FONT_SIZE_DEFAULT, size))
-    }
-
     #[test]
     fn work_group_typography_scales_proportionally_and_respects_floors() {
-        let default_typo = WorkGroupTypography::from_theme(&theme_with_transcript_size(
-            TRANSCRIPT_FONT_SIZE_DEFAULT,
-        ));
-        assert!((default_typo.primary - 14.0).abs() < f32::EPSILON);
-        assert!((default_typo.step - 13.5).abs() < f32::EPSILON);
-        assert!((default_typo.detail - 13.0).abs() < f32::EPSILON);
-        assert!((default_typo.io_code - 12.5).abs() < f32::EPSILON);
-        assert!((default_typo.meta - 12.0).abs() < f32::EPSILON);
-        assert!((default_typo.file_icon - 14.5).abs() < f32::EPSILON);
+        for (input, expected) in [
+            (
+                TRANSCRIPT_FONT_SIZE_DEFAULT,
+                [14.0, 13.5, 13.0, 12.5, 12.0, 14.5],
+            ),
+            (TRANSCRIPT_FONT_SIZE_MIN, [10.0, 10.0, 9.5, 9.5, 9.0, 12.0]),
+            (
+                TRANSCRIPT_FONT_SIZE_MAX,
+                [24.0, 23.5, 23.0, 22.5, 22.0, 24.5],
+            ),
+        ] {
+            let theme = Theme::default_light()
+                .with_typography(TypographyScale::new(CHAT_FONT_SIZE_DEFAULT, input));
+            let t = WorkGroupTypography::from_theme(&theme);
+            let actual = [t.primary, t.step, t.detail, t.io_code, t.meta, t.file_icon];
 
-        let min_typo =
-            WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MIN));
-        assert!((min_typo.primary - 10.0).abs() < f32::EPSILON);
-        assert!((min_typo.step - 10.0).abs() < f32::EPSILON);
-        assert!((min_typo.detail - 9.5).abs() < f32::EPSILON);
-        assert!((min_typo.io_code - 9.5).abs() < f32::EPSILON);
-        assert!((min_typo.meta - 9.0).abs() < f32::EPSILON);
-        assert!((min_typo.file_icon - 12.0).abs() < f32::EPSILON);
-
-        let max_typo =
-            WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MAX));
-        assert!((max_typo.primary - 24.0).abs() < f32::EPSILON);
-        assert!((max_typo.step - 23.5).abs() < f32::EPSILON);
-        assert!((max_typo.detail - 23.0).abs() < f32::EPSILON);
-        assert!((max_typo.io_code - 22.5).abs() < f32::EPSILON);
-        assert!((max_typo.meta - 22.0).abs() < f32::EPSILON);
-        assert!((max_typo.file_icon - 24.5).abs() < f32::EPSILON);
+            for (a, e) in actual.into_iter().zip(expected) {
+                assert!((a - e).abs() < f32::EPSILON, "got {a}, expected {e}");
+            }
+        }
     }
 }

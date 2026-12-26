@@ -11,10 +11,12 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, Icon, IconButton, IconName, UiSize, blend_hsla, tooltip_text,
+    ActiveTheme, Button, Disableable, Icon, IconButton, IconName, UiSize, blend_hsla, h_between,
+    h_stack, tooltip_text,
 };
 
 use crate::subagent_card::subagent_status_icon_for;
+use crate::utils::{sheet_header_bar, trunc_text};
 
 pub type SubagentActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -51,7 +53,8 @@ pub fn render_subagent_sheet_header(
 ) -> AnyElement {
     let theme = cx.theme();
     let current_label = display_subagent_label(props.summary, cx);
-    let mut left = div().flex().items_center().gap(px(6.0)).min_w_0().flex_1();
+    let hover_bg = theme.bg_control_hover;
+    let mut left = h_stack(6.0).min_w_0().flex_1();
 
     if let Some(parent_id) = props.summary.parent_subagent_id.clone() {
         let parent_label = props
@@ -61,19 +64,15 @@ pub fn render_subagent_sheet_header(
             .map(|item| display_subagent_label(item, cx))
             .unwrap_or_else(|| tr!(cx, "subagent.default_label"));
 
-        let hover_bg = theme.bg_control_hover;
         let parent_selector = parent_id.clone();
         let on_select_parent = handlers.on_select_parent;
 
         left = left.child(
-            div()
+            h_stack(4.0)
                 .id("subagent-sheet-parent-breadcrumb")
                 .debug_selector(move || {
                     format!("subagent-sheet-parent:{}", parent_selector.as_str())
                 })
-                .flex()
-                .items_center()
-                .gap(px(4.0))
                 .flex_shrink_0()
                 .h(px(28.0))
                 .px(px(8.0))
@@ -98,27 +97,16 @@ pub fn render_subagent_sheet_header(
                         .size(px(13.0))
                         .color(theme.fg_muted),
                 )
-                .child(
-                    div()
-                        .max_w(px(140.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(parent_label),
-                ),
+                .child(div().max_w(px(140.0)).truncate().child(parent_label)),
         );
     }
 
-    let switcher_hover_bg = theme.bg_control_hover;
     let on_toggle_switcher = handlers.on_toggle_switcher;
 
     left = left.child(
-        div()
+        h_stack(7.0)
             .id("subagent-sheet-switcher-trigger")
             .debug_selector(|| "subagent-sheet-switcher-trigger".to_string())
-            .flex()
-            .items_center()
-            .gap(px(7.0))
             .min_w_0()
             .h(px(30.0))
             .px(px(10.0))
@@ -130,16 +118,14 @@ pub fn render_subagent_sheet_header(
                 theme.border_subtle
             })
             .bg(if props.switcher_open {
-                theme.bg_control_hover
+                hover_bg
             } else {
                 theme.bg_control
             })
             .cursor_pointer()
-            .hover(move |s| s.bg(switcher_hover_bg))
+            .hover(move |s| s.bg(hover_bg))
             .tooltip(tooltip_text(tr!(cx, "subagent.switch_agent")))
-            .on_click(move |_ev: &ClickEvent, window, cx| {
-                on_toggle_switcher(window, cx);
-            })
+            .on_click(move |_ev: &ClickEvent, window, cx| on_toggle_switcher(window, cx))
             .child(subagent_status_icon_for(
                 SharedString::from(format!(
                     "subagent-sheet-hdr-status-{}",
@@ -152,16 +138,9 @@ pub fn render_subagent_sheet_header(
                 theme,
             ))
             .child(
-                div()
-                    .min_w_0()
+                trunc_text(13.0, theme.fg_primary, current_label)
                     .max_w(px(280.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(current_label),
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 Icon::new(IconName::ChevronDown)
@@ -170,32 +149,26 @@ pub fn render_subagent_sheet_header(
             ),
     );
 
-    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    let mut right = h_stack(6.0).flex_shrink_0();
 
     if props.summary.status.is_active() && props.summary.can_stop {
         let stop_id = props.active_subagent_id.clone();
         let on_stop = handlers.on_stop;
 
+        let stop_label = if props.stopping {
+            tr!(cx, "subagent.stopping")
+        } else {
+            tr!(cx, "subagent.stop")
+        };
+
         right = right.child(
-            div()
+            Button::new("subagent-sheet-stop", stop_label)
                 .debug_selector(|| "subagent-sheet-stop-btn".to_string())
-                .child(
-                    Button::new(
-                        "subagent-sheet-stop",
-                        if props.stopping {
-                            tr!(cx, "subagent.stopping")
-                        } else {
-                            tr!(cx, "subagent.stop")
-                        },
-                    )
-                    .size(UiSize::Xs)
-                    .danger()
-                    .icon(IconName::Square)
-                    .disabled(props.stopping)
-                    .on_click(move |_ev, window, cx| {
-                        on_stop(stop_id.clone(), window, cx);
-                    }),
-                ),
+                .size(UiSize::Xs)
+                .danger()
+                .icon(IconName::Square)
+                .disabled(props.stopping)
+                .on_click(move |_ev, window, cx| on_stop(stop_id.clone(), window, cx)),
         );
     }
 
@@ -207,24 +180,10 @@ pub fn render_subagent_sheet_header(
             .size(UiSize::Sm)
             .ghost()
             .icon_color(theme.fg_secondary)
-            .on_click(move |_ev, window, cx| {
-                on_close(window, cx);
-            }),
+            .on_click(move |_ev, window, cx| on_close(window, cx)),
     );
 
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .w_full()
-        .px(px(14.0))
-        .py(px(10.0))
-        .border_b_1()
-        .border_color(theme.border_subtle)
-        .child(left)
-        .child(right)
-        .into_any_element()
+    sheet_header_bar(left, right, theme).into_any_element()
 }
 
 pub fn render_cross_agent_needs_you_banner(
@@ -234,11 +193,8 @@ pub fn render_cross_agent_needs_you_banner(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    div()
+    h_between()
         .debug_selector(|| "subagent-sheet-needs-you-banner".to_string())
-        .flex()
-        .items_center()
-        .justify_between()
         .gap(px(10.0))
         .w_full()
         .px(px(14.0))
@@ -247,10 +203,7 @@ pub fn render_cross_agent_needs_you_banner(
         .border_color(blend_hsla(theme.border_subtle, theme.warn, 0.45))
         .bg(theme.warn_soft)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
+            h_stack(7.0)
                 .min_w_0()
                 .flex_1()
                 .child(
@@ -259,32 +212,23 @@ pub fn render_cross_agent_needs_you_banner(
                         .color(theme.warn),
                 )
                 .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(tr!(cx, "subagent.needs_you", label = label)),
+                    trunc_text(
+                        12.0,
+                        theme.fg_primary,
+                        tr!(cx, "subagent.needs_you", label = label),
+                    )
+                    .font_weight(FontWeight::MEDIUM),
                 ),
         )
         .child(
-            div()
-                .debug_selector(|| "subagent-sheet-needs-you-jump".to_string())
-                .flex_shrink_0()
-                .child(
-                    Button::new(
-                        "subagent-needs-you-jump",
-                        tr!(cx, "subagent.needs_you_jump"),
-                    )
-                    .size(UiSize::Xs)
-                    .primary()
-                    .on_click(move |_ev, window, cx| {
-                        on_jump(window, cx);
-                    }),
-                ),
+            Button::new(
+                "subagent-needs-you-jump",
+                tr!(cx, "subagent.needs_you_jump"),
+            )
+            .debug_selector(|| "subagent-sheet-needs-you-jump".to_string())
+            .size(UiSize::Xs)
+            .primary()
+            .on_click(move |_ev, window, cx| on_jump(window, cx)),
         )
         .into_any_element()
 }

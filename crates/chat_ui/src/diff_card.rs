@@ -5,16 +5,16 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    svg,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use nmd_i18n::{reveal_file_label, tr};
-use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text};
+use nmd_ui::{ActiveTheme, IconName, Theme, h_flex, h_stack, tooltip_text, v_flex};
 
 use crate::diff_body::DiffBodyElement;
 use crate::diff_stats::{FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
 use crate::diff_theme::{ActiveDiffTheme, DiffThemeColors};
 use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
+use crate::utils::{expand_footer_bar, on_stop_click, text_el};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -39,18 +39,6 @@ pub fn render_diff_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.bg_control_hover;
-
-    let mut root = div()
-        .debug_selector({
-            let key = ctx.card_key.clone();
-            move || format!("diff-card:{key}")
-        })
-        .flex()
-        .flex_col()
-        .w_full()
-        .bg(theme.bg_code);
-
     let total_lines = file.lines.len();
 
     let visible_limit = if ctx.expanded_all {
@@ -61,15 +49,19 @@ pub fn render_diff_card(
 
     let highlight_lookup =
         peek_or_queue_diff_highlight(file, visible_limit, theme, pending_highlights);
-    let diff_theme = cx.diff_theme();
+    let key_for_dbg = ctx.card_key.clone();
 
-    root = root.child(DiffBodyElement::new(
-        file.clone(),
-        visible_limit,
-        highlight_lookup,
-        theme,
-        diff_theme,
-    ));
+    let mut root = v_flex()
+        .debug_selector(move || format!("diff-card:{key_for_dbg}"))
+        .w_full()
+        .bg(theme.bg_code)
+        .child(DiffBodyElement::new(
+            file.clone(),
+            visible_limit,
+            highlight_lookup,
+            theme,
+            cx.diff_theme(),
+        ));
 
     if total_lines > INITIAL_VISIBLE_DIFF_LINES {
         let remaining = total_lines - INITIAL_VISIBLE_DIFF_LINES;
@@ -90,25 +82,19 @@ pub fn render_diff_card(
             )
         };
 
-        let mut expand_bar = div()
-            .id(SharedString::from(format!("{}-expand-bar", ctx.card_key)))
-            .debug_selector(move || format!("{selector_prefix}:{selector_key}"))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(5.0))
-            .w_full()
-            .h(px(28.0))
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control)
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_secondary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .child(Icon::new(icon).size(px(12.0)).color(theme.fg_muted))
-            .child(label);
+        let mut expand_bar = expand_footer_bar(
+            SharedString::from(format!("{}-expand-bar", ctx.card_key)),
+            move || format!("{selector_prefix}:{selector_key}"),
+            label,
+            Some(icon),
+            28.0,
+            11.5,
+            theme.fg_secondary,
+            theme.bg_control_hover,
+            None,
+            theme,
+        )
+        .bg(theme.bg_control);
 
         if let Some(on_toggle) = ctx.on_toggle_expand_all.as_ref().map(Rc::clone) {
             expand_bar = expand_bar.on_click(move |_event: &ClickEvent, window, cx| {
@@ -121,14 +107,11 @@ pub fn render_diff_card(
 
     if file.truncated && (ctx.expanded_all || total_lines <= INITIAL_VISIBLE_DIFF_LINES) {
         root = root.child(
-            div()
+            text_el(11.0, theme.fg_muted, tr!(cx, "chat.diff_truncated"))
                 .px(px(12.0))
                 .py(px(5.0))
                 .border_t_1()
-                .border_color(theme.border_subtle)
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "chat.diff_truncated")),
+                .border_color(theme.border_subtle),
         );
     }
 
@@ -147,46 +130,38 @@ pub(crate) fn render_diff_action_btn(
     let hover_fg = theme.fg_primary;
     let btn_group = SharedString::from(format!("{id}-icon-group"));
 
-    div()
-        .id(id)
-        .debug_selector(selector)
-        .group(btn_group.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .tooltip(tooltip_text(tooltip))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            on_click(event, window, cx);
-        })
-        .child(
-            svg()
-                .path(icon.path())
-                .size(px(12.5))
-                .flex_shrink_0()
-                .text_color(theme.fg_muted)
-                .group_hover(btn_group, move |s| s.text_color(hover_fg)),
-        )
-        .into_any_element()
+    on_stop_click(
+        h_flex()
+            .id(id)
+            .debug_selector(selector)
+            .group(btn_group.clone())
+            .justify_center()
+            .size(px(22.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(tooltip_text(tooltip))
+            .child(
+                svg()
+                    .path(icon.path())
+                    .size(px(12.5))
+                    .flex_shrink_0()
+                    .text_color(theme.fg_muted)
+                    .group_hover(btn_group, move |s| s.text_color(hover_fg)),
+            ),
+        false,
+        on_click,
+    )
+    .into_any_element()
 }
 
 pub(crate) fn render_diff_stat_counts(
     added: usize,
     deleted: usize,
-    text_size: gpui::Pixels,
+    text_size: Pixels,
     diff_theme: DiffThemeColors,
 ) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
+    h_stack(3.0)
         .flex_shrink_0()
         .text_size(text_size)
         .font_weight(FontWeight::MEDIUM)
@@ -220,7 +195,7 @@ pub(crate) fn render_diff_quick_actions(
     theme: &Theme,
     cx: &App,
 ) -> AnyElement {
-    let mut quick_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+    let mut quick_actions = h_stack(2.0).flex_shrink_0();
 
     if !is_open {
         quick_actions = quick_actions
@@ -245,8 +220,11 @@ pub(crate) fn render_diff_quick_actions(
                 if file_for_copy.lines.len() <= ASYNC_PATCH_LINE_THRESHOLD
                     && file_for_copy.total_text_bytes <= ASYNC_PATCH_BYTE_THRESHOLD
                 {
-                    let patch = SharedString::from(file_for_copy.to_unified_patch());
-                    on_copy(patch, window, cx);
+                    on_copy(
+                        SharedString::from(file_for_copy.to_unified_patch()),
+                        window,
+                        cx,
+                    );
                 } else {
                     let file_bg = file_for_copy.clone();
                     let on_copy_cb = Rc::clone(&on_copy);
@@ -258,10 +236,7 @@ pub(crate) fn render_diff_quick_actions(
                                     SharedString::from(file_bg.to_unified_patch())
                                 })
                                 .await;
-
-                            let _ = cx.update(|window, cx| {
-                                on_copy_cb(patch, window, cx);
-                            });
+                            let _ = cx.update(|window, cx| on_copy_cb(patch, window, cx));
                         })
                         .detach();
                 }
@@ -269,36 +244,37 @@ pub(crate) fn render_diff_quick_actions(
         ));
     }
 
-    if can_open && let Some(on_open) = on_open_file.map(Rc::clone) {
-        let path = file.path.clone();
-        let open_selector_key = key.clone();
-
-        quick_actions = quick_actions.child(render_diff_action_btn(
-            SharedString::from(format!("{key}-{open_id_suffix}")),
-            move || format!("{open_selector_prefix}:{open_selector_key}"),
+    for (enabled, handler, id_suffix, selector_prefix, icon, tip) in [
+        (
+            can_open,
+            on_open_file,
+            open_id_suffix,
+            open_selector_prefix,
             IconName::ExternalLink,
             tr!(cx, "chat.open_file"),
-            theme,
-            move |_event, window, cx| {
-                on_open(path.clone(), window, cx);
-            },
-        ));
-    }
-
-    if let Some(on_reveal) = on_reveal_file.map(Rc::clone) {
-        let path = file.path.clone();
-        let reveal_selector_key = key.clone();
-
-        quick_actions = quick_actions.child(render_diff_action_btn(
-            SharedString::from(format!("{key}-{reveal_id_suffix}")),
-            move || format!("{reveal_selector_prefix}:{reveal_selector_key}"),
+        ),
+        (
+            true,
+            on_reveal_file,
+            reveal_id_suffix,
+            reveal_selector_prefix,
             IconName::Folder,
             reveal_file_label(cx),
-            theme,
-            move |_event, window, cx| {
-                on_reveal(path.clone(), window, cx);
-            },
-        ));
+        ),
+    ] {
+        if enabled && let Some(on_action) = handler.map(Rc::clone) {
+            let path = file.path.clone();
+            let selector_key = key.clone();
+
+            quick_actions = quick_actions.child(render_diff_action_btn(
+                SharedString::from(format!("{key}-{id_suffix}")),
+                move || format!("{selector_prefix}:{selector_key}"),
+                icon,
+                tip,
+                theme,
+                move |_event, window, cx| on_action(path.clone(), window, cx),
+            ));
+        }
     }
 
     quick_actions.into_any_element()

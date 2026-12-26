@@ -1,13 +1,12 @@
 //! Plan card / chip builders and turn-aligned insertion slot placement helpers.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 use gpui::SharedString;
 use nmd_protocol::chat::PlanStep;
 
 use super::rows::{PlanCardRow, PlanChipRow, PreparedRow};
-use super::{CachedRow, PrevRowsByKey, reuse_or_build};
+use super::{CachedRow, PrevRowsByKey, fingerprint_of, hash_plan_steps, reuse_or_build};
 
 pub(super) fn build_or_reuse_plan_card(
     turn: u32,
@@ -16,17 +15,14 @@ pub(super) fn build_or_reuse_plan_card(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("plan-card-{turn}"));
-    let mut hasher = DefaultHasher::new();
-    turn.hash(&mut hasher);
-    streaming.hash(&mut hasher);
 
-    for step in plan {
-        step.content.hash(&mut hasher);
-        step.status.hash(&mut hasher);
-        step.priority.hash(&mut hasher);
-    }
+    let fp = fingerprint_of(|hasher| {
+        turn.hash(hasher);
+        streaming.hash(hasher);
+        hash_plan_steps(plan, hasher);
+    });
 
-    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+    reuse_or_build(key, fp, prev_by_key, |key| {
         PreparedRow::PlanCard(PlanCardRow {
             key: key.clone(),
             turn,
@@ -42,16 +38,12 @@ pub(super) fn build_or_reuse_plan_chip(
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("plan-chip-{turn}"));
-    let mut hasher = DefaultHasher::new();
-    turn.hash(&mut hasher);
+    let fp = fingerprint_of(|hasher| {
+        turn.hash(hasher);
+        hash_plan_steps(steps, hasher);
+    });
 
-    for step in steps {
-        step.content.hash(&mut hasher);
-        step.status.hash(&mut hasher);
-        step.priority.hash(&mut hasher);
-    }
-
-    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+    reuse_or_build(key, fp, prev_by_key, |key| {
         PreparedRow::PlanChip(PlanChipRow {
             key: key.clone(),
             turn,
@@ -100,37 +92,22 @@ fn turn_content_range(rows: &[CachedRow], target_turn: u32) -> Option<(usize, us
     Some((start, end))
 }
 
-pub(super) fn find_live_plan_card_insert_index(rows: &[CachedRow], plan_turn: u32) -> usize {
-    let Some((start, end)) = turn_content_range(rows, plan_turn) else {
-        return rows.len();
-    };
-    if start == end {
-        return start;
+fn scan_back_assistant_rows(rows: &[CachedRow], start: usize, end: usize) -> usize {
+    let mut pos = end - 1;
+
+    while pos > start
+        && matches!(
+            rows[pos - 1].row.as_ref(),
+            PreparedRow::AssistantMarkdown(_)
+        )
+    {
+        pos -= 1;
     }
 
-    match rows[end - 1].row.as_ref() {
-        PreparedRow::AssistantMarkdown(_) => {
-            let mut pos = end - 1;
-
-            while pos > start
-                && matches!(
-                    rows[pos - 1].row.as_ref(),
-                    PreparedRow::AssistantMarkdown(_)
-                )
-            {
-                pos -= 1;
-            }
-
-            pos
-        }
-        PreparedRow::WorkGroup(_)
-        | PreparedRow::SubagentGroup(_)
-        | PreparedRow::BackgroundTaskGroup(_) => end - 1,
-        _ => end,
-    }
+    pos
 }
 
-pub(super) fn find_settled_plan_chip_insert_index(rows: &[CachedRow], target_turn: u32) -> usize {
+fn find_plan_insert_index(rows: &[CachedRow], target_turn: u32, before_active_work: bool) -> usize {
     let Some((start, end)) = turn_content_range(rows, target_turn) else {
         return rows.len();
     };
@@ -138,25 +115,25 @@ pub(super) fn find_settled_plan_chip_insert_index(rows: &[CachedRow], target_tur
         return start;
     }
 
-    if matches!(
-        rows[end - 1].row.as_ref(),
-        PreparedRow::AssistantMarkdown(_)
-    ) {
-        let mut pos = end - 1;
-
-        while pos > start
-            && matches!(
-                rows[pos - 1].row.as_ref(),
-                PreparedRow::AssistantMarkdown(_)
-            )
+    match rows[end - 1].row.as_ref() {
+        PreparedRow::AssistantMarkdown(_) => scan_back_assistant_rows(rows, start, end),
+        PreparedRow::WorkGroup(_)
+        | PreparedRow::SubagentGroup(_)
+        | PreparedRow::BackgroundTaskGroup(_)
+            if before_active_work =>
         {
-            pos -= 1;
+            end - 1
         }
-
-        return pos;
+        _ => end,
     }
+}
 
-    end
+pub(super) fn find_live_plan_card_insert_index(rows: &[CachedRow], plan_turn: u32) -> usize {
+    find_plan_insert_index(rows, plan_turn, true)
+}
+
+pub(super) fn find_settled_plan_chip_insert_index(rows: &[CachedRow], target_turn: u32) -> usize {
+    find_plan_insert_index(rows, target_turn, false)
 }
 
 fn row_turn(row: &PreparedRow) -> Option<u32> {

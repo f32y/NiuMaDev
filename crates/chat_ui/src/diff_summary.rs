@@ -5,14 +5,14 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Datelike, Local};
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeType;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, FileIcon, HoverActionBar, HoverActionItem, Icon, IconName,
-    Theme, render_rotating_chevron,
+    StyledExt, Theme, h_between, h_stack, render_rotating_chevron, v_flex,
 };
 
 use crate::diff_card::{
@@ -26,6 +26,9 @@ use crate::disclosures::{
 };
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
+use crate::utils::{
+    disclosure_reveal_box, expand_footer_bar, inset_card, on_stop_click, shrink0_text, text_el,
+};
 
 /// Maximum number of file rows shown inside an expanded turn diff card before pagination.
 pub const INITIAL_VISIBLE_DIFF_FILES: usize = 20;
@@ -62,7 +65,7 @@ pub fn render_turn_footer(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let mut stack = div().flex().flex_col().w_full();
+    let mut stack = v_flex().w_full();
 
     if !row.diff_files.is_empty() {
         stack = stack.child(render_diff_summary_card(
@@ -74,9 +77,9 @@ pub fn render_turn_footer(
         ));
     }
 
-    stack = stack.child(render_micro_action_row(row, ctx, theme, cx));
-
-    stack.into_any_element()
+    stack
+        .child(render_micro_action_row(row, ctx, cx))
+        .into_any_element()
 }
 
 fn render_diff_summary_card(
@@ -98,57 +101,38 @@ fn render_diff_summary_card(
     };
 
     let header_hover = theme.bg_control;
-    let footer_key_left = row.key.clone();
 
-    let mut left_summary = div()
-        .id(SharedString::from(format!("{}-summary-toggle", row.key)))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .cursor_pointer()
-        .child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(files_label),
-        )
-        .child(render_diff_stat_counts(
-            row.total_added,
-            row.total_deleted,
-            px(13.0),
-            cx.diff_theme(),
-        ))
-        .child(render_rotating_chevron(
-            SharedString::from(format!("{}-summary-chevron", row.key)),
-            disclosure.open,
-            px(14.0),
-            theme.fg_muted,
-        ));
-
-    if let Some(on_toggle) = ctx.on_toggle_disclosure.as_ref().map(Rc::clone) {
-        left_summary = left_summary.on_click(move |_event: &ClickEvent, window, cx| {
-            on_toggle(
-                DisclosureKind::DiffFooter,
-                footer_key_left.clone(),
-                window,
-                cx,
-            );
-        });
-    }
+    let left_summary = attach_disclosure_toggle(
+        h_stack(6.0)
+            .id(SharedString::from(format!("{}-summary-toggle", row.key)))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .cursor_pointer()
+            .child(text_el(13.0, theme.fg_primary, files_label).font_weight(FontWeight::MEDIUM))
+            .child(render_diff_stat_counts(
+                row.total_added,
+                row.total_deleted,
+                px(13.0),
+                cx.diff_theme(),
+            ))
+            .child(render_rotating_chevron(
+                SharedString::from(format!("{}-summary-chevron", row.key)),
+                disclosure.open,
+                px(14.0),
+                theme.fg_muted,
+            )),
+        DisclosureKind::DiffFooter,
+        row.key.clone(),
+        ctx.on_toggle_disclosure.as_ref(),
+    );
 
     let review_hover_bg = theme.bg_control;
     let review_hover_fg = theme.fg_primary;
     let footer_key_review = row.key.clone();
 
-    let mut review_btn = div()
+    let mut review_btn = h_stack(5.0)
         .id(SharedString::from(format!("{}-review", row.key)))
-        .flex()
-        .items_center()
-        .gap(px(5.0))
         .h(px(28.0))
         .px(px(10.0))
         .rounded(px(8.0))
@@ -172,22 +156,11 @@ fn render_diff_summary_card(
         });
     }
 
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
+    let mut card = inset_card(12.0, theme.border_subtle, theme.bg_panel)
         .mt(px(12.0))
         .mb(px(6.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
-        .overflow_hidden()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(10.0))
                 .h(px(44.0))
                 .px(px(14.0))
@@ -196,9 +169,7 @@ fn render_diff_summary_card(
         );
 
     if disclosure.mounted {
-        let show_all_files = ctx.expanded_diff_file_lists.contains(&row.key);
-
-        let visible_count = if show_all_files {
+        let visible_count = if ctx.expanded_diff_file_lists.contains(&row.key) {
             file_count
         } else {
             file_count.min(INITIAL_VISIBLE_DIFF_FILES)
@@ -206,9 +177,7 @@ fn render_diff_summary_card(
 
         let remaining_count = file_count.saturating_sub(visible_count);
 
-        let mut file_list = div()
-            .flex()
-            .flex_col()
+        let mut file_list = v_flex()
             .w_full()
             .border_t_1()
             .border_color(theme.border_subtle);
@@ -218,11 +187,9 @@ fn render_diff_summary_card(
             let file_disclosure = ctx
                 .disclosures
                 .kind_state(DisclosureKind::DiffFile, file_key.as_ref());
-
             let row_selector_key = file_key.clone();
             let row_group = SharedString::from(format!("{file_key}-hover-group"));
             let is_deleted = file.change_type == ToolDiffChangeType::Deleted;
-            let can_open = !is_deleted;
             let (base_name, dir_name) =
                 split_display_file_path(file.path.as_ref(), ctx.workspace_root);
 
@@ -230,7 +197,7 @@ fn render_diff_summary_card(
                 &file_key,
                 row_group.clone(),
                 file_disclosure.open,
-                can_open,
+                !is_deleted,
                 file,
                 "row-open",
                 "diff-row-open",
@@ -249,27 +216,19 @@ fn render_diff_summary_card(
                 icon_el = icon_el.opacity(0.65);
             }
 
-            let mut base_name_el = div()
-                .flex_shrink_0()
+            let mut base_name_el = shrink0_text(12.0, theme.fg_primary, base_name)
                 .font_family(theme.mono_font_family.clone())
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(base_name);
+                .font_weight(FontWeight::MEDIUM);
 
             if is_deleted {
-                let deleted_selector_key = file_key.clone();
+                let deleted_key = file_key.clone();
                 base_name_el = base_name_el
-                    .debug_selector(move || format!("diff-file-deleted:{deleted_selector_key}"))
+                    .debug_selector(move || format!("diff-file-deleted:{deleted_key}"))
                     .text_color(theme.fg_muted)
                     .line_through();
-            } else {
-                base_name_el = base_name_el.text_color(theme.fg_primary);
             }
 
-            let mut left_info = div()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
+            let mut left_info = h_stack(7.0)
                 .min_w_0()
                 .flex_1()
                 .child(icon_el)
@@ -277,26 +236,16 @@ fn render_diff_summary_card(
 
             if let Some(dir) = dir_name {
                 left_info = left_info.child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(dir),
+                    text_el(11.0, theme.fg_muted, dir)
+                        .ellipsis()
+                        .font_family(theme.mono_font_family.clone()),
                 );
             }
 
-            let mut file_header = div()
+            let mut file_header = h_between()
                 .id(SharedString::from(format!("{file_key}-row")))
                 .debug_selector(move || format!("diff-file-row:{row_selector_key}"))
                 .group(row_group)
-                .flex()
-                .items_center()
-                .justify_between()
                 .gap(px(8.0))
                 .h(px(34.0))
                 .px(px(14.0))
@@ -304,10 +253,7 @@ fn render_diff_summary_card(
                 .hover(move |s| s.bg(header_hover))
                 .child(left_info)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                    h_stack(6.0)
                         .flex_shrink_0()
                         .child(quick_actions)
                         .child(render_diff_stat_counts(
@@ -350,62 +296,41 @@ fn render_diff_summary_card(
 
                 let diff_selector = file_key.clone();
 
-                file_list = file_list.child(
+                file_list = file_list.child(disclosure_reveal_box(
+                    move || format!("diff-file-reveal:{diff_selector}"),
+                    format!("{file_key}-reveal"),
+                    file_disclosure,
                     div()
                         .w_full()
-                        .debug_selector(move || format!("diff-file-reveal:{diff_selector}"))
-                        .child(
-                            file_disclosure.reveal(
-                                format!("{file_key}-reveal"),
-                                div()
-                                    .w_full()
-                                    .border_t_1()
-                                    .border_color(theme.border_subtle)
-                                    .child(render_diff_card(
-                                        file,
-                                        &diff_ctx,
-                                        pending_highlights,
-                                        cx,
-                                    )),
-                            ),
-                        ),
-                );
+                        .border_t_1()
+                        .border_color(theme.border_subtle)
+                        .child(render_diff_card(file, &diff_ctx, pending_highlights, cx)),
+                ));
             }
         }
 
         if remaining_count > 0 {
             let show_more_key = row.key.clone();
             let show_more_selector = row.key.clone();
-            let show_more_hover_fg = theme.fg_primary;
 
-            let mut show_more_btn = div()
-                .id(SharedString::from(format!("{}-show-more-files", row.key)))
-                .debug_selector(move || format!("diff-show-more:{show_more_selector}"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .h(px(32.0))
-                .rounded_b(px(11.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(header_hover).text_color(show_more_hover_fg))
-                .child(tr!(cx, "chat.show_more_files", count = remaining_count));
+            let mut show_more_btn = expand_footer_bar(
+                SharedString::from(format!("{}-show-more-files", row.key)),
+                move || format!("diff-show-more:{show_more_selector}"),
+                tr!(cx, "chat.show_more_files", count = remaining_count),
+                None,
+                32.0,
+                12.0,
+                theme.fg_muted,
+                header_hover,
+                Some(theme.fg_primary),
+                theme,
+            )
+            .rounded_b(px(11.0));
 
             if let Some(on_show_all) = ctx.on_show_all_files.as_ref().map(Rc::clone) {
-                show_more_btn = show_more_btn
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        on_show_all(show_more_key.clone(), window, cx);
-                    });
+                show_more_btn = on_stop_click(show_more_btn, true, move |_ev, window, cx| {
+                    on_show_all(show_more_key.clone(), window, cx);
+                });
             }
 
             file_list = file_list.child(show_more_btn);
@@ -413,12 +338,12 @@ fn render_diff_summary_card(
 
         let footer_selector = row.key.clone();
 
-        card = card.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("diff-footer-reveal:{footer_selector}"))
-                .child(disclosure.reveal(format!("{}-footer-reveal", row.key), file_list)),
-        );
+        card = card.child(disclosure_reveal_box(
+            move || format!("diff-footer-reveal:{footer_selector}"),
+            format!("{}-footer-reveal", row.key),
+            disclosure,
+            file_list,
+        ));
     }
 
     card.into_any_element()
@@ -427,7 +352,6 @@ fn render_diff_summary_card(
 fn render_micro_action_row(
     row: &TurnFooterRow,
     ctx: &TurnFooterRenderContext<'_>,
-    _theme: &Theme,
     cx: &App,
 ) -> AnyElement {
     let row_key = row.key.clone();
@@ -455,10 +379,8 @@ fn render_micro_action_row(
                     copy_tooltip.clone(),
                 );
 
-                if let Some(on_copy_turn) = on_copy_turn.as_ref().map(Rc::clone) {
-                    copy_item = copy_item.with_on_click(move |_event, window, cx| {
-                        on_copy_turn(turn, window, cx);
-                    });
+                if let Some(cb) = on_copy_turn.as_ref().map(Rc::clone) {
+                    copy_item = copy_item.with_on_click(move |_ev, w, cx| cb(turn, w, cx));
                 }
 
                 items.push(copy_item);
@@ -471,10 +393,8 @@ fn render_micro_action_row(
             )
             .with_debug_selector(format!("turn-fork:{row_key_lazy}"));
 
-            if let Some(on_fork) = on_fork.as_ref().map(Rc::clone) {
-                fork_item = fork_item.with_on_click(move |_event, window, cx| {
-                    on_fork(turn, window, cx);
-                });
+            if let Some(cb) = on_fork.as_ref().map(Rc::clone) {
+                fork_item = fork_item.with_on_click(move |_ev, w, cx| cb(turn, w, cx));
             }
 
             items.push(fork_item);
@@ -497,20 +417,20 @@ pub fn format_exact_timestamp(timestamp_ms: u64, now_ms: u64) -> Option<SharedSt
         return None;
     }
 
-    let ts_millis = i64::try_from(timestamp_ms).ok()?;
-    let dt = DateTime::from_timestamp_millis(ts_millis)?.with_timezone(&Local);
+    let dt =
+        DateTime::from_timestamp_millis(i64::try_from(timestamp_ms).ok()?)?.with_timezone(&Local);
     let now = i64::try_from(now_ms)
         .ok()
         .and_then(DateTime::from_timestamp_millis)
         .map(|instant| instant.with_timezone(&Local));
 
-    let formatted = match now {
-        Some(now_dt) if dt.date_naive() == now_dt.date_naive() => dt.format("%H:%M").to_string(),
-        Some(now_dt) if dt.year() == now_dt.year() => dt.format("%m-%d %H:%M").to_string(),
-        _ => dt.format("%Y-%m-%d %H:%M").to_string(),
+    let fmt = match now {
+        Some(now_dt) if dt.date_naive() == now_dt.date_naive() => "%H:%M",
+        Some(now_dt) if dt.year() == now_dt.year() => "%m-%d %H:%M",
+        _ => "%Y-%m-%d %H:%M",
     };
 
-    Some(SharedString::from(formatted))
+    Some(SharedString::from(dt.format(fmt).to_string()))
 }
 
 #[cfg(test)]
@@ -520,34 +440,17 @@ mod tests {
     #[test]
     fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
         assert_eq!(format_exact_timestamp(0, 1_700_000_000_000), None);
-
-        // Mid-year anchor avoids timezone date-boundary edge cases across UTC-12..UTC+14.
         let now_ms: u64 = 1_750_000_000_000;
 
-        let same_day = format_exact_timestamp(now_ms, now_ms).expect("same-day timestamp");
-        assert_eq!(same_day.len(), 5, "expected HH:MM, got {same_day}");
-        assert_eq!(same_day.matches(':').count(), 1);
-        assert!(!same_day.contains('-'));
-
-        // 10 days earlier in June stays in the same local year on a different local date.
-        let earlier_same_year_ms = now_ms - 10 * 86_400 * 1000;
-        let same_year =
-            format_exact_timestamp(earlier_same_year_ms, now_ms).expect("same-year timestamp");
-        assert_eq!(same_year.len(), 11, "expected MM-DD HH:MM, got {same_year}");
-        assert_eq!(same_year.matches('-').count(), 1);
-        assert_eq!(same_year.matches(':').count(), 1);
-
-        // 400 days earlier crosses into the prior local year everywhere.
-        let prior_year_ms = now_ms - 400 * 86_400 * 1000;
-        let prior_year =
-            format_exact_timestamp(prior_year_ms, now_ms).expect("prior-year timestamp");
-
-        assert_eq!(
-            prior_year.len(),
-            16,
-            "expected YYYY-MM-DD HH:MM, got {prior_year}"
-        );
-        assert_eq!(prior_year.matches('-').count(), 2);
-        assert_eq!(prior_year.matches(':').count(), 1);
+        for (ts, expected_len, dashes) in [
+            (now_ms, 5, 0),
+            (now_ms - 10 * 86_400 * 1000, 11, 1),
+            (now_ms - 400 * 86_400 * 1000, 16, 2),
+        ] {
+            let formatted = format_exact_timestamp(ts, now_ms).expect("formatted timestamp");
+            assert_eq!(formatted.len(), expected_len, "got {formatted}");
+            assert_eq!(formatted.matches('-').count(), dashes);
+            assert_eq!(formatted.matches(':').count(), 1);
+        }
     }
 }

@@ -41,7 +41,10 @@ use nmd_protocol::chat::{
     UrlPrompt,
 };
 use nmd_protocol::trust::RepoScriptApprovalMode;
-use nmd_ui::{Disableable, Icon, IconButton, IconName, SurfaceRim, Theme, UiSize, blend_hsla};
+use nmd_ui::{
+    Disableable, Icon, IconButton, IconName, SurfaceRim, Theme, UiSize, blend_hsla, h_stack,
+    v_flex, v_stack,
+};
 
 use crate::plan_card::PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX;
 
@@ -79,10 +82,8 @@ pub struct PromptSubagentContext {
 }
 
 pub(super) fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme) -> Div {
-    div()
+    v_flex()
         .relative()
-        .flex()
-        .flex_col()
         .w_full()
         .rounded(px(14.0))
         .border_1()
@@ -93,6 +94,51 @@ pub(super) fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme
             px(14.0),
             theme.surface_specular_top,
         ))
+}
+
+pub(super) fn prompt_card_box(border_color: Hsla, theme: &Theme) -> Div {
+    prompt_card_shell(border_color, theme.elevated_surface(), theme)
+        .gap(px(8.0))
+        .p(px(12.0))
+}
+
+pub(super) fn prompt_code_box(theme: &Theme) -> Div {
+    div()
+        .w_full()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_code)
+}
+
+pub(super) fn prompt_footer_row(wrap: bool) -> Div {
+    let row = h_stack(6.0).justify_end().pt(px(2.0));
+    if wrap { row.flex_wrap() } else { row }
+}
+
+pub(super) fn debug_wrap(selector: impl Fn() -> String + 'static, child: impl IntoElement) -> Div {
+    div().debug_selector(selector).child(child)
+}
+
+pub(super) fn render_callout_line(
+    icon: IconName,
+    color: Hsla,
+    text: impl Into<SharedString>,
+) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(6.0))
+        .text_size(px(11.5))
+        .line_height(px(16.0))
+        .text_color(color)
+        .child(
+            div()
+                .pt(px(2.0))
+                .flex_shrink_0()
+                .child(Icon::new(icon).size(px(12.0)).color(color)),
+        )
+        .child(div().flex_1().min_w_0().child(text.into()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,11 +154,8 @@ pub(super) fn render_dismissible_prompt_header(
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> Div {
-    let mut title_row = div()
-        .flex()
+    let title_row = h_stack(6.0)
         .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
         .min_w_0()
         .child(
             div()
@@ -120,11 +163,8 @@ pub(super) fn render_dismissible_prompt_header(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
                 .child(title),
-        );
-
-    for badge in badges {
-        title_row = title_row.child(badge);
-    }
+        )
+        .children(badges);
 
     div()
         .flex()
@@ -145,31 +185,24 @@ pub(super) fn render_dismissible_prompt_header(
                         .child(Icon::new(icon).size(px(14.0)).color(icon_color)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(title_row)
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.fg_secondary)
-                                .child(subtitle),
-                        ),
+                    v_stack(2.0).min_w_0().flex_1().child(title_row).child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.fg_secondary)
+                            .child(subtitle),
+                    ),
                 ),
         )
         .child(
-            div().debug_selector(cancel_selector).flex_shrink_0().child(
+            debug_wrap(
+                cancel_selector,
                 IconButton::new(cancel_id, IconName::X)
                     .size(UiSize::Xs)
                     .ghost()
                     .disabled(submitting)
-                    .on_click(move |_event, window, cx| {
-                        on_cancel(window, cx);
-                    }),
-            ),
+                    .on_click(move |_, window, cx| on_cancel(window, cx)),
+            )
+            .flex_shrink_0(),
         )
 }
 
@@ -184,10 +217,7 @@ pub(super) fn render_subagent_pill(
         return None;
     }
 
-    let base = div()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
+    let base = h_stack(4.0)
         .flex_shrink_0()
         .px(px(7.0))
         .py(px(1.5))
@@ -213,10 +243,8 @@ pub(super) fn render_subagent_pill(
             .debug_selector(move || format!("prompt-subagent-pill:{}", selector_id.as_str()))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(move |_event, window, cx| {
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open_cb(target_id.clone(), window, cx);
             })
@@ -227,7 +255,7 @@ pub(super) fn render_subagent_pill(
     Some(base.into_any_element())
 }
 
-/// Estimates additional height needed above the composer card for active prompt cards and `PlanBar`.
+/// Estimates additional height needed above the composer for active prompt cards and `PlanBar`.
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_prompt_stack_height(
     pending_permissions: &[PermissionPrompt],
@@ -262,33 +290,31 @@ pub fn estimate_prompt_stack_height(
     }
 
     if let Some(question) = pending_questions.first() {
-        if let Some(body_height) = question_body_height_px {
-            cards_height += 44.0 + body_height.max(0.0);
+        cards_height += if let Some(body_height) = question_body_height_px {
+            44.0 + body_height.max(0.0)
         } else if question_collapsed {
-            cards_height += 44.0;
+            44.0
         } else if let Some(field) = question.questions.first() {
             let option_rows = match field.input_type {
-                QuestionFieldType::Boolean => 2usize,
+                QuestionFieldType::Boolean => 2,
                 QuestionFieldType::SingleSelect | QuestionFieldType::MultiSelect => {
                     field.options.len() + usize::from(field.allow_other)
                 }
                 QuestionFieldType::Text
                 | QuestionFieldType::Number
-                | QuestionFieldType::Integer => 1usize,
+                | QuestionFieldType::Integer => 1,
             };
 
-            cards_height += (136.0 + (option_rows.min(4) as f32) * 44.0).min(330.0);
+            (136.0 + (option_rows.min(4) as f32) * 44.0).min(330.0)
         } else {
-            cards_height += 140.0;
-        }
+            140.0
+        };
 
         card_count += 1;
     }
 
-    for _ in pending_urls {
-        cards_height += 152.0;
-        card_count += 1;
-    }
+    cards_height += pending_urls.len() as f32 * 152.0;
+    card_count += pending_urls.len();
 
     if card_count > 1 {
         cards_height += (card_count - 1) as f32 * 8.0;
