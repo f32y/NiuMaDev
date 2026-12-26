@@ -5,151 +5,111 @@ use std::time::Duration;
 
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_chat::agent_client::{
-    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, PromptOutcome,
-    PromptStopReason, PromptSubmission, ToolCallUpdateData,
+    BoxFuture, ClientCapabilities, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
+    ToolCallUpdateData,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::AgentClientFactory;
-use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+use nmd_chat::test_support::{
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript,
+};
 use nmd_protocol::chat::{
     SlashCommand, SubagentStopOutcome, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType,
     ToolLocation,
 };
-use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 
-pub(super) struct MockStreamingClient {
-    events_tx: mpsc::UnboundedSender<ClientEvent>,
-}
-
-impl TestAgentClient for MockStreamingClient {
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let tx = self.events_tx.clone();
-
-        Box::pin(async move {
-            let _ = tx.send(ClientEvent::ThoughtTextDelta {
-                delta: "Analyzing repository layout".to_string(),
-            });
-            let tool_id = ToolCallId::from("tc-edit-1");
-
-            let _ = tx.send(ClientEvent::ToolCallStarted {
-                tool_call_id: tool_id.clone(),
-                name: "edit_file".to_string(),
-                title: "Edit src/lib.rs".to_string(),
-                tool_kind: ToolCallType::Edit,
-                status: ToolCallStatus::InProgress,
-                locations: vec![ToolLocation {
-                    path: "src/lib.rs".to_string(),
-                    line: Some(1),
-                }],
-                input_text: None,
-            });
-
-            let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                tool_call_id: tool_id,
-                status: Some(ToolCallStatus::Completed),
-                diffs: vec![ToolDiff {
-                    path: "src/lib.rs".to_string(),
-                    old_text: Some("pub fn old() {}\n".to_string()),
-                    new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
-                    change_type: Some(ToolDiffChangeType::Edited),
-                    truncated: None,
-                    precomputed: None,
-                }],
-                output_text: Some("Applied edit".to_string()),
-                exit_code: Some(0),
-                ..ToolCallUpdateData::default()
-            }));
-
-            let _ = tx.send(ClientEvent::AssistantTextDelta {
-                delta: "Done updating `src/lib.rs`.".to_string(),
-            });
-            sleep(Duration::from_millis(15)).await;
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
-        })
-    }
-}
-
 pub(super) fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
-    simple_client_factory(|events_tx| MockStreamingClient { events_tx })
-}
+    let (factory, _handle) = ScriptedAgentClient::builder()
+        .default_turn(|_sub| {
+            TurnScript::custom(|_sub, tx| async move {
+                let _ = tx.send(ClientEvent::ThoughtTextDelta {
+                    delta: "Analyzing repository layout".to_string(),
+                });
+                let tool_id = ToolCallId::from("tc-edit-1");
 
-pub(super) struct MockCaptureClient {
-    events_tx: mpsc::UnboundedSender<ClientEvent>,
-    captured: Arc<Mutex<Vec<PromptSubmission>>>,
-}
+                let _ = tx.send(ClientEvent::ToolCallStarted {
+                    tool_call_id: tool_id.clone(),
+                    name: "edit_file".to_string(),
+                    title: "Edit src/lib.rs".to_string(),
+                    tool_kind: ToolCallType::Edit,
+                    status: ToolCallStatus::InProgress,
+                    locations: vec![ToolLocation {
+                        path: "src/lib.rs".to_string(),
+                        line: Some(1),
+                    }],
+                    input_text: None,
+                });
 
-impl TestAgentClient for MockCaptureClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
-        Box::pin(async {
-            Ok(InitializeOutcome {
-                agent_name: Some("CaptureMock".to_string()),
-                agent_version: Some("1.0".to_string()),
-                capabilities: ClientCapabilities {
-                    supports_images: true,
-                    ..ClientCapabilities::default()
-                },
+                let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                    tool_call_id: tool_id,
+                    status: Some(ToolCallStatus::Completed),
+                    diffs: vec![ToolDiff {
+                        path: "src/lib.rs".to_string(),
+                        old_text: Some("pub fn old() {}\n".to_string()),
+                        new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
+                        change_type: Some(ToolDiffChangeType::Edited),
+                        truncated: None,
+                        precomputed: None,
+                    }],
+                    output_text: Some("Applied edit".to_string()),
+                    exit_code: Some(0),
+                    ..ToolCallUpdateData::default()
+                }));
+
+                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "Done updating `src/lib.rs`.".to_string(),
+                });
+                sleep(Duration::from_millis(15)).await;
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
             })
         })
-    }
+        .build_factory();
 
-    fn start_chat(
-        &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async {
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from("ext-capture-1"),
-                config_options: Vec::new(),
-                commands: vec![
-                    SlashCommand::command("review", "Review current changes"),
-                    SlashCommand::command("compact", "Summarize conversation context"),
-                ],
-            })
-        })
-    }
-
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let tx = self.events_tx.clone();
-        let captured = Arc::clone(&self.captured);
-
-        Box::pin(async move {
-            let reply = format!("Reply to: {}", submission.text);
-            captured.lock().push(submission);
-            let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
-            sleep(Duration::from_millis(15)).await;
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
-        })
-    }
+    factory
 }
 
 pub(super) fn mock_capture_factory(
     captured: Arc<Mutex<Vec<PromptSubmission>>>,
 ) -> Arc<dyn AgentClientFactory> {
-    simple_client_factory(move |events_tx| MockCaptureClient {
-        events_tx,
-        captured: Arc::clone(&captured),
-    })
+    let (factory, _handle) = ScriptedAgentClient::builder()
+        .external_chat_id("ext-capture-1")
+        .capabilities(ClientCapabilities {
+            supports_images: true,
+            ..ClientCapabilities::default()
+        })
+        .commands(vec![
+            SlashCommand::command("review", "Review current changes"),
+            SlashCommand::command("compact", "Summarize conversation context"),
+        ])
+        .default_turn(move |_sub| {
+            let captured = Arc::clone(&captured);
+
+            TurnScript::custom(move |submission, tx| {
+                let captured = Arc::clone(&captured);
+
+                async move {
+                    let reply = format!("Reply to: {}", submission.text);
+                    captured.lock().push(submission);
+                    let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
+                    sleep(Duration::from_millis(15)).await;
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                }
+            })
+        })
+        .build_factory();
+
+    factory
 }
 
 pub(super) struct ScriptedSubagentState {

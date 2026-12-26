@@ -1,18 +1,14 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
-use nmd_chat::agent_client::{BoxFuture, ChatSessionStart, SharedAgentClient};
-use nmd_chat::error::ChatError;
+use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig, CreateChatRequest};
-use nmd_chat::test_support::{TestAgentClient, fn_client_factory};
+use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt};
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{ModelDiscoverySource, ModelOptionDescriptor};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::{
     AcpProviderOptions, CodexProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
 };
@@ -21,7 +17,6 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinHandle;
 
 fn make_provider(id: &str, options: ProviderOptions) -> ProviderConfig {
@@ -90,80 +85,49 @@ async fn spawn_static_json_server(
 #[tokio::test]
 async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_across_live_sessions()
 {
-    struct MockDiscoveryClient;
-
-    impl TestAgentClient for MockDiscoveryClient {
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-cli-1"),
-                    config_options: vec![
-                        ChatConfigOption::select(
-                            "model",
-                            "Model",
-                            "cli-model-a",
-                            vec![
-                                ConfigSelectOption::new("cli-model-a", "CLI Model A"),
-                                ConfigSelectOption::new("cli-model-b", "CLI Model B"),
-                            ],
-                        ),
-                        ChatConfigOption::select(
-                            "thought_level",
-                            "Effort",
-                            "high",
-                            vec![
-                                ConfigSelectOption::new("low", "Low"),
-                                ConfigSelectOption::new("high", "High"),
-                            ],
-                        ),
-                    ],
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            config_id: String,
-            value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-            Box::pin(async move {
-                if config_id == "model" && value == "cli-model-b" {
-                    return Ok(vec![ChatConfigOption::select(
-                        "model",
-                        "Model",
-                        "cli-model-b",
-                        vec![
-                            ConfigSelectOption::new("cli-model-a", "CLI Model A"),
-                            ConfigSelectOption::new("cli-model-b", "CLI Model B"),
-                        ],
-                    )]);
-                }
-
-                Ok(Vec::new())
-            })
-        }
-    }
-
     let tmp = tempdir().expect("tempdir");
     let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(tmp.path().join("blobs")).expect("blobs"));
     let html = Arc::new(HtmlRenderStore::open(tmp.path().join("html")).expect("html"));
 
-    let cli_spawns = Arc::new(AtomicUsize::new(0));
-    let cli_spawns_ref = Arc::clone(&cli_spawns);
+    let (factory, client_handle) = ScriptedAgentClient::builder()
+        .external_chat_id("ext-cli-1")
+        .config_options(vec![
+            ChatConfigOption::select(
+                "model",
+                "Model",
+                "cli-model-a",
+                vec![
+                    ConfigSelectOption::new("cli-model-a", "CLI Model A"),
+                    ConfigSelectOption::new("cli-model-b", "CLI Model B"),
+                ],
+            ),
+            ChatConfigOption::select(
+                "thought_level",
+                "Effort",
+                "high",
+                vec![
+                    ConfigSelectOption::new("low", "Low"),
+                    ConfigSelectOption::new("high", "High"),
+                ],
+            ),
+        ])
+        .on_set_config_option(|config_id, value, _opts| {
+            if config_id == "model" && value == "cli-model-b" {
+                return Ok(vec![ChatConfigOption::select(
+                    "model",
+                    "Model",
+                    "cli-model-b",
+                    vec![
+                        ConfigSelectOption::new("cli-model-a", "CLI Model A"),
+                        ConfigSelectOption::new("cli-model-b", "CLI Model B"),
+                    ],
+                )]);
+            }
 
-    let factory = fn_client_factory(move |_req| {
-        cli_spawns_ref.fetch_add(1, Ordering::SeqCst);
-        let (_tx, rx) = unbounded_channel();
-        Ok((Arc::new(MockDiscoveryClient) as SharedAgentClient, rx))
-    });
+            Ok(Vec::new())
+        })
+        .build_factory();
 
     let mut cfg = ChatRuntimeConfig::new(db, blobs, html);
     cfg.client_factory = Some(factory);
@@ -209,7 +173,7 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
     ok_server.abort();
     assert_eq!(ok_outcome.source, ModelDiscoverySource::CustomEndpoint);
     assert_eq!(ok_outcome.endpoint_error, None);
-    assert_eq!(cli_spawns.load(Ordering::SeqCst), 0);
+    assert_eq!(client_handle.spawn_count(), 0);
     assert_eq!(ok_outcome.models.len(), 2);
     assert_eq!(ok_outcome.models[0].slug, "ep-model-1");
     assert_eq!(

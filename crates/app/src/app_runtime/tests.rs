@@ -210,96 +210,9 @@ fn background_task_output_loader_reads_direct_file_uri_and_preview_fallback() {
 #[tokio::test]
 async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tolerates_stale_saved_model()
  {
-    use nmd_chat::agent_client::{BoxFuture, ChatSessionStart, PromptOutcome, PromptSubmission};
     use nmd_chat::error::ChatError;
-    use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
-    use nmd_storage::mcp::McpServerConfig;
+    use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
     use nmd_storage::provider::{ClaudeProviderOptions, CustomModelEntry};
-
-    struct RejectingModelClient {
-        reject_error: Arc<Mutex<Option<(bool, String)>>>,
-        model_calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl TestAgentClient for RejectingModelClient {
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-claude-1"),
-                    config_options: vec![ChatConfigOption::select(
-                        "model",
-                        "Model",
-                        "default",
-                        vec![ConfigSelectOption::new("default", "Default (recommended)")],
-                    )],
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            _external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            Box::pin(async {
-                Err(ChatError::internal(
-                    "send_prompt must not be invoked when startup model switch fails",
-                ))
-            })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            config_id: String,
-            value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-            let reject_error = Arc::clone(&self.reject_error);
-            let model_calls = Arc::clone(&self.model_calls);
-
-            Box::pin(async move {
-                if config_id.eq_ignore_ascii_case("model") {
-                    model_calls.lock().push(value.clone());
-
-                    if let Some((is_auth, msg)) = reject_error.lock().clone() {
-                        return Err(if is_auth {
-                            ChatError::auth_required(msg)
-                        } else {
-                            ChatError::internal(msg)
-                        });
-                    }
-                }
-
-                Ok(Vec::new())
-            })
-        }
-    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::open_in_memory().expect("db");
@@ -315,10 +228,37 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
     let mut config = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
     let reject_error_for_factory = Arc::clone(&reject_error);
     let model_calls_for_factory = Arc::clone(&model_calls);
-    config.client_factory = Some(simple_client_factory(move |_tx| RejectingModelClient {
-        reject_error: Arc::clone(&reject_error_for_factory),
-        model_calls: Arc::clone(&model_calls_for_factory),
-    }));
+
+    let (factory, _handle) = ScriptedAgentClient::builder()
+        .external_chat_id("ext-claude-1")
+        .config_options(vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "default",
+            vec![ConfigSelectOption::new("default", "Default (recommended)")],
+        )])
+        .default_turn(|_| {
+            TurnScript::Fail(ChatError::internal(
+                "send_prompt must not be invoked when startup model switch fails",
+            ))
+        })
+        .on_set_config_option(move |config_id, value, _opts| {
+            if config_id.eq_ignore_ascii_case("model") {
+                model_calls_for_factory.lock().push(value);
+
+                if let Some((is_auth, msg)) = reject_error_for_factory.lock().clone() {
+                    return Err(if is_auth {
+                        ChatError::auth_required(msg)
+                    } else {
+                        ChatError::internal(msg)
+                    });
+                }
+            }
+
+            Ok(Vec::new())
+        })
+        .build_factory();
+    config.client_factory = Some(factory);
 
     let runtime = ChatRuntime::start(config).await.expect("start runtime");
 
@@ -520,131 +460,43 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
 
 #[tokio::test]
 async fn startup_preserves_prestart_thought_level_when_provider_has_default_model() {
-    use nmd_chat::agent_client::{
-        BoxFuture, ChatSessionStart, PromptOutcome, PromptStopReason, PromptSubmission,
-    };
-    use nmd_chat::error::ChatError;
-    use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
-    use nmd_storage::mcp::McpServerConfig;
+    use nmd_chat::agent_client::SharedAgentClient;
+    use nmd_chat::test_support::{ScriptedAgentClient, fn_client_factory};
     use nmd_storage::provider::CodexProviderOptions;
 
-    struct CodexStartupClient {
-        boot_model: String,
-        boot_effort: String,
-        current_model: Arc<Mutex<String>>,
-        current_effort: Arc<Mutex<String>>,
-        config_calls: Arc<Mutex<Vec<(String, String)>>>,
-    }
-
-    impl CodexStartupClient {
-        fn build_options(&self) -> Vec<ChatConfigOption> {
-            vec![
-                ChatConfigOption::select(
-                    "mode",
-                    "Mode",
-                    "auto",
-                    vec![
-                        ConfigSelectOption::new("auto", "Auto"),
-                        ConfigSelectOption::new("plan", "Plan"),
-                    ],
-                ),
-                ChatConfigOption::select(
-                    "model",
-                    "Model",
-                    self.current_model.lock().clone(),
-                    vec![
-                        ConfigSelectOption::new("gpt-5.3-codex", "GPT-5.3 Codex"),
-                        ConfigSelectOption::new("gpt-5.4", "GPT-5.4"),
-                    ],
-                ),
-                ChatConfigOption::select(
-                    "thought_level",
-                    "Reasoning",
-                    self.current_effort.lock().clone(),
-                    vec![
-                        ConfigSelectOption::new("low", "Low"),
-                        ConfigSelectOption::new("medium", "Medium"),
-                        ConfigSelectOption::new("high", "High"),
-                        ConfigSelectOption::new("xhigh", "Extra High"),
-                    ],
-                ),
-            ]
-        }
-    }
-
-    impl TestAgentClient for CodexStartupClient {
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            *self.current_model.lock() = self.boot_model.clone();
-            *self.current_effort.lock() = self.boot_effort.clone();
-            let options = self.build_options();
-
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("thread-codex-1"),
-                    config_options: options,
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            _external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            Box::pin(async {
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            config_id: String,
-            value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-            self.config_calls
-                .lock()
-                .push((config_id.clone(), value.clone()));
-
-            if config_id == "model" {
-                *self.current_model.lock() = value;
-            } else if config_id == "thought_level" {
-                *self.current_effort.lock() = value;
-            }
-
-            let options = self.build_options();
-            Box::pin(async move { Ok(options) })
-        }
-    }
+    let build_options = |model: String, effort: String| {
+        vec![
+            ChatConfigOption::select(
+                "mode",
+                "Mode",
+                "auto",
+                vec![
+                    ConfigSelectOption::new("auto", "Auto"),
+                    ConfigSelectOption::new("plan", "Plan"),
+                ],
+            ),
+            ChatConfigOption::select(
+                "model",
+                "Model",
+                model,
+                vec![
+                    ConfigSelectOption::new("gpt-5.3-codex", "GPT-5.3 Codex"),
+                    ConfigSelectOption::new("gpt-5.4", "GPT-5.4"),
+                ],
+            ),
+            ChatConfigOption::select(
+                "thought_level",
+                "Reasoning",
+                effort,
+                vec![
+                    ConfigSelectOption::new("low", "Low"),
+                    ConfigSelectOption::new("medium", "Medium"),
+                    ConfigSelectOption::new("high", "High"),
+                    ConfigSelectOption::new("xhigh", "Extra High"),
+                ],
+            ),
+        ]
+    };
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::open_in_memory().expect("db");
@@ -659,17 +511,26 @@ async fn startup_preserves_prestart_thought_level_when_provider_has_default_mode
     let boot_effort_for_factory = Arc::clone(&boot_effort);
     let config_calls_for_factory = Arc::clone(&config_calls);
 
-    config.client_factory = Some(simple_client_factory(move |_tx| {
+    config.client_factory = Some(fn_client_factory(move |_req| {
         let bm = boot_model_for_factory.lock().clone();
         let be = boot_effort_for_factory.lock().clone();
+        let calls = Arc::clone(&config_calls_for_factory);
 
-        CodexStartupClient {
-            boot_model: bm.clone(),
-            boot_effort: be.clone(),
-            current_model: Arc::new(Mutex::new(bm)),
-            current_effort: Arc::new(Mutex::new(be)),
-            config_calls: Arc::clone(&config_calls_for_factory),
-        }
+        let (client, rx, _handle) = ScriptedAgentClient::builder()
+            .external_chat_id("thread-codex-1")
+            .config_options(build_options(bm, be))
+            .on_set_config_option(move |config_id, value, opts| {
+                calls.lock().push((config_id.clone(), value.clone()));
+
+                if let Some(opt) = opts.iter_mut().find(|o| o.id == config_id) {
+                    opt.current_value = value;
+                }
+
+                Ok(opts.clone())
+            })
+            .build();
+
+        Ok((Arc::new(client) as SharedAgentClient, rx))
     }));
 
     let runtime = ChatRuntime::start(config).await.expect("start runtime");
@@ -875,98 +736,10 @@ async fn startup_preserves_prestart_thought_level_when_provider_has_default_mode
 
 #[tokio::test]
 async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_thought_id() {
-    use nmd_chat::agent_client::{
-        BoxFuture, ChatSessionStart, PromptOutcome, PromptStopReason, PromptSubmission,
-    };
-    use nmd_chat::error::ChatError;
-    use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+    use nmd_chat::agent_client::SharedAgentClient;
+    use nmd_chat::test_support::{ScriptedAgentClient, fn_client_factory};
     use nmd_protocol::chat::{ChatConfigOptionCategory, ChatConfigOptionType};
-    use nmd_storage::mcp::McpServerConfig;
     use nmd_storage::provider::ClaudeProviderOptions;
-
-    struct StartupOptionsClient {
-        initial_options: Vec<ChatConfigOption>,
-        options: Arc<Mutex<Vec<ChatConfigOption>>>,
-        config_calls: Arc<Mutex<Vec<(String, String)>>>,
-    }
-
-    impl TestAgentClient for StartupOptionsClient {
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            *self.options.lock() = self.initial_options.clone();
-            let options = self.initial_options.clone();
-
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-session-1"),
-                    config_options: options,
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            _external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            Box::pin(async {
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            config_id: String,
-            value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-            self.config_calls
-                .lock()
-                .push((config_id.clone(), value.clone()));
-
-            let snapshot = {
-                let mut guard = self.options.lock();
-
-                for opt in guard.iter_mut() {
-                    if opt.id.eq_ignore_ascii_case(&config_id) {
-                        opt.current_value = value.clone();
-                    }
-                }
-
-                guard.clone()
-            };
-
-            Box::pin(async move { Ok(snapshot) })
-        }
-    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::open_in_memory().expect("db");
@@ -979,13 +752,27 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
     let init_opts_for_factory = Arc::clone(&next_initial_options);
     let config_calls_for_factory = Arc::clone(&config_calls);
 
-    config.client_factory = Some(simple_client_factory(move |_tx| {
+    config.client_factory = Some(fn_client_factory(move |_req| {
         let initial = init_opts_for_factory.lock().clone();
-        StartupOptionsClient {
-            initial_options: initial.clone(),
-            options: Arc::new(Mutex::new(initial)),
-            config_calls: Arc::clone(&config_calls_for_factory),
-        }
+        let calls = Arc::clone(&config_calls_for_factory);
+
+        let (client, rx, _handle) = ScriptedAgentClient::builder()
+            .external_chat_id("ext-session-1")
+            .config_options(initial)
+            .on_set_config_option(move |config_id, value, opts| {
+                calls.lock().push((config_id.clone(), value.clone()));
+
+                for opt in opts.iter_mut() {
+                    if opt.id.eq_ignore_ascii_case(&config_id) {
+                        opt.current_value = value.clone();
+                    }
+                }
+
+                Ok(opts.clone())
+            })
+            .build();
+
+        Ok((Arc::new(client) as SharedAgentClient, rx))
     }));
 
     let runtime = ChatRuntime::start(config).await.expect("start runtime");

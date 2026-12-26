@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use super::super::*;
-use super::{ActiveChatHarness, ImmediateReplyClient, recv_phase_patch, user_msg_item};
+use super::{ActiveChatHarness, immediate_reply_client, recv_phase_patch, user_msg_item};
 use crate::agent_client::{
     BoxFuture, InlineImageSource, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
     TurnUsageMetricsScope,
@@ -19,8 +19,7 @@ use crate::test_support::{ScriptedAgentClient, TurnScript};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(ImmediateReplyClient { events_tx });
+    let (client, events_rx, _handle) = immediate_reply_client();
 
     let opened = ActiveChatHarness::new("chat-drain", "ws-drain", ProviderType::Codex)
         .without_seed()
@@ -558,10 +557,7 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
         assert_eq!(active.coalesce_ms.load(Ordering::Relaxed), 33);
     }
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
-        events_tx: events_tx.clone(),
-    });
+    let (client, events_rx, handle) = immediate_reply_client();
 
     active.attach_client(
         ExternalChatId::from("ext-atomic"),
@@ -572,11 +568,9 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
 
     assert!(active.is_live());
 
-    events_tx
-        .send(ClientEvent::Disconnected {
-            reason: "eof".to_string(),
-        })
-        .expect("send disconnect");
+    handle.emit(ClientEvent::Disconnected {
+        reason: "eof".to_string(),
+    });
 
     timeout(Duration::from_secs(2), async {
         while active.is_live() {
@@ -724,10 +718,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
 
 #[tokio::test]
 async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
-        events_tx: events_tx.clone(),
-    });
+    let (client, events_rx, handle) = immediate_reply_client();
 
     let opened =
         ActiveChatHarness::new("chat-lockfree-status", "ws-lockfree", ProviderType::Claude)
@@ -758,11 +749,11 @@ async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
         assert!(!active.is_likely_local_external_write(now_ms()));
     }
 
-    assert!(!events_tx.is_closed());
+    assert!(!handle.is_event_channel_closed());
     drop(active);
 
     timeout(Duration::from_secs(2), async {
-        while !events_tx.is_closed() {
+        while !handle.is_event_channel_closed() {
             sleep(Duration::from_millis(5)).await;
         }
     })

@@ -13,14 +13,12 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmd_app_core::HIDDEN_PUBLISHER_COALESCE_MS;
-use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
+use nmd_base::id::{ChatId, ProviderId, TranscriptItemId};
 use nmd_chat::agent_client::{
-    BoxFuture, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-    TurnUsageMetricsSample, TurnUsageMetricsScope,
+    ClientEvent, PromptOutcome, PromptStopReason, TurnUsageMetricsSample, TurnUsageMetricsScope,
 };
-use nmd_chat::error::ChatError;
 use nmd_chat::metrics_tracker::parse_cached_turn_metrics;
-use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
 use nmd_chat_ui::PreparedRow;
 use nmd_i18n::{ActiveLocale, ResolvedLocale};
 use nmd_protocol::chat::{
@@ -34,7 +32,7 @@ use nmd_storage::preferences::{
 use nmd_ui::{ActiveTheme, OverlayMotion, is_select_open};
 use parking_lot::Mutex;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::sleep;
 
 use super::super::test_support::{
@@ -1350,64 +1348,55 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mut TestAppContext) {
-    struct MetricsStreamClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        release_rx: Mutex<Option<oneshot::Receiver<()>>>,
-    }
-
-    impl TestAgentClient for MetricsStreamClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let events_tx = self.events_tx.clone();
-            let release_rx = self.release_rx.lock().take();
-
-            Box::pin(async move {
-                if let Some(rx) = release_rx {
-                    let _ = rx.await;
-                }
-
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "Streaming first token ".to_string(),
-                });
-                sleep(Duration::from_millis(60)).await;
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "and remaining response content.".to_string(),
-                });
-
-                let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
-                    scope: TurnUsageMetricsScope::Turn,
-                    call_id: None,
-                    total_input_tokens: Some(10_000),
-                    cached_read_tokens: Some(8_500),
-                    cache_write_tokens: Some(500),
-                    output_tokens: Some(120),
-                    decode_ms: None,
-                    cumulative_output_tokens: None,
-                    thought_tokens: None,
-                    api_ttft_ms: Some(340),
-                }));
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
     init_test_app(cx);
 
     let data_dir = TempDir::new().expect("data dir");
     let ws_dir = TempDir::new().expect("ws dir");
     let (release_tx, release_rx) = oneshot::channel();
-    let release_slot = Mutex::new(Some(release_rx));
-    let factory = simple_client_factory(move |events_tx| MetricsStreamClient {
-        events_tx,
-        release_rx: Mutex::new(release_slot.lock().take()),
-    });
+    let release_slot = Arc::new(Mutex::new(Some(release_rx)));
+
+    let (factory, _handle) = ScriptedAgentClient::builder()
+        .default_turn(move |_sub| {
+            let release_slot = Arc::clone(&release_slot);
+
+            TurnScript::custom(move |_sub, events_tx| {
+                let release_rx = release_slot.lock().take();
+
+                async move {
+                    if let Some(rx) = release_rx {
+                        let _ = rx.await;
+                    }
+
+                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "Streaming first token ".to_string(),
+                    });
+                    sleep(Duration::from_millis(60)).await;
+                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "and remaining response content.".to_string(),
+                    });
+
+                    let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
+                        scope: TurnUsageMetricsScope::Turn,
+                        call_id: None,
+                        total_input_tokens: Some(10_000),
+                        cached_read_tokens: Some(8_500),
+                        cache_write_tokens: Some(500),
+                        output_tokens: Some(120),
+                        decode_ms: None,
+                        cumulative_output_tokens: None,
+                        thought_tokens: None,
+                        api_ttft_ms: Some(340),
+                    }));
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                }
+            })
+        })
+        .build_factory();
+
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);

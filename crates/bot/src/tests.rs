@@ -10,11 +10,9 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId,
 };
+use nmd_chat::ChatRuntime;
 use nmd_chat::active_chat::PromptInjector;
-use nmd_chat::agent_client::{
-    BoxFuture, ClientCapabilities, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-    SharedAgentClient,
-};
+use nmd_chat::agent_client::{BoxFuture, ClientCapabilities, SharedAgentClient};
 use nmd_chat::host_events::{HostAttentionType, HostEvent};
 use nmd_chat::mcp::{
     BotMcpContext, BuiltinMcpEndpoint, BuiltinMcpGrant, HTML_RENDER_TOOL_NAME,
@@ -23,8 +21,7 @@ use nmd_chat::mcp::{
 use nmd_chat::runtime::{
     ChatRuntimeConfig, default_builtin_providers, ensure_default_providers_in_db,
 };
-use nmd_chat::test_support::TestAgentClient;
-use nmd_chat::{ChatError, ChatRuntime};
+use nmd_chat::test_support::{ScriptedAgentClient, TurnScript};
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
     BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
@@ -42,7 +39,7 @@ use nmd_storage::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, Database};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use crate::error::{BotError, BotResult};
@@ -775,37 +772,6 @@ fn item_validation_and_option_sanitization() {
     assert_eq!(sanitized.options, vec!["Yes", "No"]);
 }
 
-struct WakeRecordingClient {
-    events_tx: mpsc::UnboundedSender<ClientEvent>,
-    submissions: Arc<Mutex<Vec<String>>>,
-    prompt_notify: Arc<Notify>,
-}
-
-impl TestAgentClient for WakeRecordingClient {
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let events_tx = self.events_tx.clone();
-        let submissions = Arc::clone(&self.submissions);
-        let prompt_notify = Arc::clone(&self.prompt_notify);
-
-        Box::pin(async move {
-            submissions.lock().push(submission.text);
-            prompt_notify.notify_one();
-            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                delta: "Resuming task".to_string(),
-            });
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
-        })
-    }
-}
-
 #[tokio::test]
 async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
     let stack = TestBotStack::start().await;
@@ -836,15 +802,19 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         .chat_runtime
         .register_new_local_chat(chat_record, &provider);
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
     let submissions = Arc::new(Mutex::new(Vec::new()));
     let prompt_notify = Arc::new(Notify::new());
+    let submissions_cb = Arc::clone(&submissions);
+    let notify_cb = Arc::clone(&prompt_notify);
 
-    let mock_client: SharedAgentClient = Arc::new(WakeRecordingClient {
-        events_tx,
-        submissions: Arc::clone(&submissions),
-        prompt_notify: Arc::clone(&prompt_notify),
-    });
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .default_turn(move |submission| {
+            submissions_cb.lock().push(submission.text);
+            notify_cb.notify_one();
+            TurnScript::Reply("Resuming task".to_string())
+        })
+        .build();
+    let mock_client: SharedAgentClient = Arc::new(scripted);
 
     dormant_active.attach_client(
         ExternalChatId::from("ext-bot-items"),

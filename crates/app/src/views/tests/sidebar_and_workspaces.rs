@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui::{
@@ -13,11 +11,8 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{
     ChatId, ExternalChatId, ProviderId, TerminalProfileId, TranscriptItemId, WorkspaceId,
 };
-use nmd_chat::agent_client::{
-    BoxFuture, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-};
-use nmd_chat::error::ChatError;
-use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+use nmd_chat::agent_client::{ClientEvent, PromptOutcome, PromptStopReason};
+use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
 use nmd_chat_ui::PreparedRow;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem,
@@ -34,9 +29,7 @@ use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::provider::ProviderOptions;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_ui::{CollapsibleMotion, OverlayMotion};
-use parking_lot::Mutex;
 use tempfile::TempDir;
-use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 use super::super::settings_dialog::SettingsSection;
@@ -1697,71 +1690,45 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
 async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_locks_title(
     cx: &mut TestAppContext,
 ) {
-    struct AutoTitleClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        turn_count: AtomicUsize,
-        renamed_titles: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl TestAgentClient for AutoTitleClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let events_tx = self.events_tx.clone();
-            let turn = self.turn_count.fetch_add(1, Ordering::SeqCst);
-
-            Box::pin(async move {
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: format!("Reply {turn}"),
-                });
-
-                let next_title = if turn == 0 {
-                    "Refactor Auth Middleware"
-                } else {
-                    "Harness Late Override"
-                };
-
-                let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
-                    title: Some(next_title.to_string()),
-                    updated_at_ms: None,
-                });
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn rename_session(
-            &self,
-            _external_chat_id: ExternalChatId,
-            title: String,
-        ) -> BoxFuture<'_, ()> {
-            let renamed = Arc::clone(&self.renamed_titles);
-            Box::pin(async move {
-                renamed.lock().push(title);
-            })
-        }
-    }
-
     let data_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = data_dir.path().join("title-sync-repo");
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
-    let renamed_titles = Arc::new(Mutex::new(Vec::new()));
-    let renamed_for_factory = Arc::clone(&renamed_titles);
 
-    let bridge = AppRuntime::open_in_memory_with_factory(
-        data_dir.path(),
-        Some(simple_client_factory(move |events_tx| AutoTitleClient {
-            events_tx,
-            turn_count: AtomicUsize::new(0),
-            renamed_titles: Arc::clone(&renamed_for_factory),
-        })),
-    )
-    .expect("open bridge");
+    let (factory, client_handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::AssistantTextDelta {
+                    delta: "Reply 0".to_string(),
+                },
+                ClientEvent::SessionInfoUpdated {
+                    title: Some("Refactor Auth Middleware".to_string()),
+                    updated_at_ms: None,
+                },
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::AssistantTextDelta {
+                    delta: "Reply 1".to_string(),
+                },
+                ClientEvent::SessionInfoUpdated {
+                    title: Some("Harness Late Override".to_string()),
+                    updated_at_ms: None,
+                },
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .build_factory();
+
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("open bridge");
 
     init_test_app(cx);
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
@@ -1827,7 +1794,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 
     assert!(
         pump_until(visual_cx, |_| {
-            renamed_titles.lock().as_slice() == ["My Pinned Tab"]
+            client_handle.recorded_renames() == ["My Pinned Tab"]
         })
         .await,
         "manual rename must forward rename_session to the live harness client"
@@ -1891,7 +1858,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 
     assert!(
         pump_until(visual_cx, |_| {
-            renamed_titles.lock().as_slice() == ["My Pinned Tab", "Harness Late Override"]
+            client_handle.recorded_renames() == ["My Pinned Tab", "Harness Late Override"]
         })
         .await,
         "clearing custom_title must sync the restored auto title back to the live harness client"

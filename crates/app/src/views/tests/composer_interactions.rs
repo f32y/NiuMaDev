@@ -14,7 +14,9 @@ use nmd_chat::agent_client::{
     SharedAgentClient,
 };
 use nmd_chat::error::ChatError;
-use nmd_chat::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
+use nmd_chat::test_support::{
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript, fn_client_factory,
+};
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConfigSelectOption,
     ContextUsage, FileReference, FileReferenceType, SlashCommand, TranscriptItem, UserMessageItem,
@@ -3907,51 +3909,41 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
     let release_signal = Arc::new(Mutex::new(Some(release_rx)));
     let signal_for_factory = Arc::clone(&release_signal);
 
-    struct HoldTurnClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        release_signal: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
-    }
+    let (factory, _handle) = ScriptedAgentClient::builder()
+        .default_turn(move |_sub| {
+            let signal = Arc::clone(&signal_for_factory);
 
-    impl TestAgentClient for HoldTurnClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let tx = self.events_tx.clone();
-            let signal = Arc::clone(&self.release_signal);
+            TurnScript::custom(move |submission, tx| {
+                let signal = Arc::clone(&signal);
 
-            Box::pin(async move {
-                if submission.text == "hold_turn" {
-                    let _ = tx.send(ClientEvent::AssistantTextDelta {
-                        delta: "holding...".to_string(),
-                    });
-                    let rx = signal.lock().take();
+                async move {
+                    if submission.text == "hold_turn" {
+                        let _ = tx.send(ClientEvent::AssistantTextDelta {
+                            delta: "holding...".to_string(),
+                        });
+                        let rx = signal.lock().take();
 
-                    if let Some(rx) = rx {
-                        let _ = rx.await;
+                        if let Some(rx) = rx {
+                            let _ = rx.await;
+                        }
+                    } else {
+                        let _ = tx.send(ClientEvent::AssistantTextDelta {
+                            delta: format!("done:{}", submission.text),
+                        });
                     }
-                } else {
-                    let _ = tx.send(ClientEvent::AssistantTextDelta {
-                        delta: format!("done:{}", submission.text),
-                    });
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
                 }
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
             })
-        }
-    }
-
-    let factory = simple_client_factory(move |events_tx| HoldTurnClient {
-        events_tx,
-        release_signal: Arc::clone(&signal_for_factory),
-    });
+        })
+        .build_factory();
     let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open in-memory bridge");
     init_test_app(cx);
+
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
     wait_for_runtime(&bridge, visual_cx).await;
     let store = view.read_with(visual_cx, |v, _| v.state().clone());

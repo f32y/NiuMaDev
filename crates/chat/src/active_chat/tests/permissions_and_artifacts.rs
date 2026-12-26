@@ -9,7 +9,7 @@ use tokio::time::sleep;
 
 use super::super::*;
 use super::{
-    ActiveChatHarness, ImmediateReplyClient, perm_prompt, plan_step, user_msg_item, wait_phase,
+    ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, user_msg_item, wait_phase,
 };
 use crate::agent_client::{ArtifactUpsertData, BoxFuture, PermissionDecision};
 use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
@@ -403,10 +403,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
 #[tokio::test]
 async fn continuing_conversation_dismisses_pending_artifact_review_while_explicit_approval_is_preserved()
  {
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
-        events_tx: events_tx.clone(),
-    });
+    let (client, events_rx, handle) = immediate_reply_client();
     let opened = ActiveChatHarness::new("chat-art-review", "ws-art", ProviderType::Antigravity)
         .with_client(client, events_rx)
         .open()
@@ -425,7 +422,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         })
     };
 
-    let _ = events_tx.send(plan_event("plan-1", "Initial plan"));
+    handle.emit(plan_event("plan-1", "Initial plan"));
     active.drain_pending_events().await;
 
     assert_eq!(
@@ -460,7 +457,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
             if art.artifact_id == "plan-1" && art.status == ArtifactStatus::Dismissed
     )));
 
-    let _ = events_tx.send(plan_event("plan-2", "Revised plan"));
+    handle.emit(plan_event("plan-2", "Revised plan"));
     active.drain_pending_events().await;
     assert!(active.set_artifact_status("plan-2", ArtifactStatus::Approved));
 

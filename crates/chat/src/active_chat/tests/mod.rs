@@ -20,8 +20,8 @@ use tokio::sync::broadcast;
 use tokio::time::sleep;
 
 use super::*;
-use crate::agent_client::{BoxFuture, TurnCheckpointType};
-use crate::test_support::TestAgentClient;
+use crate::agent_client::TurnCheckpointType;
+use crate::test_support::{ScriptedAgentClient, ScriptedAgentHandle, TurnScript};
 
 pub(super) fn test_workspace(id: &str, name: &str, root_path: String) -> WorkspaceConfig {
     WorkspaceConfig {
@@ -459,31 +459,30 @@ pub(super) fn user_msg_item(id: &str, turn: u32, text: &str, created_at_ms: u64)
     }))
 }
 
-pub(super) struct ImmediateReplyClient {
-    pub(super) events_tx: mpsc::UnboundedSender<ClientEvent>,
-}
-
-impl TestAgentClient for ImmediateReplyClient {
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let events_tx = self.events_tx.clone();
-
-        Box::pin(async move {
-            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                delta: format!("Reply: {}", submission.text),
-            });
-            let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-                ty: TurnCheckpointType::AssistantMessage,
-                id: format!("ckpt-{}", submission.text),
-            });
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
+pub(super) fn immediate_reply_client() -> (
+    SharedAgentClient,
+    mpsc::UnboundedReceiver<ClientEvent>,
+    ScriptedAgentHandle,
+) {
+    let (client, rx, handle) = ScriptedAgentClient::builder()
+        .default_turn(|submission| {
+            TurnScript::EmitAndFinish(
+                vec![
+                    ClientEvent::AssistantTextDelta {
+                        delta: format!("Reply: {}", submission.text),
+                    },
+                    ClientEvent::TurnCheckpointRecorded {
+                        ty: TurnCheckpointType::AssistantMessage,
+                        id: format!("ckpt-{}", submission.text),
+                    },
+                ],
+                PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                },
+            )
         })
-    }
+        .build();
+
+    (Arc::new(client) as SharedAgentClient, rx, handle)
 }

@@ -18,7 +18,9 @@ use nmd_chat::agent_client::{
 use nmd_chat::error::ChatError;
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::handoff::FORK_HANDOFF_OPEN_TAG;
-use nmd_chat::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
+use nmd_chat::test_support::{
+    ScriptedAgentClient, TestAgentClient, TurnScript, fn_client_factory, simple_client_factory,
+};
 use nmd_chat_ui::{MessageActionTarget, PreparedRow};
 use nmd_protocol::chat::{
     ChatConfigOption, ChatPhase, ConfigSelectOption, PermissionOption, PermissionOptionType,
@@ -503,63 +505,9 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills_composer(
     cx: &mut TestAppContext,
 ) {
-    use nmd_chat::agent_client::{RewindChatOutcome, RewindChatRequest};
+    use nmd_chat::agent_client::RewindChatOutcome;
     use nmd_protocol::chat::RewindScope;
-    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio::time::sleep;
-
-    struct MockRewindClient {
-        events_tx: UnboundedSender<ClientEvent>,
-        rewinds: Arc<Mutex<Vec<RewindChatRequest>>>,
-        supports_rewind: bool,
-    }
-
-    impl TestAgentClient for MockRewindClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
-            let supports_rewind = self.supports_rewind;
-
-            Box::pin(async move {
-                Ok(InitializeOutcome {
-                    agent_name: Some("MockRewind".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                    capabilities: ClientCapabilities {
-                        supports_images: true,
-                        supports_rewind_conversation: supports_rewind,
-                        supports_rewind_files: supports_rewind,
-                        ..ClientCapabilities::default()
-                    },
-                })
-            })
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let tx = self.events_tx.clone();
-
-            Box::pin(async move {
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: format!("ok: {}", submission.text),
-                });
-                sleep(Duration::from_millis(15)).await;
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn rewind_chat(
-            &self,
-            request: RewindChatRequest,
-        ) -> BoxFuture<'_, Result<RewindChatOutcome, ChatError>> {
-            self.rewinds.lock().push(request);
-            Box::pin(async { Ok(RewindChatOutcome::default()) })
-        }
-    }
 
     init_test_app(cx);
     let data_dir = TempDir::new().expect("data dir");
@@ -568,15 +516,36 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
     let rewinds_for_factory = Arc::clone(&rewinds);
 
     let factory = fn_client_factory(move |request| {
-        let (events_tx, rx) = unbounded_channel();
+        let supports_rewind = request.provider.ty() == ProviderType::Claude;
+        let rewinds_cb = Arc::clone(&rewinds_for_factory);
 
-        let client: SharedAgentClient = Arc::new(MockRewindClient {
-            events_tx,
-            rewinds: Arc::clone(&rewinds_for_factory),
-            supports_rewind: request.provider.ty() == ProviderType::Claude,
-        });
+        let (client, rx, _handle) = ScriptedAgentClient::builder()
+            .capabilities(ClientCapabilities {
+                supports_images: true,
+                supports_rewind_conversation: supports_rewind,
+                supports_rewind_files: supports_rewind,
+                ..ClientCapabilities::default()
+            })
+            .default_turn(|_| {
+                TurnScript::custom(|submission, tx| async move {
+                    let _ = tx.send(ClientEvent::AssistantTextDelta {
+                        delta: format!("ok: {}", submission.text),
+                    });
+                    sleep(Duration::from_millis(15)).await;
 
-        Ok((client, rx))
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            })
+            .on_rewind(move |req| {
+                rewinds_cb.lock().push(req);
+                Ok(RewindChatOutcome::default())
+            })
+            .build();
+
+        Ok((Arc::new(client) as SharedAgentClient, rx))
     });
 
     let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))

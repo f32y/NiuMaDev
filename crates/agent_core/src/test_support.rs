@@ -464,6 +464,14 @@ impl ScriptedAgentHandle {
         }
     }
 
+    pub fn is_event_channel_closed(&self) -> bool {
+        self.state
+            .event_tx
+            .lock()
+            .as_ref()
+            .is_none_or(mpsc::UnboundedSender::is_closed)
+    }
+
     pub fn push_turn(&self, script: TurnScript) {
         self.state.turn_queue.lock().push_back(script);
     }
