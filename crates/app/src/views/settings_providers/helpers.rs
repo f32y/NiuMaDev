@@ -18,7 +18,7 @@ use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ProviderOptions, STANDARD_THOUGHT_LEVELS,
     ThoughtLevelOption, format_thought_level_label, thought_level_sort_rank,
 };
-use nmd_ui::{Banner, FormField, Icon, IconName, SelectOption, Theme, UiTone};
+use nmd_ui::{Banner, Icon, IconName, SelectOption, Theme, UiTone};
 
 use super::models_section::ResolvedModelRow;
 
@@ -41,14 +41,6 @@ pub(super) fn section_block(
         )
         .child(body)
         .into_any_element()
-}
-
-pub(super) fn labeled_field(
-    label: SharedString,
-    control: impl IntoElement,
-    _theme: &Theme,
-) -> AnyElement {
-    FormField::new(label, control).into_any_element()
 }
 
 pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) -> AnyElement {

@@ -23,8 +23,8 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconName,
-    MasterDetailLayout, RailItem, SelectOption, SettingGroup, TextInputView, Theme, ToggleSwitch,
-    UiSize, UiTone, dismiss_active_select, parse_css_color,
+    MasterDetailLayout, PathInputField, RailItem, SelectOption, SettingGroup, TextInputView, Theme,
+    ToggleSwitch, UiSize, UiTone, dismiss_active_select, parse_css_color,
 };
 use uuid::Uuid;
 
@@ -32,7 +32,7 @@ use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
     OverlayToastExt, PrefsBinder, icon_choice_chip, observe_settings_section, patch_terminal_prefs,
-    path_input_with_browse, pick_path_into_input, rounded_text_input, value_select,
+    pick_path_into_input, rounded_text_input, value_select,
 };
 use crate::app_state::AppState;
 
@@ -944,11 +944,10 @@ impl TerminalSettingsPanel {
                 ))
                 .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_command"),
-                    path_input_with_browse(
-                        draft.command_input.clone(),
+                    PathInputField::new(draft.command_input.clone()).browse_action(
                         "terminal-profile-browse-cmd",
                         tr!(cx, "terminal_settings.browse"),
-                        None,
+                        false,
                         cx.listener(|this, _ev, _window, cx| {
                             this.browse_command_path(cx);
                         }),
@@ -960,11 +959,10 @@ impl TerminalSettingsPanel {
                 ))
                 .child(FormField::new(
                     tr!(cx, "terminal_settings.profile_cwd"),
-                    path_input_with_browse(
-                        draft.cwd_input.clone(),
+                    PathInputField::new(draft.cwd_input.clone()).browse_action(
                         "terminal-profile-browse-cwd",
                         tr!(cx, "terminal_settings.browse"),
-                        None,
+                        false,
                         cx.listener(|this, _ev, _window, cx| {
                             this.browse_starting_directory(cx);
                         }),

@@ -23,6 +23,7 @@ pub struct FormField {
     description: Option<SharedString>,
     control: AnyElement,
     error: Option<SharedString>,
+    compact: bool,
     debug_selector: Option<&'static str>,
 }
 
@@ -33,8 +34,14 @@ impl FormField {
             description: None,
             control: control.into_any_element(),
             error: None,
+            compact: false,
             debug_selector: None,
         }
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -56,19 +63,27 @@ impl FormField {
 impl RenderOnce for FormField {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut field = div().flex().flex_col().gap(px(5.0)).w_full();
+        let gap = if self.compact { px(3.0) } else { px(5.0) };
+        let mut field = div().flex().flex_col().gap(gap).w_full();
 
         if let Some(selector) = self.debug_selector {
             field = field.debug_selector(move || selector.to_string());
         }
 
-        field = field.child(
+        let label_el = if self.compact {
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(self.label)
+        } else {
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
-                .child(self.label),
-        );
+                .child(self.label)
+        };
+
+        field = field.child(label_el);
 
         if let Some(description) = self.description {
             field = field.child(
@@ -288,6 +303,8 @@ impl RenderOnce for FilterChipBar {
 pub struct PathInputField {
     input: Entity<TextInputView>,
     browse: Option<(ElementId, SharedString, bool, ClickHandler)>,
+    browse_icon: Option<IconName>,
+    button_size: UiSize,
     debug_selector: Option<&'static str>,
 }
 
@@ -296,12 +313,24 @@ impl PathInputField {
         Self {
             input,
             browse: None,
+            browse_icon: None,
+            button_size: UiSize::Sm,
             debug_selector: None,
         }
     }
 
     pub fn debug_selector(mut self, selector: &'static str) -> Self {
         self.debug_selector = Some(selector);
+        self
+    }
+
+    pub fn browse_icon(mut self, icon: IconName) -> Self {
+        self.browse_icon = Some(icon);
+        self
+    }
+
+    pub fn button_size(mut self, size: UiSize) -> Self {
+        self.button_size = size;
         self
     }
 
@@ -333,13 +362,17 @@ impl RenderOnce for PathInputField {
             .child(input_slot);
 
         if let Some((id, label, disabled, on_browse)) = self.browse {
-            row = row.child(
-                Button::new(id, label)
-                    .secondary()
-                    .size(UiSize::Sm)
-                    .disabled(disabled)
-                    .on_click(move |event, window, cx| on_browse(event, window, cx)),
-            );
+            let mut button = Button::new(id, label)
+                .secondary()
+                .size(self.button_size)
+                .disabled(disabled)
+                .on_click(move |event, window, cx| on_browse(event, window, cx));
+
+            if let Some(icon) = self.browse_icon {
+                button = button.icon(icon);
+            }
+
+            row = row.child(button);
         }
 
         row

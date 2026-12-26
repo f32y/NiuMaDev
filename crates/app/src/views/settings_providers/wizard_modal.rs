@@ -18,15 +18,16 @@ use nmd_storage::provider::{
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, IconName, ModalDialog, ProviderIcon, ProviderLogo, Scrollbar,
-    Select, SelectAlign, TextInputEvent, TextInputView, ToastTone, UiSize,
+    ActiveTheme, Button, Disableable, FormField, IconName, ModalDialog, ModalFooter,
+    PathInputField, ProviderIcon, ProviderLogo, Scrollbar, Select, SelectAlign, TextInputEvent,
+    TextInputView, ToastTone, UiSize,
 };
 use uuid::Uuid;
 
 use super::super::settings_helpers::{eq_trimmed_ascii_lower, probe_provider_and_warm_models};
 use super::helpers::{
     build_api_protocol_select_options, custom_api_endpoint_placeholder, custom_api_field_labels,
-    labeled_field, render_verify_banner,
+    render_verify_banner,
 };
 use super::{
     PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
@@ -691,49 +692,41 @@ impl ProvidersSettingsPanel {
                     .flex_col()
                     .gap(px(12.0))
                     .w_full()
-                    .child(labeled_field(
+                    .child(FormField::new(
                         tr!(cx, "providers_page.display_name"),
                         wizard.name_input.clone(),
-                        theme,
                     ))
-                    .child(labeled_field(
+                    .child(FormField::new(
                         if matches!(template, Some(WizardTemplate::Acp(_))) {
                             tr!(cx, "providers_page.command_label")
                         } else {
                             tr!(cx, "providers_page.binary_path")
                         },
                         wizard.binary_input.clone(),
-                        theme,
                     ));
 
                 if shows_dir {
                     let dir_input = wizard.dir_input.clone();
                     let prompt_label = dir_label.clone();
 
-                    fields = fields.child(labeled_field(
+                    fields = fields.child(FormField::new(
                         dir_label,
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .w_full()
-                            .child(div().flex_1().min_w_0().child(wizard.dir_input.clone()))
-                            .child(
-                                Button::new("wizard-browse-dir", tr!(cx, "common.browse"))
-                                    .size(UiSize::Sm)
-                                    .secondary()
-                                    .icon(IconName::FolderOpen)
-                                    .on_click(cx.listener(move |this, _event, window, cx| {
-                                        this.browse_directory_for_input(
-                                            dir_input.clone(),
-                                            prompt_label.clone(),
-                                            false,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
+                        PathInputField::new(wizard.dir_input.clone())
+                            .browse_icon(IconName::FolderOpen)
+                            .browse_action(
+                                "wizard-browse-dir",
+                                tr!(cx, "common.browse"),
+                                false,
+                                cx.listener(move |this, _event, window, cx| {
+                                    this.browse_directory_for_input(
+                                        dir_input.clone(),
+                                        prompt_label.clone(),
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                }),
                             ),
-                        theme,
                     ));
                 }
 
@@ -771,30 +764,26 @@ impl ProvidersSettingsPanel {
                 ));
 
                 fields = fields
-                    .child(labeled_field(
+                    .child(FormField::new(
                         wizard_endpoint_label,
                         wizard.api_endpoint_input.clone(),
-                        theme,
                     ))
-                    .child(labeled_field(
+                    .child(FormField::new(
                         tr!(cx, "providers_page.custom_api_protocol"),
                         protocol_select,
-                        theme,
                     ))
-                    .child(labeled_field(
+                    .child(FormField::new(
                         wizard_key_label,
                         wizard.api_key_input.clone(),
-                        theme,
                     ));
 
-                fields = fields.child(labeled_field(
+                fields = fields.child(FormField::new(
                     if matches!(template, Some(WizardTemplate::Acp(_))) {
                         tr!(cx, "providers_page.acp_args")
                     } else {
                         tr!(cx, "providers_page.extra_args")
                     },
                     wizard.args_input.clone(),
-                    theme,
                 ));
 
                 if let Some(verify_snap) = &wizard.verify_result {
@@ -829,40 +818,32 @@ impl ProvidersSettingsPanel {
                                         }
                                     })),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        Button::new(
-                                            "wizard-verify-btn",
-                                            if wizard.verifying {
-                                                tr!(cx, "providers_page.verifying")
-                                            } else {
-                                                tr!(cx, "providers_page.verify")
-                                            },
-                                        )
-                                        .size(UiSize::Md)
-                                        .secondary()
-                                        .icon(IconName::Play)
-                                        .disabled(wizard.verifying)
-                                        .on_click(
-                                            cx.listener(|this, _event, _window, cx| {
-                                                this.verify_wizard_draft(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("wizard-create-btn", tr!(cx, "common.create"))
-                                            .size(UiSize::Md)
-                                            .primary()
-                                            .disabled(!can_create)
-                                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                                this.submit_wizard(cx);
-                                            })),
-                                    ),
-                            ),
+                            .child(ModalFooter::new(
+                                Button::new(
+                                    "wizard-verify-btn",
+                                    if wizard.verifying {
+                                        tr!(cx, "providers_page.verifying")
+                                    } else {
+                                        tr!(cx, "providers_page.verify")
+                                    },
+                                )
+                                .size(UiSize::Md)
+                                .secondary()
+                                .icon(IconName::Play)
+                                .disabled(wizard.verifying)
+                                .on_click(cx.listener(
+                                    |this, _event, _window, cx| {
+                                        this.verify_wizard_draft(cx);
+                                    },
+                                )),
+                                Button::new("wizard-create-btn", tr!(cx, "common.create"))
+                                    .size(UiSize::Md)
+                                    .primary()
+                                    .disabled(!can_create)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.submit_wizard(cx);
+                                    })),
+                            )),
                     )
                     .on_close(move |_window, cx| {
                         entity_close.update(cx, |this, cx| {

@@ -10,8 +10,9 @@ use nmd_bot::CreateBotInput;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::BotRecordPatch;
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, IconName, ModalDialog, Select, SelectAlign, SelectOption,
-    TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone, dismiss_active_select,
+    Button, Disableable, FormField, IconName, ModalDialog, ModalFooter, Select, SelectAlign,
+    SelectOption, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone,
+    dismiss_active_select, h_stack, v_stack,
 };
 
 use super::settings_helpers::OverlayToastExt;
@@ -390,100 +391,44 @@ impl Render for BotFormDialog {
             tr!(cx, "bot.create_confirm")
         };
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
+        let mut body = v_stack(12.0)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(cx.theme().fg_secondary)
-                                    .child(tr!(cx, "bot.name_label")),
-                            )
-                            .child(self.name_input.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(px(110.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(cx.theme().fg_secondary)
-                                    .child(tr!(cx, "bot.emoji_label")),
-                            )
-                            .child(self.emoji_input.clone()),
-                    ),
+                h_stack(10.0)
+                    .child(div().flex_1().min_w_0().child(FormField::new(
+                        tr!(cx, "bot.name_label"),
+                        self.name_input.clone(),
+                    )))
+                    .child(div().w(px(110.0)).child(FormField::new(
+                        tr!(cx, "bot.emoji_label"),
+                        self.emoji_input.clone(),
+                    ))),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().fg_secondary)
-                            .child(tr!(cx, "bot.provider_label")),
-                    )
-                    .child(
-                        Select::auto("bot-form-provider-select", select_options, selected_idx)
-                            .align(SelectAlign::Left)
-                            .min_width(px(260.0))
-                            .on_select(move |&idx, _window, cx| {
-                                if let Some(pid) = provider_ids.get(idx).cloned() {
-                                    this_select.update(cx, |this, cx| {
-                                        if this.selected_provider_id.as_ref() != Some(&pid) {
-                                            this.selected_provider_id = Some(pid);
-                                            cx.notify();
-                                        }
-                                    });
+            .child(FormField::new(
+                tr!(cx, "bot.provider_label"),
+                Select::auto("bot-form-provider-select", select_options, selected_idx)
+                    .align(SelectAlign::Left)
+                    .min_width(px(260.0))
+                    .on_select(move |&idx, _window, cx| {
+                        if let Some(pid) = provider_ids.get(idx).cloned() {
+                            this_select.update(cx, |this, cx| {
+                                if this.selected_provider_id.as_ref() != Some(&pid) {
+                                    this.selected_provider_id = Some(pid);
+                                    cx.notify();
                                 }
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().fg_secondary)
-                            .child(tr!(cx, "bot.model_label")),
-                    )
-                    .child(self.model_input.clone()),
-            );
+                            });
+                        }
+                    }),
+            ))
+            .child(FormField::new(
+                tr!(cx, "bot.model_label"),
+                self.model_input.clone(),
+            ));
 
         if !is_editing {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().fg_secondary)
-                            .child(tr!(cx, "bot.specialty_label")),
-                    )
-                    .child(self.specialty_input.clone()),
-            );
+            body = body.child(FormField::new(
+                tr!(cx, "bot.specialty_label"),
+                self.specialty_input.clone(),
+            ));
         }
 
         ModalDialog::new("bot-form-modal")
@@ -492,33 +437,25 @@ impl Render for BotFormDialog {
             .title(title)
             .subtitle(subtitle)
             .body(body)
-            .footer(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("bot-form-cancel", tr!(cx, "common.cancel"))
-                            .secondary()
-                            .disabled(self.submitting)
-                            .on_click(move |_event, _window, cx| {
-                                overlays_cancel.update(cx, |overlays, cx| {
-                                    overlays.dismiss_dialogs(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("bot-form-confirm", confirm_label)
-                            .primary()
-                            .icon(IconName::Bot)
-                            .disabled(self.submitting)
-                            .on_click(move |_event, window, cx| {
-                                this_submit.update(cx, |this, cx| {
-                                    this.submit(window, cx);
-                                });
-                            }),
-                    ),
-            )
+            .footer(ModalFooter::new(
+                Button::new("bot-form-cancel", tr!(cx, "common.cancel"))
+                    .secondary()
+                    .disabled(self.submitting)
+                    .on_click(move |_event, _window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_dialogs(cx);
+                        });
+                    }),
+                Button::new("bot-form-confirm", confirm_label)
+                    .primary()
+                    .icon(IconName::Bot)
+                    .disabled(self.submitting)
+                    .on_click(move |_event, window, cx| {
+                        this_submit.update(cx, |this, cx| {
+                            this.submit(window, cx);
+                        });
+                    }),
+            ))
             .on_escape(|_window, cx| dismiss_active_select(cx))
             .on_close(move |_window, cx| {
                 overlays_close.update(cx, |overlays, cx| {

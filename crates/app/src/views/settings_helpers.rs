@@ -401,33 +401,6 @@ pub(super) fn rounded_text_input(
     })
 }
 
-/// Renders a full-width path `TextInputView` paired with a secondary Browse button.
-pub(super) fn path_input_with_browse(
-    input: Entity<TextInputView>,
-    button_id: &'static str,
-    button_label: SharedString,
-    icon: Option<IconName>,
-    on_browse: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let mut button = Button::new(button_id, button_label)
-        .size(UiSize::Sm)
-        .secondary()
-        .on_click(on_browse);
-
-    if let Some(icon) = icon {
-        button = button.icon(icon);
-    }
-
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .w_full()
-        .child(div().flex_1().min_w_0().child(input))
-        .child(button)
-        .into_any_element()
-}
-
 /// Prompts for a single file (`files = true`) or directory (`files = false`) and writes it to `input`.
 pub(super) fn pick_path_into_input<V: 'static>(
     input: Option<Entity<TextInputView>>,

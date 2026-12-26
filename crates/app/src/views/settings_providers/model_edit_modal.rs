@@ -12,11 +12,12 @@ use nmd_storage::provider::{
     STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, Divider, IconButton, IconName, ModalDialog, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, TextInputEvent, TextInputView, UiSize,
+    ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalDialog,
+    ModalFooter, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    TextInputEvent, TextInputView, UiSize,
 };
 
-use super::helpers::{extract_discovered_thought_levels, labeled_field, replace_slug_in_vec};
+use super::helpers::{extract_discovered_thought_levels, replace_slug_in_vec};
 use super::models_section::ResolvedModelRow;
 use super::{PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal};
 
@@ -767,15 +768,13 @@ impl ProvidersSettingsPanel {
             .max_h(px(480.0))
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll_handle)
-            .child(labeled_field(
+            .child(FormField::new(
                 tr!(cx, "providers_page.model_name_label"),
                 dialog.name_input.clone(),
-                theme,
             ))
-            .child(labeled_field(
+            .child(FormField::new(
                 tr!(cx, "providers_page.model_id_label"),
                 dialog.slug_input.clone(),
-                theme,
             ))
             .child(Divider::horizontal())
             .child(thought_section);
@@ -875,30 +874,22 @@ impl ProvidersSettingsPanel {
             .priority(PROVIDERS_SUBMODAL_PRIORITY)
             .title(title)
             .body(body)
-            .footer(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("edit-model-cancel", tr!(cx, "common.cancel"))
-                            .size(UiSize::Md)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.submodal = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("edit-model-save", tr!(cx, "common.save"))
-                            .size(UiSize::Md)
-                            .primary()
-                            .disabled(!can_save)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.save_model_edit_modal(cx);
-                            })),
-                    ),
-            )
+            .footer(ModalFooter::new(
+                Button::new("edit-model-cancel", tr!(cx, "common.cancel"))
+                    .size(UiSize::Md)
+                    .ghost()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.submodal = None;
+                        cx.notify();
+                    })),
+                Button::new("edit-model-save", tr!(cx, "common.save"))
+                    .size(UiSize::Md)
+                    .primary()
+                    .disabled(!can_save)
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.save_model_edit_modal(cx);
+                    })),
+            ))
             .on_close(move |_window, cx| {
                 entity_close.update(cx, |this, cx| {
                     this.submodal = None;

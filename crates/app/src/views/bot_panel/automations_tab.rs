@@ -288,7 +288,6 @@ impl BotAutomationsTab {
                 tr!(cx, "bot.automation_minute_label"),
                 self.new_auto_minute.clone(),
                 false,
-                cx,
             ),
             AutomationPresetChoice::Daily | AutomationPresetChoice::Weekdays => div()
                 .flex()
@@ -298,13 +297,11 @@ impl BotAutomationsTab {
                     tr!(cx, "bot.automation_hour_label"),
                     self.new_auto_hour.clone(),
                     true,
-                    cx,
                 ))
                 .child(bot_labeled_field(
                     tr!(cx, "bot.automation_minute_label"),
                     self.new_auto_minute.clone(),
                     true,
-                    cx,
                 )),
             AutomationPresetChoice::Weekly => div()
                 .flex()
@@ -314,26 +311,22 @@ impl BotAutomationsTab {
                     tr!(cx, "bot.automation_weekday_label"),
                     self.new_auto_weekday.clone(),
                     true,
-                    cx,
                 ))
                 .child(bot_labeled_field(
                     tr!(cx, "bot.automation_hour_label"),
                     self.new_auto_hour.clone(),
                     true,
-                    cx,
                 ))
                 .child(bot_labeled_field(
                     tr!(cx, "bot.automation_minute_label"),
                     self.new_auto_minute.clone(),
                     true,
-                    cx,
                 )),
             AutomationPresetChoice::Cron => div().child(self.new_auto_cron.clone()),
             AutomationPresetChoice::Once => bot_labeled_field(
                 tr!(cx, "bot.automation_once_minutes_label"),
                 self.new_auto_once_mins.clone(),
                 false,
-                cx,
             ),
         };
 

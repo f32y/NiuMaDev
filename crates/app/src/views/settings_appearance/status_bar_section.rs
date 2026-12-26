@@ -1,9 +1,9 @@
 //! Drag-and-drop status bar item lane editor mounted inside `AppearanceSettingsPanel`.
 
 use gpui::{
-    AnyElement, App, AppContext, Context, DragMoveEvent, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px,
 };
 use nmd_app_core::status_bar::{
     StatusBarDropTarget, StatusBarLane, apply_status_bar_drop, is_noop_status_bar_drop,
@@ -11,7 +11,9 @@ use nmd_app_core::status_bar::{
 };
 use nmd_i18n::tr;
 use nmd_storage::preferences::{DEFAULT_STATUS_BAR_ITEMS, StatusBarItemId};
-use nmd_ui::{ActiveTheme, Button, Icon, IconName, SettingGroup, UiSize};
+use nmd_ui::{
+    ActiveTheme, Button, DragGrip, DragPreviewPill, Icon, IconName, SettingGroup, UiSize,
+};
 
 use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
@@ -32,28 +34,16 @@ struct DraggedStatusBarChipPreview {
 
 impl Render for DraggedStatusBarChipPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let fg_muted = cx.theme().fg_muted;
 
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(28.0))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.accent)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .child(render_chip_grip(theme.fg_muted))
-            .child(
+        DragPreviewPill::new(self.label.clone())
+            .leading(
                 div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .whitespace_nowrap()
-                    .child(self.label.clone()),
+                    .flex_shrink_0()
+                    .opacity(0.55)
+                    .child(DragGrip::new(fg_muted)),
             )
+            .strong_accent_border()
     }
 }
 
@@ -387,7 +377,12 @@ impl StatusBarEditorSection {
                             label: dragged.label.clone(),
                         })
                     })
-                    .child(render_chip_grip(theme.fg_muted))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .opacity(0.55)
+                            .child(DragGrip::new(theme.fg_muted)),
+                    )
                     .child(
                         div()
                             .text_size(px(12.0))
@@ -563,18 +558,4 @@ fn status_bar_item_label(id: StatusBarItemId, cx: &App) -> SharedString {
         StatusBarItemId::CacheHitRate => tr!(cx, "status_bar.cache_hit_rate"),
         StatusBarItemId::TokensPerSec => tr!(cx, "status_bar.tokens_per_sec"),
     }
-}
-
-fn render_chip_grip(color: Hsla) -> impl IntoElement {
-    let dot = || div().size(px(2.5)).rounded_full().bg(color);
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .flex_shrink_0()
-        .opacity(0.55)
-        .child(div().flex().gap(px(2.0)).child(dot()).child(dot()))
-        .child(div().flex().gap(px(2.0)).child(dot()).child(dot()))
-        .child(div().flex().gap(px(2.0)).child(dot()).child(dot()))
 }

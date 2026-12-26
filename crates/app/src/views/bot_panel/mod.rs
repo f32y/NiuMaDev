@@ -18,7 +18,7 @@ use nmd_base::id::{BotId, ChatId};
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotRecordPatch, BotSummary};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, EmptyState, Icon, IconButton, IconName, SegmentOption,
+    ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, SegmentOption,
     SegmentedControl, TextInputView, ToastTone, UiSize, UiTone, tooltip_text,
 };
 
@@ -140,19 +140,8 @@ pub(super) fn bot_labeled_field(
     label: SharedString,
     input: Entity<TextInputView>,
     flex_grow: bool,
-    cx: &App,
 ) -> Div {
-    let field = div()
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(cx.theme().fg_muted)
-                .child(label),
-        )
-        .child(input);
+    let field = div().child(FormField::new(label, input).compact());
 
     if flex_grow { field.flex_1() } else { field }
 }

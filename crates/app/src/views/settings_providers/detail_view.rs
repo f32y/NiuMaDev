@@ -11,9 +11,9 @@ use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
-    ProviderIcon, ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption,
-    SegmentedControl, SelectOption, SettingGroup, SettingRow, StatusDot, ToastTone, ToggleSwitch,
-    UiSize, UiTone,
+    PathInputField, ProviderIcon, ProviderLogo, RailItem, RailSectionLabel, SecretInputField,
+    SegmentOption, SegmentedControl, SelectOption, SettingGroup, SettingRow, StatusDot, ToastTone,
+    ToggleSwitch, UiSize, UiTone,
 };
 
 use super::env_editor::EnvEditorTarget;
@@ -27,9 +27,7 @@ use super::{
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_logo;
-use crate::views::settings_helpers::{
-    icon_choice_chip, path_input_with_browse, toggle_setting_row, value_select,
-};
+use crate::views::settings_helpers::{icon_choice_chip, toggle_setting_row, value_select};
 
 impl ProvidersSettingsPanel {
     pub(super) fn render_toolbar_sides(&self, cx: &Context<Self>) -> (AnyElement, AnyElement) {
@@ -480,23 +478,24 @@ impl ProvidersSettingsPanel {
             let prompt_label = label.clone();
 
             group = group.row(
-                SettingRow::new(label)
-                    .stacked()
-                    .control(path_input_with_browse(
-                        draft.dir_input.clone(),
-                        "provider-browse-dir",
-                        tr!(cx, "common.browse"),
-                        Some(IconName::FolderOpen),
-                        cx.listener(move |this, _event, window, cx| {
-                            this.browse_directory_for_input(
-                                dir_input_for_browse.clone(),
-                                prompt_label.clone(),
-                                true,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )),
+                SettingRow::new(label).stacked().control(
+                    PathInputField::new(draft.dir_input.clone())
+                        .browse_icon(IconName::FolderOpen)
+                        .browse_action(
+                            "provider-browse-dir",
+                            tr!(cx, "common.browse"),
+                            false,
+                            cx.listener(move |this, _event, window, cx| {
+                                this.browse_directory_for_input(
+                                    dir_input_for_browse.clone(),
+                                    prompt_label.clone(),
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                ),
             );
         }
 

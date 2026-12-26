@@ -12,8 +12,8 @@ use nmd_i18n::tr;
 use nmd_storage::provider::{ProviderEnvVar, is_valid_provider_env_name};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, Disableable, Icon, IconButton, IconName,
-    ModalDialog, Select, SelectAlign, SelectOption, Selectable, TextAreaView, TextInputEvent,
-    TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select,
+    ModalDialog, ModalFooter, Select, SelectAlign, SelectOption, Selectable, TextAreaView,
+    TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select,
 };
 use uuid::Uuid;
 
@@ -1263,35 +1263,25 @@ impl ProvidersSettingsPanel {
             .title(tr!(cx, "providers_page.paste_env_title"))
             .subtitle(tr!(cx, "providers_page.paste_env_subtitle"))
             .body(body)
-            .footer(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("paste-env-cancel", tr!(cx, "common.cancel"))
-                            .size(UiSize::Md)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.submodal = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(
-                            "paste-env-import",
-                            tr!(cx, "providers_page.paste_env_import"),
-                        )
-                        .size(UiSize::Md)
-                        .primary()
-                        .disabled(total == 0 || parse_pending)
-                        .on_click(cx.listener(
-                            |this, _event, _window, cx| {
-                                this.import_pasted_env(cx);
-                            },
-                        )),
-                    ),
-            )
+            .footer(ModalFooter::new(
+                Button::new("paste-env-cancel", tr!(cx, "common.cancel"))
+                    .size(UiSize::Md)
+                    .ghost()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.submodal = None;
+                        cx.notify();
+                    })),
+                Button::new(
+                    "paste-env-import",
+                    tr!(cx, "providers_page.paste_env_import"),
+                )
+                .size(UiSize::Md)
+                .primary()
+                .disabled(total == 0 || parse_pending)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.import_pasted_env(cx);
+                })),
+            ))
             .on_close(move |_window, cx| {
                 entity_close.update(cx, |this, cx| {
                     this.submodal = None;
