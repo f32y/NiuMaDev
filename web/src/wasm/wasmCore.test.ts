@@ -2,14 +2,20 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  WasmBackgroundTaskSyncEngine,
   WasmChatReplica,
+  WasmChatSyncEngine,
+  WasmConnectionRetryPolicy,
   WasmDeviceKey,
+  WasmHostCatalogSyncEngine,
+  WasmSubagentSyncEngine,
   computeToolDiffJson,
   decodeBase64Url32,
   initSync,
+  orderRelayUrlsJson,
   parsePairingUri,
   sha256Hex,
-} from "./nmd_web_core";
+} from "./loader";
 
 function toBase64Url(stdBase64: string): string {
   return stdBase64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -165,5 +171,96 @@ describe("nmd_web_core WASM module", () => {
     expect(payload.rows.map((r) => r.kind)).toEqual(["user", "assistant"]);
 
     replica.free();
+  });
+
+  it("exports all WASM sync engines, retry policy, relay ordering, and checked replica methods", () => {
+    expect(typeof WasmChatSyncEngine).toBe("function");
+    expect(typeof WasmSubagentSyncEngine).toBe("function");
+    expect(typeof WasmBackgroundTaskSyncEngine).toBe("function");
+    expect(typeof WasmHostCatalogSyncEngine).toBe("function");
+    expect(typeof WasmConnectionRetryPolicy).toBe("function");
+    expect(typeof orderRelayUrlsJson).toBe("function");
+    expect(typeof WasmChatReplica.fromSubagentSnapshotJson).toBe("function");
+
+    const chat = new WasmChatSyncEngine(80, 80);
+    const openEffects = JSON.parse(
+      chat.stepJson(
+        JSON.stringify({
+          kind: "open",
+          hostId: "h1",
+          chatId: "c1",
+          isHibernatedHint: false,
+          connState: { status: "online", path: "lan" },
+        }),
+      ),
+    ) as Array<{ kind: string }>;
+    expect(openEffects.map((e) => e.kind)).toEqual(["read_chat_cache", "emit_render_state"]);
+    expect(chat.isLoading()).toBe(true);
+    expect(chat.revision()).toBeUndefined();
+    chat.free();
+
+    const sub = new WasmSubagentSyncEngine(80, 80);
+    const subEffects = JSON.parse(
+      sub.stepJson(
+        JSON.stringify({
+          kind: "open",
+          hostId: "h1",
+          chatId: "c1",
+          subagentId: "sub-1",
+          connState: { status: "online", path: "lan" },
+        }),
+      ),
+    ) as Array<{ kind: string }>;
+    expect(subEffects.map((e) => e.kind)).toEqual(["send_rpc", "emit_render_state"]);
+    sub.free();
+
+    const bg = new WasmBackgroundTaskSyncEngine();
+    const bgEffects = JSON.parse(
+      bg.stepJson(
+        JSON.stringify({
+          kind: "open",
+          hostId: "h1",
+          chatId: "c1",
+          taskId: "t1",
+          connState: { status: "online", path: "lan" },
+        }),
+      ),
+    ) as Array<{ kind: string }>;
+    expect(bgEffects.map((e) => e.kind)).toEqual(["send_rpc", "emit_render_state"]);
+    bg.free();
+
+    const catalog = new WasmHostCatalogSyncEngine();
+    const regEffects = JSON.parse(
+      catalog.stepJson(JSON.stringify({ kind: "register_host", hostId: "h1" })),
+    ) as Array<{ kind: string }>;
+    expect(regEffects.map((e) => e.kind)).toEqual(["read_host_cache"]);
+    expect(JSON.parse(catalog.mergedFeedJson(JSON.stringify({ h1: "Studio" })))).toEqual([]);
+    catalog.free();
+
+    const policy = new WasmConnectionRetryPolicy();
+    expect(JSON.parse(policy.dialStateJson())).toEqual({ status: "connecting" });
+    const first = JSON.parse(
+      policy.recordFailureJson(JSON.stringify({ kind: "closed_after_preface" })),
+    ) as { nextState: unknown; retryAfterMs: number | null; consecutivePrefaceDrops: number };
+    expect(first).toEqual({ nextState: null, retryAfterMs: 1000, consecutivePrefaceDrops: 1 });
+    expect(JSON.parse(policy.dialStateJson())).toEqual({ status: "reconnecting" });
+    const second = JSON.parse(
+      policy.recordFailureJson(JSON.stringify({ kind: "closed_after_preface" })),
+    ) as { nextState: { status: string } | null; retryAfterMs: number | null };
+    expect(second.nextState).toEqual({ status: "refused" });
+    expect(second.retryAfterMs).toBeNull();
+    policy.free();
+
+    const ordered = JSON.parse(
+      orderRelayUrlsJson(
+        JSON.stringify({
+          url: "https://a.test",
+          accessKey: "k",
+          fallbackUrls: ["https://b.test", "https://a.test"],
+        }),
+        "https://b.test",
+      ),
+    ) as string[];
+    expect(ordered).toEqual(["https://b.test", "https://a.test"]);
   });
 });

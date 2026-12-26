@@ -1,13 +1,20 @@
 import init, {
+  WasmBackgroundTaskSyncEngine,
   WasmChatReplica,
+  WasmChatSyncEngine,
+  WasmConnectionRetryPolicy,
   WasmDeviceKey,
   WasmHandshake,
   WasmHandshakeResult,
+  WasmHostCatalogSyncEngine,
+  WasmSubagentSyncEngine,
   WasmTransport,
   computeToolDiffJson,
   decodeBase64Url32,
   formatDeviceId,
+  initSync,
   openSealedPushJson,
+  orderRelayUrlsJson,
   parsePairingUri,
   sha256Hex,
 } from "./nmd_web_core.js";
@@ -23,15 +30,22 @@ export function ensureWasmReady(): Promise<void> {
 }
 
 export {
+  WasmBackgroundTaskSyncEngine,
   WasmChatReplica,
+  WasmChatSyncEngine,
+  WasmConnectionRetryPolicy,
   WasmDeviceKey,
   WasmHandshake,
   WasmHandshakeResult,
+  WasmHostCatalogSyncEngine,
+  WasmSubagentSyncEngine,
   WasmTransport,
   computeToolDiffJson,
   decodeBase64Url32,
   formatDeviceId,
+  initSync,
   openSealedPushJson,
+  orderRelayUrlsJson,
   parsePairingUri,
   sha256Hex,
 };

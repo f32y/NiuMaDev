@@ -29,7 +29,7 @@ function formatRelativeTime(ms: number): string {
 export function FeedPanel() {
   const locale = useAppStore((s) => s.locale);
   const hosts = useAppStore((s) => s.hosts);
-  const hostData = useAppStore((s) => s.hostData);
+  const mergedFeed = useAppStore((s) => s.mergedFeed);
   const selectedChat = useAppStore((s) => s.selectedChat);
   const selectChat = useAppStore((s) => s.selectChat);
   const openPairingModal = useAppStore((s) => s.openPairingModal);
@@ -37,22 +37,9 @@ export function FeedPanel() {
   const respondPermission = useAppStore((s) => s.respondPermission);
   const reviewArtifact = useAppStore((s) => s.reviewArtifact);
 
-  const entries: CrossHostFeedEntry[] = [];
-
-  for (const host of hosts) {
-    const cache = hostData[host.hostId];
-    if (!cache) continue;
-
-    for (const item of cache.feed) {
-      entries.push({ ...item, hostId: host.hostId, hostName: host.hostName });
-    }
-  }
-
-  entries.sort((a, b) => b.chat.updatedAtMs - a.chat.updatedAtMs);
-
   const grouped = new Map<RemoteFeedBucket, CrossHostFeedEntry[]>();
   for (const bucket of BUCKET_ORDER) grouped.set(bucket, []);
-  for (const entry of entries) {
+  for (const entry of mergedFeed) {
     grouped.get(entry.bucket)?.push(entry);
   }
 
@@ -133,7 +120,7 @@ export function FeedPanel() {
       </div>
 
       <div className="flex-1 min-h-0 scroll-region p-3 space-y-4">
-        {entries.length === 0 ? (
+        {mergedFeed.length === 0 ? (
           <p className="text-xs text-center py-8 px-4" style={{ color: "var(--nmd-secondary)" }}>
             {t(locale, "feedEmpty")}
           </p>

@@ -1,6 +1,9 @@
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteEvent } from "../protocol/types";
+import type { RemoteChatSummary, RemoteEvent, RemoteFeedEntry } from "../protocol/types";
 import type { HostConnectionState } from "../transport/types";
+import { initSync } from "../wasm/loader";
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -28,7 +31,14 @@ interface SnapshotCursor {
 interface SnapshotData {
   sessionId: string;
   cursor: SnapshotCursor;
-  items: Array<{ kind: string; id: string; turn: number; text: string; createdAtMs: number }>;
+  items: Array<{
+    kind: string;
+    id: string;
+    turn: number;
+    text: string;
+    streaming: boolean;
+    createdAtMs: number;
+  }>;
   slots: {
     title: string;
     phase: string;
@@ -37,168 +47,6 @@ interface SnapshotData {
     plan: unknown[];
     pendingPermissions: unknown[];
   };
-}
-
-interface PatchData {
-  sessionId: string;
-  fromRevision: number;
-  toRevision: number;
-  ops: Array<Record<string, unknown>>;
-}
-
-class FakeWasmChatReplica {
-  static subagentInitCalls: Array<{ subagentId: string; chatId: string }> = [];
-  static created: FakeWasmChatReplica[] = [];
-
-  private snap: SnapshotData;
-  private currentEpoch = 0;
-  private subagentId: string | null;
-  freed = false;
-  rebindCalls: Array<{ from: string; to: string }> = [];
-
-  constructor(snap: SnapshotData, subagentId: string | null) {
-    this.snap = structuredClone(snap);
-    this.subagentId = subagentId;
-    FakeWasmChatReplica.created.push(this);
-  }
-
-  static fromSnapshotJson(json: string): FakeWasmChatReplica {
-    return new FakeWasmChatReplica(JSON.parse(json) as SnapshotData, null);
-  }
-
-  static fromSubagentSnapshotJson(subagentId: string, json: string): FakeWasmChatReplica {
-    const parsed = JSON.parse(json) as SnapshotData;
-    FakeWasmChatReplica.subagentInitCalls.push({
-      subagentId,
-      chatId: parsed.sessionId,
-    });
-    return new FakeWasmChatReplica(parsed, subagentId);
-  }
-
-  free(): void {
-    this.freed = true;
-  }
-
-  revision(): number {
-    return this.snap.cursor.revision;
-  }
-
-  epoch(): number {
-    return this.currentEpoch;
-  }
-
-  bumpEpochForTest(): void {
-    this.currentEpoch += 1;
-  }
-
-  startIndex(): number {
-    return this.snap.cursor.startIndex;
-  }
-
-  hasOlderItems(): boolean {
-    return this.snap.cursor.startIndex > 0;
-  }
-
-  rebindSubagent(from: string, to: string): boolean {
-    this.rebindCalls.push({ from, to });
-    if (this.subagentId !== from || this.subagentId === to) {
-      return false;
-    }
-    this.subagentId = to;
-    this.currentEpoch += 1;
-    return true;
-  }
-
-  applyPatchJson(patchJson: string): string {
-    const patch = JSON.parse(patchJson) as PatchData;
-    if (patch.sessionId !== this.snap.sessionId) {
-      return "stale";
-    }
-    if (patch.toRevision <= this.snap.cursor.revision) {
-      return "stale";
-    }
-    if (patch.fromRevision !== this.snap.cursor.revision) {
-      return "gap";
-    }
-    this.snap.cursor.revision = patch.toRevision;
-    return "applied";
-  }
-
-  prependOlderPageCheckedJson(
-    pageJson: string,
-    requestEpoch: number,
-    expectedBeforeSeq: number,
-  ): string {
-    const page = JSON.parse(pageJson) as SnapshotData;
-    if (page.sessionId !== this.snap.sessionId) return "rejected";
-    if (requestEpoch !== this.currentEpoch) return "rejected";
-    if (expectedBeforeSeq !== this.snap.cursor.startIndex) return "rejected";
-
-    if (page.items.length === 0) {
-      if (page.cursor.startIndex > 0) return "rejected";
-      this.snap.cursor.startIndex = 0;
-      return "reached_start";
-    }
-
-    if (page.cursor.startIndex >= this.snap.cursor.startIndex) return "rejected";
-    if (page.cursor.startIndex + page.items.length < this.snap.cursor.startIndex) {
-      return "rejected";
-    }
-
-    const keepCount = this.snap.cursor.startIndex - page.cursor.startIndex;
-    this.snap.items = [...page.items.slice(0, keepCount), ...this.snap.items];
-    this.snap.cursor.startIndex = page.cursor.startIndex;
-    this.snap.cursor.endIndex = this.snap.cursor.startIndex + this.snap.items.length;
-    this.snap.cursor.totalItems = Math.max(
-      this.snap.cursor.totalItems,
-      page.cursor.totalItems,
-      this.snap.cursor.endIndex,
-    );
-
-    return "prepended";
-  }
-
-  prependOlderPageJson(pageJson: string): boolean {
-    return (
-      this.prependOlderPageCheckedJson(pageJson, this.currentEpoch, this.snap.cursor.startIndex) ===
-      "prepended"
-    );
-  }
-
-  snapshotJson(): string {
-    return JSON.stringify(this.snap);
-  }
-
-  renderPayloadJson(
-    isHibernatedPreview: boolean,
-    isLoading: boolean,
-    errorMessage?: string | null,
-  ): string {
-    return JSON.stringify({
-      chatId: this.snap.sessionId,
-      revision: this.snap.cursor.revision,
-      startIndex: this.snap.cursor.startIndex,
-      endIndex: this.snap.cursor.endIndex,
-      totalItems: this.snap.cursor.totalItems,
-      hasOlder: this.hasOlderItems(),
-      isHibernatedPreview,
-      isLoading,
-      errorMessage: errorMessage ?? null,
-      slots: this.snap.slots,
-      rows: this.snap.items.map((item) => ({ kind: "assistant", item })),
-    });
-  }
-
-  renderSubagentRowsJson(): string {
-    return JSON.stringify({
-      revision: this.snap.cursor.revision,
-      startIndex: this.snap.cursor.startIndex,
-      endIndex: this.snap.cursor.endIndex,
-      totalItems: this.snap.cursor.totalItems,
-      hasOlder: this.hasOlderItems(),
-      rows: this.snap.items.map((item) => ({ kind: "assistant", item })),
-    });
-  }
 }
 
 function makeSnapshot(
@@ -219,8 +67,9 @@ function makeSnapshot(
     items: itemIds.map((id, idx) => ({
       kind: "assistant_message",
       id,
-      turn: idx + 1,
+      turn: 1,
       text: `msg-${id}`,
+      streaming: false,
       createdAtMs: 1_700_000_000_000 + idx,
     })),
     slots: {
@@ -231,6 +80,49 @@ function makeSnapshot(
       plan: [],
       pendingPermissions: [],
     },
+  };
+}
+
+function makeChatSummary(
+  chatId: string,
+  overrides: Partial<RemoteChatSummary> = {},
+): RemoteChatSummary {
+  return {
+    chatId,
+    workspaceId: "ws-1",
+    providerId: "claude",
+    title: `Chat ${chatId}`,
+    lifecycle: "open",
+    chatType: "main",
+    phase: "ready",
+    isHibernated: false,
+    hasPendingPermission: false,
+    hasPendingQuestion: false,
+    hasPendingUrlElicitation: false,
+    hasArtifactReview: false,
+    hasUnread: false,
+    activeSubagentCount: 0,
+    activeBgTaskCount: 0,
+    planCompleted: 0,
+    planTotal: 0,
+    changedFilesCount: 0,
+    createdAtMs: 100,
+    updatedAtMs: 200,
+    ...overrides,
+  };
+}
+
+function makeFeedEntry(
+  chatId: string,
+  bucket: RemoteFeedEntry["bucket"],
+  updatedAtMs: number,
+  chatOverrides: Partial<RemoteChatSummary> = {},
+): RemoteFeedEntry {
+  return {
+    chat: makeChatSummary(chatId, { updatedAtMs, ...chatOverrides }),
+    workspaceName: "Repo",
+    providerName: "Claude",
+    bucket,
   };
 }
 
@@ -354,10 +246,8 @@ describe("appStore concurrency and pagination guards", () => {
   beforeAll(async () => {
     installBrowserStubs();
 
-    vi.doMock("../wasm/loader", () => ({
-      WasmChatReplica: FakeWasmChatReplica,
-      ensureWasmReady: vi.fn(async () => undefined),
-    }));
+    const wasmBytes = readFileSync(new URL("../wasm/nmd_web_core_bg.wasm", import.meta.url));
+    initSync({ module: wasmBytes });
 
     vi.doMock("../storage/snapshotCache", () => ({
       loadCachedChatSnapshot: vi.fn(async () => cachedChatResponse),
@@ -409,7 +299,9 @@ describe("appStore concurrency and pagination guards", () => {
             };
           },
         ),
-        getClient: vi.fn((hostId: string) => (hostId === "host-1" ? mockClient : undefined)),
+        getClient: vi.fn((hostId: string) =>
+          hostId === "host-1" || hostId === "host-2" ? mockClient : undefined,
+        ),
         forgetHost: vi.fn(async () => []),
         shutdownAll: vi.fn(),
         setGlobalNetworkPreference: vi.fn(),
@@ -437,8 +329,6 @@ describe("appStore concurrency and pagination guards", () => {
     useAppStore.getState().closeSubagent();
     useAppStore.getState().closeBgTask();
     requestLog.length = 0;
-    FakeWasmChatReplica.subagentInitCalls.length = 0;
-    FakeWasmChatReplica.created.length = 0;
     mockClient.request.mockClear();
   });
 
@@ -560,17 +450,20 @@ describe("appStore concurrency and pagination guards", () => {
     expect(useAppStore.getState().chatRender?.startIndex).toBe(2);
     expect(useAppStore.getState().chatRender?.rows).toHaveLength(4);
 
-    // If epoch advances mid-flight, the returning older page is rejected without mutating state.
-    const activeReplica = FakeWasmChatReplica.created.at(-1);
-    expect(activeReplica).toBeDefined();
-
+    // If a fresher chat_snapshot replaces the replica mid-flight, the returning older page is
+    // rejected without mutating the newer window.
     const staleLoad = useAppStore.getState().loadOlderChatPage();
     expect(pageCalls).toBe(2);
 
-    activeReplica?.bumpEpochForTest();
+    emitRemoteEvent("host-1", {
+      type: "chat_snapshot",
+      snapshot: makeSnapshot("chat-paged", 8, 2, ["m-2", "m-3", "m-4", "m-5"], 6) as never,
+    });
+
     olderPage2.resolve(makeSnapshot("chat-paged", 5, 0, ["m-0", "m-1"], 6));
     await staleLoad;
 
+    expect(useAppStore.getState().chatRender?.revision).toBe(8);
     expect(useAppStore.getState().chatRender?.startIndex).toBe(2);
     expect(useAppStore.getState().chatRender?.rows).toHaveLength(4);
   });
@@ -603,9 +496,7 @@ describe("appStore concurrency and pagination guards", () => {
 
     await useAppStore.getState().openSubagent("host-1", "chat-1", "sub-1");
 
-    expect(FakeWasmChatReplica.subagentInitCalls).toEqual([
-      { subagentId: "sub-1", chatId: "chat-1" },
-    ]);
+    expect(useAppStore.getState().subagentDrawer?.subagentId).toBe("sub-1");
     expect(useAppStore.getState().subagentDrawer?.hasOlder).toBe(true);
 
     // Burst of two gapped subagent patches triggers only one singleflight subagent_attach resync.
@@ -967,5 +858,174 @@ describe("appStore concurrency and pagination guards", () => {
     expect(deletedSnapshotKeys).toContain("chat:host-1:c1");
     expect(deletedSnapshotKeys).toContain("chat:host-1:c2");
     expect(deletedSnapshotKeys).not.toContain("chat:host-2:c1");
+  });
+
+  it("merges cross-host feed via WasmHostCatalogSyncEngine and supports reload, refresh, and host_renamed", async () => {
+    useAppStore.setState({
+      hosts: [
+        {
+          hostId: "host-1",
+          hostPublicKeyB64: "pk1",
+          hostName: "Alpha",
+          platform: "macos",
+          appVersion: "3.0.0",
+          lanAddresses: [],
+          lanWtCertHashes: [],
+          lanWssUrls: [],
+          manualLanAddresses: [],
+          pairedAtMs: 1,
+          lastConnectedAtMs: 1,
+          lastSentHelloMs: 1,
+        },
+        {
+          hostId: "host-2",
+          hostPublicKeyB64: "pk2",
+          hostName: "Beta",
+          platform: "macos",
+          appVersion: "3.0.0",
+          lanAddresses: [],
+          lanWtCertHashes: [],
+          lanWssUrls: [],
+          manualLanAddresses: [],
+          pairedAtMs: 1,
+          lastConnectedAtMs: 1,
+          lastSentHelloMs: 1,
+        },
+      ],
+    });
+
+    let bgRefreshCalls = 0;
+    let chatAttachCalls = 0;
+    requestHandler = async (cmd) => {
+      if (cmd.op === "feed_snapshot") {
+        // Distinguish hosts by tracking call order: first host-1, second host-2.
+        const count = requestLog.filter((c) => c.op === "feed_snapshot").length;
+        if (count === 1) {
+          return [
+            makeFeedEntry("c-work-old", "working", 200),
+            makeFeedEntry("c-side-hidden", "needs_you", 999, { chatType: "side" }),
+          ];
+        }
+        return [
+          makeFeedEntry("c-need", "needs_you", 150),
+          makeFeedEntry("c-work-new", "working", 900),
+        ];
+      }
+      if (cmd.op === "chat_attach") {
+        chatAttachCalls += 1;
+        return {
+          mode: "snapshot",
+          snapshot: makeSnapshot("c-need", chatAttachCalls, 0, ["m-0"]),
+        };
+      }
+      if (cmd.op === "background_task_attach") {
+        bgRefreshCalls += 1;
+        return {
+          sessionId: "c-need",
+          taskId: "t-refresh",
+          summary: {
+            taskId: "t-refresh",
+            groupId: "g-1",
+            turn: 1,
+            taskType: "command",
+            label: "check",
+            status: "running",
+            startedAtMs: 100,
+          },
+          chunks: [{ text: `run-${bgRefreshCalls}\n` }],
+          truncated: false,
+          streaming: true,
+        };
+      }
+      return { ok: true };
+    };
+
+    emitStateChange("host-1", {
+      status: "online",
+      path: "lan",
+      transport: "lan_wt",
+      endpoint: "127.0.0.1",
+    });
+    emitRemoteEvent("host-1", {
+      type: "host_ready",
+      info: {
+        hostId: "host-1",
+        hostName: "Alpha",
+        platform: "macos",
+        appVersion: "3.0.0",
+        protocolVersion: 3,
+        lanAddresses: [],
+        workspaces: [],
+        providers: [],
+        providerQuotas: [],
+        chats: [],
+      },
+    });
+
+    emitStateChange("host-2", {
+      status: "online",
+      path: "lan",
+      transport: "lan_wt",
+      endpoint: "127.0.0.2",
+    });
+    emitRemoteEvent("host-2", {
+      type: "host_ready",
+      info: {
+        hostId: "host-2",
+        hostName: "Beta",
+        platform: "macos",
+        appVersion: "3.0.0",
+        protocolVersion: 3,
+        lanAddresses: [],
+        workspaces: [],
+        providers: [],
+        providerQuotas: [],
+        chats: [],
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(useAppStore.getState().mergedFeed).toHaveLength(3);
+    });
+
+    expect(useAppStore.getState().mergedFeed.map((e) => e.chat.chatId)).toEqual([
+      "c-need",
+      "c-work-new",
+      "c-work-old",
+    ]);
+    expect(useAppStore.getState().mergedFeed[0]?.hostName).toBe("Beta");
+
+    // host_renamed updates mergedFeed hostName immediately.
+    emitRemoteEvent("host-2", { type: "host_renamed", hostName: "Studio Pro" });
+    expect(useAppStore.getState().mergedFeed[0]?.hostName).toBe("Studio Pro");
+
+    // reloadSelectedChat dispatches UserReload -> fresh chat_attach without sinceRevision.
+    await useAppStore.getState().selectChat("host-2", "c-need", false);
+    expect(useAppStore.getState().chatRender?.revision).toBe(1);
+    await useAppStore.getState().reloadSelectedChat();
+    expect(useAppStore.getState().chatRender?.revision).toBe(2);
+
+    // refreshBgTask dispatches UserRefresh -> fresh background_task_attach.
+    await useAppStore.getState().openBgTask("host-2", "c-need", "t-refresh");
+    expect(useAppStore.getState().bgTaskDrawer?.snapshot?.chunks[0]?.text).toBe("run-1\n");
+    await useAppStore.getState().refreshBgTask();
+    expect(useAppStore.getState().bgTaskDrawer?.snapshot?.chunks[0]?.text).toBe("run-2\n");
+
+    // updateProviderQuotas steps UpdateProviderQuotas on catalog engine.
+    await useAppStore.getState().updateProviderQuotas("host-2", [
+      {
+        providerId: "codex",
+        providerType: "codex",
+        status: "ok",
+        windows: [],
+        checkedAtMs: 500,
+        updatedAtMs: 500,
+      },
+    ]);
+    expect(useAppStore.getState().hostData["host-2"]?.providerQuotas).toHaveLength(1);
+
+    await useAppStore.getState().forgetHost("host-1");
+    await useAppStore.getState().forgetHost("host-2");
+    expect(useAppStore.getState().mergedFeed).toEqual([]);
   });
 });

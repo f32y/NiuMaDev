@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { getRelayUrls } from "../protocol/types";
+import { WasmConnectionRetryPolicy, initSync } from "../wasm/loader";
 import { orderRelayUrls } from "./happyEyeballs";
 import { normalizeWssEndpoint } from "./lanWebSocket";
 import { normalizeRelayOrigins } from "./relayWebSocket";
@@ -11,6 +14,11 @@ import {
 import { resolveWebPushRelay } from "./webPush";
 
 describe("web transport utilities", () => {
+  beforeAll(() => {
+    const wasmBytes = readFileSync(new URL("../wasm/nmd_web_core_bg.wasm", import.meta.url));
+    initSync({ module: wasmBytes });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -68,6 +76,40 @@ describe("web transport utilities", () => {
       "https://nmd-relay.f32.io",
       "https://relay-vps.example.com",
     ]);
+  });
+
+  it("drives reconnect backoff and preface-drop escalation through WasmConnectionRetryPolicy", () => {
+    const policy = new WasmConnectionRetryPolicy();
+
+    expect(JSON.parse(policy.dialStateJson())).toEqual({ status: "connecting" });
+
+    const offline1 = JSON.parse(
+      policy.recordFailureJson(JSON.stringify({ kind: "host_offline" })),
+    ) as { nextState: { status: string }; retryAfterMs: number };
+    expect(offline1.nextState).toEqual({ status: "offline" });
+    expect(offline1.retryAfterMs).toBe(15_000);
+    expect(JSON.parse(policy.dialStateJson())).toEqual({ status: "reconnecting" });
+
+    policy.resetAttempt();
+    expect(JSON.parse(policy.dialStateJson())).toEqual({ status: "connecting" });
+
+    const drop1 = JSON.parse(
+      policy.recordFailureJson(JSON.stringify({ kind: "closed_after_preface" })),
+    ) as { nextState: null; retryAfterMs: number; consecutivePrefaceDrops: number };
+    expect(drop1).toEqual({ nextState: null, retryAfterMs: 1_000, consecutivePrefaceDrops: 1 });
+
+    const drop2 = JSON.parse(
+      policy.recordFailureJson(JSON.stringify({ kind: "closed_after_preface" })),
+    ) as { nextState: { status: string }; retryAfterMs: null; consecutivePrefaceDrops: number };
+    expect(drop2).toEqual({
+      nextState: { status: "refused" },
+      retryAfterMs: null,
+      consecutivePrefaceDrops: 0,
+    });
+
+    policy.onConnected();
+    expect(JSON.parse(policy.dialStateJson())).toEqual({ status: "connecting" });
+    policy.free();
   });
 
   it("skips 501 pure-WS VPS relay and resolves Cloudflare relay for Web Push", async () => {

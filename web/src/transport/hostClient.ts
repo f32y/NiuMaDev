@@ -11,12 +11,12 @@ import type {
 import { getCachedBlob, putCachedBlob } from "../storage/snapshotCache";
 import { webVault } from "../storage/vault";
 import {
+  WasmConnectionRetryPolicy,
   WasmDeviceKey,
   WasmTransport,
   ensureWasmReady,
   sha256Hex,
 } from "../wasm/loader";
-import * as wasmModule from "../wasm/loader";
 import { type HandshakeOutcome, raceDialAndHandshake } from "./happyEyeballs";
 import {
   type ByteTransport,
@@ -31,9 +31,6 @@ const KEEPALIVE_PONG_TIMEOUT_MS = 5_000;
 const WAKEUP_PING_TIMEOUT_MS = 2_000;
 const RPC_TIMEOUT_MS = 20_000;
 const LAN_UPGRADE_INTERVAL_MS = 120_000;
-const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
-const OFFLINE_BACKOFF_MS = [15_000, 20_000, 30_000];
-const PREFACE_DROP_REFUSED_THRESHOLD = 2;
 
 type DialFailureKind =
   | { kind: "device_revoked" }
@@ -46,109 +43,6 @@ interface DialRetryDecision {
   nextState: HostConnectionState | null;
   retryAfterMs: number | null;
   consecutivePrefaceDrops: number;
-}
-
-interface WasmRetryPolicyHandle {
-  dialStateJson(): string;
-  onConnected(): void;
-  resetAttempt(): void;
-  recordFailureJson(failureJson: string): string;
-  free(): void;
-}
-
-interface WasmPolicyNamespace {
-  WasmConnectionRetryPolicy?: new () => WasmRetryPolicyHandle;
-}
-
-class ClientRetryPolicy {
-  private wasmPolicy: WasmRetryPolicyHandle | null = null;
-  private attempt = 0;
-  private consecutivePrefaceDrops = 0;
-
-  private ensureWasmPolicy(): WasmRetryPolicyHandle | null {
-    if (this.wasmPolicy) return this.wasmPolicy;
-    let ctor: WasmPolicyNamespace["WasmConnectionRetryPolicy"];
-    try {
-      ctor = (wasmModule as unknown as WasmPolicyNamespace).WasmConnectionRetryPolicy;
-    } catch {
-      ctor = undefined;
-    }
-    if (typeof ctor === "function") {
-      try {
-        this.wasmPolicy = new ctor();
-      } catch {
-        this.wasmPolicy = null;
-      }
-    }
-    return this.wasmPolicy;
-  }
-
-  dialState(): HostConnectionState {
-    const wasm = this.ensureWasmPolicy();
-    if (wasm) {
-      return JSON.parse(wasm.dialStateJson()) as HostConnectionState;
-    }
-    return this.attempt === 0 ? { status: "connecting" } : { status: "reconnecting" };
-  }
-
-  onConnected(): void {
-    this.attempt = 0;
-    this.consecutivePrefaceDrops = 0;
-    this.wasmPolicy?.onConnected();
-  }
-
-  resetAttempt(): void {
-    this.attempt = 0;
-    this.wasmPolicy?.resetAttempt();
-  }
-
-  recordFailure(failure: DialFailureKind): DialRetryDecision {
-    const wasm = this.ensureWasmPolicy();
-    if (wasm) {
-      return JSON.parse(wasm.recordFailureJson(JSON.stringify(failure))) as DialRetryDecision;
-    }
-
-    let nextState: HostConnectionState | null = null;
-    let retryAfterMs: number | null = null;
-
-    switch (failure.kind) {
-      case "device_revoked":
-        nextState = { status: "refused" };
-        break;
-      case "version_mismatch":
-        nextState = { status: "version_mismatch", hostMajor: failure.hostMajor };
-        break;
-      case "closed_after_preface":
-        this.consecutivePrefaceDrops += 1;
-        if (this.consecutivePrefaceDrops >= PREFACE_DROP_REFUSED_THRESHOLD) {
-          this.consecutivePrefaceDrops = 0;
-          nextState = { status: "refused" };
-        } else {
-          retryAfterMs = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
-        }
-        break;
-      case "host_offline":
-        this.consecutivePrefaceDrops = 0;
-        nextState = { status: "offline" };
-        retryAfterMs = OFFLINE_BACKOFF_MS[Math.min(this.attempt, OFFLINE_BACKOFF_MS.length - 1)];
-        break;
-      case "unreachable":
-        this.consecutivePrefaceDrops = 0;
-        nextState = { status: "unreachable", message: failure.message };
-        retryAfterMs = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
-        break;
-    }
-
-    const consecutivePrefaceDrops = this.consecutivePrefaceDrops;
-    this.attempt = retryAfterMs === null ? 0 : this.attempt + 1;
-
-    return { nextState, retryAfterMs, consecutivePrefaceDrops };
-  }
-
-  free(): void {
-    this.wasmPolicy?.free();
-    this.wasmPolicy = null;
-  }
 }
 
 export interface HostClientCallbacks {
@@ -196,7 +90,7 @@ export class WebHostClient {
   private dialAbort: AbortController | null = null;
   private lastWinningRelayUrl: string | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly retryPolicy = new ClientRetryPolicy();
+  private retryPolicy: WasmConnectionRetryPolicy | null = new WasmConnectionRetryPolicy();
   private nextReqSeq = 1;
   private stopped = false;
   private started = false;
@@ -317,7 +211,7 @@ export class WebHostClient {
     }
 
     if (!this.active && !this.dialAbort) {
-      this.retryPolicy.resetAttempt();
+      this.retryPolicy?.resetAttempt();
       void this.connectLoopStep();
     } else if (this.active?.transport.path === "relay") {
       void this.tryLanUpgrade();
@@ -345,7 +239,8 @@ export class WebHostClient {
     }
 
     this.failAllWaiters("client shut down");
-    this.retryPolicy.free();
+    this.retryPolicy?.free();
+    this.retryPolicy = null;
     this.deviceKey.free();
   }
 
@@ -485,7 +380,7 @@ export class WebHostClient {
     const effectivePref = record.networkPreference ?? this.globalPref;
     const allLanAddrs = [...record.manualLanAddresses, ...record.lanAddresses];
 
-    this.setState(this.retryPolicy.dialState());
+    this.setState(this.dialState());
 
     const abort = new AbortController();
     this.dialAbort = abort;
@@ -519,7 +414,7 @@ export class WebHostClient {
         return;
       }
 
-      this.retryPolicy.onConnected();
+      this.retryPolicy?.onConnected();
 
       const updated = await webVault.applyHostHello(record.hostId, outcome.hostHello);
 
@@ -549,7 +444,7 @@ export class WebHostClient {
                 ? { kind: "host_offline" }
                 : { kind: "unreachable", message: dialErr.message };
 
-      const decision = this.retryPolicy.recordFailure(failure);
+      const decision = this.recordDialFailure(failure);
 
       if (decision.nextState) {
         this.setState(decision.nextState);
@@ -821,17 +716,24 @@ export class WebHostClient {
     if (this.stopped) return;
 
     if (reason.kind === "device_revoked") {
-      this.setState({ status: "refused" });
+      const decision = this.recordDialFailure({ kind: "device_revoked" });
+      this.setState(decision.nextState ?? { status: "refused" });
       return;
     }
 
     if (reason.kind === "version_mismatch") {
-      this.setState({ status: "version_mismatch", hostMajor: reason.hostMajor ?? 0 });
+      const decision = this.recordDialFailure({
+        kind: "version_mismatch",
+        hostMajor: reason.hostMajor ?? 0,
+      });
+      this.setState(
+        decision.nextState ?? { status: "version_mismatch", hostMajor: reason.hostMajor ?? 0 },
+      );
       return;
     }
 
     if (reason.kind === "host_offline") {
-      const decision = this.retryPolicy.recordFailure({ kind: "host_offline" });
+      const decision = this.recordDialFailure({ kind: "host_offline" });
       this.setState(decision.nextState ?? { status: "offline" });
       if (decision.retryAfterMs !== null) {
         this.scheduleReconnectAfter(decision.retryAfterMs);
@@ -839,7 +741,7 @@ export class WebHostClient {
       return;
     }
 
-    const decision = this.retryPolicy.recordFailure({
+    const decision = this.recordDialFailure({
       kind: "unreachable",
       message: reason.kind,
     });
@@ -847,6 +749,20 @@ export class WebHostClient {
     if (decision.retryAfterMs !== null) {
       this.scheduleReconnectAfter(decision.retryAfterMs);
     }
+  }
+
+  private dialState(): HostConnectionState {
+    if (!this.retryPolicy) return { status: "connecting" };
+    return JSON.parse(this.retryPolicy.dialStateJson()) as HostConnectionState;
+  }
+
+  private recordDialFailure(failure: DialFailureKind): DialRetryDecision {
+    if (!this.retryPolicy) {
+      return { nextState: null, retryAfterMs: null, consecutivePrefaceDrops: 0 };
+    }
+    return JSON.parse(
+      this.retryPolicy.recordFailureJson(JSON.stringify(failure)),
+    ) as DialRetryDecision;
   }
 
   private failAllWaiters(reason: string): void {

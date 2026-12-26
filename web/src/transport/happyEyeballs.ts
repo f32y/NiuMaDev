@@ -5,9 +5,14 @@ import {
   type RemoteClientHello,
   type RemoteHostHello,
   type RemoteRelayHint,
-  getRelayUrls,
 } from "../protocol/types";
-import { WasmDeviceKey, WasmHandshake, WasmTransport, ensureWasmReady } from "../wasm/loader";
+import {
+  WasmDeviceKey,
+  WasmHandshake,
+  WasmTransport,
+  ensureWasmReady,
+  orderRelayUrlsJson,
+} from "../wasm/loader";
 import { WebSocketByteTransport } from "./lanWebSocket";
 import { WebTransportLanTransport, isWebTransportSupported } from "./lanWebTransport";
 import { dialRelayTransport, fetchRelayTicket } from "./relayWebSocket";
@@ -65,19 +70,7 @@ export interface RaceDialOptions {
 }
 
 export function orderRelayUrls(relay: RemoteRelayHint, preferredRelayUrl?: string): string[] {
-  const urls = getRelayUrls(relay);
-  const preferred = preferredRelayUrl?.trim();
-
-  if (preferred) {
-    const idx = urls.indexOf(preferred);
-
-    if (idx > 0) {
-      urls.splice(idx, 1);
-      urls.unshift(preferred);
-    }
-  }
-
-  return urls;
+  return JSON.parse(orderRelayUrlsJson(JSON.stringify(relay), preferredRelayUrl)) as string[];
 }
 
 /**
@@ -203,6 +196,8 @@ function pickHigherPriorityError(
  * First candidate to finish Noise IK/IKpsk1 handshake wins; all losers abort cleanly.
  */
 export async function raceDialAndHandshake(options: RaceDialOptions): Promise<HandshakeOutcome> {
+  await ensureWasmReady();
+
   const uniqueLanAddrs = [...new Set(options.lanAddresses.map((s) => s.trim()).filter(Boolean))];
   const uniqueWssUrls = [...new Set(options.lanWssUrls.map((s) => s.trim()).filter(Boolean))];
 
