@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
 };
 use nmd_base::format::resolve_active_or_settled_elapsed_ms;
 use nmd_base::id::SubagentId;
@@ -434,8 +435,9 @@ fn render_subagent_run_card(
         );
 
     if let Some(agent_type) = show_agent_type {
-        top_row = top_row.child(render_muted_pill(
+        top_row = top_row.child(render_meta_pill(
             SharedString::from(agent_type.to_string()),
+            false,
             theme,
         ));
     }
@@ -778,7 +780,7 @@ fn render_subagent_preview_body(
 fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> AnyElement {
     let (status_fg, status_bg) = subagent_status_colors(summary.status, theme);
 
-    let mut pills = div()
+    let pills = div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -789,14 +791,30 @@ fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> 
             status_bg,
         ));
 
+    append_subagent_meta_chips(pills, summary, None, theme, cx).into_any_element()
+}
+
+/// Appends optional elapsed, agent type, model, effort, tool count, and token chips to a row.
+pub(crate) fn append_subagent_meta_chips(
+    mut row: Div,
+    summary: &SubagentSummary,
+    elapsed: Option<SharedString>,
+    theme: &Theme,
+    cx: &App,
+) -> Div {
+    if let Some(elapsed) = elapsed {
+        row = row.child(render_meta_pill(elapsed, false, theme));
+    }
+
     if let Some(agent_type) = summary
         .agent_type
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        pills = pills.child(render_muted_pill(
+        row = row.child(render_meta_pill(
             SharedString::from(agent_type.to_string()),
+            false,
             theme,
         ));
     }
@@ -807,7 +825,7 @@ fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        pills = pills.child(render_meta_pill(
+        row = row.child(render_meta_pill(
             SharedString::from(model.to_string()),
             true,
             theme,
@@ -820,8 +838,9 @@ fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        pills = pills.child(render_muted_pill(
+        row = row.child(render_meta_pill(
             SharedString::from(effort.to_string()),
+            false,
             theme,
         ));
     }
@@ -833,21 +852,22 @@ fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> 
             tr!(cx, "subagent.tools_many", count = tools)
         };
 
-        pills = pills.child(render_muted_pill(label, theme));
+        row = row.child(render_meta_pill(label, false, theme));
     }
 
     if let Some(tokens) = summary.tokens.filter(|&count| count > 0) {
-        pills = pills.child(render_muted_pill(
+        row = row.child(render_meta_pill(
             tr!(
                 cx,
                 "subagent.tokens_compact",
                 tokens = format_compact_tokens(tokens)
             ),
+            false,
             theme,
         ));
     }
 
-    pills.into_any_element()
+    row
 }
 
 fn render_count_chip(label: SharedString, fg: Hsla, bg: Hsla) -> AnyElement {
@@ -863,10 +883,6 @@ fn render_count_chip(label: SharedString, fg: Hsla, bg: Hsla) -> AnyElement {
         .text_color(fg)
         .child(label)
         .into_any_element()
-}
-
-fn render_muted_pill(label: SharedString, theme: &Theme) -> AnyElement {
-    render_meta_pill(label, false, theme)
 }
 
 fn render_meta_pill(label: SharedString, mono: bool, theme: &Theme) -> AnyElement {

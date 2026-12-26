@@ -36,7 +36,7 @@ use nmd_base::path::{
 use nmd_base::utils::{image_media_type_from_ext, looks_like_svg};
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
-use nmd_ui::{ActiveTheme, DotPulseSpinner, Icon, IconName, tooltip_text};
+use nmd_ui::{ActiveTheme, DotPulseSpinner, Icon, IconName, Theme, tooltip_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -1804,7 +1804,7 @@ fn extension_from_media_type(media_type: &str) -> &'static str {
     }
 }
 
-fn attach_image_open_handler(
+pub(crate) fn attach_image_open_handler(
     el: Stateful<Div>,
     gallery: Rc<[ImageGalleryItem]>,
     index: usize,
@@ -1830,6 +1830,100 @@ fn attach_image_open_handler(
             cx,
         );
     })
+}
+
+/// Renders the inner visual body and tooltip label for a cached, failed, or loading image tile.
+pub(crate) fn render_image_tile_body(
+    cached: Option<ImageCacheEntry>,
+    label: &SharedString,
+    fit: ObjectFit,
+    theme: &Theme,
+) -> (AnyElement, SharedString) {
+    match cached {
+        Some(ImageCacheEntry::Ready(asset)) => (
+            img(Arc::clone(&asset.render_image))
+                .size_full()
+                .object_fit(fit)
+                .into_any_element(),
+            label.clone(),
+        ),
+        Some(ImageCacheEntry::Failed(reason)) => (
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .px(px(6.0))
+                .bg(theme.bg_control)
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(15.0))
+                        .color(theme.fg_muted),
+                )
+                .into_any_element(),
+            reason,
+        ),
+        None => (
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.bg_control)
+                .child(
+                    Icon::new(IconName::Image)
+                        .size(px(18.0))
+                        .color(theme.fg_muted),
+                )
+                .into_any_element(),
+            label.clone(),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ready_image_frame(
+    id: SharedString,
+    width: f32,
+    height: f32,
+    radius: f32,
+    label: SharedString,
+    render_image: &Arc<RenderImage>,
+    gallery: Option<(Rc<[ImageGalleryItem]>, usize)>,
+    on_open_image: Option<&ImageOpenHandler>,
+    on_context_menu: Option<&ImageContextMenuHandler>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let debug_id = id.clone();
+    let border_hover = theme.border_strong;
+
+    let mut frame = div()
+        .id(id)
+        .debug_selector(move || debug_id.to_string())
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(radius))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_panel)
+        .overflow_hidden()
+        .cursor_pointer()
+        .hover(move |s| s.border_color(border_hover))
+        .tooltip(tooltip_text(label))
+        .child(
+            img(Arc::clone(render_image))
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        );
+
+    if let Some((gallery_ref, index)) = gallery {
+        frame = attach_image_open_handler(frame, Rc::clone(&gallery_ref), index, on_open_image);
+        frame = attach_image_context_menu(frame, gallery_ref, index, on_context_menu);
+    }
+
+    frame
 }
 
 /// Renders a horizontal strip of fixed-size rounded image thumbnails for tool call image outputs,
@@ -1866,49 +1960,8 @@ pub fn render_image_thumbnail_strip_with_epoch(
 
         let tile_id = SharedString::from(format!("{id_prefix}-img-{index}"));
         let debug_id = tile_id.clone();
-
-        let (inner, tooltip_label): (AnyElement, SharedString) = match cached {
-            Some(ImageCacheEntry::Ready(asset)) => (
-                img(Arc::clone(&asset.render_image))
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                item.label.clone(),
-            ),
-            Some(ImageCacheEntry::Failed(reason)) => (
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .px(px(6.0))
-                    .bg(theme.bg_control)
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(15.0))
-                            .color(theme.fg_muted),
-                    )
-                    .into_any_element(),
-                reason,
-            ),
-            None => (
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.bg_control)
-                    .child(
-                        Icon::new(IconName::Image)
-                            .size(px(18.0))
-                            .color(theme.fg_muted),
-                    )
-                    .into_any_element(),
-                item.label.clone(),
-            ),
-        };
+        let (inner, tooltip_label) =
+            render_image_tile_body(cached, &item.label, ObjectFit::Contain, theme);
 
         let mut tile = div()
             .id(tile_id)
@@ -1979,7 +2032,6 @@ pub fn render_viewed_images_strip(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let border_hover = theme.border_strong;
     let gallery = build_ready_viewed_images_gallery(items);
 
     let mut strip = div()
@@ -2048,42 +2100,19 @@ pub fn render_viewed_images_strip(
                     max_item_height,
                 );
 
-                let mut frame = div()
-                    .id(tile_id)
-                    .debug_selector(move || debug_id.to_string())
-                    .w(px(w))
-                    .h(px(h))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_panel)
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .hover(move |s| s.border_color(border_hover))
-                    .tooltip(tooltip_text(entry.item.label.clone()))
-                    .child(
-                        img(Arc::clone(&asset.render_image))
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    );
-
-                if let Some(gallery_ref) = gallery.as_ref() {
-                    frame = attach_image_open_handler(
-                        frame,
-                        Rc::clone(gallery_ref),
-                        gallery_idx,
-                        on_open_image,
-                    );
-
-                    frame = attach_image_context_menu(
-                        frame,
-                        Rc::clone(gallery_ref),
-                        gallery_idx,
-                        on_context_menu,
-                    );
-                }
-
-                frame.into_any_element()
+                render_ready_image_frame(
+                    tile_id,
+                    w,
+                    h,
+                    10.0,
+                    entry.item.label.clone(),
+                    &asset.render_image,
+                    gallery.as_ref().map(|g| (Rc::clone(g), gallery_idx)),
+                    on_open_image,
+                    on_context_menu,
+                    theme,
+                )
+                .into_any_element()
             }
             Some(ImageCacheEntry::Failed(reason)) => {
                 let tile = div()
@@ -2187,7 +2216,6 @@ pub fn render_inline_image_gallery(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let border_hover = theme.border_strong;
     let local_gallery: Option<Rc<[ImageGalleryItem]>> =
         opts.shared_gallery.is_none().then(|| Rc::from(items));
 
@@ -2230,37 +2258,17 @@ pub fn render_inline_image_gallery(
 
                 let caption = item.alt.clone().filter(|text| !text.trim().is_empty());
 
-                let mut frame = div()
-                    .id(card_id)
-                    .debug_selector(move || debug_id.to_string())
-                    .w(px(w))
-                    .h(px(h))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_panel)
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .hover(move |s| s.border_color(border_hover))
-                    .tooltip(tooltip_text(item.label.clone()))
-                    .child(
-                        img(Arc::clone(&asset.render_image))
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    );
-
-                frame = attach_image_open_handler(
-                    frame,
-                    Rc::clone(&gallery_for_item),
-                    gallery_index,
+                let frame = render_ready_image_frame(
+                    card_id,
+                    w,
+                    h,
+                    12.0,
+                    item.label.clone(),
+                    &asset.render_image,
+                    Some((gallery_for_item, gallery_index)),
                     on_open_image,
-                );
-
-                frame = attach_image_context_menu(
-                    frame,
-                    gallery_for_item,
-                    gallery_index,
                     opts.on_context_menu,
+                    theme,
                 );
 
                 if let Some(caption) = caption {

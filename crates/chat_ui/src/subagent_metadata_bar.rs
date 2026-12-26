@@ -5,16 +5,15 @@
 //! instead of rebuilding the entire `SubagentSheet` drawer.
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
-    Task, Window, div, px,
+    Context, FontWeight, IntoElement, ParentElement, Render, Styled, Task, Window, div, px,
 };
 use nmd_base::now_ms;
-use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
-use nmd_ui::{ActiveTheme, Theme};
+use nmd_ui::ActiveTheme;
 
 use crate::subagent_card::{
-    format_compact_tokens, format_subagent_elapsed, subagent_status_colors, subagent_status_label,
+    append_subagent_meta_chips, format_subagent_elapsed, subagent_status_colors,
+    subagent_status_label,
 };
 use crate::utils::sync_elapsed_ticker;
 
@@ -71,7 +70,7 @@ impl Render for SubagentMetadataBar {
         let theme = cx.theme();
         let (status_fg, status_bg) = subagent_status_colors(self.summary.status, theme);
 
-        let mut row = div()
+        let row = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -94,93 +93,12 @@ impl Render for SubagentMetadataBar {
                     .child(subagent_status_label(self.summary.status, cx)),
             );
 
-        if let Some(elapsed) = format_subagent_elapsed(&self.summary, now_ms()) {
-            row = row.child(render_meta_chip(elapsed, false, theme));
-        }
-
-        if let Some(agent_type) = self
-            .summary
-            .agent_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            row = row.child(render_meta_chip(
-                SharedString::from(agent_type.to_string()),
-                false,
-                theme,
-            ));
-        }
-
-        if let Some(model) = self
-            .summary
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            row = row.child(render_meta_chip(
-                SharedString::from(model.to_string()),
-                true,
-                theme,
-            ));
-        }
-
-        if let Some(effort) = self
-            .summary
-            .effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            row = row.child(render_meta_chip(
-                SharedString::from(effort.to_string()),
-                false,
-                theme,
-            ));
-        }
-
-        if let Some(tools) = self.summary.tool_count.filter(|&count| count > 0) {
-            let label = if tools == 1 {
-                tr!(cx, "subagent.tools_one")
-            } else {
-                tr!(cx, "subagent.tools_many", count = tools)
-            };
-
-            row = row.child(render_meta_chip(label, false, theme));
-        }
-
-        if let Some(tokens) = self.summary.tokens.filter(|&count| count > 0) {
-            row = row.child(render_meta_chip(
-                tr!(
-                    cx,
-                    "subagent.tokens_compact",
-                    tokens = format_compact_tokens(tokens)
-                ),
-                false,
-                theme,
-            ));
-        }
-
-        row
+        append_subagent_meta_chips(
+            row,
+            &self.summary,
+            format_subagent_elapsed(&self.summary, now_ms()),
+            theme,
+            cx,
+        )
     }
-}
-
-fn render_meta_chip(label: SharedString, mono: bool, theme: &Theme) -> AnyElement {
-    let mut chip = div()
-        .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.5))
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
-        .text_size(px(11.0))
-        .text_color(theme.fg_secondary);
-
-    if mono {
-        chip = chip.font_family(theme.mono_font_family.clone());
-    }
-
-    chip.child(label).into_any_element()
 }

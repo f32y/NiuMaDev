@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{App, Hsla, RenderImage, Rgba, WeakEntity};
+use rustc_hash::FxHashSet;
 
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::image_cache::{ImageByteLoader, ImageDecodeRequest, dispatch_image_requests};
@@ -54,6 +55,112 @@ pub struct GpuCacheStats {
     pub total_gpu_bytes: usize,
     pub in_flight: usize,
     pub pending_gpu_drops: usize,
+}
+
+/// Shared thread-local cache + in-flight tracking + generation guard for bounded GPU textures.
+pub(crate) struct GpuAssetCacheState<K, V> {
+    pub(crate) cache: BoundedGpuCache<K, V>,
+    pub(crate) in_flight: FxHashSet<K>,
+    pub(crate) generation: u64,
+}
+
+impl<K, V> GpuAssetCacheState<K, V>
+where
+    K: Eq + Hash + Copy,
+    V: Clone + GpuCacheEntry,
+{
+    pub(crate) fn new(max_entries: usize, max_gpu_bytes: usize) -> Self {
+        Self {
+            cache: BoundedGpuCache::new(max_entries, max_gpu_bytes),
+            in_flight: FxHashSet::default(),
+            generation: 0,
+        }
+    }
+
+    pub(crate) fn peek_status(&self, key: &K) -> AssetPeek<V> {
+        if let Some(entry) = self.cache.peek(key) {
+            AssetPeek::Hit(entry)
+        } else if self.in_flight.contains(key) {
+            AssetPeek::InFlight
+        } else {
+            AssetPeek::Miss
+        }
+    }
+
+    pub(crate) fn claim_requests<R>(
+        &mut self,
+        requests: Vec<R>,
+        max_in_flight: usize,
+        key_of: impl Fn(&R) -> K,
+    ) -> (u64, Vec<R>) {
+        let mut to_run = Vec::new();
+
+        for req in requests {
+            let key = key_of(&req);
+
+            if self.cache.contains_key(&key) || self.in_flight.contains(&key) {
+                continue;
+            }
+            if self.in_flight.len() >= max_in_flight {
+                break;
+            }
+
+            self.in_flight.insert(key);
+            to_run.push(req);
+        }
+
+        (self.generation, to_run)
+    }
+
+    pub(crate) fn commit_batch(
+        &mut self,
+        generation: u64,
+        finished: Vec<(K, V)>,
+        guard: &mut InFlightBatchGuard<K>,
+    ) -> (bool, Vec<Arc<RenderImage>>) {
+        let mut inserted = false;
+
+        for (key, entry) in finished {
+            guard.mark_completed(&key);
+            let still_tracked = self.generation == generation && self.in_flight.remove(&key);
+
+            if still_tracked {
+                self.cache.insert(key, entry);
+                inserted = true;
+            } else if let Some(image) = entry.into_render_image() {
+                self.cache.queue_gpu_drop(image);
+            }
+        }
+
+        (inserted, self.cache.take_pending_gpu_drops())
+    }
+
+    pub(crate) fn rollback_in_flight(&mut self, generation: u64, keys: &[K]) {
+        if self.generation != generation {
+            return;
+        }
+
+        for key in keys {
+            self.in_flight.remove(key);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) -> Vec<Arc<RenderImage>> {
+        self.in_flight.clear();
+        self.cache.clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.cache.take_pending_gpu_drops()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> GpuCacheStats {
+        GpuCacheStats {
+            entries: self.cache.len(),
+            total_gpu_bytes: self.cache.total_gpu_bytes(),
+            in_flight: self.in_flight.len(),
+            pending_gpu_drops: self.cache.pending_gpu_drops_len(),
+        }
+    }
 }
 
 /// Releases retired `Arc<RenderImage>` handles through GPUI so sprite atlas memory stays bounded.

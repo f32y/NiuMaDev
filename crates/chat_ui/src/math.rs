@@ -18,14 +18,13 @@ use katex_native::{FONTS as KATEX_FONTS, svg as katex_svg};
 use nmd_ui::Theme;
 use resvg::tiny_skia;
 use resvg::usvg::{self, fontdb};
-use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 #[cfg(test)]
 use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
-    AssetPeek, BoundedGpuCache, ContentDigest, GpuCacheEntry, InFlightBatchGuard, composite_rgba,
-    drop_retired_gpu_images, opaque_base, rgba_bytes,
+    AssetPeek, ContentDigest, GpuAssetCacheState, GpuCacheEntry, InFlightBatchGuard,
+    composite_rgba, drop_retired_gpu_images, opaque_base, rgba_bytes,
 };
 
 pub const MAX_MATH_SOURCE_BYTES: usize = 16 * 1024;
@@ -155,54 +154,16 @@ pub struct MathRenderRequest {
 #[cfg(test)]
 pub type MathCacheStats = GpuCacheStats;
 
-struct MathCacheState {
-    cache: BoundedGpuCache<MathCacheKey, MathCacheEntry>,
-    in_flight: FxHashSet<MathCacheKey>,
-    generation: u64,
-}
-
-impl MathCacheState {
-    fn new() -> Self {
-        Self {
-            cache: BoundedGpuCache::new(MAX_MATH_CACHE_ENTRIES, MAX_MATH_CACHE_BYTES),
-            in_flight: FxHashSet::default(),
-            generation: 0,
-        }
-    }
-
-    fn peek_status(&self, key: &MathCacheKey) -> AssetPeek<MathCacheEntry> {
-        if let Some(entry) = self.cache.peek(key) {
-            AssetPeek::Hit(entry)
-        } else if self.in_flight.contains(key) {
-            AssetPeek::InFlight
-        } else {
-            AssetPeek::Miss
-        }
-    }
-
-    fn clear(&mut self) {
-        self.in_flight.clear();
-        self.cache.clear();
-        self.generation = self.generation.wrapping_add(1);
-    }
-}
+type MathCacheState = GpuAssetCacheState<MathCacheKey, MathCacheEntry>;
 
 thread_local! {
-    static MATH_CACHE: RefCell<MathCacheState> = RefCell::new(MathCacheState::new());
+    static MATH_CACHE: RefCell<MathCacheState> = RefCell::new(
+        GpuAssetCacheState::new(MAX_MATH_CACHE_ENTRIES, MAX_MATH_CACHE_BYTES)
+    );
 }
 
 fn rollback_math_in_flight(generation: u64, keys: &[MathCacheKey]) {
-    MATH_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-
-        if cache.generation != generation {
-            return;
-        }
-
-        for key in keys {
-            cache.in_flight.remove(key);
-        }
-    });
+    MATH_CACHE.with(|cache| cache.borrow_mut().rollback_in_flight(generation, keys));
 }
 
 /// Resolves an opaque packed RGBA (`0xRRGGBBAA`) foreground color for math rendering against the
@@ -247,35 +208,20 @@ pub(crate) fn flush_pending_math_gpu_drops(cx: &mut App) {
 
 /// Clears cached math renders and releases all GPU atlas textures.
 pub fn clear_math_cache(cx: &mut App) {
-    let retired = MATH_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.clear();
-        cache.cache.take_pending_gpu_drops()
-    });
+    let retired = MATH_CACHE.with(|cache| cache.borrow_mut().clear());
     drop_retired_gpu_images(retired, cx);
 }
 
 #[cfg(test)]
 pub fn clear_math_cache_without_app() {
     MATH_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.clear();
-        let _ = cache.cache.take_pending_gpu_drops();
+        let _ = cache.borrow_mut().clear();
     });
 }
 
 #[cfg(test)]
 pub fn math_cache_stats() -> MathCacheStats {
-    MATH_CACHE.with(|cache| {
-        let state = cache.borrow();
-
-        MathCacheStats {
-            entries: state.cache.len(),
-            total_gpu_bytes: state.cache.total_gpu_bytes(),
-            in_flight: state.in_flight.len(),
-            pending_gpu_drops: state.cache.pending_gpu_drops_len(),
-        }
-    })
+    MATH_CACHE.with(|cache| cache.borrow().stats())
 }
 
 /// Strictly read-only cache lookup used during `render()`. On cache miss, pushes a deduplicated
@@ -329,24 +275,10 @@ pub fn dispatch_math_requests<T: 'static>(
         return;
     }
 
-    let mut to_run = Vec::new();
-
-    let generation = MATH_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-
-        for req in requests {
-            if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
-                continue;
-            }
-            if cache.in_flight.len() >= MAX_QUEUED_MATH_JOBS {
-                break;
-            }
-
-            cache.in_flight.insert(req.key);
-            to_run.push(req);
-        }
-
-        cache.generation
+    let (generation, to_run) = MATH_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .claim_requests(requests, MAX_QUEUED_MATH_JOBS, |req| req.key)
     });
 
     if to_run.is_empty() {
@@ -399,23 +331,9 @@ pub fn dispatch_math_requests<T: 'static>(
             }
 
             let (inserted_any, retired) = MATH_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                let mut inserted = false;
-
-                for (key, entry) in finished_batch {
-                    in_flight_guard.mark_completed(&key);
-                    let still_tracked =
-                        cache.generation == generation && cache.in_flight.remove(&key);
-
-                    if still_tracked {
-                        cache.cache.insert(key, entry);
-                        inserted = true;
-                    } else if let Some(image) = entry.into_render_image() {
-                        cache.cache.queue_gpu_drop(image);
-                    }
-                }
-
-                (inserted, cache.cache.take_pending_gpu_drops())
+                cache
+                    .borrow_mut()
+                    .commit_batch(generation, finished_batch, &mut in_flight_guard)
             });
 
             if inserted_any || !retired.is_empty() {

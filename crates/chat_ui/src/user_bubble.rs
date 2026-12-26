@@ -6,21 +6,20 @@ use std::cmp::Reverse;
 use std::f32::consts::PI;
 use std::panic::Location;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, Div, Element, ElementId,
     Font, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, MouseButton, ObjectFit, ParentElement, Pixels, SharedString, SpringState, Stateful,
-    StatefulInteractiveElement, Style, Styled, StyledImage, StyledText, TextRun, TextStyle,
-    Transformation, Window, WrappedLine, div, fill, img, linear_color_stop, linear_gradient, point,
-    px, radians, relative, size, svg,
+    StatefulInteractiveElement, Style, Styled, StyledText, TextRun, TextStyle, Transformation,
+    Window, WrappedLine, div, fill, linear_color_stop, linear_gradient, point, px, radians,
+    relative, size, svg,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::FileReferenceType;
 use nmd_ui::{
-    ActiveTheme, CollapsibleMotion, FileIcon, HoverActionBar, HoverActionItem, Icon, IconName,
+    ActiveTheme, CollapsibleMotion, FileIcon, HoverActionBar, HoverActionItem, IconName,
     SurfaceRim, schedule_view_frame_tick, tooltip_text,
 };
 
@@ -28,9 +27,10 @@ use crate::chat_find::FindSegmentKey;
 use crate::diff_summary::format_exact_timestamp;
 use crate::grouper::UserRow;
 use crate::image_cache::{
-    ImageCacheEntry, ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem,
-    ImageLightboxRequest, ImageLoadTier, ImageOpenHandler, attach_image_context_menu,
+    ImageCacheEntry, ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageLoadTier,
+    ImageOpenHandler, attach_image_context_menu, attach_image_open_handler,
     compute_inline_display_size_with_authored, peek_image_dimensions, peek_or_queue_image,
+    render_image_tile_body,
 };
 use crate::selection::{FindSegmentLookup, SelectionRenderContext, TextSelectionBinding};
 
@@ -474,51 +474,9 @@ impl UserMediaCtx<'_> {
         let item = &self.gallery[index];
         let tile_id = SharedString::from(format!("{}-att-img-{index}", self.row_key));
         let debug_id = tile_id.clone();
+        let (inner, tooltip_label) = render_image_tile_body(cached, &item.label, fit, theme);
 
-        let (inner, tooltip_label): (AnyElement, SharedString) = match cached {
-            Some(ImageCacheEntry::Ready(asset)) => (
-                img(Arc::clone(&asset.render_image))
-                    .size_full()
-                    .object_fit(fit)
-                    .into_any_element(),
-                item.label.clone(),
-            ),
-            Some(ImageCacheEntry::Failed(reason)) => (
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .px(px(6.0))
-                    .bg(theme.bg_control)
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(15.0))
-                            .color(theme.fg_muted),
-                    )
-                    .into_any_element(),
-                reason,
-            ),
-            None => (
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.bg_control)
-                    .child(
-                        Icon::new(IconName::Image)
-                            .size(px(18.0))
-                            .color(theme.fg_muted),
-                    )
-                    .into_any_element(),
-                item.label.clone(),
-            ),
-        };
-
-        let mut tile = div()
+        let tile = div()
             .id(tile_id)
             .debug_selector(move || debug_id.to_string())
             .bg(theme.bg_panel)
@@ -527,27 +485,8 @@ impl UserMediaCtx<'_> {
             .tooltip(tooltip_text(tooltip_label))
             .child(inner);
 
-        if let Some(handler) = self.on_open_image.cloned() {
-            let gallery_for_click = Rc::clone(self.gallery);
-
-            tile = tile
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-
-                    handler(
-                        ImageLightboxRequest {
-                            images: gallery_for_click.to_vec(),
-                            initial_index: index,
-                        },
-                        window,
-                        cx,
-                    );
-                });
-        }
+        let tile =
+            attach_image_open_handler(tile, Rc::clone(self.gallery), index, self.on_open_image);
 
         attach_image_context_menu(tile, Rc::clone(self.gallery), index, self.on_context_menu)
     }
