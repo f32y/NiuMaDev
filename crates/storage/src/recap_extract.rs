@@ -214,11 +214,11 @@ fn estimate_diff_line_counts(diff: &ToolDiff) -> (u64, u64) {
 mod tests {
     use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
-        AssistantMessageItem, BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType,
-        FileReference, FileReferenceType, PrecomputedToolDiff, SubagentItem, SubagentStatus,
-        SubagentSummary, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType, TurnOutcome,
-        TurnStatusItem, UserMessageItem,
+        BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, FileReference,
+        FileReferenceType, PrecomputedToolDiff, SubagentItem, SubagentStatus, SubagentSummary,
+        ToolCallItem, ToolCallStatus, ToolCallType, TurnOutcome, UserMessageItem,
     };
+    use nmd_protocol::fixtures::{assistant_msg_at, thought_msg_at, turn_status_span};
 
     use super::*;
 
@@ -242,26 +242,12 @@ mod tests {
         assert_eq!(u_stats.char_count, 9);
         assert_eq!(u_stats.file_ref_count, 1);
 
-        let assistant = TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-            id: TranscriptItemId::from("a1"),
-            turn: 1,
-            text: "回复内容123".to_string(),
-            images: None,
-            async_questions: None,
-            streaming: false,
-            created_at_ms: 1_700_000_001_000,
-        }));
+        let assistant = assistant_msg_at("a1", 1, "回复内容123", false, 1_700_000_001_000);
         let a_stats = extract_recap_item_stats(&assistant).expect("assistant stats");
         assert_eq!(a_stats.kind, "assistant_message");
         assert_eq!(a_stats.char_count, 7);
 
-        let thought = TranscriptItem::Thought(Box::new(ThoughtItem {
-            id: TranscriptItemId::from("t1"),
-            turn: 1,
-            text: "思考过程".to_string(),
-            streaming: false,
-            created_at_ms: 1_700_000_000_500,
-        }));
+        let thought = thought_msg_at("t1", 1, "思考过程", false, 1_700_000_000_500);
         let t_stats = extract_recap_item_stats(&thought).expect("thought stats");
         assert_eq!(t_stats.kind, "thought");
         assert_eq!(t_stats.char_count, 4);
@@ -320,7 +306,7 @@ mod tests {
 
     #[test]
     fn skips_background_task_settlement_duplicates_and_tracks_subagent_and_turn_status() {
-        let launch = TranscriptItem::BackgroundTask(Box::new(BackgroundTaskItem {
+        let launch_item = BackgroundTaskItem {
             id: TranscriptItemId::from("bgtask-1"),
             turn: 1,
             task_id: BackgroundTaskId::from("task-1"),
@@ -345,34 +331,19 @@ mod tests {
             can_stop: None,
             has_output: None,
             created_at_ms: 1_700_000_000_000,
-        }));
+        };
 
         let settled = TranscriptItem::BackgroundTask(Box::new(BackgroundTaskItem {
             id: TranscriptItemId::from("bgtask-done-1"),
-            turn: 1,
-            task_id: BackgroundTaskId::from("task-1"),
-            group_id: "g1".to_string(),
-            task_type: BackgroundTaskType::Command,
-            label: "cargo test".to_string(),
-            command: None,
-            cwd: None,
             status: BackgroundTaskStatus::Completed,
-            started_at_ms: 1_700_000_000_000,
             settled_at_ms: Some(1_700_000_005_000),
             duration_ms: Some(5_000),
             exit_code: Some(0),
-            progress: None,
-            summary: None,
-            error: None,
-            output_preview: None,
-            output_file: None,
-            resource_links: None,
-            parent_tool_call_id: None,
-            parent_subagent_id: None,
-            can_stop: None,
-            has_output: None,
             created_at_ms: 1_700_000_005_000,
+            ..launch_item.clone()
         }));
+
+        let launch = TranscriptItem::BackgroundTask(Box::new(launch_item));
 
         assert!(extract_recap_item_stats(&launch).is_some());
         assert!(extract_recap_item_stats(&settled).is_none());
@@ -406,16 +377,14 @@ mod tests {
         assert_eq!(s_stats.kind, "subagent");
         assert_eq!(s_stats.subagent_tool_count, 7);
 
-        let turn_status = TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("ts-1"),
-            turn: 1,
-            status: TurnOutcome::Completed,
-            started_at_ms: 1_700_000_000_000,
-            ended_at_ms: 1_700_000_012_000,
-            duration_ms: 12_000,
-            plan: None,
-            created_at_ms: 1_700_000_012_000,
-        }));
+        let turn_status = turn_status_span(
+            "ts-1",
+            1,
+            TurnOutcome::Completed,
+            1_700_000_000_000,
+            1_700_000_012_000,
+            None,
+        );
         let ts_stats = extract_recap_item_stats(&turn_status).expect("turn status stats");
 
         assert_eq!(ts_stats.turn_outcome, Some("completed"));

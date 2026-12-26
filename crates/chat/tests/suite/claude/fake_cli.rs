@@ -92,11 +92,10 @@ impl AgentClientFactory for InMemoryClaudeFactory {
     ) -> BoxFuture<'_, Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError>>
     {
         let state = Arc::clone(&self.state);
-
-        let allow_bypass = match &request.provider.options {
-            ProviderOptions::Claude(opts) => opts.allow_bypass_permissions,
-            _ => false,
-        };
+        let allow_bypass = matches!(
+            &request.provider.options,
+            ProviderOptions::Claude(opts) if opts.allow_bypass_permissions
+        );
 
         Box::pin(async move {
             let connector: Arc<dyn ClaudeStreamConnector> =
@@ -123,11 +122,8 @@ fn send_control_err(out_tx: &JsonLineTx, req_id: &str, error: &str) {
 }
 
 fn send_stream_event(out_tx: &JsonLineTx, event: Value) {
-    out_tx.send(json!({
-        "type": "stream_event",
-        "parent_tool_use_id": Value::Null,
-        "event": event,
-    }));
+    out_tx
+        .send(json!({ "type": "stream_event", "parent_tool_use_id": Value::Null, "event": event }));
 }
 
 fn send_result_ok(out_tx: &JsonLineTx) {
@@ -173,12 +169,7 @@ async fn send_control_request_and_wait(
         .lock()
         .permission_waiters
         .insert(req_id.to_string(), tx);
-
-    out_tx.send(json!({
-        "type": "control_request",
-        "request_id": req_id,
-        "request": request,
-    }));
+    out_tx.send(json!({ "type": "control_request", "request_id": req_id, "request": request }));
 
     await_optional_reply(rx).await
 }
@@ -219,14 +210,14 @@ fn spawn_fake_claude_cli<R, W>(
                 handle_control_request(&msg, &active_session_id, &state, out_tx);
             }
             "user" => {
-                let (delayed_effort, should_emit_delayed_init) = {
+                let (delayed_effort, emit) = {
                     let mut guard = state.lock();
                     let emit = guard.delay_system_init_until_prompt;
                     guard.delay_system_init_until_prompt = false;
                     (guard.system_init_effort.clone(), emit)
                 };
 
-                if should_emit_delayed_init {
+                if emit {
                     send_system_init(out_tx, &active_session_id, None, None, delayed_effort);
                 }
 
@@ -252,7 +243,7 @@ fn handle_control_request(
 
     match str_path(msg, &["request", "subtype"]) {
         "initialize" => {
-            let (init_commands, sys_slash_commands, sys_skills, sys_effort, delay_init) = {
+            let (init_commands, sys_slash, sys_skills, sys_effort, delay_init) = {
                 let guard = state.lock();
 
                 (
@@ -290,13 +281,7 @@ fn handle_control_request(
             );
 
             if !delay_init {
-                send_system_init(
-                    out_tx,
-                    active_session_id,
-                    sys_slash_commands,
-                    sys_skills,
-                    sys_effort,
-                );
+                send_system_init(out_tx, active_session_id, sys_slash, sys_skills, sys_effort);
             }
         }
         "set_permission_mode" => {
@@ -385,243 +370,235 @@ async fn handle_fake_claude_turn(
     out_tx: JsonLineTx,
     state: Arc<Mutex<FakeClaudeState>>,
 ) {
-    if scenario == "auth_fail" {
-        out_tx.send(json!({
-            "type": "assistant",
-            "parent_tool_use_id": Value::Null,
-            "error": "authentication_failed",
-            "message": { "id": "msg_auth", "content": [] }
-        }));
+    match scenario.as_str() {
+        "auth_fail" => {
+            out_tx.send(json!({
+                "type": "assistant",
+                "parent_tool_use_id": Value::Null,
+                "error": "authentication_failed",
+                "message": { "id": "msg_auth", "content": [] }
+            }));
 
-        out_tx.send(json!({
-            "type": "result",
-            "subtype": "error_during_execution",
-            "is_error": true,
-            "errors": ["authentication_failed: please run /login"]
-        }));
+            out_tx.send(json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "errors": ["authentication_failed: please run /login"]
+            }));
+        }
+        "stream_diff_plan" => {
+            out_tx.send(json!({ "type": "future_claude_event_v9", "data": 123 }));
 
-        return;
-    }
-
-    if scenario == "stream_diff_plan" {
-        out_tx.send(json!({ "type": "future_claude_event_v9", "data": 123 }));
-
-        send_stream_event(
-            &out_tx,
-            json!({
-                "type": "message_start",
-                "message": { "id": "msg_01", "usage": { "input_tokens": 500, "output_tokens": 1 } }
-            }),
-        );
-
-        send_stream_event(
-            &out_tx,
-            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
-        );
-
-        for chunk in ["Analyzing ", "codebase..."] {
             send_stream_event(
                 &out_tx,
-                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": chunk } }),
+                json!({
+                    "type": "message_start",
+                    "message": { "id": "msg_01", "usage": { "input_tokens": 500, "output_tokens": 1 } }
+                }),
             );
-        }
 
-        send_stream_event(
-            &out_tx,
-            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }),
-        );
-
-        for chunk in ["Hello ", "from ", "Claude!"] {
             send_stream_event(
                 &out_tx,
-                json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": chunk } }),
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
             );
-        }
 
-        // Final assistant message repeats the same text/thinking plus Edit and TodoWrite tools.
-        out_tx.send(json!({
-            "type": "assistant",
-            "parent_tool_use_id": Value::Null,
-            "message": {
-                "id": "msg_01",
-                "content": [
-                    { "type": "thinking", "thinking": "Analyzing codebase..." },
-                    { "type": "text", "text": "Hello from Claude!" },
-                    {
-                        "type": "tool_use",
-                        "id": "tu_todo",
-                        "name": "TodoWrite",
-                        "input": {
-                            "todos": [
-                                { "content": "Patch main.rs", "status": "in_progress" },
-                                { "content": "Run checks", "status": "pending" }
-                            ]
-                        }
-                    },
-                    {
-                        "type": "tool_use",
-                        "id": "tu_edit",
-                        "name": "Edit",
-                        "input": {
-                            "file_path": "/workspace/src/main.rs",
-                            "old_string": "old_val",
-                            "new_string": "new_val"
-                        }
-                    }
-                ],
-                "usage": { "input_tokens": 500, "output_tokens": 42 }
+            for chunk in ["Analyzing ", "codebase..."] {
+                send_stream_event(
+                    &out_tx,
+                    json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": chunk } }),
+                );
             }
-        }));
 
-        out_tx.send(json!({
-            "type": "user",
-            "parent_tool_use_id": Value::Null,
-            "tool_use_result": {
-                "filePath": "/workspace/src/main.rs",
-                "originalFile": "fn main() { let x = old_val; }\n",
-                "oldString": "old_val",
-                "newString": "new_val",
-                "replaceAll": false
-            },
-            "message": {
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": "tu_edit",
-                    "content": "Edited /workspace/src/main.rs",
-                    "is_error": false
-                }]
+            send_stream_event(
+                &out_tx,
+                json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }),
+            );
+
+            for chunk in ["Hello ", "from ", "Claude!"] {
+                send_stream_event(
+                    &out_tx,
+                    json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": chunk } }),
+                );
             }
-        }));
 
-        out_tx.send(json!({
-            "type": "result",
-            "subtype": "success",
-            "is_error": false,
-            "usage": { "input_tokens": 500, "output_tokens": 42 },
-            "modelUsage": { "claude-sonnet-4-6": { "contextWindow": 200000 } }
-        }));
+            // Final assistant message repeats the same text/thinking plus Edit and TodoWrite tools.
+            out_tx.send(json!({
+                "type": "assistant",
+                "parent_tool_use_id": Value::Null,
+                "message": {
+                    "id": "msg_01",
+                    "content": [
+                        { "type": "thinking", "thinking": "Analyzing codebase..." },
+                        { "type": "text", "text": "Hello from Claude!" },
+                        {
+                            "type": "tool_use",
+                            "id": "tu_todo",
+                            "name": "TodoWrite",
+                            "input": {
+                                "todos": [
+                                    { "content": "Patch main.rs", "status": "in_progress" },
+                                    { "content": "Run checks", "status": "pending" }
+                                ]
+                            }
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "tu_edit",
+                            "name": "Edit",
+                            "input": {
+                                "file_path": "/workspace/src/main.rs",
+                                "old_string": "old_val",
+                                "new_string": "new_val"
+                            }
+                        }
+                    ],
+                    "usage": { "input_tokens": 500, "output_tokens": 42 }
+                }
+            }));
 
-        return;
-    }
-
-    if scenario == "interactions" {
-        let perm_reply = send_control_request_and_wait(
-            &out_tx,
-            &state,
-            "req_perm_1",
-            json!({
-                "subtype": "can_use_tool",
-                "tool_name": "Bash",
-                "tool_use_id": "tu_bash_1",
-                "input": { "command": "cargo test" },
-                "permission_suggestions": [{ "type": "addRules", "behavior": "allow" }]
-            }),
-        )
-        .await;
-        state.lock().last_permission_reply = Some(perm_reply);
-
-        let ask_reply = send_control_request_and_wait(
-            &out_tx,
-            &state,
-            "req_ask_1",
-            json!({
-                "subtype": "can_use_tool",
-                "tool_name": "AskUserQuestion",
-                "tool_use_id": "tu_ask_1",
-                "input": {
-                    "questions": [{
-                        "header": "Runtime",
-                        "question": "Select target runtime",
-                        "multiSelect": false,
-                        "options": [
-                            { "label": "Tokio", "description": "Async multi-thread" },
-                            { "label": "Smol", "description": "Lightweight" }
-                        ]
+            out_tx.send(json!({
+                "type": "user",
+                "parent_tool_use_id": Value::Null,
+                "tool_use_result": {
+                    "filePath": "/workspace/src/main.rs",
+                    "originalFile": "fn main() { let x = old_val; }\n",
+                    "oldString": "old_val",
+                    "newString": "new_val",
+                    "replaceAll": false
+                },
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "tu_edit",
+                        "content": "Edited /workspace/src/main.rs",
+                        "is_error": false
                     }]
                 }
-            }),
-        )
-        .await;
-        state.lock().last_ask_reply = Some(ask_reply);
+            }));
 
-        let url_reply = send_control_request_and_wait(
-            &out_tx,
-            &state,
-            "req_url_1",
-            json!({
-                "subtype": "elicitation",
-                "mode": "url",
-                "elicitationId": "elicit-oauth-1",
-                "message": "Authorize GitHub connector",
-                "url": "https://github.com/login/oauth/authorize"
-            }),
-        )
-        .await;
-        state.lock().last_elicitation_reply = Some(url_reply);
-
-        // Cancelled control_request that must not produce a response.
-        out_tx.send(json!({
-            "type": "control_request",
-            "request_id": "req_cancel_me",
-            "request": {
-                "subtype": "can_use_tool",
-                "tool_name": "Bash",
-                "tool_use_id": "tu_bash_cancel",
-                "input": { "command": "rm -rf /tmp/x" }
-            }
-        }));
-
-        out_tx.send(json!({ "type": "control_cancel_request", "request_id": "req_cancel_me" }));
-        send_result_ok(&out_tx);
-
-        return;
-    }
-
-    if scenario == "slow_interrupt" {
-        let (tx, rx) = oneshot::channel();
-        state.lock().interrupt_tx = Some(tx);
-
-        send_stream_event(
-            &out_tx,
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": { "type": "text_delta", "text": "processing..." }
-            }),
-        );
-
-        let _ = timeout(Duration::from_secs(5), rx).await;
-        send_result_ok(&out_tx);
-
-        return;
-    }
-
-    let seq = {
-        let mut guard = state.lock();
-        let current = guard.next_message_seq;
-        guard.next_message_seq += 1;
-        current
-    };
-
-    out_tx.send(json!({
-        "type": "user",
-        "uuid": format!("claude-user-{seq}"),
-        "parent_tool_use_id": Value::Null,
-        "message": { "role": "user", "content": scenario }
-    }));
-
-    out_tx.send(json!({
-        "type": "assistant",
-        "uuid": format!("claude-asst-{seq}"),
-        "parent_tool_use_id": Value::Null,
-        "message": {
-            "id": format!("msg_echo_{seq}"),
-            "content": [{ "type": "text", "text": format!("echo:{scenario}") }]
+            out_tx.send(json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": false,
+                "usage": { "input_tokens": 500, "output_tokens": 42 },
+                "modelUsage": { "claude-sonnet-4-6": { "contextWindow": 200000 } }
+            }));
         }
-    }));
+        "interactions" => {
+            let perm_reply = send_control_request_and_wait(
+                &out_tx,
+                &state,
+                "req_perm_1",
+                json!({
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "tool_use_id": "tu_bash_1",
+                    "input": { "command": "cargo test" },
+                    "permission_suggestions": [{ "type": "addRules", "behavior": "allow" }]
+                }),
+            )
+            .await;
+            state.lock().last_permission_reply = Some(perm_reply);
 
-    send_result_ok(&out_tx);
+            let ask_reply = send_control_request_and_wait(
+                &out_tx,
+                &state,
+                "req_ask_1",
+                json!({
+                    "subtype": "can_use_tool",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "tu_ask_1",
+                    "input": {
+                        "questions": [{
+                            "header": "Runtime",
+                            "question": "Select target runtime",
+                            "multiSelect": false,
+                            "options": [
+                                { "label": "Tokio", "description": "Async multi-thread" },
+                                { "label": "Smol", "description": "Lightweight" }
+                            ]
+                        }]
+                    }
+                }),
+            )
+            .await;
+            state.lock().last_ask_reply = Some(ask_reply);
+
+            let url_reply = send_control_request_and_wait(
+                &out_tx,
+                &state,
+                "req_url_1",
+                json!({
+                    "subtype": "elicitation",
+                    "mode": "url",
+                    "elicitationId": "elicit-oauth-1",
+                    "message": "Authorize GitHub connector",
+                    "url": "https://github.com/login/oauth/authorize"
+                }),
+            )
+            .await;
+            state.lock().last_elicitation_reply = Some(url_reply);
+
+            // Cancelled control_request that must not produce a response.
+            out_tx.send(json!({
+                "type": "control_request",
+                "request_id": "req_cancel_me",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "tool_use_id": "tu_bash_cancel",
+                    "input": { "command": "rm -rf /tmp/x" }
+                }
+            }));
+
+            out_tx.send(json!({ "type": "control_cancel_request", "request_id": "req_cancel_me" }));
+            send_result_ok(&out_tx);
+        }
+        "slow_interrupt" => {
+            let (tx, rx) = oneshot::channel();
+            state.lock().interrupt_tx = Some(tx);
+
+            send_stream_event(
+                &out_tx,
+                json!({
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "text_delta", "text": "processing..." }
+                }),
+            );
+
+            let _ = timeout(Duration::from_secs(5), rx).await;
+            send_result_ok(&out_tx);
+        }
+        other => {
+            let seq = {
+                let mut guard = state.lock();
+                let current = guard.next_message_seq;
+                guard.next_message_seq += 1;
+                current
+            };
+
+            out_tx.send(json!({
+                "type": "user",
+                "uuid": format!("claude-user-{seq}"),
+                "parent_tool_use_id": Value::Null,
+                "message": { "role": "user", "content": other }
+            }));
+
+            out_tx.send(json!({
+                "type": "assistant",
+                "uuid": format!("claude-asst-{seq}"),
+                "parent_tool_use_id": Value::Null,
+                "message": {
+                    "id": format!("msg_echo_{seq}"),
+                    "content": [{ "type": "text", "text": format!("echo:{other}") }]
+                }
+            }));
+
+            send_result_ok(&out_tx);
+        }
+    }
 }
 
 fn extract_user_prompt_text(msg: &Value, state: &Arc<Mutex<FakeClaudeState>>) -> String {

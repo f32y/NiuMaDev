@@ -1,3 +1,4 @@
+mod common;
 mod controls_and_motion;
 mod overlays_and_modals;
 mod scrollbars;

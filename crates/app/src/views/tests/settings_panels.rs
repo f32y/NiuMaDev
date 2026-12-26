@@ -2,57 +2,39 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use gpui::{
-    Entity, Focusable, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
-    ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
+    Focusable, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource,
+    TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
 };
 use nmd_base::FieldPatch;
-use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
-use nmd_protocol::chat::{ChatBackendMeta, ToolCallStatus};
+use nmd_base::id::{ProviderId, TerminalProfileId, ThemeId};
+use nmd_protocol::chat::ToolCallStatus;
 use nmd_protocol::fixtures::{assistant_msg, set_item_timestamp, thought_msg, tool_call, user_msg};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-use nmd_storage::Database;
+use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::preferences::{
     AppPreferencesPatch, FontAntialiasing, StatusBarItemId, ThemePreference,
 };
 use nmd_storage::provider::{ProviderApiConfig, ProviderOptions};
-use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+use nmd_storage::records::ChatRecord;
 use nmd_storage::theme::DiffPalettePreference;
 use nmd_ui::{ActiveTheme, OverlayMotion, set_system_font_catalog};
-use tempfile::TempDir;
 
-use super::super::settings_dialog::{SettingsDialog, SettingsSection};
-use super::super::test_support::{AppTestHarness, init_test_app, mount_main_view, pump_until};
+use super::super::settings_dialog::SettingsSection;
+use super::super::test_support::{
+    AppTestHarness, pump_until, test_chat_record, test_workspace_config,
+};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::ActiveSurface;
 use crate::shortcuts::{ACTION_NAV_QUICK_SEARCH, ActiveShortcuts};
-
-fn open_settings_section(
-    h: &mut AppTestHarness<'_>,
-    section: SettingsSection,
-) -> Entity<SettingsDialog> {
-    let (overlays, dialog) = h.view.update(h.visual_cx, |v, cx| {
-        (v.overlays().clone(), v.settings_dialog(cx))
-    });
-    overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
-
-    if section != SettingsSection::General {
-        dialog.update(h.visual_cx, |d, cx| d.set_section_for_test(section, cx));
-    }
-
-    h.visual_cx.run_until_parked();
-
-    dialog
-}
 
 #[gpui::test]
 async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAppContext) {
     let mut h = AppTestHarness::disk(cx);
     let store = h.store();
     let overlays = h.overlays();
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::General);
+    let settings_dialog = h.open_settings_section(SettingsSection::General);
 
     // Opening Settings as a modal must not replace the workspace surface or pollute nav history.
     assert_eq!(
@@ -154,8 +136,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     assert!(!overlays.read_with(h.visual_cx, |overlays, _| overlays.is_settings_mounted()));
     h.runtime.flush_db().await;
 
-    let reopened = AppRuntime::open_at(h.temp_dir.path().to_path_buf()).expect("reopen bridge");
-    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+    let hydrated = h.rehydrate_from_disk();
     let prefs = hydrated.persisted_app_state.preferences;
     assert!(!prefs.auto_pre_trust_workspaces);
     assert!(prefs.merge_provider_skills_in_slash);
@@ -179,7 +160,7 @@ async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &m
         )
     });
 
-    let _dialog = open_settings_section(&mut h, SettingsSection::Shortcuts);
+    let _dialog = h.open_settings_section(SettingsSection::Shortcuts);
     overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
     h.visual_cx.run_until_parked();
     store.read_with(h.visual_cx, |store, _| {
@@ -231,7 +212,7 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
 #[gpui::test]
 async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut TestAppContext) {
     let mut h = AppTestHarness::new(cx);
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::General);
+    let settings_dialog = h.open_settings_section(SettingsSection::General);
 
     assert!(
         h.bounds("settings-nav-group:Agent").is_some(),
@@ -479,7 +460,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     let mut h = AppTestHarness::disk(cx);
     let store = h.store();
     let overlays = h.overlays();
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let settings_dialog = h.open_settings_section(SettingsSection::Providers);
     let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
     h.visual_cx.run_until_parked();
 
@@ -862,7 +843,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     let mut h = AppTestHarness::new(cx);
     let store = h.store();
     let overlays = h.overlays();
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Appearance);
+    let settings_dialog = h.open_settings_section(SettingsSection::Appearance);
 
     assert!(
         h.bounds("settings-light-theme-select").is_some(),
@@ -1281,7 +1262,7 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     let status_bar = h.view.read_with(h.visual_cx, |v, cx| {
         v.workspace_view().read(cx).status_bar().clone()
     });
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Appearance);
+    let settings_dialog = h.open_settings_section(SettingsSection::Appearance);
     settings_dialog.update(h.visual_cx, |d, cx| {
         d.scroll_to_bottom_for_test(cx);
     });
@@ -1493,7 +1474,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     let overlays = h.overlays();
 
     // 1. Workspaces master-detail split layout switches cleanly via real rail clicks.
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Workspaces);
+    let settings_dialog = h.open_settings_section(SettingsSection::Workspaces);
     let ws_rail_sel = format!("workspace-rail-row:{}", ws.id.as_str());
 
     for sel in [
@@ -1615,7 +1596,7 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     store.update(h.visual_cx, |store, cx| {
         store.set_detected_terminal_profiles(profiles, cx);
     });
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Terminal);
+    let settings_dialog = h.open_settings_section(SettingsSection::Terminal);
 
     let terminal_panel = settings_dialog.update(h.visual_cx, |d, cx| d.terminal_panel_for_test(cx));
     let rail_bounds = h
@@ -1681,7 +1662,7 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
     };
 
     let mut h = AppTestHarness::new(cx);
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Remote);
+    let settings_dialog = h.open_settings_section(SettingsSection::Remote);
     let remote_panel =
         settings_dialog.update(h.visual_cx, |dialog, cx| dialog.remote_panel_for_test(cx));
 
@@ -1753,7 +1734,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     let mut h = AppTestHarness::new(cx);
     let store = h.store();
     let overlays = h.overlays();
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let settings_dialog = h.open_settings_section(SettingsSection::Providers);
     let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
     h.visual_cx.run_until_parked();
 
@@ -1862,7 +1843,7 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
 
     let mut h = AppTestHarness::new(cx);
     let store = h.store();
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let settings_dialog = h.open_settings_section(SettingsSection::Providers);
     let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
     h.visual_cx.run_until_parked();
 
@@ -1944,7 +1925,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
 ) {
     let mut h = AppTestHarness::new(cx);
     let store = h.store();
-    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let settings_dialog = h.open_settings_section(SettingsSection::Providers);
     let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
     h.visual_cx.run_until_parked();
 
@@ -2055,70 +2036,31 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 ) {
     use nmd_protocol::chat_recap::RecapGranularity;
 
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let ws_dir = TempDir::new().expect("workspace dir");
-    let ws_path = ws_dir.path().to_string_lossy().to_string();
     let now = now_ms();
 
-    {
-        let ws_path_seed = ws_path.clone();
-
-        let (db, ()) = Database::open_and_hydrate(temp_dir.path().join("nmd.sqlite"), move |db| {
-            let ws = WorkspaceConfig {
-                id: WorkspaceId::from("ws-recap"),
-                name: "RecapRepo".to_string(),
-                root_path: ws_path_seed.clone(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: None,
-                workspace_type: WorkspaceType::Standard,
-                bot_id: None,
-                temporary: false,
-                pinned: false,
-                created_at_ms: now,
-                updated_at_ms: now,
-            };
+    let mut h = AppTestHarness::builder()
+        .seed_db(move |db, root| {
+            let ws_dir = root.join("recap-ws");
+            fs::create_dir_all(&ws_dir).expect("workspace dir");
+            let ws_path = ws_dir.to_string_lossy().to_string();
+            let ws = test_workspace_config("ws-recap", "RecapRepo", ws_path.clone(), now);
             db.upsert_workspace(&ws, None)?;
 
             let make_recap_chat = |id: &str,
-                                   ext: &str,
                                    provider_type: ProviderType,
                                    title: &str,
                                    lifecycle: ChatLifecycle,
                                    model: &str,
                                    tab_order: i64| ChatRecord {
-                chat_id: ChatId::from(id),
-                workspace_id: ws.id.clone(),
-                provider_id: None,
-                provider_type,
-                external_chat_id: ExternalChatId::from(ext),
-                cwd: ws_path_seed.clone(),
-                title: title.to_string(),
-                custom_title: None,
                 lifecycle,
-                hibernated: false,
-                pinned: false,
-                chat_type: ChatType::Main,
-                parent_chat_id: None,
-                forked_from_turn: None,
-                forked_from_item_id: None,
-                pending_handoff_text: None,
                 tab_order,
-                last_mode_id: None,
                 last_model_id: Some(model.to_string()),
-                last_thought_level: None,
-                usage: None,
-                plan: Vec::new(),
-                backend_meta: ChatBackendMeta::default(),
-                created_at_ms: now,
-                updated_at_ms: now,
                 last_activity_at_ms: Some(now),
-                archived_at_ms: None,
+                ..test_chat_record(id, &ws.id, provider_type, ws_path.clone(), title, now)
             };
 
             let chat_a = make_recap_chat(
                 "chat-recap-a",
-                "ext-recap-a",
                 ProviderType::Claude,
                 "Implement Chat Recap",
                 ChatLifecycle::Open,
@@ -2128,7 +2070,6 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 
             let chat_b = make_recap_chat(
                 "chat-recap-b",
-                "ext-recap-b",
                 ProviderType::Codex,
                 "Verify storage tests",
                 ChatLifecycle::Closed,
@@ -2160,33 +2101,20 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
 
             Ok(())
         })
-        .expect("open sqlite");
-        drop(db);
-    }
+        .mount(cx);
 
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
-        (v.overlays.clone(), v.settings_dialog(cx))
-    });
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    visual_cx.run_until_parked();
-    settings_dialog.update(visual_cx, |dlg, cx| {
-        dlg.set_section_for_test(SettingsSection::ChatRecap, cx);
-    });
-
-    let panel = settings_dialog.update(visual_cx, |dlg, cx| dlg.chat_recap_panel_for_test(cx));
+    let settings_dialog = h.open_settings_section(SettingsSection::ChatRecap);
+    let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.chat_recap_panel_for_test(cx));
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             panel.read_with(vcx, |p, _| p.snapshot_for_test().is_some())
         })
         .await,
         "ChatRecapSettingsPanel should load snapshot asynchronously"
     );
 
-    visual_cx.run_until_parked();
+    h.park();
 
     for sel in [
         "settings-chat-recap-section",
@@ -2197,10 +2125,10 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
         "chat-recap-kpi:input-chars",
         "chat-recap-kpi:output-chars",
     ] {
-        assert!(visual_cx.debug_bounds(sel).is_some(), "expected `{sel}`");
+        assert!(h.bounds(sel).is_some(), "expected `{sel}`");
     }
 
-    panel.read_with(visual_cx, |p, _| {
+    panel.read_with(h.visual_cx, |p, _| {
         let snap = p.snapshot_for_test().expect("loaded week snapshot");
         assert_eq!(snap.granularity, RecapGranularity::Week);
         assert_eq!(snap.buckets.len(), 7);
@@ -2216,12 +2144,12 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
         (RecapGranularity::Day, 24..=24),
         (RecapGranularity::Month, 28..=31),
     ] {
-        panel.update(visual_cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             p.set_granularity_for_test(granularity, cx)
         });
 
         assert!(
-            pump_until(visual_cx, |vcx| {
+            pump_until(h.visual_cx, |vcx| {
                 panel.read_with(vcx, |p, _| {
                     p.snapshot_for_test()
                         .is_some_and(|s| s.granularity == granularity)
@@ -2230,7 +2158,7 @@ async fn settings_chat_recap_panel_loads_metrics_across_day_week_and_month(
             .await
         );
 
-        panel.read_with(visual_cx, |p, _| {
+        panel.read_with(h.visual_cx, |p, _| {
             assert!(range.contains(&p.snapshot_for_test().unwrap().buckets.len()));
         });
     }

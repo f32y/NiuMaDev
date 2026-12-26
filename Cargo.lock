@@ -5210,6 +5210,7 @@ dependencies = [
  "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
+ "nmd_storage",
  "parking_lot 0.13.0",
  "rusqlite",
  "serde",

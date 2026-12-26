@@ -29,4 +29,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+nmd_protocol = { workspace = true, features = ["test-support"] }
+nmd_storage = { path = ".", features = ["test-support"] }
 tempfile.workspace = true

@@ -853,7 +853,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use nmd_base::id::{ChatId, WorkspaceId};
-    use nmd_protocol::workspace::WorkspaceType;
     use tempfile::tempdir;
     use tokio::time;
 
@@ -868,18 +867,9 @@ mod tests {
         let db = Database::open(&db_path).expect("open db");
 
         let ws = WorkspaceConfig {
-            id: WorkspaceId::from("ws-1"),
-            name: "Alpha".to_string(),
-            root_path: "/tmp/alpha".to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            workspace_type: WorkspaceType::Standard,
-            bot_id: None,
-            temporary: false,
-            pinned: false,
             created_at_ms: 1,
             updated_at_ms: 1,
+            ..WorkspaceConfig::test("ws-1", "Alpha", "/tmp/alpha")
         };
 
         db.write(move |tx| tx.upsert_workspace(&ws, Some(0)))

@@ -5,11 +5,16 @@ use std::time::Duration;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Modifiers,
     MouseButton, OperatingSystem, ParentElement, Render, Styled, TestAppContext, VisualTestContext,
-    Window, WindowAppearance, div, point, px, size,
+    Window, div, point, px,
 };
 use nmd_ui::{
     AnimatedPresence, ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost,
     OverlayLayer, OverlayMotion, ToastQueue, ToastTone, ToastViewport,
+};
+
+use super::common::{
+    assert_idle_frames, click_selector, init_light_view, init_light_window, press_keys,
+    require_bounds, step_frame, step_frame_duration, update_view,
 };
 
 #[gpui::test]
@@ -106,7 +111,6 @@ impl Render for OverlayLayoutTestView {
 
 #[gpui::test]
 fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let clicks = Rc::new(Cell::new(0));
     let toasts = cx.new(|_| ToastQueue::new());
 
@@ -123,19 +127,14 @@ fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut Test
     let clicks_for_view = Rc::clone(&clicks);
     let toasts_for_view = toasts.clone();
 
-    let window = cx.open_window(size(px(1000.0), px(700.0)), |_window, _cx| {
-        OverlayLayoutTestView {
+    let (window, mut visual_cx) =
+        init_light_window(cx, 1000.0, 700.0, |_window, _cx| OverlayLayoutTestView {
             show_modal: false,
             toasts: toasts_for_view,
             underlying_clicks: clicks_for_view,
-        }
-    });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
+        });
 
-    let toast_bounds = visual_cx
-        .debug_bounds("toast-viewport")
-        .expect("toast viewport should be laid out");
+    let toast_bounds = require_bounds(&mut visual_cx, "toast-viewport");
 
     assert!(
         f32::from(toast_bounds.size.width) >= 320.0,
@@ -154,17 +153,8 @@ fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut Test
     visual_cx.simulate_click(point(px(40.0), px(40.0)), Modifiers::none());
     assert_eq!(clicks.get(), 1);
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.show_modal = true;
-            cx.notify();
-        })
-        .expect("show modal");
-
-    visual_cx.run_until_parked();
-    let modal_bounds = visual_cx
-        .debug_bounds("modal-card:layout-test-modal")
-        .expect("modal card should be laid out");
+    update_view(window, &mut visual_cx, |view, _| view.show_modal = true);
+    let modal_bounds = require_bounds(&mut visual_cx, "modal-card:layout-test-modal");
     assert!(
         f32::from(modal_bounds.size.width) >= 440.0,
         "modal dialog must keep full configured width, got {modal_bounds:?}"
@@ -215,18 +205,29 @@ impl Render for ModalTransitionTestView {
 
 #[gpui::test]
 fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let clicks = Rc::new(Cell::new(0));
     let clicks_for_view = Rc::clone(&clicks);
 
-    let window = cx.open_window(size(px(900.0), px(640.0)), |_window, _cx| {
-        ModalTransitionTestView {
+    let (window, mut visual_cx) =
+        init_light_window(cx, 900.0, 640.0, |_window, _cx| ModalTransitionTestView {
             modal: AnimatedPresence::closed(),
             underlying_clicks: clicks_for_view,
-        }
-    });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
+        });
+
+    let presence = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |view, _| {
+                (view.modal.is_open(), view.modal.is_mounted())
+            })
+            .expect("read modal presence")
+    };
+
+    let close_modal = |vcx: &mut VisualTestContext| {
+        update_view(window, vcx, |view, cx| {
+            view.modal
+                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
+        });
+    };
 
     assert!(
         visual_cx
@@ -234,13 +235,7 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
             .is_none()
     );
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.modal.open((), cx);
-        })
-        .expect("open modal");
-
-    visual_cx.run_until_parked();
+    update_view(window, &mut visual_cx, |view, cx| view.modal.open((), cx));
 
     assert!(
         visual_cx
@@ -249,46 +244,22 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
         "opening modal must mount the dialog card"
     );
 
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(32));
-    let enter_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
     assert!(
-        enter_callbacks > 0,
+        step_frame(&mut visual_cx, 32) > 0,
         "modal entrance transition should schedule animation frames"
     );
 
     // Clicking the underlying button while open must be blocked by the modal backdrop.
     visual_cx.simulate_click(point(px(24.0), px(24.0)), Modifiers::none());
     assert_eq!(clicks.get(), 0);
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(450));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "settled modal entrance must not schedule idle frames"
+    let _ = step_frame(&mut visual_cx, 450);
+    assert_idle_frames(
+        &mut visual_cx,
+        "settled modal entrance must not schedule idle frames",
     );
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.modal
-                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
-        })
-        .expect("close modal");
-
-    visual_cx.run_until_parked();
-
-    let (still_open, still_mounted) = window
-        .read_with(&visual_cx, |view, _| {
-            (view.modal.is_open(), view.modal.is_mounted())
-        })
-        .expect("read modal presence");
-
+    close_modal(&mut visual_cx);
+    let (still_open, still_mounted) = presence(&visual_cx);
     assert!(!still_open);
     assert!(
         still_mounted,
@@ -303,65 +274,31 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
     // Exiting modal backdrop must not block clicks to underlying panes.
     visual_cx.simulate_click(point(px(24.0), px(24.0)), Modifiers::none());
     assert_eq!(clicks.get(), 1);
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(32));
-    let exit_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
     assert!(
-        exit_callbacks > 0,
+        step_frame(&mut visual_cx, 32) > 0,
         "modal exit transition should schedule animation frames"
     );
 
     // Reopening mid-exit cancels the pending unmount timer.
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.modal.open((), cx);
-        })
-        .expect("reopen modal mid-exit");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(100));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-
-    let (reopened_open, reopened_mounted) = window
-        .read_with(&visual_cx, |view, _| {
-            (view.modal.is_open(), view.modal.is_mounted())
-        })
-        .expect("read reopened presence");
-    assert!(reopened_open && reopened_mounted);
+    update_view(window, &mut visual_cx, |view, cx| view.modal.open((), cx));
+    let _ = step_frame_duration(
+        &mut visual_cx,
+        OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(100),
+    );
+    assert_eq!(presence(&visual_cx), (true, true));
 
     // Cleanly close and wait past the exit window so the dialog unmounts.
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.modal
-                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
-        })
-        .expect("close modal cleanly");
-
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
-    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "unmounted modal must not leave pending animation frames"
+    close_modal(&mut visual_cx);
+    let _ = step_frame_duration(
+        &mut visual_cx,
+        OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50),
+    );
+    assert_idle_frames(
+        &mut visual_cx,
+        "unmounted modal must not leave pending animation frames",
     );
 
-    let (final_open, final_mounted) = window
-        .read_with(&visual_cx, |view, _| {
-            (view.modal.is_open(), view.modal.is_mounted())
-        })
-        .expect("read final presence");
-    assert!(!final_open);
-    assert!(!final_mounted);
+    assert_eq!(presence(&visual_cx), (false, false));
     assert!(
         visual_cx
             .debug_bounds("modal-card:transition-test-modal")
@@ -370,40 +307,18 @@ fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &m
 
     // With reduce_motion enabled, opening snaps without frames and closing unmounts immediately.
     visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
-
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.modal.open((), cx);
-        })
-        .expect("open under reduce_motion");
-
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "reduce_motion must skip modal entrance frames"
+    update_view(window, &mut visual_cx, |view, cx| view.modal.open((), cx));
+    assert_idle_frames(
+        &mut visual_cx,
+        "reduce_motion must skip modal entrance frames",
     );
 
-    window
-        .update(&mut visual_cx, |view, _window, cx| {
-            view.modal
-                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
-        })
-        .expect("close under reduce_motion");
-
-    visual_cx.run_until_parked();
-    let reduced_mounted = window
-        .read_with(&visual_cx, |view, _| view.modal.is_mounted())
-        .expect("read reduced presence");
+    close_modal(&mut visual_cx);
     assert!(
-        !reduced_mounted,
+        !presence(&visual_cx).1,
         "reduce_motion must unmount closing modals immediately"
     );
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    assert_idle_frames(&mut visual_cx, "reduce_motion close must stay idle");
 }
 
 #[gpui::test]
@@ -424,18 +339,14 @@ fn toast_queue_keeps_exiting_entry_until_exit_duration_and_snaps_under_reduce_mo
     cx.background_executor
         .advance_clock(OverlayMotion::TOAST_EXIT_DURATION + Duration::from_millis(20));
     cx.run_until_parked();
-    queue.read_with(cx, |q, _| {
-        assert!(!q.has_visible_entries());
-    });
-    cx.update(|cx| cx.set_reduce_motion(true));
+    queue.read_with(cx, |q, _| assert!(!q.has_visible_entries()));
 
+    cx.update(|cx| cx.set_reduce_motion(true));
     let id2 = queue.update(cx, |q, cx| {
         q.push_with_duration(ToastTone::Success, "Instant", None, Duration::ZERO, cx)
     });
     queue.update(cx, |q, cx| q.dismiss(id2, cx));
-    queue.read_with(cx, |q, _| {
-        assert!(!q.has_visible_entries());
-    });
+    queue.read_with(cx, |q, _| assert!(!q.has_visible_entries()));
 }
 
 struct ConfirmDialogTestView {
@@ -480,13 +391,12 @@ impl Render for ConfirmDialogTestView {
 fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let confirmed = Rc::new(Cell::new(0usize));
     let cancelled = Rc::new(Cell::new(0usize));
     let confirmed_ref = Rc::clone(&confirmed);
     let cancelled_ref = Rc::clone(&cancelled);
 
-    let (view, visual_cx) = cx.add_window_view(move |window, cx| {
+    let (view, visual_cx) = init_light_view(cx, move |window, cx| {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
@@ -498,7 +408,6 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
             cancelled: cancelled_ref,
         }
     });
-    visual_cx.run_until_parked();
 
     assert!(
         visual_cx
@@ -507,19 +416,11 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
         "Danger confirm dialog must render a semantic header icon"
     );
 
-    let checkbox_bounds = visual_cx
-        .debug_bounds("confirm-checkbox:test-confirm")
-        .expect("checkbox bounds");
-    visual_cx.simulate_click(checkbox_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_selector(visual_cx, "confirm-checkbox:test-confirm");
     assert!(view.read_with(visual_cx, |v, _| v.checked));
 
-    let ok_bounds = visual_cx
-        .debug_bounds("confirm-ok:test-confirm")
-        .expect("confirm button bounds");
-    let cancel_bounds = visual_cx
-        .debug_bounds("confirm-cancel:test-confirm")
-        .expect("cancel button bounds");
+    let ok_bounds = require_bounds(visual_cx, "confirm-ok:test-confirm");
+    let cancel_bounds = require_bounds(visual_cx, "confirm-cancel:test-confirm");
     let os = visual_cx.update(|_window, cx| cx.platform_info().os);
 
     if os == OperatingSystem::Windows {
@@ -535,8 +436,7 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     }
 
     // Danger dialogs default Enter to Cancel to avoid accidental deletion.
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "enter");
     assert_eq!(confirmed.get(), 0);
     assert_eq!(cancelled.get(), 1);
 
@@ -554,8 +454,7 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
         "Warning confirm dialog must render a semantic header icon"
     );
 
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "enter");
     assert_eq!(confirmed.get(), 1);
     assert_eq!(cancelled.get(), 1);
 }

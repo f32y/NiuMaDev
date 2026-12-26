@@ -1026,34 +1026,20 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
-    use tempfile::TempDir;
 
-    use crate::app_runtime::AppRuntime;
     use crate::views::settings_dialog::SettingsSection;
-    use crate::views::test_support::{
-        init_test_app, mount_main_view, pump_until, wait_for_runtime,
-    };
+    use crate::views::test_support::{AppTestHarness, pump_until};
 
     #[gpui::test]
     async fn remote_settings_save_replaces_pending_refresh_and_close_stops_polling(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().expect("temp dir");
-        let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
-        let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
-        wait_for_runtime(&runtime, visual_cx).await;
+        let mut h = AppTestHarness::builder().mount_ready(cx).await;
+        let overlays = h.overlays();
+        let dialog = h.open_settings_section(SettingsSection::Remote);
+        let panel = dialog.update(h.visual_cx, |d, cx| d.remote_panel_for_test(cx));
 
-        let (overlays, dialog) = view.update(visual_cx, |v, cx| {
-            (v.overlays().clone(), v.settings_dialog(cx))
-        });
-        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-        let panel = dialog.update(visual_cx, |d, cx| {
-            d.set_section_for_test(SettingsSection::Remote, cx);
-            d.remote_panel_for_test(cx)
-        });
-
-        panel.update(visual_cx, |panel, cx| {
+        panel.update(h.visual_cx, |panel, cx| {
             panel.refresh_status(cx);
             assert!(panel.status_task.is_some());
             panel
@@ -1063,17 +1049,17 @@ mod tests {
             assert!(panel.busy && panel.status_task.is_none());
         });
 
-        assert!(pump_until(visual_cx, |cx| panel.read_with(cx, |p, _| !p.busy)).await);
+        assert!(pump_until(h.visual_cx, |cx| panel.read_with(cx, |p, _| !p.busy)).await);
 
-        panel.update(visual_cx, |panel, cx| {
+        panel.update(h.visual_cx, |panel, cx| {
             assert_eq!(panel.status.as_ref().unwrap().device_name, "Test host");
             assert_eq!(panel.device_name_input.read(cx).text(), "Test host");
             assert!(panel.status_task.is_none());
             panel.refresh_status(cx);
         });
 
-        overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
-        panel.read_with(visual_cx, |panel, _| {
+        overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
+        panel.read_with(h.visual_cx, |panel, _| {
             assert!(panel.poll_task.is_none() && panel.status_task.is_none());
         });
     }

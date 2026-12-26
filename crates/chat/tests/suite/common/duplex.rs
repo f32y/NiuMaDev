@@ -163,6 +163,10 @@ pub fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+pub fn str_field_or<'a>(value: &'a Value, key: &str, default: &'a str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or(default)
+}
+
 pub fn str_path<'a>(mut value: &'a Value, path: &[&str]) -> &'a str {
     for &key in path {
         let Some(next) = value.get(key) else {

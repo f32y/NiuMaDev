@@ -1,13 +1,50 @@
+use std::sync::Arc;
+
+use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
 use nmd_protocol::chat::{ChatPhase, QueuePauseReason, TranscriptItem};
 use nmd_protocol::workspace::ChatType;
 
-use super::setup_test_harness;
+use super::{AcpHarness, setup_test_harness};
 use crate::common::{
-    DEFAULT_WAIT, select_permission, submit_and_wait, turn_assistant_text,
-    wait_for_assistant_contains, wait_for_permission, wait_for_turn_count, wait_until_async,
-    wait_until_phase,
+    DEFAULT_WAIT, select_permission, snapshot, turn_assistant_text, wait_for_assistant_contains,
+    wait_for_permission, wait_for_turn_count, wait_until_async, wait_until_phase,
 };
+
+async fn assert_handoff_fallback_turn(
+    harness: &AcpHarness,
+    forked_active: &Arc<ActiveChat>,
+    follow_up: &str,
+    expected_turn: usize,
+    expected_context: &str,
+    excluded_context: Option<&str>,
+) {
+    assert!(
+        forked_active
+            .external_chat_id()
+            .as_str()
+            .starts_with("ext-session-")
+    );
+
+    harness
+        .submit_and_wait(forked_active, follow_up, expected_turn)
+        .await;
+
+    let snap = snapshot(forked_active).await;
+    let reply = turn_assistant_text(&snap, expected_turn as u32);
+    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
+    assert!(reply.contains(expected_context));
+    assert!(reply.contains(follow_up));
+
+    if let Some(excluded) = excluded_context {
+        assert!(
+            !reply.contains(excluded),
+            "handoff must not include turns excluded from the fork"
+        );
+    }
+
+    assert!(forked_active.pending_handoff_text().is_none());
+}
 
 #[tokio::test]
 async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
@@ -20,7 +57,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         (2, "turn_two_branch_point"),
         (3, "turn_three_should_be_excluded"),
     ] {
-        submit_and_wait(&harness.runtime, &chat, prompt, expected_turns).await;
+        harness.submit_and_wait(&chat, prompt, expected_turns).await;
     }
 
     // Fork at Turn 2 (middle of 3-turn conversation).
@@ -52,7 +89,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
     let forked_active = harness
         .resume_chat(forked_record.chat_id.clone(), false)
         .await;
-    let (forked_snap, _) = forked_active.attach(None).await;
+    let forked_snap = snapshot(&forked_active).await;
 
     assert!(
         forked_snap.items.iter().all(|item| item.turn() <= 2),
@@ -65,8 +102,17 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
 
     // First prompt in forked chat delivers <niuma_fork_context> to the agent while keeping
     // the displayed UserMessage text clean.
-    submit_and_wait(&harness.runtime, &forked_active, "explore_option_b", 3).await;
-    let (after_first, _) = forked_active.attach(None).await;
+    assert_handoff_fallback_turn(
+        &harness,
+        &forked_active,
+        "explore_option_b",
+        3,
+        "turn_two_branch_point",
+        Some("turn_three_should_be_excluded"),
+    )
+    .await;
+
+    let after_first = snapshot(&forked_active).await;
 
     let first_fork_user = after_first
         .items
@@ -82,31 +128,26 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         "displayed user bubble must not contain raw handoff tags"
     );
 
-    let first_fork_reply = turn_assistant_text(&after_first, 3);
-    assert!(first_fork_reply.contains(FORK_HANDOFF_OPEN_TAG));
-    assert!(first_fork_reply.contains("turn_two_branch_point"));
-    assert!(first_fork_reply.contains("explore_option_b"));
-    assert!(!first_fork_reply.contains("turn_three_should_be_excluded"));
-    assert!(forked_active.pending_handoff_text().is_none());
-
     // Persisted pending_handoff_text must be cleared in SQLite after turn completion.
-    let reloaded = harness
-        .runtime
-        .get_chat(&forked_record.chat_id)
-        .await
-        .expect("load forked chat")
-        .expect("forked chat exists");
-    assert!(reloaded.pending_handoff_text.is_none());
+    assert!(
+        harness
+            .get_chat(&forked_record.chat_id)
+            .await
+            .pending_handoff_text
+            .is_none()
+    );
 
     // Second prompt in forked chat must not resend <niuma_fork_context>.
-    submit_and_wait(&harness.runtime, &forked_active, "second_follow_up", 4).await;
-    let (after_second, _) = forked_active.attach(None).await;
+    harness
+        .submit_and_wait(&forked_active, "second_follow_up", 4)
+        .await;
+    let after_second = snapshot(&forked_active).await;
     assert_eq!(
         turn_assistant_text(&after_second, 4),
         "echo:second_follow_up"
     );
     assert!(
-        harness.agent_state.lock().fork_requests.is_empty(),
+        harness.state.lock().fork_requests.is_empty(),
         "truncated historical fork must not invoke native fork"
     );
 
@@ -119,7 +160,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
             .is_err()
     );
 
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -130,7 +171,9 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
     let source_external_id = source.external_chat_id();
 
     for (prompt, expected_turns) in [("turn_one_goal", 1), ("turn_two_latest", 2)] {
-        submit_and_wait(&harness.runtime, &source, prompt, expected_turns).await;
+        harness
+            .submit_and_wait(&source, prompt, expected_turns)
+            .await;
     }
 
     let forked_record = harness
@@ -145,7 +188,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
     );
 
     // Hydrate dormant ActiveChat first, matching real UI switching to the forked tab.
-    let (_dormant_snap, _rx) = harness
+    let _ = harness
         .runtime
         .attach_chat(&forked_record.chat_id, None)
         .await
@@ -156,7 +199,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         .await;
 
     assert_eq!(
-        harness.agent_state.lock().fork_requests,
+        harness.state.lock().fork_requests,
         vec![source_external_id.as_str().to_string()]
     );
     assert!(
@@ -171,17 +214,14 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         "dormant ActiveChat must drop fallback handoff after native fork succeeds"
     );
 
-    let reloaded = harness
-        .runtime
-        .get_chat(&forked_record.chat_id)
-        .await
-        .expect("load forked chat")
-        .expect("forked chat exists");
+    let reloaded = harness.get_chat(&forked_record.chat_id).await;
     assert!(reloaded.pending_handoff_text.is_none());
     assert!(reloaded.backend_meta.pending_native_fork.is_none());
 
-    submit_and_wait(&harness.runtime, &forked_active, "continue_natively", 3).await;
-    let (snap, _) = forked_active.attach(None).await;
+    harness
+        .submit_and_wait(&forked_active, "continue_natively", 3)
+        .await;
+    let snap = snapshot(&forked_active).await;
 
     assert_eq!(
         turn_assistant_text(&snap, 3),
@@ -189,16 +229,18 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         "native fork must not prepend fallback handoff digest"
     );
 
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
     let harness = setup_test_harness(0).await;
-    harness.agent_state.lock().supports_fork = false;
+    harness.state.lock().supports_fork = false;
 
     let source = harness.create_chat(Some("No Fork Harness"), false).await;
-    submit_and_wait(&harness.runtime, &source, "initial_context_turn", 1).await;
+    harness
+        .submit_and_wait(&source, "initial_context_turn", 1)
+        .await;
 
     let forked_record = harness
         .runtime
@@ -210,43 +252,34 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
         .resume_chat(forked_record.chat_id.clone(), false)
         .await;
 
-    assert!(harness.agent_state.lock().fork_requests.is_empty());
-    assert!(
-        forked_active
-            .external_chat_id()
-            .as_str()
-            .starts_with("ext-session-")
-    );
+    assert!(harness.state.lock().fork_requests.is_empty());
     assert!(forked_active.pending_handoff_text().is_some());
 
-    submit_and_wait(
-        &harness.runtime,
+    assert_handoff_fallback_turn(
+        &harness,
         &forked_active,
         "follow_up_without_native_fork",
         2,
+        "initial_context_turn",
+        None,
     )
     .await;
 
-    let (snap, _) = forked_active.attach(None).await;
-    let reply = turn_assistant_text(&snap, 2);
-    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
-    assert!(reply.contains("initial_context_turn"));
-    assert!(reply.contains("follow_up_without_native_fork"));
-    assert!(forked_active.pending_handoff_text().is_none());
-
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
     let harness = setup_test_harness(0).await;
-    harness.agent_state.lock().fail_fork = true;
+    harness.state.lock().fail_fork = true;
 
     let source = harness
         .create_chat(Some("Failing Native Fork"), false)
         .await;
     let source_external_id = source.external_chat_id();
-    submit_and_wait(&harness.runtime, &source, "context_before_failure", 1).await;
+    harness
+        .submit_and_wait(&source, "context_before_failure", 1)
+        .await;
 
     let forked_record = harness
         .runtime
@@ -265,33 +298,26 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
         .await;
 
     assert_eq!(
-        harness.agent_state.lock().fork_requests,
+        harness.state.lock().fork_requests,
         vec![source_external_id.as_str().to_string()]
-    );
-    assert!(
-        forked_active
-            .external_chat_id()
-            .as_str()
-            .starts_with("ext-session-")
     );
     assert!(forked_active.pending_handoff_text().is_some());
 
-    let reloaded = harness
-        .runtime
-        .get_chat(&forked_record.chat_id)
-        .await
-        .expect("load forked chat")
-        .expect("forked chat exists");
+    let reloaded = harness.get_chat(&forked_record.chat_id).await;
     assert!(reloaded.backend_meta.pending_native_fork.is_none());
     assert!(reloaded.pending_handoff_text.is_some());
 
-    submit_and_wait(&harness.runtime, &forked_active, "recover_via_handoff", 2).await;
-    let (snap, _) = forked_active.attach(None).await;
-    let reply = turn_assistant_text(&snap, 2);
-    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
-    assert!(reply.contains("context_before_failure"));
-    assert!(reply.contains("recover_via_handoff"));
-    harness.runtime.shutdown().await;
+    assert_handoff_fallback_turn(
+        &harness,
+        &forked_active,
+        "recover_via_handoff",
+        2,
+        "context_before_failure",
+        None,
+    )
+    .await;
+
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -301,7 +327,9 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
     let source_id = source.chat_id();
 
     for (prompt, expected_turns) in [("turn_one_base", 1), ("turn_two_fork_point", 2)] {
-        submit_and_wait(&harness.runtime, &source, prompt, expected_turns).await;
+        harness
+            .submit_and_wait(&source, prompt, expected_turns)
+            .await;
     }
 
     // Fork at Turn 2 while Turn 2 is the latest turn, then advance parent to Turn 3.
@@ -311,7 +339,9 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
         .await
         .expect("fork at turn 2");
 
-    submit_and_wait(&harness.runtime, &source, "turn_three_parent_only", 3).await;
+    harness
+        .submit_and_wait(&source, "turn_three_parent_only", 3)
+        .await;
 
     // Resuming the forked chat must detect parent divergence and fall back to fresh session + handoff.
     let forked_active = harness
@@ -319,34 +349,21 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
         .await;
 
     assert!(
-        harness.agent_state.lock().fork_requests.is_empty(),
+        harness.state.lock().fork_requests.is_empty(),
         "diverged parent must not be natively forked"
     );
-    assert!(
-        forked_active
-            .external_chat_id()
-            .as_str()
-            .starts_with("ext-session-")
-    );
 
-    submit_and_wait(
-        &harness.runtime,
+    assert_handoff_fallback_turn(
+        &harness,
         &forked_active,
         "branch_without_turn_three",
         3,
+        "turn_two_fork_point",
+        Some("turn_three_parent_only"),
     )
     .await;
 
-    let (snap, _) = forked_active.attach(None).await;
-    let reply = turn_assistant_text(&snap, 3);
-    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
-    assert!(reply.contains("turn_two_fork_point"));
-    assert!(
-        !reply.contains("turn_three_parent_only"),
-        "handoff must not include turns added to parent after forking"
-    );
-
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -355,29 +372,14 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     let chat = harness.create_chat(Some("Queued Controls"), false).await;
     let chat_id = chat.chat_id();
 
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit slow_cancel");
-
+    harness.submit(&chat_id, "slow_cancel").await;
     wait_for_assistant_contains(&chat, "working...").await;
 
     for text in ["first_queued", "second_queued", "third_queued"] {
-        harness
-            .runtime
-            .submit_prompt(&chat_id, text.to_string(), Vec::new(), Vec::new())
-            .await
-            .expect("enqueue item");
+        harness.submit(&chat_id, text).await;
     }
 
-    let queued = chat
-        .attach(None)
-        .await
-        .0
-        .slots
-        .queued_prompts
-        .expect("queued prompts");
+    let queued = snapshot(&chat).await.slots.queued_prompts.expect("queued");
     assert_eq!(queued.len(), 3);
 
     let (id_first, id_second, id_third) = (
@@ -388,16 +390,14 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
 
     chat.pause_queue();
     assert_eq!(
-        chat.attach(None).await.0.slots.queue_paused_reason,
+        snapshot(&chat).await.slots.queue_paused_reason,
         Some(QueuePauseReason::Manual)
     );
 
     assert!(chat.move_queued_prompt(&id_third, -1).await);
 
-    let texts: Vec<String> = chat
-        .attach(None)
+    let texts: Vec<String> = snapshot(&chat)
         .await
-        .0
         .slots
         .queued_prompts
         .expect("reordered queue")
@@ -420,7 +420,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
             &id_first,
             "first_edited".to_string(),
             Vec::new(),
-            Vec::new(),
+            Vec::new()
         )
         .await
         .expect("save edit")
@@ -429,7 +429,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     chat.resume_queue()
         .await
         .expect("clear manual pause while busy");
-    assert_eq!(chat.attach(None).await.0.slots.queue_paused_reason, None);
+    assert_eq!(snapshot(&chat).await.slots.queue_paused_reason, None);
 
     // Steer "second_queued": cancels Turn 1 and immediately runs Turn 2 without pausing.
     chat.steer_queued_prompt(&id_second)
@@ -437,7 +437,8 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         .expect("steer queued prompt");
     wait_for_turn_count(&chat, 4).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    let (snap_done, _) = chat.attach(None).await;
+
+    let snap_done = snapshot(&chat).await;
     assert_eq!(snap_done.slots.queue_paused_reason, None);
     assert_eq!(
         snap_done.slots.queued_prompts.as_ref().map(Vec::len),
@@ -464,14 +465,10 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     );
 
     // Verify clear_queue clears both items and paused state.
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit second slow_cancel");
+    harness.submit(&chat_id, "slow_cancel").await;
 
     wait_until_async("turn 5 working stream", DEFAULT_WAIT, || async {
-        chat.attach(None).await.0.items.iter().any(|item| {
+        snapshot(&chat).await.items.iter().any(|item| {
             matches!(
                 item,
                 TranscriptItem::AssistantMessage(msg)
@@ -481,15 +478,11 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     })
     .await;
 
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "drop_me".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("enqueue drop_me");
-
+    harness.submit(&chat_id, "drop_me").await;
     chat.pause_queue();
     chat.clear_queue();
-    let (snap_cleared, _) = chat.attach(None).await;
+
+    let snap_cleared = snapshot(&chat).await;
     assert_eq!(snap_cleared.slots.queue_paused_reason, None);
     assert_eq!(
         snap_cleared.slots.queued_prompts.as_ref().map(Vec::len),
@@ -499,7 +492,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     harness.runtime.cancel_turn(&chat_id).await.expect("cancel");
     wait_for_turn_count(&chat, 5).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -510,29 +503,12 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
         .await;
     let chat_id = chat.chat_id();
 
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "permission_only".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("submit permission_only");
-
+    harness.submit(&chat_id, "permission_only").await;
     let perm_id = wait_for_permission(&chat).await;
+    harness.submit(&chat_id, "edit_me").await;
 
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "edit_me".to_string(), Vec::new(), Vec::new())
+    let item_id = snapshot(&chat)
         .await
-        .expect("enqueue edit_me");
-
-    let item_id = chat
-        .attach(None)
-        .await
-        .0
         .slots
         .queued_prompts
         .expect("queued")
@@ -557,7 +533,7 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
     // Front item is being edited, so Turn 1 completing must leave it queued in Ready phase.
-    let (snap_held, _) = chat.attach(None).await;
+    let snap_held = snapshot(&chat).await;
     let held_items = snap_held.slots.queued_prompts.expect("held queue");
     assert_eq!(held_items.len(), 1);
     assert_eq!(held_items[0].text, "edit_me");
@@ -579,13 +555,13 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
-    let (snap_after, _) = chat.attach(None).await;
+    let snap_after = snapshot(&chat).await;
     assert_eq!(
         snap_after.slots.queued_prompts.as_ref().map(Vec::len),
         Some(0)
     );
     assert!(turn_assistant_text(&snap_after, 2).contains("echo:edited_and_sent"));
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -594,7 +570,9 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
     let main_chat = harness.create_chat(Some("Main Design"), false).await;
     let main_id = main_chat.chat_id();
 
-    submit_and_wait(&harness.runtime, &main_chat, "explain side chat handoff", 1).await;
+    harness
+        .submit_and_wait(&main_chat, "explain side chat handoff", 1)
+        .await;
 
     let side_record = harness
         .runtime
@@ -640,5 +618,5 @@ async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promot
         .expect("promoted record");
     assert_eq!(promoted.chat_type, ChatType::Main);
     assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_id));
-    harness.runtime.shutdown().await;
+    harness.shutdown().await;
 }

@@ -1,7 +1,6 @@
 use nmd_base::FieldPatch;
 use nmd_base::id::{
-    BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ExternalChatId, ProviderId,
-    WorkspaceId,
+    BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
 };
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPatch, BotAutomationPrecheck, BotAutomationPrecheckResult,
@@ -13,55 +12,19 @@ use nmd_protocol::bot::{
 };
 use nmd_protocol::chat::ChatBackendMeta;
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_protocol::workspace::WorkspaceType;
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{
     ChatListFilter, ChatRecord, GlobalSearchQuery, GlobalSearchScope, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
-use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, StorageError};
-use rusqlite::Connection;
+use nmd_storage::{Database, StorageError};
 use serde_json::json;
-use tempfile::tempdir;
 
-fn make_provider(id: &str) -> ProviderConfig {
-    ProviderConfig {
-        id: ProviderId::from(id),
-        name: "Claude".to_string(),
-        icon: "claude".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: String::new(),
-            config_dir: String::new(),
-            allow_bypass_permissions: false,
-            extra_args: vec![],
-            debug_log: false,
-            custom_api: None,
-        }),
-        env: vec![],
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 0,
-    }
-}
+use super::sqlite_fixtures::run_migration_roundtrip;
 
-fn make_standard_workspace(id: &str, path: &str) -> WorkspaceConfig {
-    WorkspaceConfig {
-        id: WorkspaceId::from(id),
-        name: "Main Repo".to_string(),
-        root_path: path.to_string(),
-        additional_dirs: vec![],
-        trust_policy: None,
-        default_provider_id: None,
-        workspace_type: WorkspaceType::Standard,
-        bot_id: None,
-        temporary: false,
-        pinned: false,
-        created_at_ms: 100,
-        updated_at_ms: 100,
-    }
+fn claude_provider() -> ProviderConfig {
+    ProviderConfig::test("claude", "Claude", ProviderType::Claude)
 }
 
 fn make_bot_and_home(
@@ -72,18 +35,12 @@ fn make_bot_and_home(
     path: &str,
 ) -> (WorkspaceConfig, BotRecord) {
     let home = WorkspaceConfig {
-        id: WorkspaceId::from(ws_id),
-        name: format!("Bot {slug}"),
-        root_path: path.to_string(),
-        additional_dirs: vec![],
-        trust_policy: None,
         default_provider_id: Some(ProviderId::from(provider_id)),
         workspace_type: WorkspaceType::BotHome,
         bot_id: Some(BotId::from(bot_id)),
-        temporary: false,
-        pinned: false,
         created_at_ms: 200,
         updated_at_ms: 200,
+        ..WorkspaceConfig::test(ws_id, format!("Bot {slug}"), path)
     };
 
     let bot = BotRecord {
@@ -109,30 +66,14 @@ fn make_bot_and_home(
     (home, bot)
 }
 
-fn make_chat(chat_id: &str, ws_id: &str, provider_id: &str, bot_id: Option<&str>) -> ChatRecord {
+fn make_bot_chat(
+    chat_id: &str,
+    ws_id: &str,
+    provider_id: &str,
+    bot_id: Option<&str>,
+) -> ChatRecord {
     ChatRecord {
-        chat_id: ChatId::from(chat_id),
-        workspace_id: WorkspaceId::from(ws_id),
-        provider_id: Some(ProviderId::from(provider_id)),
-        provider_type: ProviderType::Claude,
-        external_chat_id: ExternalChatId::from(format!("ext-{chat_id}")),
-        cwd: "/tmp/cwd".to_string(),
         title: format!("Chat {chat_id}"),
-        custom_title: None,
-        lifecycle: ChatLifecycle::Open,
-        hibernated: false,
-        pinned: false,
-        chat_type: ChatType::Main,
-        parent_chat_id: None,
-        forked_from_turn: None,
-        forked_from_item_id: None,
-        pending_handoff_text: None,
-        tab_order: 0,
-        last_mode_id: None,
-        last_model_id: None,
-        last_thought_level: None,
-        usage: None,
-        plan: vec![],
         backend_meta: ChatBackendMeta {
             bot_session: bot_id.map(|id| BotSessionMeta {
                 bot_id: BotId::from(id),
@@ -146,102 +87,105 @@ fn make_chat(chat_id: &str, ws_id: &str, provider_id: &str, bot_id: Option<&str>
         created_at_ms: 300,
         updated_at_ms: 300,
         last_activity_at_ms: Some(300),
-        archived_at_ms: None,
+        ..ChatRecord::test(chat_id, ws_id, Some(provider_id), "/tmp/cwd")
+    }
+}
+
+fn make_item_input(
+    id: &str,
+    bot_id: &BotId,
+    title: &str,
+    status: BotItemStatus,
+    now_ms: u64,
+) -> BotItemCreateInput {
+    BotItemCreateInput {
+        id: BotItemId::from(id),
+        bot_id: bot_id.clone(),
+        origin_chat_id: None,
+        title: title.to_string(),
+        description: String::new(),
+        done_means: String::new(),
+        status,
+        wait_note: None,
+        question: None,
+        links: vec![],
+        actor_type: BotActorType::Bot,
+        now_ms,
     }
 }
 
 #[test]
 fn v12_to_v13_migration_preserves_existing_workspaces_and_adds_bot_tables() {
-    let dir = tempdir().expect("temp dir");
-    let db_path = dir.path().join("upgrade_v12_v13.sqlite");
-
-    {
-        let _ = Database::open_and_hydrate(&db_path, |tx| {
-            tx.save_provider_with_secrets(
-                &make_provider("claude"),
-                &SecretCipher::ephemeral(),
-                100,
+    run_migration_roundtrip(
+        "upgrade_v12_v13.sqlite",
+        |tx| {
+            tx.save_provider_with_secrets(&claude_provider(), &SecretCipher::ephemeral(), 100)?;
+            tx.upsert_workspace(
+                &WorkspaceConfig::test("ws-std", "Main Repo", "/repo/std"),
+                Some(0),
             )?;
-
-            tx.upsert_workspace(&make_standard_workspace("ws-std", "/repo/std"), Some(0))?;
-            tx.upsert_chat(&make_chat("chat-std", "ws-std", "claude", None))?;
+            tx.upsert_chat(&make_bot_chat("chat-std", "ws-std", "claude", None))?;
 
             Ok(())
-        })
-        .expect("seed v13");
-    }
+        },
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE bot_memory_history;
+         DROP TABLE bot_automation_runs;
+         DROP TABLE bot_automations;
+         DROP TABLE bot_item_events;
+         DROP TABLE bot_items;
+         DROP TABLE bots;
+         DROP TABLE workspaces;
+         CREATE TABLE workspaces (
+           id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL,
+           root_path_key TEXT NOT NULL UNIQUE, additional_dirs_json TEXT NOT NULL DEFAULT '[]',
+           trust_policy TEXT, default_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
+           temporary INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0,
+           sort_order INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL,
+           updated_at_ms INTEGER NOT NULL, removed_at_ms INTEGER
+         );
+         INSERT INTO workspaces (
+           id, name, root_path, root_path_key, additional_dirs_json,
+           temporary, pinned, sort_order, created_at_ms, updated_at_ms
+         ) VALUES ('ws-std', 'Workspace', '/repo/std', '/repo/std', '[]', 0, 0, 0, 100, 100);
+         PRAGMA user_version = 12;
+         PRAGMA foreign_keys = ON;",
+        |tx| {
+            let rx = tx.read();
+            let workspaces = rx.list_workspaces()?;
+            assert_eq!(workspaces.len(), 1);
+            assert_eq!(workspaces[0].id, WorkspaceId::from("ws-std"));
+            assert_eq!(workspaces[0].workspace_type, WorkspaceType::Standard);
+            assert_eq!(workspaces[0].bot_id, None);
+            let chats = rx.list_chats(&ChatListFilter::default())?;
+            assert_eq!(chats.len(), 1);
+            assert_eq!(chats[0].chat_id, ChatId::from("chat-std"));
+            assert!(rx.list_bots()?.is_empty());
 
-    // Downgrade file back to v12 shape.
-    {
-        let raw = Connection::open(&db_path).expect("open raw sqlite");
-
-        raw.execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             DROP TABLE bot_memory_history;
-             DROP TABLE bot_automation_runs;
-             DROP TABLE bot_automations;
-             DROP TABLE bot_item_events;
-             DROP TABLE bot_items;
-             DROP TABLE bots;
-             DROP TABLE workspaces;
-             CREATE TABLE workspaces (
-               id                   TEXT PRIMARY KEY,
-               name                 TEXT NOT NULL,
-               root_path            TEXT NOT NULL,
-               root_path_key        TEXT NOT NULL UNIQUE,
-               additional_dirs_json TEXT NOT NULL DEFAULT '[]',
-               trust_policy         TEXT,
-               default_provider_id  TEXT REFERENCES providers(id) ON DELETE SET NULL,
-               temporary            INTEGER NOT NULL DEFAULT 0,
-               pinned               INTEGER NOT NULL DEFAULT 0,
-               sort_order           INTEGER NOT NULL DEFAULT 0,
-               created_at_ms        INTEGER NOT NULL,
-               updated_at_ms        INTEGER NOT NULL,
-               removed_at_ms        INTEGER
-             );
-             INSERT INTO workspaces (
-               id, name, root_path, root_path_key, additional_dirs_json,
-               temporary, pinned, sort_order, created_at_ms, updated_at_ms
-             ) VALUES ('ws-std', 'Workspace', '/repo/std', '/repo/std', '[]', 0, 0, 0, 100, 100);
-             PRAGMA user_version = 12;
-             PRAGMA foreign_keys = ON;",
-        )
-        .expect("downgrade to v12");
-    }
-
-    // Reopen and verify v12 -> v13 migration succeeds cleanly without data loss.
-    let _ = Database::open_and_hydrate(&db_path, |tx| {
-        let rx = tx.read();
-        assert_eq!(rx.schema_version()?, CURRENT_SCHEMA_VERSION);
-        let workspaces = rx.list_workspaces()?;
-        assert_eq!(workspaces.len(), 1);
-        assert_eq!(workspaces[0].id, WorkspaceId::from("ws-std"));
-        assert_eq!(workspaces[0].workspace_type, WorkspaceType::Standard);
-        assert_eq!(workspaces[0].bot_id, None);
-        let chats = rx.list_chats(&ChatListFilter::default())?;
-        assert_eq!(chats.len(), 1);
-        assert_eq!(chats[0].chat_id, ChatId::from("chat-std"));
-        assert!(rx.list_bots()?.is_empty());
-
-        Ok(())
-    })
-    .expect("migrate v12 -> v13");
+            Ok(())
+        },
+    );
 }
 
 #[test]
 fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_delete() {
     let cipher = SecretCipher::ephemeral();
-
-    let std_ws = make_standard_workspace("ws-std", "/repo/main");
+    let std_ws = WorkspaceConfig::test("ws-std", "Main Repo", "/repo/main");
     let (bot_ws, bot) =
         make_bot_and_home("bot-1", "scout", "ws-bot-1", "claude", "/data/bots/scout");
 
     let _ = Database::open_in_memory_and_hydrate(|tx| {
-        tx.save_provider_with_secrets(&make_provider("claude"), &cipher, 100)?;
+        tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
         tx.upsert_workspace(&std_ws, Some(0))?;
         tx.create_bot_with_home_workspace(&bot_ws, &bot)?;
-        tx.upsert_chat(&make_chat("chat-std", "ws-std", "claude", None))?;
-        tx.upsert_chat(&make_chat("chat-bot", "ws-bot-1", "claude", Some("bot-1")))?;
+        tx.upsert_chat(&make_bot_chat("chat-std", "ws-std", "claude", None))?;
+
+        tx.upsert_chat(&make_bot_chat(
+            "chat-bot",
+            "ws-bot-1",
+            "claude",
+            Some("bot-1"),
+        ))?;
 
         tx.update_bot(
             &bot.id,
@@ -324,62 +268,44 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
 #[test]
 fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering() {
     let cipher = SecretCipher::ephemeral();
-
     let (ws_a, bot_a) = make_bot_and_home("bot-a", "alpha", "ws-bot-a", "claude", "/bots/alpha");
     let (ws_b, bot_b) = make_bot_and_home("bot-b", "beta", "ws-bot-b", "claude", "/bots/beta");
 
     let _ = Database::open_in_memory_and_hydrate(|tx| {
-        tx.save_provider_with_secrets(&make_provider("claude"), &cipher, 100)?;
+        tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
         tx.create_bot_with_home_workspace(&ws_a, &bot_a)?;
         tx.create_bot_with_home_workspace(&ws_b, &bot_b)?;
 
         let item_a1 = tx.create_bot_item(BotItemCreateInput {
-            id: BotItemId::from("item-a1"),
-            bot_id: bot_a.id.clone(),
-            origin_chat_id: None,
-            title: "Investigate flaky CI".to_string(),
             description: "Check retry loop".to_string(),
             done_means: "Green PR".to_string(),
-            status: BotItemStatus::Working,
-            wait_note: None,
-            question: None,
-            links: vec![],
-            actor_type: BotActorType::Bot,
-            now_ms: 1_000,
+            ..make_item_input(
+                "item-a1",
+                &bot_a.id,
+                "Investigate flaky CI",
+                BotItemStatus::Working,
+                1_000,
+            )
         })?;
         assert_eq!(item_a1.number, 1);
         assert_eq!(item_a1.version, 1);
 
-        let item_a2 = tx.create_bot_item(BotItemCreateInput {
-            id: BotItemId::from("item-a2"),
-            bot_id: bot_a.id.clone(),
-            origin_chat_id: None,
-            title: "Release notes".to_string(),
-            description: String::new(),
-            done_means: String::new(),
-            status: BotItemStatus::Planned,
-            wait_note: None,
-            question: None,
-            links: vec![],
-            actor_type: BotActorType::Bot,
-            now_ms: 1_100,
-        })?;
+        let item_a2 = tx.create_bot_item(make_item_input(
+            "item-a2",
+            &bot_a.id,
+            "Release notes",
+            BotItemStatus::Planned,
+            1_100,
+        ))?;
         assert_eq!(item_a2.number, 2);
 
-        let item_b1 = tx.create_bot_item(BotItemCreateInput {
-            id: BotItemId::from("item-b1"),
-            bot_id: bot_b.id.clone(),
-            origin_chat_id: None,
-            title: "Other bot task".to_string(),
-            description: String::new(),
-            done_means: String::new(),
-            status: BotItemStatus::Working,
-            wait_note: None,
-            question: None,
-            links: vec![],
-            actor_type: BotActorType::Bot,
-            now_ms: 1_200,
-        })?;
+        let item_b1 = tx.create_bot_item(make_item_input(
+            "item-b1",
+            &bot_b.id,
+            "Other bot task",
+            BotItemStatus::Working,
+            1_200,
+        ))?;
         assert_eq!(item_b1.number, 1);
 
         // Transition item_a1 to NeedsYou with expected_version = 1.
@@ -462,11 +388,10 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
 #[test]
 fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
     let cipher = SecretCipher::ephemeral();
-
     let (ws, bot) = make_bot_and_home("bot-auto", "cronbot", "ws-bot-auto", "claude", "/bots/cron");
 
     let _ = Database::open_in_memory_and_hydrate(|tx| {
-        tx.save_provider_with_secrets(&make_provider("claude"), &cipher, 100)?;
+        tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
         tx.create_bot_with_home_workspace(&ws, &bot)?;
 
         let due_auto = BotAutomationRecord {
@@ -512,23 +437,21 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
 
         // Create 5 runs with retention_limit = 3.
         for idx in 1..=5u64 {
+            let running = idx == 5;
+
             let run = BotAutomationRunRecord {
                 id: BotAutomationRunId::from(format!("run-{idx}")),
                 automation_id: due_auto.id.clone(),
                 bot_id: bot.id.clone(),
                 trigger_type: BotAutomationTriggerType::Scheduled,
-                status: if idx == 5 {
+                status: if running {
                     BotAutomationRunStatus::Running
                 } else {
                     BotAutomationRunStatus::Succeeded
                 },
                 scheduled_for_ms: idx * 1_000,
                 started_at_ms: Some(idx * 1_000 + 10),
-                finished_at_ms: if idx == 5 {
-                    None
-                } else {
-                    Some(idx * 1_000 + 50)
-                },
+                finished_at_ms: (!running).then_some(idx * 1_000 + 50),
                 chat_id: None,
                 precheck: None,
                 summary_text: None,

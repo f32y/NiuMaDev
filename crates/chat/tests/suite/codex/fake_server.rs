@@ -14,7 +14,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::common::duplex::{
     JsonLineTx, await_reply, register_waiter, spawn_json_line_peer, start_duplex_stdio_transport,
-    str_field,
+    str_field, str_field_or,
 };
 
 struct FakeCodexServerControl {
@@ -123,6 +123,57 @@ impl CodexServerConnector for FakeCodexConnector {
     }
 }
 
+struct CodexTurnTx<'a> {
+    out: &'a JsonLineTx,
+    thread: &'a str,
+    turn: &'a str,
+}
+
+impl<'a> CodexTurnTx<'a> {
+    fn started(&self) {
+        self.status("turn/started", "inProgress");
+    }
+
+    fn completed(&self, status: &str) {
+        self.status("turn/completed", status);
+    }
+
+    fn status(&self, method: &str, status: &str) {
+        self.out.rpc_notify(
+            method,
+            json!({ "threadId": self.thread, "turn": { "id": self.turn, "status": status } }),
+        );
+    }
+
+    fn item(&self, method: &str, item: Value) {
+        self.out
+            .rpc_notify(method, json!({ "threadId": self.thread, "item": item }));
+    }
+
+    fn delta(&self, method: &str, item_id: &str, delta: &str) {
+        self.out.rpc_notify(
+            method,
+            json!({ "threadId": self.thread, "itemId": item_id, "delta": delta }),
+        );
+    }
+
+    fn agent_delta(&self, item_id: &str, delta: &str) {
+        self.delta("item/agentMessage/delta", item_id, delta);
+    }
+
+    async fn ask_client(
+        &self,
+        state: &FakeCodexState,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let rx = register_waiter(&state.reply_waiters, id.to_string());
+        self.out.rpc_request(json!(id), method, params);
+        await_reply(rx, "client reply").await
+    }
+}
+
 fn spawn_fake_codex_server<R, W>(
     read_half: R,
     write_half: W,
@@ -226,15 +277,11 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
             state.thread_start_params.lock().push(params.clone());
             let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
             let thread_id = format!("thread-{num}");
-            let cwd = str_field(&params, "cwd").to_string();
-            let model = params
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("gpt-5.4-codex");
+            let model = str_field_or(&params, "model", "gpt-5.4-codex");
 
             state.threads.lock().push(json!({
                 "id": thread_id,
-                "cwd": cwd,
+                "cwd": str_field(&params, "cwd"),
                 "name": format!("Thread {num}"),
                 "updatedAt": 1_700_000_000_u64 + (num as u64)
             }));
@@ -258,32 +305,16 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
         }
         "thread/resume" => {
             state.thread_resume_params.lock().push(params.clone());
-
-            let thread_id = params
-                .get("threadId")
-                .and_then(Value::as_str)
-                .unwrap_or("missing")
-                .to_string();
+            let thread_id = str_field_or(&params, "threadId", "missing").to_string();
 
             if thread_id == "missing-thread" {
                 reply_err(out_tx, id, -32004, "Thread not found: no rollout");
             } else {
                 let mut thread_obj = json!({ "id": thread_id });
-
                 if let Some(name) = state.resume_thread_names.lock().get(&thread_id).cloned() {
                     thread_obj["name"] = Value::String(name);
                 }
-
-                reply_ok(
-                    out_tx,
-                    id,
-                    thread_open_reply(
-                        thread_obj,
-                        "gpt-5.4-codex",
-                        json!("on-request"),
-                        json!("auto_review"),
-                    ),
-                );
+                reply_ok(out_tx, id, default_thread_open_reply(thread_obj));
             }
         }
         "thread/fork" => {
@@ -293,12 +324,7 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
             reply_ok(
                 out_tx,
                 id,
-                thread_open_reply(
-                    json!({ "id": format!("thread-fork-{num}") }),
-                    "gpt-5.4-codex",
-                    json!("on-request"),
-                    json!("auto_review"),
-                ),
+                default_thread_open_reply(json!({ "id": format!("thread-fork-{num}") })),
             );
         }
         "thread/revert" => {
@@ -343,10 +369,11 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
             reply_ok(out_tx, id, json!({ "data": items }));
         }
         "thread/settings/update" => {
-            let rejected_model = state.reject_next_settings_model.lock().clone();
-            let requested_model = params.get("model").and_then(Value::as_str);
+            let rejected = state.reject_next_settings_model.lock().clone();
 
-            if rejected_model.as_deref().is_some() && requested_model == rejected_model.as_deref() {
+            if rejected.is_some()
+                && params.get("model").and_then(Value::as_str) == rejected.as_deref()
+            {
                 *state.reject_next_settings_model.lock() = None;
                 reply_err(out_tx, id, -32602, "Rejected model update");
             } else {
@@ -356,9 +383,7 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
         }
         "turn/settings/update" => reply_ok(out_tx, id, json!({})),
         "turn/steer" => {
-            let reject_msg = state.reject_next_steer_error.lock().take();
-
-            if let Some(msg) = reject_msg {
+            if let Some(msg) = state.reject_next_steer_error.lock().take() {
                 reply_err(out_tx, id, -32602, &msg);
                 return;
             }
@@ -466,23 +491,14 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
                 let generated = state.generated_title_output.lock().clone();
 
                 tokio::spawn(async move {
-                    send_turn_status(
-                        &out_clone,
-                        "turn/started",
-                        &thread_id,
-                        &turn_id,
-                        "inProgress",
-                    );
-
-                    send_agent_delta(&out_clone, &thread_id, "title-msg-1", &generated);
-
-                    send_turn_status(
-                        &out_clone,
-                        "turn/completed",
-                        &thread_id,
-                        &turn_id,
-                        "completed",
-                    );
+                    let tx = CodexTurnTx {
+                        out: &out_clone,
+                        thread: &thread_id,
+                        turn: &turn_id,
+                    };
+                    tx.started();
+                    tx.agent_delta("title-msg-1", &generated);
+                    tx.completed("completed");
                 });
             } else {
                 tokio::spawn(async move {
@@ -510,127 +526,70 @@ async fn run_fake_turn(
     prompt_text: &str,
     mut interrupt_rx: oneshot::Receiver<()>,
 ) {
-    send_turn_status(out_tx, "turn/started", thread_id, turn_id, "inProgress");
+    let tx = CodexTurnTx {
+        out: out_tx,
+        thread: thread_id,
+        turn: turn_id,
+    };
+    tx.started();
 
     match prompt_text {
         "run_full_turn" => {
-            send_item_delta(
-                out_tx,
+            tx.delta(
                 "item/reasoning/summaryTextDelta",
-                thread_id,
                 "reason-1",
                 "Inspecting repository layout",
             );
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
-                json!({
-                    "id": "reason-1",
-                    "type": "reasoning",
-                    "summary": ["Inspecting repository layout"]
-                }),
+                json!({ "id": "reason-1", "type": "reasoning", "summary": ["Inspecting repository layout"] }),
             );
-
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/started",
-                thread_id,
-                json!({
-                    "id": "cmd-1",
-                    "type": "commandExecution",
-                    "command": "cargo test --lib",
-                    "status": "inProgress"
-                }),
+                json!({ "id": "cmd-1", "type": "commandExecution", "command": "cargo test --lib", "status": "inProgress" }),
             );
 
             for chunk in ["running 12 tests\n", "test result: ok.\n"] {
-                send_item_delta(
-                    out_tx,
-                    "item/commandExecution/outputDelta",
-                    thread_id,
-                    "cmd-1",
-                    chunk,
-                );
+                tx.delta("item/commandExecution/outputDelta", "cmd-1", chunk);
             }
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
-                json!({
-                    "id": "cmd-1",
-                    "type": "commandExecution",
-                    "status": "completed",
-                    "exitCode": 0
-                }),
+                json!({ "id": "cmd-1", "type": "commandExecution", "status": "completed", "exitCode": 0 }),
             );
-
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/started",
-                thread_id,
-                json!({
-                    "id": "edit-1",
-                    "type": "fileChange",
-                    "status": "inProgress",
-                    "changes": [{ "path": "src/main.rs" }]
-                }),
+                json!({ "id": "edit-1", "type": "fileChange", "status": "inProgress", "changes": [{ "path": "src/main.rs" }] }),
             );
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
                 json!({
                     "id": "edit-1",
                     "type": "fileChange",
                     "status": "completed",
                     "changes": [
-                        {
-                            "path": "src/main.rs",
-                            "kind": { "type": "update" },
-                            "diff": "@@ -1 +1 @@\n-old\n+new\n"
-                        },
-                        {
-                            "path": "src/extra.rs",
-                            "kind": { "type": "add" },
-                            "diff": "pub fn extra() {}\n"
-                        }
+                        { "path": "src/main.rs", "kind": { "type": "update" }, "diff": "@@ -1 +1 @@\n-old\n+new\n" },
+                        { "path": "src/extra.rs", "kind": { "type": "add" }, "diff": "pub fn extra() {}\n" }
                     ]
                 }),
             );
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/started",
-                thread_id,
-                json!({
-                    "id": "mcp-1",
-                    "type": "mcpToolCall",
-                    "server": "niumadev",
-                    "tool": "render_html",
-                    "status": "inProgress"
-                }),
+                json!({ "id": "mcp-1", "type": "mcpToolCall", "server": "niumadev", "tool": "render_html", "status": "inProgress" }),
             );
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
                 json!({
                     "id": "mcp-1",
                     "type": "mcpToolCall",
                     "server": "niumadev",
                     "tool": "render_html",
                     "status": "completed",
-                    "result": {
-                        "content": [{
-                            "type": "text",
-                            "text": "{\"renderId\":\"r-123\",\"title\":\"Chart\"}"
-                        }]
-                    }
+                    "result": { "content": [{ "type": "text", "text": "{\"renderId\":\"r-123\",\"title\":\"Chart\"}" }] }
                 }),
             );
 
@@ -649,118 +608,100 @@ async fn run_fake_turn(
                 "thread/tokenUsage/updated",
                 json!({
                     "threadId": thread_id,
-                    "tokenUsage": {
-                        "modelContextWindow": 200_000,
-                        "last": { "totalTokens": 18_400 }
-                    }
+                    "tokenUsage": { "modelContextWindow": 200_000, "last": { "totalTokens": 18_400 } }
                 }),
             );
 
             for chunk in ["Thread A ", "complete."] {
-                send_agent_delta(out_tx, thread_id, "msg-1", chunk);
+                tx.agent_delta("msg-1", chunk);
             }
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
                 json!({ "id": "msg-1", "type": "agentMessage", "text": "Thread A complete." }),
             );
-
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
+            tx.completed("completed");
         }
         "interactive_turn" => {
-            let cmd_reply = request_from_client(
-                out_tx,
-                state,
-                json!(101),
-                "item/commandExecution/requestApproval",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "cmd-approve-1",
-                    "command": "rm -rf target/tmp"
-                }),
-            )
-            .await;
+            let cmd_reply = tx
+                .ask_client(
+                    state,
+                    101,
+                    "item/commandExecution/requestApproval",
+                    json!({ "threadId": thread_id, "itemId": "cmd-approve-1", "command": "rm -rf target/tmp" }),
+                )
+                .await;
             assert_eq!(cmd_reply["decision"], json!("acceptForSession"));
 
-            let file_reply = request_from_client(
-                out_tx,
-                state,
-                json!(102),
-                "item/fileChange/requestApproval",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "file-approve-1",
-                    "reason": "Write src/lib.rs"
-                }),
-            )
-            .await;
+            let file_reply = tx
+                .ask_client(
+                    state,
+                    102,
+                    "item/fileChange/requestApproval",
+                    json!({ "threadId": thread_id, "itemId": "file-approve-1", "reason": "Write src/lib.rs" }),
+                )
+                .await;
             assert_eq!(file_reply["decision"], json!("accept"));
 
-            let perm_reply = request_from_client(
-                out_tx,
-                state,
-                json!(103),
-                "item/permissions/requestApproval",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "perm-approve-1",
-                    "reason": "Allow network read",
-                    "permissions": { "network": ["docs.rs"] }
-                }),
-            )
-            .await;
+            let perm_reply = tx
+                .ask_client(
+                    state,
+                    103,
+                    "item/permissions/requestApproval",
+                    json!({
+                        "threadId": thread_id,
+                        "itemId": "perm-approve-1",
+                        "reason": "Allow network read",
+                        "permissions": { "network": ["docs.rs"] }
+                    }),
+                )
+                .await;
             assert_eq!(perm_reply["scope"], json!("session"));
             assert_eq!(perm_reply["permissions"], json!({ "network": ["docs.rs"] }));
 
-            let input_reply = request_from_client(
-                out_tx,
-                state,
-                json!(104),
-                "item/tool/requestUserInput",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "ask-1",
-                    "questions": [{
-                        "id": "env",
-                        "header": "Environment",
-                        "question": "Select deployment target",
-                        "options": [
-                            { "label": "staging", "description": "Staging cluster" },
-                            { "label": "prod", "description": "Production cluster" }
-                        ]
-                    }]
-                }),
-            )
-            .await;
+            let input_reply = tx
+                .ask_client(
+                    state,
+                    104,
+                    "item/tool/requestUserInput",
+                    json!({
+                        "threadId": thread_id,
+                        "itemId": "ask-1",
+                        "questions": [{
+                            "id": "env",
+                            "header": "Environment",
+                            "question": "Select deployment target",
+                            "options": [
+                                { "label": "staging", "description": "Staging cluster" },
+                                { "label": "prod", "description": "Production cluster" }
+                            ]
+                        }]
+                    }),
+                )
+                .await;
             assert_eq!(input_reply["answers"]["env"]["answers"], json!(["staging"]));
 
-            let url_reply = request_from_client(
-                out_tx,
-                state,
-                json!(105),
-                "mcpServer/elicitation/request",
-                json!({
-                    "threadId": thread_id,
-                    "mode": "url",
-                    "elicitationId": "elic-codex-1",
-                    "url": "https://auth.example.com/oauth",
-                    "message": "Authorize MCP connector"
-                }),
-            )
-            .await;
+            let url_reply = tx
+                .ask_client(
+                    state,
+                    105,
+                    "mcpServer/elicitation/request",
+                    json!({
+                        "threadId": thread_id,
+                        "mode": "url",
+                        "elicitationId": "elic-codex-1",
+                        "url": "https://auth.example.com/oauth",
+                        "message": "Authorize MCP connector"
+                    }),
+                )
+                .await;
             assert_eq!(url_reply["action"], json!("accept"));
 
             // Also verify serverRequest/resolved cancels a pending request without waiting for reply.
             out_tx.rpc_request(
                 json!(106),
                 "item/commandExecution/requestApproval",
-                json!({
-                    "threadId": thread_id,
-                    "itemId": "cmd-auto-resolved",
-                    "command": "echo auto"
-                }),
+                json!({ "threadId": thread_id, "itemId": "cmd-auto-resolved", "command": "echo auto" }),
             );
 
             sleep(Duration::from_millis(15)).await;
@@ -769,38 +710,20 @@ async fn run_fake_turn(
                 json!({ "threadId": thread_id, "requestId": 106 }),
             );
 
-            send_agent_delta(
-                out_tx,
-                thread_id,
-                "msg-interactive",
-                "Interactive checks complete.",
-            );
-
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
+            tx.agent_delta("msg-interactive", "Interactive checks complete.");
+            tx.completed("completed");
         }
         "slow_turn" => {
-            send_agent_delta(
-                out_tx,
-                thread_id,
-                "msg-slow",
-                "Working on long calculation...",
-            );
-
+            tx.agent_delta("msg-slow", "Working on long calculation...");
             let interrupted = timeout(Duration::from_secs(5), &mut interrupt_rx)
                 .await
                 .is_ok();
 
-            send_turn_status(
-                out_tx,
-                "turn/completed",
-                thread_id,
-                turn_id,
-                if interrupted {
-                    "interrupted"
-                } else {
-                    "completed"
-                },
-            );
+            tx.completed(if interrupted {
+                "interrupted"
+            } else {
+                "completed"
+            });
         }
         "auth_fail" => out_tx.rpc_notify(
             "turn/completed",
@@ -816,10 +739,8 @@ async fn run_fake_turn(
         "async_question_mid_turn" => {
             let steer_rx = register_waiter(&state.turn_steer_waiters, turn_id.to_string());
 
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
                 json!({
                     "id": "async-mid-1",
                     "type": "agentMessage",
@@ -834,9 +755,7 @@ async fn run_fake_turn(
             );
 
             await_steer_or_interrupt(
-                out_tx,
-                thread_id,
-                turn_id,
+                &tx,
                 steer_rx,
                 &mut interrupt_rx,
                 "msg-after-steer",
@@ -845,10 +764,8 @@ async fn run_fake_turn(
             .await;
         }
         "async_question_after_turn" => {
-            send_item_event(
-                out_tx,
+            tx.item(
                 "item/completed",
-                thread_id,
                 json!({
                     "id": "async-after-1",
                     "type": "agentMessage",
@@ -859,56 +776,45 @@ async fn run_fake_turn(
                 }),
             );
 
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
+            tx.completed("completed");
         }
         "optional_question_turn" => {
-            let reply = request_from_client(
-                out_tx,
-                state,
-                json!(205),
-                "item/tool/requestUserInput",
-                json!({
-                    "threadId": thread_id,
-                    "turnId": turn_id,
-                    "itemId": "opt-q-1",
-                    "isBlocking": false,
-                    "questions": [{
-                        "id": "confirm_opt",
-                        "header": "Optional",
-                        "question": "Apply formatting pass?",
-                        "options": [
-                            { "label": "Yes", "description": "Run formatter" },
-                            { "label": "No", "description": "Skip formatter" }
-                        ]
-                    }]
-                }),
-            )
-            .await;
+            let reply = tx
+                .ask_client(
+                    state,
+                    205,
+                    "item/tool/requestUserInput",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "itemId": "opt-q-1",
+                        "isBlocking": false,
+                        "questions": [{
+                            "id": "confirm_opt",
+                            "header": "Optional",
+                            "question": "Apply formatting pass?",
+                            "options": [
+                                { "label": "Yes", "description": "Run formatter" },
+                                { "label": "No", "description": "Skip formatter" }
+                            ]
+                        }]
+                    }),
+                )
+                .await;
             assert_eq!(reply, json!({ "answers": {} }));
 
-            send_agent_delta(
-                out_tx,
-                thread_id,
+            tx.agent_delta(
                 "msg-opt-done",
                 "Continued after skipping optional question.",
             );
-
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
+            tx.completed("completed");
         }
         "steerable_turn" => {
             let steer_rx = register_waiter(&state.turn_steer_waiters, turn_id.to_string());
-
-            send_agent_delta(
-                out_tx,
-                thread_id,
-                "msg-steerable-1",
-                "Running steerable work...",
-            );
+            tx.agent_delta("msg-steerable-1", "Running steerable work...");
 
             await_steer_or_interrupt(
-                out_tx,
-                thread_id,
-                turn_id,
+                &tx,
                 steer_rx,
                 &mut interrupt_rx,
                 "msg-steerable-2",
@@ -918,23 +824,17 @@ async fn run_fake_turn(
         }
         other => {
             sleep(Duration::from_millis(10)).await;
-
-            send_agent_delta(
-                out_tx,
-                thread_id,
+            tx.agent_delta(
                 &format!("msg-{turn_id}"),
                 &format!("Echo({thread_id}): {other}"),
             );
-
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
+            tx.completed("completed");
         }
     }
 }
 
 async fn await_steer_or_interrupt(
-    out_tx: &JsonLineTx,
-    thread_id: &str,
-    turn_id: &str,
+    tx: &CodexTurnTx<'_>,
     steer_rx: oneshot::Receiver<Value>,
     interrupt_rx: &mut oneshot::Receiver<()>,
     reply_msg_id: &str,
@@ -942,26 +842,11 @@ async fn await_steer_or_interrupt(
 ) {
     tokio::select! {
         _ = steer_rx => {
-            send_agent_delta(out_tx, thread_id, reply_msg_id, reply_text);
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "completed");
+            tx.agent_delta(reply_msg_id, reply_text);
+            tx.completed("completed");
         }
-
-        _ = interrupt_rx => {
-            send_turn_status(out_tx, "turn/completed", thread_id, turn_id, "interrupted");
-        }
+        _ = interrupt_rx => tx.completed("interrupted"),
     }
-}
-
-async fn request_from_client(
-    out_tx: &JsonLineTx,
-    state: &Arc<FakeCodexState>,
-    id: Value,
-    method: &str,
-    params: Value,
-) -> Value {
-    let rx = register_waiter(&state.reply_waiters, id.to_string());
-    out_tx.rpc_request(id, method, params);
-    await_reply(rx, "client reply").await
 }
 
 fn reply_ok(out_tx: &JsonLineTx, id: Option<Value>, result: Value) {
@@ -974,6 +859,15 @@ fn reply_err(out_tx: &JsonLineTx, id: Option<Value>, code: i32, message: &str) {
     if let Some(req_id) = id {
         out_tx.rpc_err(req_id, code, message);
     }
+}
+
+fn default_thread_open_reply(thread: Value) -> Value {
+    thread_open_reply(
+        thread,
+        "gpt-5.4-codex",
+        json!("on-request"),
+        json!("auto_review"),
+    )
 }
 
 fn thread_open_reply(
@@ -990,32 +884,4 @@ fn thread_open_reply(
         "approvalsReviewer": approvals_reviewer,
         "sandbox": { "type": "workspaceWrite" }
     })
-}
-
-fn send_turn_status(
-    out_tx: &JsonLineTx,
-    method: &str,
-    thread_id: &str,
-    turn_id: &str,
-    status: &str,
-) {
-    out_tx.rpc_notify(
-        method,
-        json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": status } }),
-    );
-}
-
-fn send_item_event(out_tx: &JsonLineTx, method: &str, thread_id: &str, item: Value) {
-    out_tx.rpc_notify(method, json!({ "threadId": thread_id, "item": item }));
-}
-
-fn send_item_delta(out_tx: &JsonLineTx, method: &str, thread_id: &str, item_id: &str, delta: &str) {
-    out_tx.rpc_notify(
-        method,
-        json!({ "threadId": thread_id, "itemId": item_id, "delta": delta }),
-    );
-}
-
-fn send_agent_delta(out_tx: &JsonLineTx, thread_id: &str, item_id: &str, delta: &str) {
-    send_item_delta(out_tx, "item/agentMessage/delta", thread_id, item_id, delta);
 }

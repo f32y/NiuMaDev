@@ -559,31 +559,28 @@ fn compute_button_tone(
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn quota_popover_cache_reuses_entries_until_revision_or_locale_changes(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
-
-        let store = view.read_with(cx, |v, _| v.store.clone());
-        let overlays = view.read_with(cx, |v, _| v.overlays.clone());
-        let button = cx.update(|_window, app| {
+        let mut h = AppTestHarness::new(cx);
+        let store = h.store();
+        let overlays = h.overlays();
+        let button = h.visual_cx.update(|_window, app| {
             app.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx))
         });
-        let first_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
-        let second_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
+        let first_ptr = button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
+        let second_ptr =
+            button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
         assert_eq!(first_ptr, second_ptr);
-        store.update(cx, |s, cx| s.toggle_locale(cx));
-        let after_locale_ptr = button.update(cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
+
+        store.update(h.visual_cx, |s, cx| s.toggle_locale(cx));
+        let after_locale_ptr =
+            button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
         assert_ne!(after_locale_ptr, first_ptr);
     }
 }

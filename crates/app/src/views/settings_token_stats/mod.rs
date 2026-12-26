@@ -733,18 +733,16 @@ impl Render for TokenStatsSettingsPanel {
 mod tests {
     use chrono::Days;
     use gpui::{
-        AppContext, Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled,
-        TestAppContext, Window, WindowAppearance, div, px,
+        AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+        Window, div, px,
     };
-    use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::token_usage::{
         TokenUsageAgentBreakdown, TokenUsageDayEntry, TokenUsageModelBreakdown,
         TokenUsageSessionEntry, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,
     };
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
+    use crate::views::test_support::PanelTestHarness;
 
     struct TokenStatsTestHost {
         panel: Entity<TokenStatsSettingsPanel>,
@@ -760,23 +758,8 @@ mod tests {
     async fn kpi_total_card_avoids_label_truncation_and_today_range_filters_to_today(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| {
-            nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
-        });
-
-        let temp_dir = TempDir::new().expect("create temp dir");
-        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge
-            .hydrate_initial_state()
-            .expect("hydrate initial state");
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Light, cx))
-        });
         let today = Local::now().date_naive();
-
         let yesterday = today.checked_sub_days(Days::new(1)).unwrap_or(today);
-
         let today_str = today.format("%Y-%m-%d").to_string();
         let yesterday_str = yesterday.format("%Y-%m-%d").to_string();
 
@@ -895,26 +878,25 @@ mod tests {
             retry_at_ms: None,
         };
 
-        let token_usage_store = store.read_with(cx, |s, _| s.token_usage_store().clone());
-        token_usage_store.update(cx, |s, cx| {
-            s.apply_snapshot(snapshot, cx);
-        });
-        let overlays = cx.update(|cx| cx.new(ShellOverlayState::new));
-        let panel = cx.update(|cx| {
-            cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), overlays.clone(), cx))
-        });
-        let (_host, visual_cx) = cx.add_window_view(|_window, _cx| TokenStatsTestHost {
-            panel: panel.clone(),
-        });
-        visual_cx.run_until_parked();
+        let mut h = PanelTestHarness::mount_with_setup(
+            cx,
+            |store, cx| {
+                let token_usage_store = store.read(cx).token_usage_store().clone();
+                token_usage_store.update(cx, |s, cx| s.apply_snapshot(snapshot, cx));
+            },
+            |store, overlays, _window, cx| TokenStatsTestHost {
+                panel: cx.new(|cx| TokenStatsSettingsPanel::new(store, overlays, cx)),
+            },
+        );
+        let panel = h.panel.read_with(h.visual_cx, |host, _| host.panel.clone());
 
         // In default multi-day view, "Total tokens" must render untruncated alongside "Today 46.7M",
         // and all 4 KPI cards must stretch to equal height.
-        let total_label = visual_cx
-            .debug_bounds("token-stats-kpi-label:total-tokens")
+        let total_label = h
+            .bounds("token-stats-kpi-label:total-tokens")
             .expect("total tokens label bounds");
-        let today_hint = visual_cx
-            .debug_bounds("token-stats-kpi-hint:total-tokens")
+        let today_hint = h
+            .bounds("token-stats-kpi-hint:total-tokens")
             .expect("today hint badge bounds");
 
         assert!(
@@ -928,11 +910,11 @@ mod tests {
             "Today hint pill must sit clear of the Total tokens label (label={total_label:?}, hint={today_hint:?})"
         );
 
-        let card_total = visual_cx
-            .debug_bounds("token-stats-kpi-card:total-tokens")
+        let card_total = h
+            .bounds("token-stats-kpi-card:total-tokens")
             .expect("total card bounds");
-        let card_cost = visual_cx
-            .debug_bounds("token-stats-kpi-card:est-cost")
+        let card_cost = h
+            .bounds("token-stats-kpi-card:est-cost")
             .expect("cost card bounds");
 
         assert!(
@@ -942,15 +924,15 @@ mod tests {
             f32::from(card_cost.size.height)
         );
         assert!(
-            visual_cx.debug_bounds("token-stats-heatmap-card").is_some(),
+            h.bounds("token-stats-heatmap-card").is_some(),
             "multi-day view must mount the daily intensity heatmap"
         );
 
-        let heatmap_42d = visual_cx
-            .debug_bounds("token-stats-heatmap-surface")
+        let heatmap_42d = h
+            .bounds("token-stats-heatmap-surface")
             .expect("42D heatmap card surface bounds");
-        let token_mix_42d = visual_cx
-            .debug_bounds("token-stats-token-mix-surface")
+        let token_mix_42d = h
+            .bounds("token-stats-token-mix-surface")
             .expect("42D token mix card surface bounds");
 
         assert!(
@@ -962,16 +944,12 @@ mod tests {
         );
 
         // Switching to 7D (1 heatmap row vs wrapped Token mix card) must also keep both cards equal height.
-        let range_7d_segment = visual_cx
-            .debug_bounds("segmented-item:token-stats-range-control:1")
-            .expect("7D range segment bounds");
-        visual_cx.simulate_click(range_7d_segment.center(), Modifiers::none());
-        visual_cx.run_until_parked();
-        let heatmap_7d = visual_cx
-            .debug_bounds("token-stats-heatmap-surface")
+        h.click("segmented-item:token-stats-range-control:1");
+        let heatmap_7d = h
+            .bounds("token-stats-heatmap-surface")
             .expect("7D heatmap card surface bounds");
-        let token_mix_7d = visual_cx
-            .debug_bounds("token-stats-token-mix-surface")
+        let token_mix_7d = h
+            .bounds("token-stats-token-mix-surface")
             .expect("7D token mix card surface bounds");
 
         assert!(
@@ -982,30 +960,22 @@ mod tests {
         );
 
         // Clicking segment 0 ("Today") switches to 1-day mode showing only today's data.
-        let today_segment = visual_cx
-            .debug_bounds("segmented-item:token-stats-range-control:0")
-            .expect("Today range segment bounds");
-        visual_cx.simulate_click(today_segment.center(), Modifiers::none());
-        visual_cx.run_until_parked();
+        h.click("segmented-item:token-stats-range-control:0");
 
         assert!(
-            visual_cx
-                .debug_bounds("token-stats-kpi-hint:total-tokens")
-                .is_none(),
+            h.bounds("token-stats-kpi-hint:total-tokens").is_none(),
             "Today view must hide the redundant Today hint badge"
         );
         assert!(
-            visual_cx.debug_bounds("token-stats-heatmap-card").is_none(),
+            h.bounds("token-stats-heatmap-card").is_none(),
             "Today view must omit the multi-day intensity heatmap"
         );
         assert!(
-            visual_cx
-                .debug_bounds("token-stats-token-mix-full")
-                .is_some(),
+            h.bounds("token-stats-token-mix-full").is_some(),
             "Today view must mount full-width Token mix card"
         );
 
-        panel.read_with(visual_cx, |panel, _| {
+        panel.read_with(h.visual_cx, |panel, _| {
             assert_eq!(panel.range_days, 1);
             let vm = panel
                 .cached_view_model

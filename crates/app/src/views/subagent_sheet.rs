@@ -1084,23 +1084,15 @@ fn placeholder_summary(subagent_id: SubagentId) -> SubagentSummary {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, WindowAppearance};
-    use nmd_i18n::{ResolvedLocale, UiLocale};
+    use gpui::TestAppContext;
     use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource};
-    use tempfile::TempDir;
+    use nmd_protocol::fixtures::question_prompt;
 
     use super::*;
+    use crate::views::test_support::PanelTestHarness;
 
     #[gpui::test]
     async fn subagent_sheet_ignores_async_questions_for_needs_you_banner(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_tokio::init(cx);
-            nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
-        });
-
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
         let subagent_id = SubagentId::from("sa-1");
 
         let summary = SubagentSummary {
@@ -1110,17 +1102,10 @@ mod tests {
             ..placeholder_summary(subagent_id.clone())
         };
 
-        let async_main = QuestionPrompt {
-            question_request_id: "async-main".into(),
-            source: QuestionPromptSource::AsyncMessage,
-            delivery_mode: QuestionPromptDeliveryMode::Async,
-            source_message_id: Some("msg-1".into()),
-            tool_call_id: None,
-            message: None,
-            questions: Vec::new(),
-            subagent_id: None,
-            subagent_label: None,
-        };
+        let mut async_main =
+            question_prompt("async-main", QuestionPromptSource::AsyncMessage, Vec::new());
+        async_main.delivery_mode = QuestionPromptDeliveryMode::Async;
+        async_main.source_message_id = Some("msg-1".into());
 
         let async_subagent = QuestionPrompt {
             question_request_id: "async-sa".into(),
@@ -1137,18 +1122,18 @@ mod tests {
             ..async_main.clone()
         };
 
-        let (sheet, visual) = cx.add_window_view({
+        let mut h = PanelTestHarness::mount(cx, {
             let subagent_id = subagent_id.clone();
             let summary = summary.clone();
             let async_main = async_main.clone();
             let async_subagent = async_subagent.clone();
 
-            move |_window, cx| {
+            move |store, _overlays, _window, cx| {
                 let window_runtime = cx.new(|_| WindowRuntimeState::new(FrameRateLimit::default()));
 
                 SubagentSheet::new(
                     SubagentSheetInit {
-                        bridge: runtime,
+                        bridge: store.read(cx).runtime().clone(),
                         chat_id: ChatId::from("chat-1"),
                         subagent_id,
                         workspace_name: "NiuMaDev".into(),
@@ -1167,16 +1152,14 @@ mod tests {
                 )
             }
         });
-        visual.run_until_parked();
 
+        assert!(h.bounds("subagent-sheet-needs-you-banner").is_none());
         assert!(
-            visual
-                .debug_bounds("subagent-sheet-needs-you-banner")
-                .is_none()
+            !h.panel
+                .read_with(h.visual_cx, |s, _| s.has_attention_for(&subagent_id))
         );
-        assert!(!sheet.read_with(visual, |s, _| s.has_attention_for(&subagent_id)));
 
-        sheet.update(visual, |sheet, cx| {
+        h.panel.update(h.visual_cx, |sheet, cx| {
             sheet.sync_parent_slots(
                 vec![summary],
                 Vec::new(),
@@ -1186,12 +1169,7 @@ mod tests {
             );
         });
 
-        visual.run_until_parked();
-
-        assert!(
-            visual
-                .debug_bounds("subagent-sheet-needs-you-banner")
-                .is_some()
-        );
+        h.visual_cx.run_until_parked();
+        assert!(h.bounds("subagent-sheet-needs-you-banner").is_some());
     }
 }

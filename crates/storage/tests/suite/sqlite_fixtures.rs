@@ -1,26 +1,22 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use nmd_base::id::{
-    BlobId, ChatId, DeviceId, ExternalChatId, McpServerId, ProviderId, TerminalId,
-    TranscriptItemId, WorkspaceId,
-};
+use nmd_base::id::{BackgroundTaskId, BlobId, McpServerId, ProviderId, SubagentId, WorkspaceId};
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ChatBackendMeta, ContextUsage, PlanStep, PlanStepPriority,
-    PlanStepStatus, TranscriptItem, UserMessageItem,
+    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, BlobRef, ContextUsage, PlanStep,
+    PlanStepPriority, PlanStepStatus, SubagentStatus, SubagentSummary, TranscriptItem,
+};
+use nmd_protocol::fixtures::{
+    assistant_msg_with_images, set_item_timestamp, user_msg_with_attachments,
 };
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::remote::RemoteDevicePlatform;
 use nmd_protocol::trust::WorkspaceTrustPolicy;
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::provider::{
     ClaudeProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, PromptCacheTtl,
-    ProviderConfig, ProviderModelSettings, ProviderOptions, ThoughtLevelOption,
+    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions, ThoughtLevelOption,
 };
-use nmd_storage::records::{
-    ChatRecord, StoredRemotePairedDevice, TerminalPlacement, TerminalRecord, WorkspaceConfig,
-};
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, DbWrite, StorageError};
 use rusqlite::Connection;
 use tempfile::{TempDir, tempdir};
@@ -50,21 +46,12 @@ pub(super) fn make_claude_provider(id: &str) -> ProviderConfig {
     );
 
     ProviderConfig {
-        id: ProviderId::from(id),
-        name: "Claude Custom".to_string(),
-        icon: "claude".to_string(),
         accent_color: Some("#d97757".to_string()),
-        enabled: true,
         is_builtin: false,
         options: ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: String::new(),
-            config_dir: String::new(),
             allow_bypass_permissions: true,
-            extra_args: vec![],
-            debug_log: false,
-            custom_api: None,
+            ..ClaudeProviderOptions::default()
         }),
-        env: vec![],
         models: Some(ProviderModelSettings {
             default_model: Some("claude-opus-4-6".to_string()),
             default_thought_level: Some("high".to_string()),
@@ -73,6 +60,19 @@ pub(super) fn make_claude_provider(id: &str) -> ProviderConfig {
         }),
         prompt_cache_ttl: Some(PromptCacheTtl::FiveMinutes),
         sort_order: 1,
+        ..ProviderConfig::test(id, "Claude Custom", ProviderType::Claude)
+    }
+}
+
+pub(super) fn make_secret_env(id: &str, name: &str, value: &str) -> ProviderEnvVar {
+    ProviderEnvVar {
+        id: id.to_string(),
+        name: name.to_string(),
+        value: value.to_string(),
+        enabled: true,
+        sensitive: true,
+        unset: None,
+        redacted: None,
     }
 }
 
@@ -82,41 +82,16 @@ pub(super) fn make_workspace(
     default_provider: Option<&str>,
 ) -> WorkspaceConfig {
     WorkspaceConfig {
-        id: WorkspaceId::from(id),
-        name: "Repo".to_string(),
-        root_path: path.to_string(),
         additional_dirs: vec!["/extra/dir".to_string()],
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: default_provider.map(ProviderId::from),
-        workspace_type: WorkspaceType::Standard,
-        bot_id: None,
-        temporary: false,
-        pinned: false,
-        created_at_ms: 100,
         updated_at_ms: 200,
+        ..WorkspaceConfig::test(id, "Repo", path)
     }
 }
 
 pub(super) fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
     ChatRecord {
-        chat_id: ChatId::from(id),
-        workspace_id: WorkspaceId::from(ws_id),
-        provider_id: provider_id.map(ProviderId::from),
-        provider_type: ProviderType::Claude,
-        external_chat_id: ExternalChatId::from(format!("ext-{id}")),
-        cwd: "/repo".to_string(),
-        title: "Test chat".to_string(),
-        custom_title: None,
-        lifecycle: ChatLifecycle::Open,
-        hibernated: false,
-        pinned: false,
-        chat_type: ChatType::Main,
-        parent_chat_id: None,
-        forked_from_turn: None,
-        forked_from_item_id: None,
-        pending_handoff_text: None,
-        tab_order: 0,
-        last_mode_id: None,
         last_model_id: Some("claude-opus-4-6".to_string()),
         last_thought_level: Some("xhigh".to_string()),
         usage: Some(ContextUsage::new(1500, 200_000)),
@@ -125,11 +100,7 @@ pub(super) fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> Cha
             status: PlanStepStatus::Completed,
             priority: Some(PlanStepPriority::High),
         }],
-        backend_meta: ChatBackendMeta::default(),
-        created_at_ms: 100,
-        updated_at_ms: 200,
-        last_activity_at_ms: Some(200),
-        archived_at_ms: None,
+        ..ChatRecord::test(id, ws_id, provider_id, "/repo")
     }
 }
 
@@ -148,14 +119,9 @@ pub(super) fn make_user_item(
     attachments: Vec<BlobRef>,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        attachments,
-        references: None,
-        created_at_ms: ts,
-    }))
+    let mut item = user_msg_with_attachments(id, turn, text, attachments);
+    set_item_timestamp(&mut item, ts);
+    item
 }
 
 pub(super) fn make_assistant_item(
@@ -166,62 +132,66 @@ pub(super) fn make_assistant_item(
     streaming: bool,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        images,
-        async_questions: None,
-        streaming,
-        created_at_ms: ts,
-    }))
+    let mut item = assistant_msg_with_images(id, turn, text, images, streaming);
+    set_item_timestamp(&mut item, ts);
+    item
 }
 
-pub(super) fn make_terminal(
-    id: &str,
-    ws_id: &str,
-    placement: TerminalPlacement,
-    cwd: &str,
-    shell: &str,
-    title: &str,
-) -> TerminalRecord {
-    TerminalRecord {
-        id: TerminalId::from(id),
-        workspace_id: WorkspaceId::from(ws_id),
-        placement,
-        profile_id: None,
-        cwd: cwd.to_string(),
-        shell: shell.to_string(),
-        title: title.to_string(),
-        custom_title: None,
-        hibernated: false,
-        created_at_ms: 100,
-        updated_at_ms: 100,
+pub(super) fn make_subagent_summary(id: &str, parent: Option<&str>) -> SubagentSummary {
+    SubagentSummary {
+        subagent_id: SubagentId::from(id),
+        parent_subagent_id: parent.map(SubagentId::from),
+        turn: 1,
+        label: format!("Agent {id}"),
+        agent_type: Some("research".to_string()),
+        model: None,
+        effort: None,
+        status: SubagentStatus::Running,
+        started_at_ms: 100,
+        settled_at_ms: None,
+        tokens: None,
+        tool_count: None,
+        current_operation: None,
+        last_message: None,
+        error: None,
+        is_background: false,
+        can_stop: true,
+        has_transcript: true,
     }
 }
 
-pub(super) fn make_paired_device(
+pub(super) fn make_background_task(
     id: &str,
-    public_key: &str,
-    name: &str,
-    platform: RemoteDevicePlatform,
-    app_version: &str,
-    ts: u64,
-) -> StoredRemotePairedDevice {
-    StoredRemotePairedDevice {
-        device_id: DeviceId::from(id),
-        public_key_b64: public_key.to_string(),
-        name: name.to_string(),
-        platform,
-        app_version: app_version.to_string(),
-        paired_at_ms: ts,
-        last_seen_at_ms: ts,
-        last_hello_ms: ts,
-        push_endpoint: None,
-        push_token: None,
-        push_environment: None,
-        push_key_enc: None,
-        push_types: Vec::new(),
+    group_id: &str,
+    turn: u32,
+    label: &str,
+    status: BackgroundTaskStatus,
+    started_at_ms: u64,
+) -> BackgroundTask {
+    BackgroundTask {
+        task_id: BackgroundTaskId::from(id),
+        group_id: group_id.to_string(),
+        turn,
+        task_type: BackgroundTaskType::Command,
+        label: label.to_string(),
+        command: None,
+        cwd: None,
+        status,
+        started_at_ms,
+        settled_at_ms: None,
+        duration_ms: None,
+        exit_code: None,
+        progress: None,
+        summary: None,
+        error: None,
+        output_preview: None,
+        output_file: None,
+        resource_links: None,
+        parent_tool_call_id: None,
+        parent_subagent_id: None,
+        can_stop: Some(false),
+        has_output: Some(false),
+        is_daemon: None,
     }
 }
 

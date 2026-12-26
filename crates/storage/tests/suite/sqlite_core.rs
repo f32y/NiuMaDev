@@ -3,14 +3,15 @@ use std::slice;
 
 use nmd_base::id::{
     BackgroundTaskId, BlobId, ExternalChatId, HtmlRenderId, McpServerId, ProviderId, SubagentId,
-    TerminalId, TerminalProfileId, ToolCallId, TranscriptItemId,
+    TerminalId, TerminalProfileId, TranscriptItemId,
 };
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, ChatTurnMetrics,
     FileReference, FileReferenceType, HtmlRenderRef, PendingNativeFork, StoredComposerDraft,
-    SubagentItem, SubagentStatus, SubagentSummary, ToolCallItem, ToolCallStatus, ToolCallType,
-    TranscriptItem, TurnCheckpointRecord,
+    SubagentItem, SubagentStatus, SubagentSummary, ToolCallStatus, TranscriptItem,
+    TurnCheckpointRecord,
 };
+use nmd_protocol::fixtures::{assistant_msg_at, html_tool_call_at};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
 use nmd_protocol::trust::RepoScriptFileDigest;
@@ -19,13 +20,12 @@ use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
 };
 use nmd_storage::preferences::{LocalePreference, ThemePreference, create_default_preferences};
-use nmd_storage::provider::{
-    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
-};
+use nmd_storage::provider::{CodexProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecordPatch, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
-    StoredRemoteHostConfig, StoredWebTransportCert, TerminalPlacement, TerminalRecord,
+    StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert, TerminalPlacement,
+    TerminalRecord,
 };
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, StorageError};
@@ -34,8 +34,8 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::sqlite_fixtures::{
-    make_assistant_item, make_blob_ref, make_chat, make_claude_provider, make_paired_device,
-    make_stdio_mcp, make_terminal, make_user_item, make_workspace,
+    make_background_task, make_blob_ref, make_chat, make_claude_provider, make_secret_env,
+    make_stdio_mcp, make_subagent_summary, make_user_item, make_workspace,
 };
 
 #[test]
@@ -74,15 +74,11 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
         let cipher = SecretCipher::ephemeral();
         let mut provider = make_claude_provider("claude-custom");
 
-        provider.env = vec![ProviderEnvVar {
-            id: "env-1".to_string(),
-            name: "ANTHROPIC_API_KEY".to_string(),
-            value: "sk-ant-secret".to_string(),
-            enabled: true,
-            sensitive: true,
-            unset: None,
-            redacted: None,
-        }];
+        provider.env = vec![make_secret_env(
+            "env-1",
+            "ANTHROPIC_API_KEY",
+            "sk-ant-secret",
+        )];
 
         provider = db
             .save_provider_with_secrets(&provider, &cipher, 100)?
@@ -100,23 +96,24 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
             100,
         )?;
 
-        let single_cached = db
-            .read()
-            .get_provider_model_cache(&provider.id)?
-            .expect("cached models for provider");
-        assert_eq!(single_cached.len(), 1);
-        assert_eq!(single_cached[0].slug, "claude-opus-4-6");
-        assert!(
-            db.read()
-                .get_provider_model_cache(&ProviderId::from("missing-provider"))?
-                .is_none()
-        );
+        {
+            let rx = db.read();
+            let single_cached = rx
+                .get_provider_model_cache(&provider.id)?
+                .expect("cached models for provider");
+            assert_eq!(single_cached.len(), 1);
+            assert_eq!(single_cached[0].slug, "claude-opus-4-6");
+            assert!(
+                rx.get_provider_model_cache(&ProviderId::from("missing-provider"))?
+                    .is_none()
+            );
 
-        // Verify secret decryption with matching AAD succeeds.
-        let resolved = db.read().resolve_provider_secrets(&provider, &cipher)?;
-        assert_eq!(resolved.env_vars.len(), 1);
-        assert_eq!(resolved.env_vars[0].value, "sk-ant-secret");
-        assert!(!resolved.env_vars[0].unreadable_secret);
+            // Verify secret decryption with matching AAD succeeds.
+            let resolved = rx.resolve_provider_secrets(&provider, &cipher)?;
+            assert_eq!(resolved.env_vars.len(), 1);
+            assert_eq!(resolved.env_vars[0].value, "sk-ant-secret");
+            assert!(!resolved.env_vars[0].unreadable_secret);
+        }
 
         let ws = make_workspace("ws-1", "/repo/one", Some("claude-custom"));
         db.upsert_workspace(&ws, None)?;
@@ -125,25 +122,17 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
 
         // Deleting provider cascades provider_secrets + model cache and nulls workspace/chat refs.
         assert!(db.delete_provider(&provider.id)?);
+        let rx = db.read();
+
         assert!(
-            db.read()
-                .resolve_provider_secrets(&provider, &cipher)?
+            rx.resolve_provider_secrets(&provider, &cipher)?
                 .env_vars
                 .is_empty()
         );
-        assert!(db.read().list_provider_model_caches()?.is_empty());
-        assert!(db.read().get_provider_model_cache(&provider.id)?.is_none());
-        assert_eq!(
-            db.read()
-                .get_workspace(&ws.id)?
-                .unwrap()
-                .default_provider_id,
-            None
-        );
-        assert_eq!(
-            db.read().get_chat(&chat.chat_id)?.unwrap().provider_id,
-            None
-        );
+        assert!(rx.list_provider_model_caches()?.is_empty());
+        assert!(rx.get_provider_model_cache(&provider.id)?.is_none());
+        assert_eq!(rx.get_workspace(&ws.id)?.unwrap().default_provider_id, None);
+        assert_eq!(rx.get_chat(&chat.chat_id)?.unwrap().provider_id, None);
 
         Ok(())
     })
@@ -154,16 +143,7 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
 fn global_secrets_are_stored_separately_and_bound_with_global_aad() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let cipher = SecretCipher::ephemeral();
-
-        let submitted = vec![ProviderEnvVar {
-            id: "g-1".to_string(),
-            name: "GLOBAL_TOKEN".to_string(),
-            value: "tok-999".to_string(),
-            enabled: true,
-            sensitive: true,
-            unset: None,
-            redacted: None,
-        }];
+        let submitted = vec![make_secret_env("g-1", "GLOBAL_TOKEN", "tok-999")];
 
         let redacted = db.save_global_env_with_secrets(&submitted, &cipher, 100)?;
         assert_eq!(redacted.len(), 1);
@@ -309,30 +289,22 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
             ),
             (
                 2,
-                TranscriptItem::ToolCall(Box::new(ToolCallItem {
-                    id: TranscriptItemId::from("t1"),
-                    turn: 1,
-                    tool_call_id: ToolCallId::from("tc-1"),
-                    name: "html_render".to_string(),
-                    title: "Chart".to_string(),
-                    tool_type: ToolCallType::Other,
-                    status: ToolCallStatus::Completed,
-                    locations: vec![],
-                    diffs: None,
-                    images: None,
-                    html_render: Some(HtmlRenderRef {
+                html_tool_call_at(
+                    "t1",
+                    1,
+                    ToolCallStatus::Completed,
+                    "html_render",
+                    Some(HtmlRenderRef {
                         render_id: render_id.clone(),
                         title: "Chart".to_string(),
                         height: 300,
                         byte_length: 400,
                     }),
-                    input_text: None,
-                    output_text: None,
-                    exit_code: Some(0),
-                    created_at_ms: 15,
-                })),
+                    None,
+                    15,
+                ),
             ),
-            (5, make_assistant_item("a1", 1, "Reply 1", None, true, 20)),
+            (5, assistant_msg_at("a1", 1, "Reply 1", true, 20)),
             (
                 10,
                 make_user_item(
@@ -362,43 +334,44 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
         };
         db.set_draft(&chat.chat_id, &draft, 50)?;
 
-        assert_eq!(db.read().get_draft(&chat.chat_id)?, Some(draft));
-        assert_eq!(
-            db.read().list_referenced_blob_ids()?,
-            HashSet::from([blob_a.clone(), blob_b, blob_draft.clone()])
-        );
-        assert_eq!(
-            db.read().list_referenced_html_render_ids()?,
-            HashSet::from([render_id])
-        );
+        {
+            let rx = db.read();
+            assert_eq!(rx.get_draft(&chat.chat_id)?, Some(draft));
+            assert_eq!(
+                rx.list_referenced_blob_ids()?,
+                HashSet::from([blob_a.clone(), blob_b, blob_draft.clone()])
+            );
+            assert_eq!(
+                rx.list_referenced_html_render_ids()?,
+                HashSet::from([render_id])
+            );
 
-        // Cursor pagination over sparse seqs (0, 2, 5, 10).
-        let tail = db.read().get_transcript_tail(&chat.chat_id, 2)?;
+            // Cursor pagination over sparse seqs (0, 2, 5, 10).
+            let tail = rx.get_transcript_tail(&chat.chat_id, 2)?;
 
-        assert_eq!(
-            (
-                tail.items.len(),
-                tail.first_seq,
-                tail.last_seq,
-                tail.has_more_before,
-                tail.total_items
-            ),
-            (2, Some(5), Some(10), true, 4)
-        );
+            assert_eq!(
+                (
+                    tail.items.len(),
+                    tail.first_seq,
+                    tail.last_seq,
+                    tail.has_more_before,
+                    tail.total_items
+                ),
+                (2, Some(5), Some(10), true, 4)
+            );
 
-        let prev =
-            db.read()
-                .get_transcript_page_before(&chat.chat_id, tail.first_seq.unwrap(), 2)?;
+            let prev = rx.get_transcript_page_before(&chat.chat_id, tail.first_seq.unwrap(), 2)?;
 
-        assert_eq!(
-            (
-                prev.items.len(),
-                prev.first_seq,
-                prev.last_seq,
-                prev.has_more_before
-            ),
-            (2, Some(0), Some(2), false)
-        );
+            assert_eq!(
+                (
+                    prev.items.len(),
+                    prev.first_seq,
+                    prev.last_seq,
+                    prev.has_more_before
+                ),
+                (2, Some(0), Some(2), false)
+            );
+        }
 
         // Truncate from seq 5 drops a1 & u2 and removes blob_b while keeping blob_a + draft.
         assert_eq!(db.truncate_transcript_from_seq(&chat.chat_id, 5)?, 2);
@@ -443,24 +416,12 @@ fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
 fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let provider = ProviderConfig {
-            id: ProviderId::from("codex"),
-            name: "Codex".to_string(),
-            icon: "codex".to_string(),
-            accent_color: None,
-            enabled: true,
-            is_builtin: true,
             options: ProviderOptions::Codex(CodexProviderOptions {
-                binary_path: String::new(),
-                home_path: String::new(),
                 allow_bypass_permissions: true,
-                extra_args: vec![],
-                debug_log: false,
-                custom_api: None,
+                ..CodexProviderOptions::default()
             }),
-            env: vec![],
-            models: None,
-            prompt_cache_ttl: None,
             sort_order: 2,
+            ..ProviderConfig::test("codex", "Codex", ProviderType::Codex)
         };
         db.upsert_provider(&provider, 10)?;
 
@@ -507,24 +468,14 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         let sub_blob = BlobId::from("e".repeat(64));
 
         let sub_summary = SubagentSummary {
-            subagent_id: sub_id.clone(),
-            parent_subagent_id: None,
-            turn: 1,
             label: "Explorer".to_string(),
-            agent_type: Some("research".to_string()),
-            model: None,
-            effort: None,
             status: SubagentStatus::Completed,
-            started_at_ms: 100,
             settled_at_ms: Some(150),
             tokens: Some(500),
             tool_count: Some(3),
-            current_operation: None,
             last_message: Some("Done".to_string()),
-            error: None,
-            is_background: false,
             can_stop: false,
-            has_transcript: true,
+            ..make_subagent_summary("sub-old", None)
         };
         db.upsert_chat_subagent(&source.chat_id, &sub_summary, Some(150))?;
 
@@ -553,29 +504,20 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         assert!(db.read().list_referenced_blob_ids()?.contains(&sub_blob));
 
         let bg_task = BackgroundTask {
-            task_id: bg_id.clone(),
-            group_id: "bg-g1".to_string(),
-            turn: 1,
-            task_type: BackgroundTaskType::Command,
-            label: "cargo test".to_string(),
             command: Some("cargo test".to_string()),
             cwd: Some("/repo/fork".to_string()),
-            status: BackgroundTaskStatus::Completed,
-            started_at_ms: 120,
             settled_at_ms: Some(180),
             duration_ms: Some(60),
             exit_code: Some(0),
-            progress: None,
             summary: Some("passed".to_string()),
-            error: None,
-            output_preview: None,
-            output_file: None,
-            resource_links: None,
-            parent_tool_call_id: None,
-            parent_subagent_id: None,
-            can_stop: Some(false),
-            has_output: Some(false),
-            is_daemon: None,
+            ..make_background_task(
+                "bg-1",
+                "bg-g1",
+                1,
+                "cargo test",
+                BackgroundTaskStatus::Completed,
+                120,
+            )
         };
         db.upsert_chat_background_task(&source.chat_id, &bg_task, Some(180))?;
 
@@ -643,15 +585,13 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
 
         // Deleting source sets forked.parent_chat_id to NULL and records tombstone.
         assert!(db.delete_chat(&source.chat_id, &ChatDeleteOptions::default())?);
-        assert!(
-            db.read()
-                .is_chat_deleted(ProviderType::Codex, &source.external_chat_id)?
-        );
-        assert_eq!(
-            db.read().get_chat(&forked.chat_id)?.unwrap().parent_chat_id,
-            None
-        );
-        assert!(db.read().list_referenced_blob_ids()?.contains(&sub_blob));
+
+        {
+            let rx = db.read();
+            assert!(rx.is_chat_deleted(ProviderType::Codex, &source.external_chat_id)?);
+            assert_eq!(rx.get_chat(&forked.chat_id)?.unwrap().parent_chat_id, None);
+            assert!(rx.list_referenced_blob_ids()?.contains(&sub_blob));
+        }
 
         // Patch chat title via dynamic update_chat.
         let updated = db
@@ -757,14 +697,18 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
         db.upsert_remote_host_config(&host)?;
         assert_eq!(db.read().get_remote_host_config()?, Some(host));
 
-        let web_device = make_paired_device(
-            "fedcba9876543210",
-            "pub-web",
-            "Chrome on macOS",
-            RemoteDevicePlatform::Web,
-            "3.0.0-web",
-            150,
-        );
+        let web_device = StoredRemotePairedDevice {
+            app_version: "3.0.0-web".to_string(),
+            paired_at_ms: 150,
+            last_seen_at_ms: 150,
+            last_hello_ms: 150,
+            ..StoredRemotePairedDevice::test(
+                "fedcba9876543210",
+                "pub-web",
+                "Chrome on macOS",
+                RemoteDevicePlatform::Web,
+            )
+        };
         db.upsert_remote_paired_device(&web_device)?;
 
         assert_eq!(
@@ -775,16 +719,16 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             RemoteDevicePlatform::Web
         );
 
-        let mut device = make_paired_device(
-            "0123456789abcdef",
-            "pub-client",
-            "iPhone",
-            RemoteDevicePlatform::Ios,
-            "1.0.0",
-            100,
-        );
-        device.push_environment = Some(RemotePushEnvironment::Production);
-        device.push_types = vec![RemotePushType::TurnFinished];
+        let device = StoredRemotePairedDevice {
+            push_environment: Some(RemotePushEnvironment::Production),
+            push_types: vec![RemotePushType::TurnFinished],
+            ..StoredRemotePairedDevice::test(
+                "0123456789abcdef",
+                "pub-client",
+                "iPhone",
+                RemoteDevicePlatform::Ios,
+            )
+        };
         db.upsert_remote_paired_device(&device)?;
 
         let handshake = |name: &str, seen: u64, hello: u64| RemoteDeviceHandshakeUpdate {
@@ -836,41 +780,48 @@ fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
         db.upsert_chat(&chat_a)?;
         db.upsert_chat(&chat_b)?;
 
-        let mut tab = make_terminal(
-            "term-tab-1",
-            "ws-term",
-            TerminalPlacement::WorkspaceTab,
-            "/repo/term",
-            "pwsh",
-            "PowerShell 7",
-        );
-        tab.profile_id = Some(TerminalProfileId::from("detected:pwsh"));
+        let tab = TerminalRecord {
+            profile_id: Some(TerminalProfileId::from("detected:pwsh")),
+            ..TerminalRecord::test(
+                "term-tab-1",
+                "ws-term",
+                TerminalPlacement::WorkspaceTab,
+                "/repo/term",
+                "pwsh",
+                "PowerShell 7",
+            )
+        };
 
-        let mut drawer = make_terminal(
-            "term-drawer-1",
-            "ws-term",
-            TerminalPlacement::ChatDrawer {
-                chat_id: chat_a.chat_id.clone(),
-                open: true,
-            },
-            "/repo/term",
-            "zsh",
-            "zsh",
-        );
-
-        drawer.custom_title = Some("  Dev Server  ".to_string());
-        drawer.created_at_ms = 110;
-        drawer.updated_at_ms = 110;
+        let drawer = TerminalRecord {
+            custom_title: Some("  Dev Server  ".to_string()),
+            created_at_ms: 110,
+            updated_at_ms: 110,
+            ..TerminalRecord::test(
+                "term-drawer-1",
+                "ws-term",
+                TerminalPlacement::ChatDrawer {
+                    chat_id: chat_a.chat_id.clone(),
+                    open: true,
+                },
+                "/repo/term",
+                "zsh",
+                "zsh",
+            )
+        };
 
         db.upsert_terminal(&tab)?;
         db.upsert_terminal(&drawer)?;
-        assert_eq!(db.read().list_terminals()?.len(), 2);
-        assert_eq!(db.read().list_workspace_terminals(&workspace.id)?.len(), 2);
 
-        let loaded_drawer = db.read().get_chat_drawer(&chat_a.chat_id)?.unwrap();
-        assert_eq!(loaded_drawer.id, drawer.id);
-        assert_eq!(loaded_drawer.custom_title.as_deref(), Some("Dev Server"));
-        assert!(loaded_drawer.placement.is_drawer_open());
+        {
+            let rx = db.read();
+            assert_eq!(rx.list_terminals()?.len(), 2);
+            assert_eq!(rx.list_workspace_terminals(&workspace.id)?.len(), 2);
+
+            let loaded_drawer = rx.get_chat_drawer(&chat_a.chat_id)?.unwrap();
+            assert_eq!(loaded_drawer.id, drawer.id);
+            assert_eq!(loaded_drawer.custom_title.as_deref(), Some("Dev Server"));
+            assert!(loaded_drawer.placement.is_drawer_open());
+        }
 
         // Unique index prevents attaching a second drawer to the same chat.
         let duplicate_drawer = TerminalRecord {

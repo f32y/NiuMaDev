@@ -976,15 +976,10 @@ impl Render for WorkspaceHistoryDialog {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use nmd_base::id::ExternalChatId;
-    use nmd_protocol::chat::ChatBackendMeta;
     use nmd_protocol::provider::ProviderType;
-    use nmd_protocol::workspace::ChatType;
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::{AppTestHarness, test_chat_record};
 
     fn test_history_record(
         id: &str,
@@ -993,46 +988,19 @@ mod tests {
         lifecycle: ChatLifecycle,
     ) -> ChatRecord {
         ChatRecord {
-            chat_id: ChatId::from(id),
-            workspace_id: WorkspaceId::from("w-1"),
-            provider_id: None,
-            provider_type: ty,
-            external_chat_id: ExternalChatId::from(id),
-            cwd: "/tmp".into(),
-            title: title.into(),
-            custom_title: None,
             lifecycle,
-            hibernated: false,
-            pinned: false,
-            chat_type: ChatType::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
             created_at_ms: 1,
             updated_at_ms: 10,
-            last_activity_at_ms: None,
-            archived_at_ms: None,
+            ..test_chat_record(id, &WorkspaceId::from("w-1"), ty, "/tmp", title, 10)
         }
     }
 
     #[gpui::test]
     async fn history_dialog_reuses_indexed_rows_across_search_keystrokes(cx: &mut TestAppContext) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
+        let h = AppTestHarness::new(cx);
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.project_history(cx));
 
-        let dialog = view.update(cx, |v, cx| v.project_history(cx));
-
-        let (rows_ptr, initial_matches) = dialog.update(cx, |d, cx| {
+        let (rows_ptr, initial_matches) = dialog.update(h.visual_cx, |d, cx| {
             d.records = vec![
                 test_history_record(
                     "c-1",
@@ -1056,7 +1024,7 @@ mod tests {
         assert_eq!(initial_matches, 2);
 
         // Changing query and filter keeps the pre-indexed row buffer intact without rebuilding.
-        dialog.update(cx, |d, cx| {
+        dialog.update(h.visual_cx, |d, cx| {
             d.query = "CODEX".into();
             let indices = d.ensure_filtered_indices(cx).to_vec();
             assert_eq!(indices, vec![1]);

@@ -868,49 +868,29 @@ mod tests {
 
     use gpui::{Modifiers, MouseButton, TestAppContext};
     use nmd_ui::{ToastTone, has_active_select, is_select_open};
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn workspaces_panel_reselect_hide_return_path_cancel_and_save_failure(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let ws_dir = dir.path().join("ws-main");
-        let extra_dir = dir.path().join("ws-extra");
+        let mut h = AppTestHarness::new(cx);
+        let ws_dir = h.temp_dir.path().join("ws-main");
+        let extra_dir = h.temp_dir.path().join("ws-extra");
         fs::create_dir_all(&ws_dir).unwrap();
         fs::create_dir_all(&extra_dir).unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, visual_cx) = mount_main_view(runtime, cx);
 
-        let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
-            (
-                v.state().clone(),
-                v.overlays().clone(),
-                v.settings_dialog(cx),
-            )
-        });
-        let panel = settings_dialog.update(visual_cx, |d, cx| d.workspaces_panel_for_test(cx));
-
-        let ws = store.update(visual_cx, |store, cx| {
-            store
-                .add_workspace(ws_dir.display().to_string(), Some("Alpha".into()), cx)
-                .unwrap()
-        });
-
-        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-        settings_dialog.update(visual_cx, |dlg, cx| {
-            dlg.set_section_for_test(SettingsSection::Workspaces, cx);
-        });
-        visual_cx.run_until_parked();
+        let store = h.store();
+        let overlays = h.overlays();
+        let ws = h.add_workspace(&ws_dir, Some("Alpha"));
+        let settings_dialog = h.open_settings_section(SettingsSection::Workspaces);
+        let panel = settings_dialog.update(h.visual_cx, |d, cx| d.workspaces_panel_for_test(cx));
 
         // Start inline rename with uncommitted text; reselecting the same workspace keeps it
         // open without extra notifications.
-        visual_cx.update(|window, cx| {
+        h.visual_cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.begin_rename(&ws, window, cx);
                 p.rename_input
@@ -918,36 +898,37 @@ mod tests {
             });
         });
 
-        visual_cx.run_until_parked();
+        h.park();
         let notify_count = Rc::new(Cell::new(0));
         let observed = notify_count.clone();
-        let _sub = visual_cx
+        let _sub = h
+            .visual_cx
             .update(|_, cx| cx.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
-        panel.update(visual_cx, |p, cx| p.select_workspace(ws.id.clone(), cx));
+        panel.update(h.visual_cx, |p, cx| p.select_workspace(ws.id.clone(), cx));
         assert_eq!(notify_count.get(), 0);
 
-        panel.read_with(visual_cx, |p, cx| {
+        panel.read_with(h.visual_cx, |p, cx| {
             assert!(p.renaming);
             assert_eq!(p.rename_input.read(cx).text(), "Draft Name");
         });
         assert_eq!(
-            store.read_with(visual_cx, |s, _| s.workspaces()[0].name.clone()),
+            store.read_with(h.visual_cx, |s, _| s.workspaces()[0].name.clone()),
             "Alpha"
         );
 
         // Save failure on empty rename shows warning toast and keeps rename open.
-        panel.update(visual_cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             p.rename_input
                 .update(cx, |input, cx| input.set_value("   ", cx));
             p.commit_rename(cx);
         });
 
-        visual_cx.run_until_parked();
+        h.park();
 
-        panel.read_with(visual_cx, |p, _| assert!(p.renaming));
+        panel.read_with(h.visual_cx, |p, _| assert!(p.renaming));
 
         assert_eq!(
-            overlays.read_with(visual_cx, |o, cx| o
+            overlays.read_with(h.visual_cx, |o, cx| o
                 .toasts
                 .read(cx)
                 .entries()
@@ -956,13 +937,13 @@ mod tests {
             Some(ToastTone::Warning)
         );
 
-        // Store save failure surfaces error toast and returns Some(false).
-        let failed = panel.update(visual_cx, |p, cx| {
+        // Store save failure shows error toast and returns Some(false).
+        let failed = panel.update(h.visual_cx, |p, cx| {
             p.mutate_workspace(&ws.id, cx, |target| target.name.clear())
         });
         assert_eq!(failed, Some(false));
         assert_eq!(
-            overlays.read_with(visual_cx, |o, cx| o
+            overlays.read_with(h.visual_cx, |o, cx| o
                 .toasts
                 .read(cx)
                 .entries()
@@ -972,54 +953,67 @@ mod tests {
         );
 
         // Leaving Workspaces closes transient popovers/rename; returning keeps selection clean.
-        let trigger = visual_cx
-            .debug_bounds("settings-ws-provider")
+        let trigger = h
+            .bounds("settings-ws-provider")
             .expect("workspace provider select trigger");
-        visual_cx.simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::none());
-        visual_cx.run_until_parked();
-        assert!(visual_cx.read(|cx| is_select_open("settings-ws-provider", cx)));
+        h.visual_cx
+            .simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::none());
+        h.park();
+        assert!(
+            h.visual_cx
+                .read(|cx| is_select_open("settings-ws-provider", cx))
+        );
 
-        settings_dialog.update(visual_cx, |dlg, cx| {
+        settings_dialog.update(h.visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::General, cx);
         });
-        visual_cx.run_until_parked();
-        assert!(!visual_cx.read(has_active_select));
-        panel.read_with(visual_cx, |p, _| {
+        h.park();
+        assert!(!h.visual_cx.read(has_active_select));
+        panel.read_with(h.visual_cx, |p, _| {
             assert!(!p.renaming);
         });
 
-        settings_dialog.update(visual_cx, |dlg, cx| {
+        settings_dialog.update(h.visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::Workspaces, cx);
         });
-        visual_cx.run_until_parked();
-        panel.read_with(visual_cx, |p, _| {
+        h.park();
+        panel.read_with(h.visual_cx, |p, _| {
             assert_eq!(p.selected_workspace_id(), Some(&ws.id));
             assert!(!p.renaming);
         });
 
         // Canceling extra-dir picker leaves workspace untouched; picking persists the directory.
-        let updated_at_before = store.read_with(visual_cx, |s, _| s.workspaces()[0].updated_at_ms);
-        panel.update(visual_cx, |p, cx| p.pick_additional_dir(ws.id.clone(), cx));
-        assert!(visual_cx.did_prompt_for_paths());
-        visual_cx.simulate_path_prompt_response(|_| None);
-        visual_cx.run_until_parked();
+        let updated_at_before =
+            store.read_with(h.visual_cx, |s, _| s.workspaces()[0].updated_at_ms);
+        panel.update(h.visual_cx, |p, cx| {
+            p.pick_additional_dir(ws.id.clone(), cx)
+        });
+
+        assert!(h.visual_cx.did_prompt_for_paths());
+        h.visual_cx.simulate_path_prompt_response(|_| None);
+        h.park();
         assert_eq!(
-            store.read_with(visual_cx, |s, _| s.workspaces()[0].updated_at_ms),
+            store.read_with(h.visual_cx, |s, _| s.workspaces()[0].updated_at_ms),
             updated_at_before
         );
-        assert!(store.read_with(visual_cx, |s, _| {
+        assert!(store.read_with(h.visual_cx, |s, _| {
             s.workspaces()[0].additional_dirs.is_empty()
         }));
 
-        panel.update(visual_cx, |p, cx| p.pick_additional_dir(ws.id.clone(), cx));
-        assert!(visual_cx.did_prompt_for_paths());
-        visual_cx.simulate_path_prompt_response({
+        panel.update(h.visual_cx, |p, cx| {
+            p.pick_additional_dir(ws.id.clone(), cx)
+        });
+        assert!(h.visual_cx.did_prompt_for_paths());
+        h.visual_cx.simulate_path_prompt_response({
             let extra = extra_dir.clone();
             move |_| Some(vec![extra])
         });
-        visual_cx.run_until_parked();
+        h.park();
+
         assert_eq!(
-            store.read_with(visual_cx, |s, _| s.workspaces()[0].additional_dirs.clone()),
+            store.read_with(h.visual_cx, |s, _| s.workspaces()[0]
+                .additional_dirs
+                .clone()),
             vec![extra_dir.display().to_string()]
         );
     }

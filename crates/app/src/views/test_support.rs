@@ -1,19 +1,28 @@
 use std::collections::HashSet;
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::thread::sleep as thread_sleep;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, Render,
-    TestAppContext, VisualTestContext, Window, WindowAppearance,
+    App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, OperatingSystem, Pixels,
+    Point, Render, TestAppContext, VisualTestContext, Window, WindowAppearance,
 };
 use gpui_tokio::Tokio;
-use nmd_base::id::ProviderId;
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat_ui::{ChatView, ImageLightboxView};
 use nmd_i18n::ResolvedLocale;
-use nmd_storage::records::WorkspaceConfig;
+use nmd_protocol::chat::ChatBackendMeta;
+use nmd_protocol::provider::ProviderType;
+use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
+use nmd_storage::error::StorageError;
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+use nmd_storage::{Database, DbWrite};
+use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
+use nmd_terminal_ui::{TerminalPane, create_wake_hook};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::time::sleep;
@@ -21,14 +30,19 @@ use tokio::time::sleep;
 use super::composer_view::ComposerView;
 use super::onboarding_dialog::OnboardingDialog;
 use super::quick_search_dialog::QuickSearchDialog;
-use super::settings_dialog::SettingsDialog;
+use super::right_sidebar::RightSidebarPane;
+use super::settings_dialog::{SettingsDialog, SettingsSection};
 use super::sidebar_view::SidebarView;
 use super::topbar_view::TopbarView;
 use super::workspace_history_dialog::WorkspaceHistoryDialog;
 use super::{MainView, ShellOverlayState, WorkspaceView};
-use crate::app_runtime::AppRuntime;
-use crate::app_state::{ActiveSurface, AppState, ChatSummary, sync_ui_labels};
-use crate::update::UpdaterController;
+use crate::app_runtime::{AppRuntime, HydratedShellState};
+use crate::app_state::{ActiveSurface, AppState, ChatSummary, SideChatEntry, sync_ui_labels};
+use crate::update::{UpdaterController, UpdaterRuntimeConfig};
+
+type UpdaterConfigFactory = Box<dyn FnOnce(&Path) -> UpdaterRuntimeConfig>;
+
+type DbSeeder = Box<dyn FnOnce(&mut DbWrite<'_>, &Path) -> Result<(), StorageError> + Send>;
 
 static INTERNED_SELECTORS: LazyLock<Mutex<HashSet<&'static str>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -72,6 +86,71 @@ pub(super) fn make_solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> 
     bytes
 }
 
+/// Builds a standard test [`WorkspaceConfig`] with minimal boilerplate.
+#[allow(dead_code)]
+pub(super) fn test_workspace_config(
+    id: &str,
+    name: &str,
+    root_path: impl Into<String>,
+    now: u64,
+) -> WorkspaceConfig {
+    WorkspaceConfig {
+        id: WorkspaceId::from(id),
+        name: name.to_string(),
+        root_path: root_path.into(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        workspace_type: WorkspaceType::Standard,
+        bot_id: None,
+        temporary: false,
+        pinned: false,
+        created_at_ms: now,
+        updated_at_ms: now,
+    }
+}
+
+/// Builds an open main [`ChatRecord`] with sensible test defaults.
+#[allow(dead_code)]
+pub(super) fn test_chat_record(
+    chat_id: &str,
+    workspace_id: &WorkspaceId,
+    provider_type: ProviderType,
+    cwd: impl Into<String>,
+    title: &str,
+    now: u64,
+) -> ChatRecord {
+    ChatRecord {
+        chat_id: ChatId::from(chat_id),
+        workspace_id: workspace_id.clone(),
+        provider_id: None,
+        provider_type,
+        external_chat_id: ExternalChatId::from(format!("ext-{chat_id}")),
+        cwd: cwd.into(),
+        title: title.to_string(),
+        custom_title: None,
+        lifecycle: ChatLifecycle::Open,
+        hibernated: false,
+        pinned: false,
+        chat_type: ChatType::Main,
+        parent_chat_id: None,
+        forked_from_turn: None,
+        forked_from_item_id: None,
+        pending_handoff_text: None,
+        tab_order: 0,
+        last_mode_id: None,
+        last_model_id: None,
+        last_thought_level: None,
+        usage: None,
+        plan: Vec::new(),
+        backend_meta: ChatBackendMeta::default(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        last_activity_at_ms: None,
+        archived_at_ms: None,
+    }
+}
+
 /// Builder for [`AppTestHarness`] that centralizes TempDir, `AppRuntime`, `init_test_app`, and
 /// `MainView` mounting so GPUI integration tests avoid repeated setup code.
 #[allow(dead_code)]
@@ -79,6 +158,9 @@ pub(super) struct AppTestBuilder {
     use_disk_db: bool,
     park_on_mount: bool,
     client_factory: Option<Arc<dyn AgentClientFactory>>,
+    updater_config: Option<UpdaterConfigFactory>,
+    seed_db: Option<DbSeeder>,
+    external_scan_roots: Option<ExternalScanRootsOverride>,
 }
 
 #[allow(dead_code)]
@@ -98,20 +180,66 @@ impl AppTestBuilder {
         self
     }
 
-    pub(super) fn mount<'a>(self, cx: &'a mut TestAppContext) -> AppTestHarness<'a> {
-        let temp_dir = TempDir::new().expect("temp data dir");
+    pub(super) fn with_updater_config(
+        mut self,
+        build: impl FnOnce(&Path) -> UpdaterRuntimeConfig + 'static,
+    ) -> Self {
+        self.updater_config = Some(Box::new(build));
+        self
+    }
 
-        let runtime = if self.use_disk_db {
-            AppRuntime::open_at_with_factory(temp_dir.path().to_path_buf(), self.client_factory)
-                .expect("open disk runtime")
-        } else {
-            AppRuntime::open_in_memory_with_factory(temp_dir.path(), self.client_factory)
-                .expect("open in-memory runtime")
-        };
+    pub(super) fn seed_db(
+        mut self,
+        seed: impl FnOnce(&mut DbWrite<'_>, &Path) -> Result<(), StorageError> + Send + 'static,
+    ) -> Self {
+        self.seed_db = Some(Box::new(seed));
+        self
+    }
 
-        init_test_app(cx);
+    pub(super) fn with_external_scan_roots(
+        mut self,
+        claude: Option<PathBuf>,
+        codex: Option<PathBuf>,
+    ) -> Self {
+        self.external_scan_roots = Some(ExternalScanRootsOverride {
+            claude_dirs: Some(claude.into_iter().collect()),
+            codex_dirs: Some(codex.into_iter().collect()),
+            antigravity_dirs: Some(Vec::new()),
+        });
+        self
+    }
 
-        let (view, visual_cx) = if self.park_on_mount {
+    fn mount_runtime<'a>(
+        temp_dir: TempDir,
+        runtime: AppRuntime,
+        park_on_mount: bool,
+        updater_config: Option<UpdaterConfigFactory>,
+        external_scan_roots: Option<ExternalScanRootsOverride>,
+        cx: &'a mut TestAppContext,
+    ) -> AppTestHarness<'a> {
+        if let Some(roots) = external_scan_roots {
+            runtime.set_external_scan_roots_override(Some(roots));
+        }
+
+        let (view, visual_cx) = if let Some(make_cfg) = updater_config {
+            let cfg = make_cfg(temp_dir.path());
+
+            let (view, visual_cx) = cx.add_window_view(|window, cx| {
+                MainView::new_with_bridge_and_updater_config(
+                    Instant::now(),
+                    runtime.clone(),
+                    cfg,
+                    window,
+                    cx,
+                )
+            });
+
+            if park_on_mount {
+                visual_cx.run_until_parked();
+            }
+
+            (view, visual_cx)
+        } else if park_on_mount {
             mount_main_view(runtime.clone(), cx)
         } else {
             mount_main_view_raw(runtime.clone(), cx)
@@ -123,6 +251,77 @@ impl AppTestBuilder {
             view,
             visual_cx,
         }
+    }
+
+    pub(super) fn mount<'a>(self, cx: &'a mut TestAppContext) -> AppTestHarness<'a> {
+        let temp_dir = TempDir::new().expect("temp data dir");
+        let use_disk = self.use_disk_db || self.seed_db.is_some();
+
+        if let Some(seed) = self.seed_db {
+            let root = temp_dir.path().to_path_buf();
+            let (db, ()) =
+                Database::open_and_hydrate(root.join("nmd.sqlite"), move |db| seed(db, &root))
+                    .expect("seed sqlite");
+            drop(db);
+        }
+
+        let runtime = if use_disk {
+            AppRuntime::open_at_with_factory(temp_dir.path().to_path_buf(), self.client_factory)
+                .expect("open disk runtime")
+        } else {
+            AppRuntime::open_in_memory_with_factory(temp_dir.path(), self.client_factory)
+                .expect("open in-memory runtime")
+        };
+
+        init_test_app(cx);
+
+        Self::mount_runtime(
+            temp_dir,
+            runtime,
+            self.park_on_mount,
+            self.updater_config,
+            self.external_scan_roots,
+            cx,
+        )
+    }
+
+    pub(super) async fn mount_ready<'a>(self, cx: &'a mut TestAppContext) -> AppTestHarness<'a> {
+        let mut h = if !self.use_disk_db
+            && let Some(seed) = self.seed_db
+        {
+            init_test_app(cx);
+            let temp_dir = TempDir::new().expect("temp data dir");
+            let runtime =
+                AppRuntime::open_in_memory_with_factory(temp_dir.path(), self.client_factory)
+                    .expect("open in-memory runtime");
+            let root = temp_dir.path().to_path_buf();
+
+            runtime
+                .db_for_test()
+                .write(move |db| seed(db, &root))
+                .await
+                .expect("seed in-memory sqlite");
+
+            runtime
+                .refresh_initial_hydration_for_test()
+                .await
+                .expect("refresh hydration");
+
+            Self::mount_runtime(
+                temp_dir,
+                runtime,
+                self.park_on_mount,
+                self.updater_config,
+                self.external_scan_roots,
+                cx,
+            )
+        } else {
+            self.mount(cx)
+        };
+
+        h.wait_ready().await;
+
+        h
     }
 }
 
@@ -143,6 +342,9 @@ impl<'a> AppTestHarness<'a> {
             use_disk_db: false,
             park_on_mount: true,
             client_factory: None,
+            updater_config: None,
+            seed_db: None,
+            external_scan_roots: None,
         }
     }
 
@@ -171,6 +373,27 @@ impl<'a> AppTestHarness<'a> {
             .read_with(self.visual_cx, |view, _| view.overlays.clone())
     }
 
+    pub(super) fn sidebar(&mut self) -> Entity<SidebarView> {
+        self.view
+            .read_with(self.visual_cx, |view, _| view.sidebar().clone())
+    }
+
+    pub(super) fn topbar(&mut self) -> Entity<TopbarView> {
+        self.view
+            .read_with(self.visual_cx, |view, _| view.topbar().clone())
+    }
+
+    pub(super) fn updater(&mut self) -> Entity<UpdaterController> {
+        self.view
+            .read_with(self.visual_cx, |view, _| view.updater().clone())
+    }
+
+    pub(super) fn right_sidebar(&mut self) -> Entity<RightSidebarPane> {
+        self.view.read_with(self.visual_cx, |view, cx| {
+            view.workspace_view().read(cx).right_sidebar().clone()
+        })
+    }
+
     pub(super) fn composer(&mut self) -> Entity<ComposerView> {
         self.view.read_with(self.visual_cx, |view, cx| {
             view.workspace_view().read(cx).composer_view().clone()
@@ -184,6 +407,24 @@ impl<'a> AppTestHarness<'a> {
                 .active_chat_view()
                 .expect("active chat view")
         })
+    }
+
+    pub(super) fn open_settings_section(
+        &mut self,
+        section: SettingsSection,
+    ) -> Entity<SettingsDialog> {
+        let (overlays, dialog) = self.view.update(self.visual_cx, |v, cx| {
+            (v.overlays().clone(), v.settings_dialog(cx))
+        });
+        overlays.update(self.visual_cx, |o, cx| o.open_settings(cx));
+
+        if section != SettingsSection::General {
+            dialog.update(self.visual_cx, |d, cx| d.set_section_for_test(section, cx));
+        }
+
+        self.visual_cx.run_until_parked();
+
+        dialog
     }
 
     pub(super) fn add_workspace(&mut self, path: &Path, name: Option<&str>) -> WorkspaceConfig {
@@ -200,6 +441,30 @@ impl<'a> AppTestHarness<'a> {
         })
     }
 
+    pub(super) fn create_chat(
+        &mut self,
+        ws_id: &WorkspaceId,
+        provider_id: Option<ProviderId>,
+        title: Option<&str>,
+    ) -> ChatSummary {
+        let store = self.store();
+
+        let chat = store.update(self.visual_cx, |store, cx| {
+            store
+                .create_chat(
+                    Some(ws_id.clone()),
+                    provider_id,
+                    title.map(str::to_string),
+                    cx,
+                )
+                .expect("create chat")
+        });
+
+        self.visual_cx.run_until_parked();
+
+        chat
+    }
+
     pub(super) fn create_workspace_and_chat(
         &mut self,
         path: &Path,
@@ -208,22 +473,153 @@ impl<'a> AppTestHarness<'a> {
         chat_title: Option<&str>,
     ) -> (WorkspaceConfig, ChatSummary) {
         let ws = self.add_workspace(path, ws_name);
+        let chat = self.create_chat(&ws.id, provider_id, chat_title);
+
+        (ws, chat)
+    }
+
+    pub(super) async fn create_side_chat(
+        &mut self,
+        parent: &ChatId,
+        title: Option<&str>,
+    ) -> SideChatEntry {
         let store = self.store();
 
-        let chat = store.update(self.visual_cx, |store, cx| {
-            store
-                .create_chat(
-                    Some(ws.id.clone()),
-                    provider_id,
-                    chat_title.map(str::to_string),
-                    cx,
-                )
-                .expect("create chat")
+        let chat = store
+            .update(self.visual_cx, |s, cx| {
+                s.create_side_chat(parent, title.map(str::to_string), cx)
+            })
+            .await
+            .expect("create side chat");
+
+        self.visual_cx.run_until_parked();
+
+        chat
+    }
+
+    pub(super) fn open_chat_drawer_with_mock_pty(
+        &mut self,
+        chat_id: &ChatId,
+    ) -> (
+        TerminalId,
+        Entity<TerminalPane>,
+        MockPtyController,
+        TerminalSession,
+    ) {
+        let store = self.store();
+
+        let drawer_id = store
+            .update(self.visual_cx, |store, cx| {
+                store.open_or_create_chat_drawer(chat_id, cx)
+            })
+            .expect("open chat drawer")
+            .id;
+        let (pane, controller, session) = self.attach_mock_terminal(drawer_id.clone());
+
+        (drawer_id, pane, controller, session)
+    }
+
+    pub(super) fn attach_mock_terminal(
+        &mut self,
+        terminal_id: TerminalId,
+    ) -> (Entity<TerminalPane>, MockPtyController, TerminalSession) {
+        let (pty, controller) = MockPty::pair();
+        let (wake_hook, wake_signal, wake_rx) = create_wake_hook();
+
+        let session_cfg = SessionConfig {
+            size: PtySize {
+                cols: 80,
+                rows: 24,
+                cell_width: 8,
+                cell_height: 16,
+            },
+            command_blocks: true,
+            shell_integration: false,
+            wake: Some(wake_hook),
+            ..SessionConfig::default()
+        };
+
+        let (pane, session) = self.view.update(self.visual_cx, |main_view, cx| {
+            let handle = Tokio::handle(cx);
+
+            let _registry = main_view
+                .state()
+                .read(cx)
+                .runtime()
+                .ensure_terminal_registry(cx);
+
+            let (session, events) = TerminalSession::from_pty(&handle, pty, session_cfg)
+                .expect("mock terminal session");
+
+            let pane = main_view.workspace_view().update(cx, |workspace_view, cx| {
+                workspace_view
+                    .attach_test_terminal_session(
+                        terminal_id,
+                        session.clone(),
+                        events,
+                        Some((wake_signal, wake_rx)),
+                        cx,
+                    )
+                    .expect("attach mock terminal")
+            });
+
+            (pane, session)
         });
 
         self.visual_cx.run_until_parked();
 
-        (ws, chat)
+        (pane, controller, session)
+    }
+
+    pub(super) fn wait_for_terminal_text(&mut self, session: &TerminalSession, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        while Instant::now() < deadline {
+            self.visual_cx.run_until_parked();
+            if session.latest_frame().plain_text().contains(needle) {
+                return;
+            }
+            thread_sleep(Duration::from_millis(10));
+        }
+
+        self.visual_cx.run_until_parked();
+
+        assert!(
+            session.latest_frame().plain_text().contains(needle),
+            "timed out waiting for terminal text containing {needle:?}; got: {:?}",
+            session.latest_frame().plain_text()
+        );
+    }
+
+    pub(super) fn rehydrate_from_disk(&self) -> HydratedShellState {
+        AppRuntime::open_at(self.temp_dir.path().to_path_buf())
+            .expect("reopen bridge")
+            .hydrate_initial_state()
+            .expect("rehydrate")
+    }
+
+    pub(super) fn select_chat(&mut self, chat_id: &ChatId) {
+        let store = self.store();
+        store.update(self.visual_cx, |store, cx| store.select_chat(chat_id, cx));
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn active_chat_id(&mut self) -> Option<ChatId> {
+        let store = self.store();
+        store.read_with(self.visual_cx, |s, _| s.active_chat_id().cloned())
+    }
+
+    pub(super) fn set_draft(&mut self, text: &str) {
+        let composer = self.composer();
+        composer.update_in(self.visual_cx, |composer, window, cx| {
+            composer.set_draft_text(text, window, cx);
+        });
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn draft_text(&mut self) -> String {
+        let composer = self.composer();
+        composer.read_with(self.visual_cx, |c, cx| c.draft_text(cx))
     }
 
     pub(super) fn submit_prompt(&mut self, text: &str) {
@@ -238,12 +634,57 @@ impl<'a> AppTestHarness<'a> {
         wait_for_runtime(&self.runtime, self.visual_cx).await;
     }
 
+    pub(super) fn park(&mut self) {
+        self.visual_cx.run_until_parked();
+    }
+
     pub(super) fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
         debug_bounds_of(self.visual_cx, selector)
     }
 
     pub(super) fn click(&mut self, selector: &str) {
         click_debug(self.visual_cx, selector);
+    }
+
+    pub(super) fn click_no_park(&mut self, selector: &str) {
+        click_debug_no_park(self.visual_cx, selector);
+    }
+
+    pub(super) fn right_click(&mut self, selector: &str) {
+        let bounds = debug_bounds_of(self.visual_cx, selector)
+            .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
+        let center = bounds.center();
+        self.visual_cx
+            .simulate_mouse_down(center, MouseButton::Right, Modifiers::none());
+        self.visual_cx
+            .simulate_mouse_up(center, MouseButton::Right, Modifiers::none());
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn click_point(&mut self, pos: Point<Pixels>) {
+        self.visual_cx.simulate_click(pos, Modifiers::none());
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn move_mouse(&mut self, pos: Point<Pixels>) {
+        self.visual_cx
+            .simulate_mouse_move(pos, None, Modifiers::none());
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn keystrokes(&mut self, keys: &str) {
+        self.visual_cx.simulate_keystrokes(keys);
+        self.visual_cx.run_until_parked();
+    }
+
+    pub(super) fn mod_prefix(&mut self) -> &'static str {
+        self.visual_cx.update(|_window, cx| {
+            if cx.platform_info().os == OperatingSystem::Mac {
+                "cmd"
+            } else {
+                "ctrl"
+            }
+        })
     }
 
     pub(super) fn drag(&mut self, start: Point<Pixels>, end: Point<Pixels>) {
@@ -273,6 +714,10 @@ impl<'a> AppTestHarness<'a> {
 
     pub(super) fn advance_frames(&mut self, count: usize, step_ms: u64) {
         advance_frames(self.visual_cx, count, step_ms);
+    }
+
+    pub(super) fn drain_animations(&mut self, max_frames: usize, step_ms: u64) -> usize {
+        drain_animation_frames(self.visual_cx, max_frames, step_ms)
     }
 
     pub(super) async fn wait_visible(&mut self, selector: &str) {
@@ -317,6 +762,19 @@ impl<'a, V: Render + 'static> PanelTestHarness<'a, V> {
             &mut Context<V>,
         ) -> V,
     ) -> Self {
+        Self::mount_with_setup(cx, |_, _| {}, build)
+    }
+
+    pub(super) fn mount_with_setup(
+        cx: &'a mut TestAppContext,
+        setup_store: impl FnOnce(&Entity<AppState>, &mut App),
+        build: impl FnOnce(
+            Entity<AppState>,
+            Entity<ShellOverlayState>,
+            &mut Window,
+            &mut Context<V>,
+        ) -> V,
+    ) -> Self {
         let temp_dir = TempDir::new().expect("temp data dir");
         let runtime = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory runtime");
         let hydrated = runtime.hydrate_initial_state().expect("hydrate state");
@@ -326,6 +784,7 @@ impl<'a, V: Render + 'static> PanelTestHarness<'a, V> {
             let store = cx.new(|cx| {
                 AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx)
             });
+            setup_store(&store, cx);
             let overlays = cx.new(ShellOverlayState::new);
             (store, overlays)
         });
@@ -344,6 +803,14 @@ impl<'a, V: Render + 'static> PanelTestHarness<'a, V> {
             panel,
             visual_cx,
         }
+    }
+
+    pub(super) fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+        debug_bounds_of(self.visual_cx, selector)
+    }
+
+    pub(super) fn click(&mut self, selector: &str) {
+        click_debug(self.visual_cx, selector);
     }
 }
 

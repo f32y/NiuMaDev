@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
@@ -9,35 +9,45 @@ use std::time::Duration;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use nmd_app_core::MAX_CACHED_BACKGROUND_VIEWS;
 use nmd_base::FieldPatch;
-use nmd_base::id::{ExternalChatId, ProviderId, SubagentId, ToolCallId};
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, SubagentId};
 use nmd_chat::agent_client::{
     BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, PromptOutcome,
-    PromptStopReason, PromptSubmission, SharedAgentClient, SubagentDelta, TranscriptEvent,
+    PromptStopReason, PromptSubmission, RewindChatOutcome, SharedAgentClient, SubagentDelta,
+    TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
-use nmd_chat::external_sessions::ExternalScanRootsOverride;
+use nmd_chat::external_sessions::{
+    LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync, read_file_watermark,
+};
 use nmd_chat::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmd_chat::test_support::{
     ScriptedAgentClient, TestAgentClient, TurnScript, fn_client_factory, simple_client_factory,
 };
 use nmd_chat_ui::{ChatView, MessageActionTarget, PreparedRow};
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatPhase, ConfigSelectOption, PermissionOption, PermissionOptionType,
-    PermissionPrompt, SubagentOperation, SubagentStatus, ToolCallType, TranscriptItem,
+    ChatConfigOption, ChatPhase, ExternalImportMeta, PermissionOption, PermissionOptionType,
+    RewindScope, SubagentOperation, SubagentStatus, TranscriptItem,
 };
+use nmd_protocol::fixtures::{permission_prompt, select_config_option};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
-use nmd_protocol::workspace::ChatLifecycle;
+use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::StatusBarItemId;
+use nmd_storage::provider::{
+    ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
+};
+use nmd_storage::records::ChatRecordPatch;
 use parking_lot::Mutex;
+use serde_json::json;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::time::sleep;
 
 use super::super::test_support::{
-    click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until, settle_background, wait_for_runtime, wait_until, wait_until_value,
+    AppTestHarness, click_debug, init_test_app, mount_main_view, mount_main_view_raw, pump_until,
+    settle_background, wait_for_runtime, wait_until, wait_until_value,
 };
 use super::helpers::{
     ScriptedSubagentClient, ScriptedSubagentState, mock_capture_factory, mock_streaming_factory,
@@ -64,71 +74,33 @@ async fn wait_for_turn_footers(
 
 #[gpui::test]
 async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge =
-        AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
-            .expect("open mock runtime bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .with_factory(mock_streaming_factory())
+        .mount_ready(cx)
+        .await;
 
-    // Wait for Tokio ChatRuntime boot to settle on real wall time.
-    pump_until(visual_cx, |visual_cx| {
-        view.read_with(visual_cx, |v, cx| v.state().read(cx).runtime_ready())
-    })
-    .await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-    assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
+    let store = h.store();
+    assert!(store.read_with(h.visual_cx, |s, _| s.runtime_ready()));
 
-    let ws_id = store.update(visual_cx, |store, cx| {
-        let ws = store
-            .add_workspace("/tmp/e2e-repo".to_string(), Some("E2E".to_string()), cx)
-            .expect("add workspace");
-        store
-            .create_chat(Some(ws.id.clone()), None, Some("Live Turn".to_string()), cx)
-            .expect("create chat");
+    let (ws, _chat) = h.create_workspace_and_chat(
+        Path::new("/tmp/e2e-repo"),
+        Some("E2E"),
+        None,
+        Some("Live Turn"),
+    );
 
-        ws.id
-    });
-
-    visual_cx.run_until_parked();
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-
-    visual_cx.update(|window, cx| {
-        composer.update(cx, |composer, cx| {
-            composer.set_draft_text("Please update lib.rs", window, cx);
-            composer.submit_current(window, cx);
-        });
-    });
+    h.submit_prompt("Please update lib.rs");
 
     // Wait for mock turn stream + TurnFooter diff summary to arrive in ChatView.
-    pump_until(visual_cx, |vcx| {
-        view.read_with(vcx, |v, cx| {
-            v.workspace_view()
-                .read(cx)
-                .active_chat_view()
-                .is_some_and(|pane| {
-                    pane.read(cx)
-                        .rows()
-                        .iter()
-                        .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                })
-        })
-    })
-    .await;
+    let chat_view = h.active_chat_view();
+    wait_for_turn_footers(h.visual_cx, &chat_view, 1).await;
 
-    let has_expected_rows = view.read_with(visual_cx, |v, cx| {
-        let pane = v
-            .workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("chat pane");
-        let rows = pane.read(cx).rows();
+    let has_expected_rows = chat_view.read_with(h.visual_cx, |pane, _| {
+        let rows = pane.rows();
         let has_user = rows
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::UserMessage(_)));
-
         let has_work = rows
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(_)));
@@ -152,7 +124,7 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
     );
 
     // Toggle status bar preference item and verify store state updates cleanly.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.toggle_status_bar_item(StatusBarItemId::Ttft, cx);
 
         let ttft_visible = store
@@ -166,21 +138,10 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
 
     // Creating more than MAX_CACHED_BACKGROUND_VIEWS chats evicts oldest cached panes.
     for idx in 0..8 {
-        store.update(visual_cx, |store, cx| {
-            store
-                .create_chat(
-                    Some(ws_id.clone()),
-                    None,
-                    Some(format!("Extra Chat {idx}")),
-                    cx,
-                )
-                .expect("create extra chat");
-        });
-
-        visual_cx.run_until_parked();
+        let _ = h.create_chat(&ws.id, None, Some(&format!("Extra Chat {idx}")));
     }
 
-    let cached_count = view.read_with(visual_cx, |v, cx| {
+    let cached_count = h.view.read_with(h.visual_cx, |v, cx| {
         v.workspace_view().read(cx).cached_chat_count()
     });
     assert!(
@@ -193,65 +154,38 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
 async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let captured = Arc::new(Mutex::new(Vec::new()));
 
-    let bridge = AppRuntime::open_in_memory_with_factory(
-        data_dir.path(),
-        Some(mock_capture_factory(Arc::clone(&captured))),
-    )
-    .expect("open runtime");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .with_factory(mock_capture_factory(Arc::clone(&captured)))
+        .mount_ready(cx)
+        .await;
 
-    let ws = store.update(visual_cx, |s, cx| {
-        s.add_workspace(
-            project_dir.path().to_string_lossy().to_string(),
-            Some("ForkWS".to_string()),
-            cx,
-        )
-        .expect("add workspace")
-    });
+    let store = h.store();
 
-    let source_chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(ws.id.clone()),
-            None,
-            Some("Architecture Plan".to_string()),
-            cx,
-        )
-        .expect("create chat")
-    });
+    let (_ws, source_chat) = h.create_workspace_and_chat(
+        project_dir.path(),
+        Some("ForkWS"),
+        None,
+        Some("Architecture Plan"),
+    );
 
-    visual_cx.run_until_parked();
-
-    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
-        let ws_view = v.workspace_view().read(cx);
-        (
-            ws_view.active_chat_view().expect("active chat view"),
-            ws_view.composer_view().clone(),
-        )
-    });
+    let chat_view = h.active_chat_view();
 
     // Run 2 real completed turns through ChatRuntime + Composer.
     for (expected_footers, prompt) in [
         (1usize, "First turn architecture question"),
         (2usize, "Second turn deep dive excluded"),
     ] {
-        composer.update_in(visual_cx, |composer, window, cx| {
-            composer.set_draft_text(prompt, window, cx);
-            composer.submit_current(window, cx);
-        });
-
-        wait_for_turn_footers(visual_cx, &chat_view, expected_footers).await;
+        h.submit_prompt(prompt);
+        wait_for_turn_footers(h.visual_cx, &chat_view, expected_footers).await;
     }
 
-    visual_cx.run_until_parked();
+    h.park();
 
-    let turn_1_footer_key = chat_view.read_with(visual_cx, |pane, _| {
+    let turn_1_footer_key = chat_view.read_with(h.visual_cx, |pane, _| {
         pane.rows()
             .iter()
             .find_map(|row| match row.as_ref() {
@@ -264,7 +198,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     // Hover Turn 1 so its quick-action bar fades in and click its Fork button.
     assert_eq!(turn_1_footer_key.as_ref(), "turn-footer-1");
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.set_message_row_hover(
             turn_1_footer_key.clone(),
             MessageActionTarget::AgentTurn(1),
@@ -273,37 +207,35 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         );
     });
 
-    wait_until(visual_cx, 40, 16, |visual_cx| {
+    wait_until(h.visual_cx, 40, 16, |visual_cx| {
         visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some()
     })
     .await;
-    click_debug_no_park(visual_cx, "turn-fork:turn-footer-1");
-    visual_cx.run_until_parked();
-    let cancel_bounds = visual_cx
-        .debug_bounds("confirm-cancel:confirm-fork-turn")
-        .expect("fork confirm cancel button");
+    h.click("turn-fork:turn-footer-1");
 
+    let cancel_bounds = h
+        .bounds("confirm-cancel:confirm-fork-turn")
+        .expect("fork confirm cancel button");
     assert!(
-        visual_cx
-            .debug_bounds("confirm-ok:confirm-fork-turn")
-            .is_some(),
+        h.bounds("confirm-ok:confirm-fork-turn").is_some(),
         "fork confirm dialog must appear"
     );
 
     // Cancelling must leave the chat list unchanged.
-    visual_cx.simulate_click(cancel_bounds.center(), Modifiers::none());
+    h.visual_cx
+        .simulate_click(cancel_bounds.center(), Modifiers::none());
 
-    wait_until(visual_cx, 20, 20, |visual_cx| {
+    wait_until(h.visual_cx, 20, 20, |visual_cx| {
         visual_cx
             .debug_bounds("confirm-ok:confirm-fork-turn")
             .is_none()
     })
     .await;
 
-    assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 1);
+    assert_eq!(store.read_with(h.visual_cx, |s, _| s.chats().len()), 1);
 
     // Re-hover Turn 1 (clicking Cancel moved pointer away) and confirm Fork from Turn 1.
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.set_message_row_hover(
             turn_1_footer_key.clone(),
             MessageActionTarget::AgentTurn(1),
@@ -312,16 +244,15 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         );
     });
 
-    wait_until(visual_cx, 40, 16, |visual_cx| {
+    wait_until(h.visual_cx, 40, 16, |visual_cx| {
         visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some()
     })
     .await;
-    click_debug(visual_cx, "turn-fork:turn-footer-1");
-
-    click_debug(visual_cx, "confirm-ok:confirm-fork-turn");
+    h.click("turn-fork:turn-footer-1");
+    h.click("confirm-ok:confirm-fork-turn");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
                 s.active_chat_id()
                     .is_some_and(|id| id != &source_chat.chat_id)
@@ -332,13 +263,13 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     );
 
     let forked_chat_id = store
-        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .read_with(h.visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active forked chat id");
     assert_ne!(forked_chat_id, source_chat.chat_id);
-    assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 2);
+    assert_eq!(store.read_with(h.visual_cx, |s, _| s.chats().len()), 2);
 
     let forked_summary = store
-        .read_with(visual_cx, |s, _| {
+        .read_with(h.visual_cx, |s, _| {
             s.chats()
                 .iter()
                 .find(|c| c.chat_id == forked_chat_id)
@@ -354,15 +285,10 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     assert_eq!(forked_summary.forked_from_turn, Some(1));
     assert!(forked_summary.forked_from_item_id.is_some());
 
-    let forked_view = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("forked active chat view")
-    });
+    let forked_view = h.active_chat_view();
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             forked_view.read_with(vcx, |pane, _| !pane.items().is_empty())
         })
         .await,
@@ -370,14 +296,14 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     );
 
     assert!(
-        forked_view.read_with(visual_cx, |pane, _| {
+        forked_view.read_with(h.visual_cx, |pane, _| {
             !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() <= 1)
         }),
         "forked chat view must only hydrate turns 1..=1"
     );
 
     assert!(
-        forked_view.read_with(visual_cx, |pane, _| {
+        forked_view.read_with(h.visual_cx, |pane, _| {
             matches!(
                 pane.rows().first().map(AsRef::as_ref),
                 Some(PreparedRow::ForkBanner(_))
@@ -389,20 +315,17 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         "forked chat must show fork context banner at top and boundary divider after inherited turn 1"
     );
 
-    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
-    assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_some());
-    assert!(visual_cx.debug_bounds("fork-boundary-divider").is_some());
+    assert!(h.bounds("fork-context-banner").is_some());
+    assert!(h.bounds("fork-open-parent-btn").is_some());
+    assert!(h.bounds("fork-boundary-divider").is_some());
 
     // Submit a prompt in the forked chat and verify handoff context reaches the provider.
     captured.lock().clear();
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Try Option B instead", window, cx);
-        composer.submit_current(window, cx);
-    });
-    wait_until(visual_cx, 120, 15, |_visual_cx| !captured.lock().is_empty()).await;
+    h.submit_prompt("Try Option B instead");
+    wait_until(h.visual_cx, 120, 15, |_visual_cx| {
+        !captured.lock().is_empty()
+    })
+    .await;
 
     let submissions = captured.lock().clone();
 
@@ -421,11 +344,10 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     assert!(submissions[0].text.ends_with("Try Option B instead"));
 
     // Wait for the follow-up turn to settle and verify ForkBoundary remains between turn 1 and turn 2.
-    wait_for_turn_footers(visual_cx, &forked_view, 2).await;
+    wait_for_turn_footers(h.visual_cx, &forked_view, 2).await;
+    h.park();
 
-    visual_cx.run_until_parked();
-
-    forked_view.read_with(visual_cx, |pane, _| {
+    forked_view.read_with(h.visual_cx, |pane, _| {
         let rows = pane.rows();
         let footer_1_idx = rows
             .iter()
@@ -446,39 +368,34 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     });
 
     // Clicking Open parent navigates back to the parent chat.
-    click_debug(visual_cx, "fork-open-parent-btn");
+    h.click("fork-open-parent-btn");
     assert_eq!(
-        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        store.read_with(h.visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(source_chat.chat_id.clone())
     );
 
     // Return to the forked chat and delete the parent chat: banner stays visible without Open parent.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.select_chat(&forked_chat_id, cx);
     });
-    visual_cx.run_until_parked();
+    h.park();
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store
             .delete_chat(&source_chat.chat_id, cx)
             .expect("delete parent chat");
     });
 
-    visual_cx.run_until_parked();
-    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
-    assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_none());
+    h.park();
+
+    assert!(h.bounds("fork-context-banner").is_some());
+    assert!(h.bounds("fork-open-parent-btn").is_none());
 }
 
 #[gpui::test]
 async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills_composer(
     cx: &mut TestAppContext,
 ) {
-    use nmd_chat::agent_client::RewindChatOutcome;
-    use nmd_protocol::chat::RewindScope;
-    use tokio::time::sleep;
-
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let rewinds = Arc::new(Mutex::new(Vec::new()));
     let rewinds_for_factory = Arc::clone(&rewinds);
@@ -516,23 +433,15 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         Ok((Arc::new(client) as SharedAgentClient, rx))
     });
 
-    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
-        .expect("in-memory bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .with_factory(factory)
+        .mount_ready(cx)
+        .await;
 
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let workspace = store.update(visual_cx, |s, cx| {
-        s.add_workspace(
-            project_dir.path().to_string_lossy().to_string(),
-            Some("Rewind WS".to_string()),
-            cx,
-        )
-        .expect("add workspace")
-    });
-
-    let providers = store.read_with(visual_cx, |s, _| s.providers().to_vec());
+    let store = h.store();
+    let workspace = h.add_workspace(project_dir.path(), Some("Rewind WS"));
+    let providers = store.read_with(h.visual_cx, |s, _| s.providers().to_vec());
 
     let claude_provider = providers
         .iter()
@@ -546,35 +455,19 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         .cloned()
         .expect("builtin antigravity provider");
 
-    let acp_chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(workspace.id.clone()),
-            Some(acp_provider.id.clone()),
-            Some("ACP No Rewind".to_string()),
-            cx,
-        )
-        .expect("create acp chat")
-    });
+    let _acp_chat = h.create_chat(
+        &workspace.id,
+        Some(acp_provider.id.clone()),
+        Some("ACP No Rewind"),
+    );
 
-    visual_cx.run_until_parked();
-
-    let (acp_view, composer) = view.read_with(visual_cx, |v, cx| {
-        let ws_view = v.workspace_view().read(cx);
-        (
-            ws_view.active_chat_view().expect("acp active chat view"),
-            ws_view.composer_view().clone(),
-        )
-    });
+    let acp_view = h.active_chat_view();
 
     // 1. Run 1 turn on ACP/Antigravity chat and verify Rewind button stays hidden on hover.
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("No native rewind here", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("No native rewind here");
+    wait_for_turn_footers(h.visual_cx, &acp_view, 1).await;
 
-    wait_for_turn_footers(visual_cx, &acp_view, 1).await;
-
-    let acp_user_key = acp_view.read_with(visual_cx, |pane, _| {
+    let acp_user_key = acp_view.read_with(h.visual_cx, |pane, _| {
         pane.rows()
             .iter()
             .find_map(|row| match row.as_ref() {
@@ -584,7 +477,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             .expect("acp turn 1 user row")
     });
 
-    acp_view.update(visual_cx, |pane, cx| {
+    acp_view.update(h.visual_cx, |pane, cx| {
         pane.set_message_row_hover(
             acp_user_key.clone(),
             MessageActionTarget::User(acp_user_key.clone()),
@@ -593,47 +486,31 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         );
     });
 
-    settle_background(visual_cx, 20, 16).await;
+    settle_background(h.visual_cx, 20, 16).await;
 
     assert!(
-        visual_cx.debug_bounds("user-rewind:turn-1").is_none(),
+        h.bounds("user-rewind:turn-1").is_none(),
         "ACP chat must hide Rewind button"
     );
-    let _ = acp_chat;
 
     // 2. Create Claude chat, run 2 real turns, hover Turn 2 user bubble, pick scope, and rewind.
-    let chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(workspace.id.clone()),
-            Some(claude_provider.id.clone()),
-            Some("Rewind UI Chat".to_string()),
-            cx,
-        )
-        .expect("create claude chat")
-    });
+    let _chat = h.create_chat(
+        &workspace.id,
+        Some(claude_provider.id.clone()),
+        Some("Rewind UI Chat"),
+    );
 
-    visual_cx.run_until_parked();
-
-    let chat_view = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("claude active chat view")
-    });
+    let chat_view = h.active_chat_view();
 
     for (expected_footers, prompt) in [
         (1usize, "First prompt stays"),
         (2usize, "Second prompt to edit"),
     ] {
-        composer.update_in(visual_cx, |composer, window, cx| {
-            composer.set_draft_text(prompt, window, cx);
-            composer.submit_current(window, cx);
-        });
-
-        wait_for_turn_footers(visual_cx, &chat_view, expected_footers).await;
+        h.submit_prompt(prompt);
+        wait_for_turn_footers(h.visual_cx, &chat_view, expected_footers).await;
     }
 
-    let turn_2_user_key = chat_view.read_with(visual_cx, |pane, _| {
+    let turn_2_user_key = chat_view.read_with(h.visual_cx, |pane, _| {
         pane.rows()
             .iter()
             .find_map(|row| match row.as_ref() {
@@ -643,7 +520,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             .expect("claude turn 2 user row")
     });
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.set_message_row_hover(
             turn_2_user_key.clone(),
             MessageActionTarget::User(turn_2_user_key.clone()),
@@ -652,17 +529,15 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         );
     });
 
-    wait_until(visual_cx, 40, 16, |visual_cx| {
+    wait_until(h.visual_cx, 40, 16, |visual_cx| {
         visual_cx.debug_bounds("user-rewind:turn-2").is_some()
     })
     .await;
-    click_debug(visual_cx, "user-rewind:turn-2");
+    h.click("user-rewind:turn-2");
+    h.click("rewind-scope:conversation");
+    h.click_no_park("confirm-ok:confirm-rewind-turn");
 
-    click_debug(visual_cx, "rewind-scope:conversation");
-
-    click_debug_no_park(visual_cx, "confirm-ok:confirm-rewind-turn");
-
-    wait_until(visual_cx, 120, 16, |vcx| {
+    wait_until(h.visual_cx, 120, 16, |vcx| {
         !rewinds.lock().is_empty()
             && chat_view.read_with(vcx, |pane, _| {
                 !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() < 2)
@@ -670,29 +545,23 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
     })
     .await;
 
-    let _ = chat;
     let captured_rewinds = rewinds.lock().clone();
     assert_eq!(captured_rewinds.len(), 1);
     assert_eq!(captured_rewinds[0].target_turn, 2);
     assert_eq!(captured_rewinds[0].scope, RewindScope::ConversationOnly);
 
     assert!(
-        chat_view.read_with(visual_cx, |pane, _| {
+        chat_view.read_with(h.visual_cx, |pane, _| {
             !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() < 2)
         }),
         "chat view must truncate turn 2 items after rewind"
     );
 
-    let composer_text = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .composer_view()
-            .read(cx)
-            .draft_text(cx)
-    });
+    let composer = h.composer();
 
     assert_eq!(
-        composer_text, "Second prompt to edit",
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
+        "Second prompt to edit",
         "rewound prompt must be restored to composer"
     );
 }
@@ -701,8 +570,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_background_warmup(
     cx: &mut TestAppContext,
 ) {
-    use tokio::sync::Notify;
-
     init_test_app(cx);
 
     // Part 1: Hibernated flag persists in SQLite `sessions.hibernated` across restart,
@@ -1044,8 +911,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_dispatch(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
     fs::write(
@@ -1054,49 +919,26 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     )
     .expect("write .mcp.json");
 
-    let bridge =
-        AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
-            .expect("open runtime");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .with_factory(mock_streaming_factory())
+        .mount_ready(cx)
+        .await;
 
-    let ws = store.update(visual_cx, |store, cx| {
-        store
-            .add_workspace(
-                project_dir.path().to_string_lossy().to_string(),
-                Some("InstantSendRepo".to_string()),
-                cx,
-            )
-            .expect("add workspace")
-    });
+    h.create_workspace_and_chat(
+        project_dir.path(),
+        Some("InstantSendRepo"),
+        None,
+        Some("Instant Bubble Check"),
+    );
 
-    store.update(visual_cx, |store, cx| {
-        store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Instant Bubble Check".to_string()),
-                cx,
-            )
-            .expect("create chat");
-    });
-
-    visual_cx.run_until_parked();
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Instant first message", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("Instant first message");
 
     // Immediately after submit_current (before background trust scanning completes),
     // the optimistic user bubble and cleared draft must already be visible.
     let (user_texts, phase_after_submit, trust_modal_open_yet, remaining_draft) =
-        view.read_with(visual_cx, |v, cx| {
+        h.view.read_with(h.visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
-
             let chat_view = ws_view.active_chat_view().expect("active chat view");
 
             let texts: Vec<String> = chat_view
@@ -1126,30 +968,18 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     assert!(remaining_draft.is_empty());
 
     // Once background trust scanning finishes, the trust modal opens for .mcp.json.
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("modal-card:workspace-trust-modal")
-                .is_some()
-        })
-        .await,
-        "WorkspaceTrust modal must open after background trust scanning completes"
-    );
+    h.wait_visible("modal-card:workspace-trust-modal").await;
+    h.click_no_park("trust-approve-btn");
 
-    click_debug_no_park(visual_cx, "trust-approve-btn");
+    let chat_view = h.active_chat_view();
 
-    let turn_1_done = wait_until(visual_cx, 120, 15, |vcx| {
-        view.read_with(vcx, |v, cx| {
-            v.workspace_view()
-                .read(cx)
-                .active_chat_view()
-                .is_some_and(|chat| {
-                    chat.read(cx).slots().phase == ChatPhase::Ready
-                        && chat
-                            .read(cx)
-                            .rows()
-                            .iter()
-                            .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                })
+    let turn_1_done = wait_until(h.visual_cx, 120, 15, |vcx| {
+        chat_view.read_with(vcx, |chat, _| {
+            chat.slots().phase == ChatPhase::Ready
+                && chat
+                    .rows()
+                    .iter()
+                    .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
         })
     })
     .await;
@@ -1158,20 +988,10 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
 
     // Second send on the now-live chat must also show the optimistic bubble and enter Prompting
     // synchronously inside submit_current before the runtime task runs.
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Instant live follow-up", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("Instant live follow-up");
 
-    let (turn_2_users, turn_2_phase) = view.read_with(visual_cx, |v, cx| {
-        let chat_view = v
-            .workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("active chat view");
-
-        let texts: Vec<String> = chat_view
-            .read(cx)
+    let (turn_2_users, turn_2_phase) = chat_view.read_with(h.visual_cx, |chat, _| {
+        let texts: Vec<String> = chat
             .rows()
             .iter()
             .filter_map(|row| match row.as_ref() {
@@ -1180,7 +1000,7 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
             })
             .collect();
 
-        (texts, chat_view.read(cx).slots().phase)
+        (texts, chat.slots().phase)
     });
 
     assert_eq!(
@@ -1197,7 +1017,6 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
 async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundtrip(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = TempDir::new().expect("workspace dir");
     let other_dir = TempDir::new().expect("other dir");
     let claude_root = TempDir::new().expect("claude root");
@@ -1212,7 +1031,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     let claude_file = claude_proj_dir.join("claude-ext-1.jsonl");
 
     let claude_lines = [
-        serde_json::json!({
+        json!({
             "type": "user",
             "cwd": ws_cwd,
             "gitBranch": "main",
@@ -1220,7 +1039,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             "message": { "role": "user", "content": "Inspect the build script" }
         })
         .to_string(),
-        serde_json::json!({
+        json!({
             "type": "assistant",
             "cwd": ws_cwd,
             "timestamp": "2026-04-10T10:00:05Z",
@@ -1238,7 +1057,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     fs::write(&claude_file, format!("{}\n", claude_lines.join("\n"))).expect("write claude jsonl");
     let claude_other_file = claude_proj_dir.join("claude-other-1.jsonl");
 
-    let claude_other_line = serde_json::json!({
+    let claude_other_line = json!({
         "type": "user",
         "cwd": other_cwd,
         "timestamp": "2026-04-09T09:00:00Z",
@@ -1260,7 +1079,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     let codex_file = codex_day_dir.join("rollout-2026-04-11T12-00-00-codex-ext-1.jsonl");
 
     let codex_lines = [
-        serde_json::json!({
+        json!({
             "type": "session_meta",
             "timestamp": "2026-04-11T12:00:00Z",
             "payload": {
@@ -1270,7 +1089,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             }
         })
         .to_string(),
-        serde_json::json!({
+        json!({
             "type": "response_item",
             "timestamp": "2026-04-11T12:00:02Z",
             "payload": {
@@ -1280,7 +1099,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             }
         })
         .to_string(),
-        serde_json::json!({
+        json!({
             "type": "response_item",
             "timestamp": "2026-04-11T12:00:06Z",
             "payload": {
@@ -1292,47 +1111,28 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         .to_string(),
     ];
     fs::write(&codex_file, format!("{}\n", codex_lines.join("\n"))).expect("write codex jsonl");
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
-    bridge.set_external_scan_roots_override(Some(ExternalScanRootsOverride {
-        claude_dirs: Some(vec![claude_root.path().to_path_buf()]),
-        codex_dirs: Some(vec![codex_root.path().to_path_buf()]),
-        antigravity_dirs: Some(Vec::new()),
-    }));
-
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+    let mut h = AppTestHarness::builder()
+        .disk_db()
+        .with_external_scan_roots(
+            Some(claude_root.path().to_path_buf()),
+            Some(codex_root.path().to_path_buf()),
+        )
+        .mount(cx);
 
     // Add workspace + an initial blank chat so composer `/import` is active.
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let ws = store
-        .update(visual_cx, |s, cx| {
-            s.add_workspace(ws_cwd.clone(), Some("Demo Repo".to_string()), cx)
-        })
-        .expect("add workspace");
-
-    let default_provider =
-        store.read_with(visual_cx, |s, _| s.default_provider().map(|p| p.id.clone()));
-
-    let blank_chat = store
-        .update(visual_cx, |s, cx| {
-            s.create_chat(Some(ws.id.clone()), default_provider, None, cx)
-        })
-        .expect("create initial chat");
-
-    visual_cx.run_until_parked();
+    let store = h.store();
+    let overlays = h.overlays();
+    let ws = h.add_workspace(workspace_dir.path(), Some("Demo Repo"));
+    let default_provider = store.read_with(h.visual_cx, |s, _| {
+        s.default_provider().map(|p| p.id.clone())
+    });
+    let blank_chat = h.create_chat(&ws.id, default_provider, None);
 
     // 1. Trigger `/import` from composer -> Settings opens on External Sessions and scans disk.
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("/import", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("/import");
 
-    let scanned = wait_until(visual_cx, 80, 15, |vcx| {
+    let scanned = wait_until(h.visual_cx, 80, 15, |vcx| {
         vcx.debug_bounds("external-session-row:claude-ext-1")
             .is_some()
             && vcx
@@ -1342,9 +1142,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     .await;
 
     assert!(
-        visual_cx
-            .debug_bounds("settings-external-sessions-panel")
-            .is_some(),
+        h.bounds("settings-external-sessions-panel").is_some(),
         "/import must open Settings directly to the External Sessions panel"
     );
     assert!(
@@ -1352,44 +1150,34 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "workspace-scoped scan must list both claude-ext-1 and codex-ext-1"
     );
     assert!(
-        visual_cx
-            .debug_bounds("external-session-row:claude-other-1")
-            .is_none(),
+        h.bounds("external-session-row:claude-other-1").is_none(),
         "unrelated folder session must be hidden until All folders is toggled"
     );
 
     // 2. Toggle All folders -> unrelated session appears; toggle back off.
-    click_debug_no_park(visual_cx, "external-sessions-all-folders-toggle");
-    visual_cx.run_until_parked();
-
+    h.click("external-sessions-all-folders-toggle");
     assert!(
-        visual_cx
-            .debug_bounds("external-session-row:claude-other-1")
-            .is_some(),
+        h.bounds("external-session-row:claude-other-1").is_some(),
         "toggling All folders must reveal sessions from other directories"
     );
-
-    click_debug(visual_cx, "external-sessions-all-folders-toggle");
-
-    assert!(
-        visual_cx
-            .debug_bounds("external-session-row:claude-other-1")
-            .is_none()
-    );
+    h.click("external-sessions-all-folders-toggle");
+    assert!(h.bounds("external-session-row:claude-other-1").is_none());
 
     // 3. Select Claude candidate, wait for preview, and run single lazy import.
-    click_debug_no_park(visual_cx, "external-session-row:claude-ext-1");
+    h.click_no_park("external-session-row:claude-ext-1");
 
-    wait_until(visual_cx, 60, 10, |visual_cx| {
+    wait_until(h.visual_cx, 60, 10, |visual_cx| {
         visual_cx
             .debug_bounds("external-sessions-primary-action-btn")
             .is_some()
     })
     .await;
 
-    click_debug_no_park(visual_cx, "external-sessions-primary-action-btn");
+    h.click_no_park("external-sessions-primary-action-btn");
 
-    let claude_chat_id = wait_until_value(visual_cx, 80, 15, || async {
+    let bridge = h.runtime.clone();
+
+    let claude_chat_id = wait_until_value(h.visual_cx, 80, 15, || async {
         bridge
             .list_workspace_chat_history(&ws.id)
             .await
@@ -1409,21 +1197,19 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     .expect("claude-ext-1 must be imported into SQLite history");
 
     assert!(
-        store.read_with(visual_cx, |s, _| {
+        store.read_with(h.visual_cx, |s, _| {
             !s.chats().iter().any(|c| c.chat_id == claude_chat_id)
                 && s.active_chat_id() == Some(&blank_chat.chat_id)
         }),
         "single import must not automatically open the imported session"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-external-sessions-panel")
-            .is_some(),
+        h.bounds("settings-external-sessions-panel").is_some(),
         "Settings External Sessions panel must remain open after importing"
     );
 
     // 4. Batch import remaining Codex session via Import All button.
-    let batch_ready = wait_until(visual_cx, 60, 15, |vcx| {
+    let batch_ready = wait_until(h.visual_cx, 60, 15, |vcx| {
         vcx.debug_bounds("external-sessions-import-all-btn")
             .is_some()
     })
@@ -1433,9 +1219,9 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         batch_ready,
         "Import All button must be visible for remaining codex session"
     );
-    click_debug_no_park(visual_cx, "external-sessions-import-all-btn");
+    h.click_no_park("external-sessions-import-all-btn");
 
-    let codex_chat_id = wait_until_value(visual_cx, 80, 15, || async {
+    let codex_chat_id = wait_until_value(h.visual_cx, 80, 15, || async {
         bridge
             .list_workspace_chat_history(&ws.id)
             .await
@@ -1455,7 +1241,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     .expect("codex-ext-1 must be batch-imported");
 
     assert!(
-        wait_until(visual_cx, 80, 15, |vcx| {
+        wait_until(h.visual_cx, 80, 15, |vcx| {
             vcx.debug_bounds("external-sessions-import-all-btn")
                 .is_none()
         })
@@ -1463,7 +1249,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "Import All button must hide once all workspace sessions are imported"
     );
     assert!(
-        store.read_with(visual_cx, |s, _| {
+        store.read_with(h.visual_cx, |s, _| {
             !s.chats().iter().any(|c| c.chat_id == claude_chat_id)
                 && !s.chats().iter().any(|c| c.chat_id == codex_chat_id)
                 && s.active_chat_id() == Some(&blank_chat.chat_id)
@@ -1473,11 +1259,11 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     // 5. Delete imported Codex chat -> tombstone excludes it from Import All until Clear Deleted is clicked.
     store
-        .update(visual_cx, |s, cx| s.delete_chat(&codex_chat_id, cx))
+        .update(h.visual_cx, |s, cx| s.delete_chat(&codex_chat_id, cx))
         .expect("delete imported codex chat");
-    click_debug_no_park(visual_cx, "external-sessions-refresh-btn");
+    h.click_no_park("external-sessions-refresh-btn");
 
-    let tombstone_visible = wait_until(visual_cx, 80, 15, |vcx| {
+    let tombstone_visible = wait_until(h.visual_cx, 80, 15, |vcx| {
         vcx.debug_bounds("external-sessions-clear-deleted-btn")
             .is_some()
             && vcx
@@ -1490,9 +1276,9 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         tombstone_visible,
         "deleted imported session must be tombstoned (excluded from Import All) and show Clear Deleted button"
     );
-    click_debug_no_park(visual_cx, "external-sessions-clear-deleted-btn");
+    h.click_no_park("external-sessions-clear-deleted-btn");
 
-    let codex_restored = wait_until(visual_cx, 80, 15, |vcx| {
+    let codex_restored = wait_until(h.visual_cx, 80, 15, |vcx| {
         vcx.debug_bounds("external-sessions-clear-deleted-btn")
             .is_none()
             && vcx
@@ -1507,18 +1293,16 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     // 6. Close settings, manually reopen imported Claude chat from history, and verify hydrated transcript renders.
-    view.update(visual_cx, |v, cx| {
-        v.overlays().update(cx, |o, cx| o.dismiss_dialogs(cx));
-    });
+    overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
 
     store
-        .update(visual_cx, |s, cx| {
+        .update(h.visual_cx, |s, cx| {
             s.reopen_chat_from_history(&claude_chat_id, cx)
         })
         .await
         .expect("reopen imported claude chat from history");
 
-    let claude_phase = store.read_with(visual_cx, |s, _| {
+    let claude_phase = store.read_with(h.visual_cx, |s, _| {
         s.chats()
             .iter()
             .find(|c| c.chat_id == claude_chat_id)
@@ -1532,8 +1316,8 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            h.view.read_with(vcx, |v, cx| {
                 v.workspace_view()
                     .read(cx)
                     .active_chat_view()
@@ -1555,13 +1339,10 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "hydrated Claude assistant message must load into ChatView"
     );
 
-    let initial_assistant_texts: Vec<String> = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("active imported chat view")
-            .read(cx)
-            .rows()
+    let active_view = h.active_chat_view();
+
+    let initial_assistant_texts: Vec<String> = active_view.read_with(h.visual_cx, |pane, _| {
+        pane.rows()
             .iter()
             .filter_map(|row| match row.as_ref() {
                 PreparedRow::AssistantMarkdown(msg) => {
@@ -1586,14 +1367,14 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             .open(&claude_file)
             .expect("open claude jsonl for append");
 
-        let appended_user = serde_json::json!({
+        let appended_user = json!({
             "type": "user",
             "cwd": ws_cwd,
             "timestamp": "2026-04-10T10:05:00Z",
             "message": { "role": "user", "content": "Run clippy too" }
         });
 
-        let appended_assistant = serde_json::json!({
+        let appended_assistant = json!({
             "type": "assistant",
             "cwd": ws_cwd,
             "timestamp": "2026-04-10T10:05:05Z",
@@ -1608,24 +1389,25 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         writeln!(file, "{appended_assistant}").expect("append assistant line");
     }
 
-    let ws_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+    let ws_view = h
+        .view
+        .read_with(h.visual_cx, |v, _| v.workspace_view().clone());
 
     // Default preference is off: triggering sync check runs zero detection and shows no banner.
-    assert!(!store.read_with(visual_cx, |s, _| {
+    assert!(!store.read_with(h.visual_cx, |s, _| {
         s.preferences().monitor_external_session_changes
     }));
-    ws_view.update(visual_cx, |ws, cx| {
+    ws_view.update(h.visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
     });
-
-    settle_background(visual_cx, 20, 10).await;
+    settle_background(h.visual_cx, 20, 10).await;
 
     assert!(
-        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        h.bounds("external-sync-banner").is_none(),
         "external-sync-banner must stay hidden when monitoring toggle is off"
     );
     assert!(
-        !store.read_with(visual_cx, |s, _| {
+        !store.read_with(h.visual_cx, |s, _| {
             s.chats()
                 .iter()
                 .find(|c| c.chat_id == claude_chat_id)
@@ -1634,45 +1416,41 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "sidebar amber dot must stay off when monitoring toggle is off"
     );
 
-    // Enabling the preference immediately runs external sync detection and surfaces the banner.
-    store.update(visual_cx, |store, cx| {
+    // Enabling the preference immediately runs external sync detection and displays the banner.
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
 
-    let banner_appeared = wait_until(visual_cx, 80, 15, |vcx| {
-        vcx.debug_bounds("external-sync-banner").is_some()
-    })
-    .await;
-
     assert!(
-        banner_appeared,
-        "external file modification must surface external-sync-banner"
+        wait_until(h.visual_cx, 80, 15, |vcx| {
+            vcx.debug_bounds("external-sync-banner").is_some()
+        })
+        .await,
+        "external file modification must show external-sync-banner"
     );
 
-    let has_sidebar_dot = store.read_with(visual_cx, |s, _| {
-        s.chats()
-            .iter()
-            .find(|c| c.chat_id == claude_chat_id)
-            .is_some_and(|c| c.has_external_update)
-    });
-
     assert!(
-        has_sidebar_dot,
+        store.read_with(h.visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == claude_chat_id)
+                .is_some_and(|c| c.has_external_update)
+        }),
         "external file modification must set has_external_update for sidebar dot"
     );
 
     // Turning monitoring back off clears the banner and dot immediately; re-enabling restores them.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(|p| p.monitor_external_session_changes = Some(false), cx);
     });
-    visual_cx.run_until_parked();
+    h.park();
 
     assert!(
-        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        h.bounds("external-sync-banner").is_none(),
         "disabling monitoring must immediately hide active external-sync-banner"
     );
     assert!(
-        !store.read_with(visual_cx, |s, _| {
+        !store.read_with(h.visual_cx, |s, _| {
             s.chats()
                 .iter()
                 .find(|c| c.chat_id == claude_chat_id)
@@ -1681,37 +1459,30 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "disabling monitoring must immediately clear sidebar amber dot"
     );
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
-
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("external-sync-banner").is_some()
-        })
-        .await,
-        "re-enabling monitoring must re-detect unmodified pending external changes"
-    );
+    h.wait_visible("external-sync-banner").await;
 
     // 8. Dismiss hides banner & clears dot until another external write arrives.
     // Let earlier Settings import toasts expire so the top-right ToastViewport does not occlude
     // the banner's right-aligned Dismiss button.
-    visual_cx
+    h.visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(4_500));
-    visual_cx.run_until_parked();
-    click_debug_no_park(visual_cx, "external-sync-dismiss-btn");
-    wait_until(visual_cx, 60, 10, |visual_cx| {
+    h.park();
+    h.click_no_park("external-sync-dismiss-btn");
+    wait_until(h.visual_cx, 60, 10, |visual_cx| {
         visual_cx.debug_bounds("external-sync-banner").is_none()
     })
     .await;
 
     assert!(
-        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        h.bounds("external-sync-banner").is_none(),
         "dismissing external sync must hide the banner"
     );
     assert!(
-        !store.read_with(visual_cx, |s, _| {
+        !store.read_with(h.visual_cx, |s, _| {
             s.chats()
                 .iter()
                 .find(|c| c.chat_id == claude_chat_id)
@@ -1727,7 +1498,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             .open(&claude_file)
             .expect("open claude jsonl for second append");
 
-        let second_assistant = serde_json::json!({
+        let second_assistant = json!({
             "type": "assistant",
             "cwd": ws_cwd,
             "timestamp": "2026-04-10T10:06:00Z",
@@ -1741,23 +1512,22 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         writeln!(file, "{second_assistant}").expect("append second assistant line");
     }
 
-    ws_view.update(visual_cx, |ws, cx| {
+    ws_view.update(h.visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
     });
 
-    let banner_reappeared = wait_until(visual_cx, 80, 15, |vcx| {
-        vcx.debug_bounds("external-sync-banner").is_some()
-    })
-    .await;
-
     assert!(
-        banner_reappeared,
+        wait_until(h.visual_cx, 80, 15, |vcx| {
+            vcx.debug_bounds("external-sync-banner").is_some()
+        })
+        .await,
         "newer external write must supersede dismissed watermark and show banner again"
     );
-    click_debug_no_park(visual_cx, "external-sync-reload-btn");
 
-    let reloaded_rendered = wait_until(visual_cx, 80, 15, |vcx| {
-        let texts: Vec<String> = view.read_with(vcx, |v, cx| {
+    h.click_no_park("external-sync-reload-btn");
+
+    let reloaded_rendered = wait_until(h.visual_cx, 80, 15, |vcx| {
+        let texts: Vec<String> = h.view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
@@ -1794,8 +1564,6 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dormant_reload(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
 
     let state = Arc::new(ScriptedSubagentState {
@@ -1805,61 +1573,29 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     });
     let state_for_factory = Arc::clone(&state);
 
-    let bridge = AppRuntime::open_in_memory_with_factory(
-        data_dir.path(),
-        Some(simple_client_factory(move |tx| {
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .with_factory(simple_client_factory(move |tx| {
             *state_for_factory.events_tx.lock() = Some(tx);
             ScriptedSubagentClient {
                 state: Arc::clone(&state_for_factory),
             }
-        })),
-    )
-    .expect("open runtime bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+        }))
+        .mount_ready(cx)
+        .await;
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| v.state().read(cx).runtime_ready())
-        })
-        .await,
-        "runtime must boot"
+    let (_ws, chat) = h.create_workspace_and_chat(
+        project_dir.path(),
+        Some("SubagentRepo"),
+        None,
+        Some("Subagent E2E"),
     );
+    let chat_id = chat.chat_id;
 
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let (ws_id, chat_id) = store.update(visual_cx, |store, cx| {
-        let ws = store
-            .add_workspace(
-                project_dir.path().to_string_lossy().to_string(),
-                Some("SubagentRepo".to_string()),
-                cx,
-            )
-            .expect("add workspace");
-
-        let chat = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Subagent E2E".to_string()),
-                cx,
-            )
-            .expect("create chat");
-
-        (ws.id, chat.chat_id)
-    });
-    let _ = ws_id;
-    visual_cx.run_until_parked();
-
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Investigate auth across modules", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("Investigate auth across modules");
 
     assert!(
-        pump_until(visual_cx, |_| state.events_tx.lock().is_some()).await,
+        pump_until(h.visual_cx, |_| state.events_tx.lock().is_some()).await,
         "mock client must start and expose events channel"
     );
     let tx = state.events_tx.lock().as_ref().expect("events tx").clone();
@@ -1882,36 +1618,22 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     tx.send(ClientEvent::SubagentUpserted(provisional_delta))
         .expect("send provisional subagent");
 
+    h.wait_visible("subagent-card:provisional:t1").await;
     assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("subagent-card:provisional:t1").is_some()
-        })
-        .await,
-        "standalone subagent card must render while running"
-    );
-
-    assert!(
-        visual_cx.debug_bounds("active-subagents-bar").is_none(),
+        h.bounds("active-subagents-bar").is_none(),
         "ActiveSubagentsBar must stay undocked while the inline subagent card is visible"
     );
 
     // 2. Click inline card header to toggle inline preview without opening SubagentSheet.
-    click_debug(visual_cx, "subagent-card-header:provisional:t1");
+    h.click("subagent-card-header:provisional:t1");
     assert!(
-        visual_cx.debug_bounds("subagent-sheet-drawer").is_none(),
+        h.bounds("subagent-sheet-drawer").is_none(),
         "clicking card header must toggle inline preview, not open sheet"
     );
 
     // 3. Click open-details button to open SubagentSheet and stream live child deltas.
-    click_debug_no_park(visual_cx, "subagent-card-open:provisional:t1");
-
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("subagent-sheet-drawer").is_some()
-        })
-        .await,
-        "clicking open button must open SubagentSheet"
-    );
+    h.click_no_park("subagent-card-open:provisional:t1");
+    h.wait_visible("subagent-sheet-drawer").await;
 
     tx.send(ClientEvent::subagent_transcript(
         SubagentId::from("provisional:t1"),
@@ -1921,8 +1643,8 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     .expect("send child delta");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            h.view.read_with(vcx, |v, cx| {
                 v.workspace_view()
                     .read(cx)
                     .subagent_sheet()
@@ -1962,8 +1684,8 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     .expect("send post-rebind delta");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            h.view.read_with(vcx, |v, cx| {
                 v.workspace_view()
                     .read(cx)
                     .subagent_sheet()
@@ -2009,21 +1731,14 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     ))
     .expect("send grandchild text");
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("subagent-card-open:grand-1").is_some()
-        })
-        .await,
-        "nested grandchild card must appear inside parent SubagentSheet"
-    );
-
-    click_debug_no_park(visual_cx, "subagent-card-open:grand-1");
+    h.wait_visible("subagent-card-open:grand-1").await;
+    h.click_no_park("subagent-card-open:grand-1");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             vcx.debug_bounds("subagent-sheet-parent:agent-canon-1")
                 .is_some()
-                && view.read_with(vcx, |v, cx| {
+                && h.view.read_with(vcx, |v, cx| {
                     v.workspace_view()
                         .read(cx)
                         .subagent_sheet()
@@ -2036,11 +1751,11 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "drilling into grandchild must switch sheet and show parent breadcrumb"
     );
 
-    click_debug_no_park(visual_cx, "subagent-sheet-parent:agent-canon-1");
+    h.click_no_park("subagent-sheet-parent:agent-canon-1");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            h.view.read_with(vcx, |v, cx| {
                 v.workspace_view()
                     .read(cx)
                     .subagent_sheet()
@@ -2056,46 +1771,38 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     // 6. Emit a permission prompt from grand-1 while viewing agent-canon-1 -> needsYou banner jumps!
     let (perm_tx, _perm_rx) = oneshot::channel();
 
+    let mut prompt = permission_prompt(
+        "perm-grand-1",
+        "tc-grand-1",
+        "Run cargo test",
+        Some("cargo test"),
+    );
+    prompt.subagent_id = Some(SubagentId::from("grand-1"));
+    prompt.subagent_label = Some("Token Verifier".to_string());
+
+    prompt.options = vec![PermissionOption {
+        option_id: "allow".to_string(),
+        name: "Allow".to_string(),
+        option_type: PermissionOptionType::AllowOnce,
+        warning: None,
+    }];
+
     tx.send(ClientEvent::PermissionRequested {
-        prompt: PermissionPrompt {
-            permission_request_id: "perm-grand-1".to_string(),
-            tool_call_id: ToolCallId::from("tc-grand-1"),
-            title: "Run cargo test".to_string(),
-            tool_type: ToolCallType::Execute,
-            raw_input_preview: Some("cargo test".to_string()),
-            is_question: false,
-            subagent_id: Some(SubagentId::from("grand-1")),
-            subagent_label: Some("Token Verifier".to_string()),
-            options: vec![PermissionOption {
-                option_id: "allow".to_string(),
-                name: "Allow".to_string(),
-                option_type: PermissionOptionType::AllowOnce,
-                warning: None,
-            }],
-            mcp_target: None,
-        },
+        prompt,
         responder: perm_tx,
     })
     .expect("send subagent permission");
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("subagent-sheet-needs-you-banner")
-                .is_some()
-        })
-        .await,
-        "needsYou banner must appear when another subagent awaits approval"
-    );
-
-    click_debug_no_park(visual_cx, "subagent-sheet-needs-you-jump");
+    h.wait_visible("subagent-sheet-needs-you-banner").await;
+    h.click_no_park("subagent-sheet-needs-you-jump");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             vcx.debug_bounds("subagent-sheet-prompts-slot").is_some()
                 && vcx
                     .debug_bounds("subagent-sheet-needs-you-banner")
                     .is_none()
-                && view.read_with(vcx, |v, cx| {
+                && h.view.read_with(vcx, |v, cx| {
                     v.workspace_view()
                         .read(cx)
                         .subagent_sheet()
@@ -2109,10 +1816,10 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     );
 
     // 7. Close sheet -> composer renders clickable subagent pill -> click pill reopens grand-1!
-    click_debug_no_park(visual_cx, "subagent-sheet-close-btn");
+    h.click_no_park("subagent-sheet-close-btn");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             vcx.debug_bounds("subagent-sheet-drawer").is_none()
                 && vcx.debug_bounds("prompt-subagent-pill:grand-1").is_some()
         })
@@ -2120,12 +1827,12 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "closing sheet must show clickable subagent pill in main composer"
     );
 
-    click_debug_no_park(visual_cx, "prompt-subagent-pill:grand-1");
+    h.click_no_park("prompt-subagent-pill:grand-1");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             vcx.debug_bounds("subagent-sheet-drawer").is_some()
-                && view.read_with(vcx, |v, cx| {
+                && h.view.read_with(vcx, |v, cx| {
                     v.workspace_view()
                         .read(cx)
                         .subagent_sheet()
@@ -2139,10 +1846,10 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     );
 
     // 8. Click Stop inside SubagentSheet and verify driver receives stop_subagent("grand-1").
-    click_debug_no_park(visual_cx, "subagent-sheet-stop-btn");
+    h.click_no_park("subagent-sheet-stop-btn");
 
     assert!(
-        pump_until(visual_cx, |_| {
+        pump_until(h.visual_cx, |_| {
             state
                 .stopped_subagents
                 .lock()
@@ -2155,7 +1862,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     // 8b. Stream tall main-chat output so the active subagent card scrolls out of view above
     // the viewport; ActiveSubagentsBar must dock above the composer, then dismiss on settle.
-    click_debug_no_park(visual_cx, "subagent-sheet-close-btn");
+    h.click_no_park("subagent-sheet-close-btn");
     let tall_body: String = (0..60)
         .map(|i| format!("Long streaming status update paragraph #{i}\n\n"))
         .collect();
@@ -2164,13 +1871,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     ))
     .expect("send tall assistant text");
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("active-subagents-bar").is_some()
-        })
-        .await,
-        "ActiveSubagentsBar must dock above the composer once the inline card scrolls out of view"
-    );
+    h.wait_visible("active-subagents-bar").await;
 
     // Settle both subagents and release the turn; ActiveSubagentsBar must disappear.
     let mut done_grand = SubagentDelta::new(SubagentId::from("grand-1"));
@@ -2187,18 +1888,13 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         let _ = release.send(());
     }
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("active-subagents-bar").is_none()
-        })
-        .await,
-        "ActiveSubagentsBar must dismiss once all subagents settle"
-    );
+    h.wait_hidden("active-subagents-bar").await;
 
     // 9. Verify dormant SQLite reload returns persisted transcript items.
     let (dormant_tx, dormant_rx) = std_mpsc::channel();
+    let bridge = h.runtime.clone();
 
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.update(|_window, cx| {
         bridge.open_subagent(
             chat_id.clone(),
             SubagentId::from("agent-canon-1"),
@@ -2224,7 +1920,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     });
 
     assert!(
-        pump_until(visual_cx, |_| dormant_rx.try_recv().ok() == Some(true)).await,
+        pump_until(h.visual_cx, |_| dormant_rx.try_recv().ok() == Some(true)).await,
         "reopening settled subagent must return persisted transcript items"
     );
 }
@@ -2233,10 +1929,6 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_options(
     cx: &mut TestAppContext,
 ) {
-    use nmd_storage::provider::{
-        ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
-    };
-
     struct AntigravityDefaultsClient {
         events_tx: mpsc::UnboundedSender<ClientEvent>,
         call_log: Arc<Mutex<Vec<String>>>,
@@ -2385,40 +2077,33 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         }
     }
 
-    let temp_dir = TempDir::new().expect("temp dir");
-    let workspace_dir = temp_dir.path().join("agy-defaults-repo");
-    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
     let call_log = Arc::new(Mutex::new(Vec::new()));
 
     let harness_defaults = vec![
-        ChatConfigOption::select(
+        select_config_option(
             "model",
             "Model",
             "gemini-4-neon",
-            vec![
-                ConfigSelectOption::new("gemini-4-neon", "Gemini 4 Neon"),
-                ConfigSelectOption::new("claude-opus-5-5", "Claude Opus 5.5"),
+            &[
+                ("gemini-4-neon", "Gemini 4 Neon"),
+                ("claude-opus-5-5", "Claude Opus 5.5"),
             ],
         ),
-        ChatConfigOption::select(
+        select_config_option(
             "thought_level",
             "Thinking Level",
             "high",
-            vec![
-                ConfigSelectOption::new("low", "Low"),
-                ConfigSelectOption::new("high", "High"),
-                ConfigSelectOption::new("xhigh", "Extra"),
-            ],
+            &[("low", "Low"), ("high", "High"), ("xhigh", "Extra")],
         ),
-        ChatConfigOption::select(
+        select_config_option(
             "mode",
             "Mode",
             "default",
-            vec![
-                ConfigSelectOption::new("default", "Default"),
-                ConfigSelectOption::new("accept-edits", "Accept edits"),
-                ConfigSelectOption::new("auto", "Auto"),
-                ConfigSelectOption::new("plan", "Plan"),
+            &[
+                ("default", "Default"),
+                ("accept-edits", "Accept edits"),
+                ("auto", "Auto"),
+                ("plan", "Plan"),
             ],
         ),
     ];
@@ -2430,21 +2115,19 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         call_log: Arc::clone(&call_log_for_factory),
         options: Arc::new(Mutex::new(harness_defaults.clone())),
     });
-    let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
-        .expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
 
-    let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
-        (
-            main_view.state().clone(),
-            main_view.workspace_view().read(cx).composer_view().clone(),
-        )
-    });
+    let mut h = AppTestHarness::builder()
+        .with_factory(factory)
+        .mount_ready(cx)
+        .await;
+
+    let workspace_dir = h.temp_dir.path().join("agy-defaults-repo");
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+    let store = h.store();
+    let composer = h.composer();
 
     // Configure Antigravity with default_mode = None (UI Auto) and per-model Extra thought level.
-    let (save_antigravity_task, ws_id) = store.update(visual_cx, |s, cx| {
+    let save_antigravity_task = store.update(h.visual_cx, |s, cx| {
         let mut antigravity = s
             .provider_by_id(&ProviderId::from("antigravity"))
             .cloned()
@@ -2503,29 +2186,16 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             cx,
         );
 
-        let ws_id = s
-            .add_workspace(workspace_dir.to_string_lossy().into_owned(), None, cx)
-            .expect("add workspace")
-            .id;
-
-        (save_task, ws_id)
+        save_task
     });
     save_antigravity_task.await.expect("save antigravity");
 
-    // 1. Fresh Antigravity tab must show Auto + Extra before start and preserve them after start.
-    let fresh_chat_id = store
-        .update(visual_cx, |s, cx| {
-            s.create_chat(
-                Some(ws_id.clone()),
-                Some(ProviderId::from("antigravity")),
-                None,
-                cx,
-            )
-            .expect("create fresh antigravity chat")
-        })
-        .chat_id;
+    let ws = h.add_workspace(&workspace_dir, None);
 
-    visual_cx.run_until_parked();
+    // 1. Fresh Antigravity tab must show Auto + Extra before start and preserve them after start.
+    let fresh_chat_id = h
+        .create_chat(&ws.id, Some(ProviderId::from("antigravity")), None)
+        .chat_id;
 
     let option_value = |vcx: &mut VisualTestContext, id: &str| -> Option<String> {
         composer.read_with(vcx, |c, _| {
@@ -2535,13 +2205,13 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                 .map(|opt| opt.current_value.clone())
         })
     };
-    assert_eq!(option_value(visual_cx, "mode").as_deref(), Some("auto"));
+    assert_eq!(option_value(h.visual_cx, "mode").as_deref(), Some("auto"));
     assert_eq!(
-        option_value(visual_cx, "thought_level").as_deref(),
+        option_value(h.visual_cx, "thought_level").as_deref(),
         Some("xhigh")
     );
 
-    composer.update(visual_cx, |_c, cx| {
+    composer.update(h.visual_cx, |_c, cx| {
         cx.emit(ComposerEvent::SubmitPrompt {
             text: "first".to_string(),
             attachments: Vec::new(),
@@ -2551,7 +2221,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     });
 
     assert!(
-        pump_until(visual_cx, |_| {
+        pump_until(h.visual_cx, |_| {
             call_log
                 .lock()
                 .iter()
@@ -2572,7 +2242,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     );
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             option_value(vcx, "mode").as_deref() == Some("auto")
                 && option_value(vcx, "thought_level").as_deref() == Some("xhigh")
         })
@@ -2582,7 +2252,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
     // 2. Hibernating and resuming an existing Antigravity chat (non-local external_chat_id)
     //    must restore saved selections instead of resetting to harness defaults (default/high).
-    composer.update(visual_cx, |_c, cx| {
+    composer.update(h.visual_cx, |_c, cx| {
         cx.emit(ComposerEvent::SetMode("accept-edits".to_string()));
         cx.emit(ComposerEvent::SetConfigOption {
             config_id: "thought_level".to_string(),
@@ -2591,7 +2261,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             option_value(vcx, "mode").as_deref() == Some("accept-edits")
                 && option_value(vcx, "thought_level").as_deref() == Some("low")
         })
@@ -2600,19 +2270,19 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     );
 
     call_log.lock().clear();
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.hibernate_chat(&fresh_chat_id, cx);
     });
     assert!(
-        pump_until(visual_cx, |_| !bridge.is_chat_live(&fresh_chat_id)).await,
+        pump_until(h.visual_cx, |_| !h.runtime.is_chat_live(&fresh_chat_id)).await,
         "hibernated chat must detach live client"
     );
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.resume_chat(&fresh_chat_id, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |_| {
+        pump_until(h.visual_cx, |_| {
             call_log.lock().len() >= 2
                 && call_log.lock().iter().any(|e| e == "set_mode:accept-edits")
                 && call_log
@@ -2625,7 +2295,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     );
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             option_value(vcx, "mode").as_deref() == Some("accept-edits")
                 && option_value(vcx, "thought_level").as_deref() == Some("low")
         })
@@ -2638,15 +2308,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_sync_banner(
     cx: &mut TestAppContext,
 ) {
-    use nmd_chat::external_sessions::{
-        LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync, read_file_watermark,
-    };
-    use nmd_protocol::chat::ExternalImportMeta;
-    use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
-    use nmd_storage::records::ChatRecordPatch;
-
-    init_test_app(cx);
-
     struct ResumeWriteAntigravityClient {
         events_tx: mpsc::UnboundedSender<ClientEvent>,
         log_path: PathBuf,
@@ -2740,10 +2401,10 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         }
     }
 
-    let data_dir = TempDir::new().expect("data dir");
-    let workspace_dir = data_dir.path().join("ag-sync-repo");
+    let work_dir = TempDir::new().expect("work dir");
+    let workspace_dir = work_dir.path().join("ag-sync-repo");
 
-    let logs_dir = data_dir
+    let logs_dir = work_dir
         .path()
         .join("brain")
         .join("ag-live-sync-1")
@@ -2767,32 +2428,23 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     let resume_writes_for_factory = Arc::clone(&resume_writes);
     let turn_release_for_factory = Arc::clone(&turn_release);
 
-    let bridge = AppRuntime::open_in_memory_with_factory(
-        data_dir.path(),
-        Some(simple_client_factory(move |events_tx| {
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .with_factory(simple_client_factory(move |events_tx| {
             ResumeWriteAntigravityClient {
                 events_tx,
                 log_path: log_path_for_factory.clone(),
                 resume_writes: Arc::clone(&resume_writes_for_factory),
                 turn_release: Arc::clone(&turn_release_for_factory),
             }
-        })),
-    )
-    .expect("open runtime bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+        }))
+        .mount_ready(cx)
+        .await;
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| v.state().read(cx).runtime_ready())
-        })
-        .await,
-        "runtime must boot"
-    );
-
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let store = h.store();
 
     let ag_provider_id = store
-        .read_with(visual_cx, |s, _| {
+        .read_with(h.visual_cx, |s, _| {
             s.providers()
                 .iter()
                 .find(|p| p.ty() == ProviderType::Antigravity)
@@ -2800,34 +2452,20 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         })
         .expect("builtin antigravity provider");
 
-    let ws = store.update(visual_cx, |store, cx| {
-        store
-            .add_workspace(
-                workspace_dir.to_string_lossy().to_string(),
-                Some("AG Sync Repo".to_string()),
-                cx,
-            )
-            .expect("add workspace")
-    });
-
-    let imported_chat = store.update(visual_cx, |store, cx| {
-        store
-            .create_chat(
-                Some(ws.id.clone()),
-                Some(ag_provider_id.clone()),
-                Some("Imported Antigravity".to_string()),
-                cx,
-            )
-            .expect("create chat")
-    });
-    let chat_id = imported_chat.chat_id.clone();
-    store.update(visual_cx, |store, _| {
+    let (_ws, imported_chat) = h.create_workspace_and_chat(
+        &workspace_dir,
+        Some("AG Sync Repo"),
+        Some(ag_provider_id),
+        Some("Imported Antigravity"),
+    );
+    let chat_id = imported_chat.chat_id;
+    store.update(h.visual_cx, |store, _| {
         store.ensure_chat_persisted(&chat_id);
     });
 
     // Seed the chat record as an up-to-date imported Antigravity session.
     {
-        let db = bridge.db_for_test();
+        let db = h.runtime.db_for_test();
         let seed_chat_id = chat_id.clone();
         let ws_path_seed = workspace_dir.to_string_lossy().to_string();
         let log_path_seed = log_path.to_string_lossy().to_string();
@@ -2855,24 +2493,24 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     }
 
     // 0. With default monitoring off, resuming performs zero watermark disk sync or banner checks.
-    assert!(!store.read_with(visual_cx, |s, _| {
+    assert!(!store.read_with(h.visual_cx, |s, _| {
         s.preferences().monitor_external_session_changes
     }));
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.hibernate_chat(&chat_id, cx);
     });
     assert!(
-        pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
+        pump_until(h.visual_cx, |_| !h.runtime.is_chat_live(&chat_id)).await,
         "chat must hibernate before off-mode resume"
     );
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.resume_chat(&chat_id, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |_| {
-            resume_writes.load(Ordering::SeqCst) >= 1 && bridge.is_chat_live(&chat_id)
+        pump_until(h.visual_cx, |_| {
+            resume_writes.load(Ordering::SeqCst) >= 1 && h.runtime.is_chat_live(&chat_id)
         })
         .await,
         "off-mode resume must attach live client"
@@ -2880,7 +2518,8 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     let read_id = chat_id.clone();
 
-    let off_mode_record = bridge
+    let off_mode_record = h
+        .runtime
         .db_for_test()
         .read(move |db| db.get_chat(&read_id))
         .await
@@ -2898,14 +2537,13 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     );
 
     // Enabling monitoring live baselines the active chat without a false banner.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
-
-    settle_background(visual_cx, 20, 10).await;
+    settle_background(h.visual_cx, 20, 10).await;
 
     assert!(
-        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        h.bounds("external-sync-banner").is_none(),
         "enabling monitoring on an already live chat must baseline it without false banner"
     );
 
@@ -2913,43 +2551,47 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     //    +2 KB to disk. Switching windows back must NOT trigger the external changes banner, and
     //    the synced watermark in SQLite must match disk even well past the suppression window.
     let resumes_before_monitored = resume_writes.load(Ordering::SeqCst);
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.hibernate_chat(&chat_id, cx);
     });
     assert!(
-        pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
+        pump_until(h.visual_cx, |_| !h.runtime.is_chat_live(&chat_id)).await,
         "chat must hibernate before resume"
     );
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.resume_chat(&chat_id, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |_| {
+        pump_until(h.visual_cx, |_| {
             resume_writes.load(Ordering::SeqCst) > resumes_before_monitored
-                && bridge.is_chat_live(&chat_id)
+                && h.runtime.is_chat_live(&chat_id)
         })
         .await,
         "resuming imported Antigravity chat must run resume_chat and attach live client"
     );
 
-    let ws_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+    let ws_view = h
+        .view
+        .read_with(h.visual_cx, |v, _| v.workspace_view().clone());
 
-    ws_view.update(visual_cx, |ws, cx| {
+    ws_view.update(h.visual_cx, |ws, cx| {
         ws.set_window_active(false, cx);
         ws.set_window_active(true, cx);
         ws.trigger_external_sync_check_for_test(cx);
     });
 
-    settle_background(visual_cx, 20, 10).await;
+    settle_background(h.visual_cx, 20, 10).await;
 
     assert!(
-        visual_cx.debug_bounds("external-sync-banner").is_none(),
-        "resume-induced disk write must not surface external-sync-banner on window focus"
+        h.bounds("external-sync-banner").is_none(),
+        "resume-induced disk write must not show external-sync-banner on window focus"
     );
+
     let read_id = chat_id.clone();
 
-    let post_resume_record = bridge
+    let post_resume_record = h
+        .runtime
         .db_for_test()
         .read(move |db| db.get_chat(&read_id))
         .await
@@ -2969,52 +2611,49 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     // 2. Active working turn writes +2.2 KB while user switches windows back.
     //    Even with an expired DB last_local_write_at_ms, live working state must suppress banner.
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Run long check", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("Run long check");
     assert!(
-        pump_until(visual_cx, |_| turn_release.lock().is_some()).await,
+        pump_until(h.visual_cx, |_| turn_release.lock().is_some()).await,
         "working turn must be in flight after writing to transcript_full.jsonl"
     );
 
     // Expire SQLite last_local_write_at_ms to prove live ActiveChat busy state alone suppresses it.
-    {
-        let db = bridge.db_for_test();
-        let write_id = chat_id.clone();
+    let expire_last_write = |runtime: &AppRuntime, id: &ChatId| {
+        let db = runtime.db_for_test();
+        let write_id = id.clone();
 
-        db.write(move |db| {
-            let mut rec = db.read().get_chat(&write_id)?.expect("chat record");
+        async move {
+            db.write(move |db| {
+                let mut rec = db.read().get_chat(&write_id)?.expect("chat record");
 
-            if let Some(meta) = rec.backend_meta.external_import.as_mut() {
-                meta.last_local_write_at_ms = Some(1);
-            }
+                if let Some(meta) = rec.backend_meta.external_import.as_mut() {
+                    meta.last_local_write_at_ms = Some(1);
+                }
 
-            db.update_chat(
-                &write_id,
-                &ChatRecordPatch {
-                    backend_meta: Some(rec.backend_meta),
-                    ..ChatRecordPatch::default()
-                },
-            )?;
+                db.update_chat(
+                    &write_id,
+                    &ChatRecordPatch {
+                        backend_meta: Some(rec.backend_meta),
+                        ..ChatRecordPatch::default()
+                    },
+                )?;
 
-            Ok(())
-        })
-        .await
-        .unwrap();
-    }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+    };
 
-    ws_view.update(visual_cx, |ws, cx| {
+    expire_last_write(&h.runtime, &chat_id).await;
+
+    ws_view.update(h.visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
     });
-
-    settle_background(visual_cx, 20, 10).await;
+    settle_background(h.visual_cx, 20, 10).await;
 
     assert!(
-        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        h.bounds("external-sync-banner").is_none(),
         "working turn writing to transcript must not show external-sync-banner"
     );
 
@@ -3023,7 +2662,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     }
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
                 s.chats()
                     .iter()
@@ -3036,38 +2675,15 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     );
 
     // 3. Genuine offline external modification BEFORE resume must NOT be swallowed by resume_chat.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.hibernate_chat(&chat_id, cx);
     });
     assert!(
-        pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
+        pump_until(h.visual_cx, |_| !h.runtime.is_chat_live(&chat_id)).await,
         "chat must hibernate before offline external edit"
     );
 
-    {
-        let db = bridge.db_for_test();
-        let write_id = chat_id.clone();
-
-        db.write(move |db| {
-            let mut rec = db.read().get_chat(&write_id)?.expect("chat record");
-
-            if let Some(meta) = rec.backend_meta.external_import.as_mut() {
-                meta.last_local_write_at_ms = Some(1);
-            }
-
-            db.update_chat(
-                &write_id,
-                &ChatRecordPatch {
-                    backend_meta: Some(rec.backend_meta),
-                    ..ChatRecordPatch::default()
-                },
-            )?;
-
-            Ok(())
-        })
-        .await
-        .unwrap();
-    }
+    expire_last_write(&h.runtime, &chat_id).await;
 
     {
         let mut file = fs::OpenOptions::new()
@@ -3083,79 +2699,45 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     }
 
     let resumes_before = resume_writes.load(Ordering::SeqCst);
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.resume_chat(&chat_id, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |_| {
-            resume_writes.load(Ordering::SeqCst) > resumes_before && bridge.is_chat_live(&chat_id)
+        pump_until(h.visual_cx, |_| {
+            resume_writes.load(Ordering::SeqCst) > resumes_before
+                && h.runtime.is_chat_live(&chat_id)
         })
         .await,
         "resumed chat must finish startup"
     );
 
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("external-sync-banner").is_some()
-        })
-        .await,
-        "genuine offline external edit prior to resume must still surface external-sync-banner"
-    );
+    h.wait_visible("external-sync-banner").await;
 
     // 4. Clicking Reload re-hydrates and re-resumes (which writes +2 KB again) without re-triggering banner.
-    click_debug_no_park(visual_cx, "external-sync-reload-btn");
-
-    assert!(
-        pump_until(visual_cx, |vcx| {
-            vcx.debug_bounds("external-sync-banner").is_none()
-        })
-        .await,
-        "reloading live Antigravity chat must keep external-sync-banner hidden after post-reload resume"
-    );
+    h.click_no_park("external-sync-reload-btn");
+    h.wait_hidden("external-sync-banner").await;
 }
 
 #[gpui::test]
 async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_write(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
     let ws_dir = TempDir::new().expect("workspace dir");
-    let bridge =
-        AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
-            .expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let mut h = AppTestHarness::builder()
+        .with_factory(mock_streaming_factory())
+        .mount_ready(cx)
+        .await;
+    let store = h.store();
 
-    let (ws, chat_close, chat_drawer, chat_send) = store.update(visual_cx, |store, cx| {
-        let ws = store
-            .add_workspace(
-                ws_dir.path().to_string_lossy().to_string(),
-                Some("LazyPersist".to_string()),
-                cx,
-            )
-            .expect("add workspace");
-
-        let chat_close = store
-            .create_chat(Some(ws.id.clone()), None, None, cx)
-            .expect("chat_close");
-        let chat_drawer = store
-            .create_chat(Some(ws.id.clone()), None, None, cx)
-            .expect("chat_drawer");
-        let chat_send = store
-            .create_chat(Some(ws.id.clone()), None, None, cx)
-            .expect("chat_send");
-
-        (ws, chat_close, chat_drawer, chat_send)
-    });
-
-    visual_cx.run_until_parked();
+    let ws = h.add_workspace(ws_dir.path(), Some("LazyPersist"));
+    let chat_close = h.create_chat(&ws.id, None, None);
+    let chat_drawer = h.create_chat(&ws.id, None, None);
+    let chat_send = h.create_chat(&ws.id, None, None);
 
     // 1. Newly created empty local chats must NOT write any rows into SQLite `chats`.
     assert!(
-        bridge
+        h.runtime
             .list_workspace_chat_history(&ws.id)
             .await
             .expect("history before writes")
@@ -3164,7 +2746,7 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     );
 
     // 2. Metadata mutations (rename, pin, hibernate/resume) stay in memory without creating a DB row.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store
             .rename_chat(&chat_send.chat_id, Some("Draft Custom Title"), cx)
             .expect("rename unpersisted chat");
@@ -3175,10 +2757,10 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         store.resume_chat(&chat_close.chat_id, cx);
     });
 
-    visual_cx.run_until_parked();
+    h.park();
 
     assert!(
-        bridge
+        h.runtime
             .list_workspace_chat_history(&ws.id)
             .await
             .expect("history after metadata mutations")
@@ -3187,16 +2769,16 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     );
 
     // 3. Closing an unpersisted empty chat removes it from memory without touching SQLite.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store
             .close_chat_tab(&chat_close.chat_id, cx)
             .expect("close unpersisted chat");
     });
 
-    visual_cx.run_until_parked();
+    h.park();
 
     assert!(
-        bridge
+        h.runtime
             .list_workspace_chat_history(&ws.id)
             .await
             .expect("history after closing unpersisted chat")
@@ -3205,19 +2787,20 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     );
 
     // 4. Opening a bound terminal drawer materializes its owning chat first (FK-safe).
-    let drawer = store.update(visual_cx, |store, cx| {
+    let drawer = store.update(h.visual_cx, |store, cx| {
         store
             .open_or_create_chat_drawer(&chat_drawer.chat_id, cx)
             .expect("open drawer on unpersisted chat")
     });
 
-    visual_cx.run_until_parked();
+    h.park();
 
-    bridge.flush_db().await;
+    h.runtime.flush_db().await;
     let drawer_chat_id = chat_drawer.chat_id.clone();
     let drawer_id = drawer.id.clone();
 
-    let (drawer_chat_row, drawer_term_row) = bridge
+    let (drawer_chat_row, drawer_term_row) = h
+        .runtime
         .db_for_test()
         .read(move |db| Ok((db.get_chat(&drawer_chat_id)?, db.get_terminal(&drawer_id)?)))
         .await
@@ -3233,20 +2816,14 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     );
 
     // 5. Sending the first prompt materializes the chat preserving pre-start rename & pin.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.select_chat(&chat_send.chat_id, cx);
     });
-    visual_cx.run_until_parked();
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Persist me now", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.park();
+    h.submit_prompt("Persist me now");
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
                 s.chats()
                     .iter()
@@ -3258,10 +2835,11 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         "first prompt must start session and settle cleanly"
     );
 
-    bridge.flush_db().await;
+    h.runtime.flush_db().await;
     let send_id = chat_send.chat_id.clone();
 
-    let persisted_send = bridge
+    let persisted_send = h
+        .runtime
         .db_for_test()
         .read(move |db| db.get_chat(&send_id))
         .await
@@ -3272,19 +2850,17 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
     assert!(persisted_send.last_activity_at_ms.is_some());
 
     // 6. Resetting via `/new` keeps the fresh replacement chat unpersisted in SQLite.
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("/new", window, cx);
-        composer.submit_current(window, cx);
-    });
-    visual_cx.run_until_parked();
+    h.submit_prompt("/new");
+    h.park();
     let reset_chat_id = store
-        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .read_with(h.visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("replacement chat after /new");
     assert_ne!(reset_chat_id, chat_send.chat_id);
-    bridge.flush_db().await;
+    h.runtime.flush_db().await;
     let reset_check_id = reset_chat_id.clone();
 
-    let reset_row = bridge
+    let reset_row = h
+        .runtime
         .db_for_test()
         .read(move |db| db.get_chat(&reset_check_id))
         .await

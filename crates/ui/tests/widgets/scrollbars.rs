@@ -3,14 +3,72 @@ use std::time::Duration;
 
 use gpui::{
     Context, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseExitEvent,
-    ParentElement, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, TestAppContext, TouchPhase, VisualTestContext,
-    Window, WindowAppearance, div, point, px,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use nmd_ui::{HorizontalScrollArea, ScrollArea, Scrollbar};
 
-struct AutoHideScrollbarTestView {
+use super::common::{
+    advance_clock, assert_idle_frames, click_point, drag_points, init_light_view, mouse_move,
+    require_bounds, scroll_wheel, settle_frames,
+};
+
+struct VerticalScrollbarTestView {
+    id: &'static str,
     scroll_handle: ScrollHandle,
+    edge_inset: Option<Pixels>,
+    delay: Duration,
+    reveal_on_hover: bool,
+}
+
+impl Render for VerticalScrollbarTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut bar = Scrollbar::vertical(self.scroll_handle.clone())
+            .auto_hide(self.delay)
+            .reveal_on_hover(self.reveal_on_hover);
+
+        if let Some(inset) = self.edge_inset {
+            bar = bar.thumb_edge_inset(inset);
+        }
+
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id(self.id)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(div().w_full().h(px(1600.0))),
+            )
+            .child(bar)
+    }
+}
+
+fn find_thumb_quad(
+    visual_cx: &mut VisualTestContext,
+    viewport_width: Pixels,
+    right_margin: f32,
+) -> Option<(f32, f32, f32)> {
+    visual_cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let expected_width = 6.0 * scale;
+        let min_right = (f32::from(viewport_width) - right_margin) * scale;
+
+        window
+            .painted_quads()
+            .iter()
+            .find(|q| {
+                (q.bounds.size.width.0 - expected_width).abs() < 1.0
+                    && q.bounds.right().0 >= min_right
+            })
+            .and_then(|q| {
+                q.background
+                    .as_solid()
+                    .map(|color| (q.bounds.left().0, q.bounds.right().0, color.a))
+            })
+    })
 }
 
 struct NarrowScrollbarTestView {
@@ -38,14 +96,11 @@ impl Render for NarrowScrollbarTestView {
 
 #[gpui::test]
 fn scrollbar_handles_zero_and_narrow_track_bounds_without_panicking(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let (view, visual_cx) = cx.add_window_view(|_window, _cx| NarrowScrollbarTestView {
+    // Zero-height overflowing container previously panicked with clamp(28.0, 1.0).
+    let (view, visual_cx) = init_light_view(cx, |_window, _cx| NarrowScrollbarTestView {
         scroll_handle: ScrollHandle::new(),
         height_px: 0.0,
     });
-
-    // Zero-height overflowing container previously panicked with clamp(28.0, 1.0).
-    visual_cx.run_until_parked();
 
     // Narrow track shorter than MIN_THUMB_LENGTH + insets (36px) must also render safely.
     view.update(visual_cx, |this, cx| {
@@ -55,137 +110,73 @@ fn scrollbar_handles_zero_and_narrow_track_bounds_without_panicking(cx: &mut Tes
     visual_cx.run_until_parked();
 }
 
-impl Render for AutoHideScrollbarTestView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .relative()
-            .size_full()
-            .child(
-                div()
-                    .id("auto-hide-scroll-area")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .child(div().w_full().h(px(1600.0))),
-            )
-            .child(
-                Scrollbar::vertical(self.scroll_handle.clone())
-                    .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
-            )
-    }
-}
-
 #[gpui::test]
 fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let (_view, visual_cx) = cx.add_window_view(|_window, _cx| AutoHideScrollbarTestView {
+    let (_view, visual_cx) = init_light_view(cx, |_window, _cx| VerticalScrollbarTestView {
+        id: "auto-hide-scroll-area",
         scroll_handle: ScrollHandle::new(),
+        edge_inset: None,
+        delay: Scrollbar::DEFAULT_AUTO_HIDE_DELAY,
+        reveal_on_hover: true,
     });
-    visual_cx.run_until_parked();
     let viewport = visual_cx.update(|window, _| window.viewport_size());
-
-    let thumb_alpha = |vcx: &mut VisualTestContext| -> Option<f32> {
-        vcx.update(|window, _| {
-            let scale = window.scale_factor();
-            let expected_width = 6.0 * scale;
-            let min_right = (f32::from(viewport.width) - 6.0) * scale;
-
-            window
-                .painted_quads()
-                .iter()
-                .find(|q| {
-                    (q.bounds.size.width.0 - expected_width).abs() < 1.0
-                        && q.bounds.right().0 >= min_right
-                })
-                .and_then(|q| q.background.as_solid().map(|color| color.a))
-        })
-    };
-
-    let advance_frames = |vcx: &mut VisualTestContext, count: usize, step_ms: u64| {
-        for _ in 0..count {
-            vcx.background_executor
-                .advance_clock(Duration::from_millis(step_ms));
-            let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
-            vcx.run_until_parked();
-        }
+    let thumb_alpha = |vcx: &mut VisualTestContext| {
+        find_thumb_quad(vcx, viewport.width, 6.0).map(|(_, _, alpha)| alpha)
     };
 
     // Hidden by default with zero idle frames.
     assert_eq!(thumb_alpha(visual_cx), None);
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    assert_idle_frames(visual_cx, "hidden scrollbar must not schedule idle frames");
 
     // Wheel scrolling fades the scrollbar in smoothly to full idle alpha.
-    visual_cx.simulate_event(ScrollEvent {
-        position: point(px(120.0), px(120.0)),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
-        modifiers: Modifiers::default(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::default(),
-    });
+    scroll_wheel(
+        visual_cx,
+        point(px(120.0), px(120.0)),
+        point(px(0.0), px(-120.0)),
+        Modifiers::default(),
+    );
 
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 1, 50);
+    settle_frames(visual_cx, 50, 1);
     let mid_fade_in = thumb_alpha(visual_cx).expect("scrollbar should fade in after scroll");
-    advance_frames(visual_cx, 4, 50);
+    settle_frames(visual_cx, 50, 4);
 
     let settled_scroll_alpha = thumb_alpha(visual_cx).expect("scrollbar settled visible");
     assert!(
         mid_fade_in > 0.0 && mid_fade_in < settled_scroll_alpha,
         "scrollbar should ramp up smoothly during fade-in ({mid_fade_in} vs {settled_scroll_alpha})"
     );
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    assert_idle_frames(visual_cx, "settled visible scrollbar must be idle");
 
     // Still visible before 2s timeout, then smoothly fades out once 2s elapses.
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(1500));
-    visual_cx.run_until_parked();
+    advance_clock(visual_cx, Duration::from_millis(1500));
     assert_eq!(thumb_alpha(visual_cx), Some(settled_scroll_alpha));
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(300));
-    visual_cx.run_until_parked();
+    advance_clock(visual_cx, Duration::from_millis(300));
 
     // Even mid-fade, pacing uses a single deduplicated timer instead of busy-waiting on_next_frame.
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
-    advance_frames(visual_cx, 1, 70);
+    assert_idle_frames(visual_cx, "waiting fade timer must not busy-wait frames");
+    settle_frames(visual_cx, 70, 1);
     let mid_fade_out = thumb_alpha(visual_cx).expect("scrollbar should still be fading out");
     assert!(
         mid_fade_out > 0.0 && mid_fade_out < settled_scroll_alpha,
         "scrollbar should fade out smoothly ({mid_fade_out} vs {settled_scroll_alpha})"
     );
-    advance_frames(visual_cx, 6, 70);
+    settle_frames(visual_cx, 70, 6);
 
     assert_eq!(
         thumb_alpha(visual_cx),
         None,
         "scrollbar must hide completely after fade-out finishes"
     );
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+
+    assert_idle_frames(visual_cx, "hidden scrollbar after fade-out must be idle");
 
     // Hovering the right-edge track reveals the scrollbar and keeps it visible beyond 2s.
     let track_pos = point(viewport.width - px(5.0), px(120.0));
-    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 5, 45);
+    mouse_move(visual_cx, track_pos);
+    settle_frames(visual_cx, 45, 5);
     let hover_alpha = thumb_alpha(visual_cx).expect("scrollbar visible while hovered");
     assert!(hover_alpha >= settled_scroll_alpha);
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_secs(3));
-    visual_cx.run_until_parked();
+    advance_clock(visual_cx, Duration::from_secs(3));
 
     assert_eq!(
         thumb_alpha(visual_cx),
@@ -201,97 +192,37 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
     });
 
     visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(2100));
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 8, 60);
+    advance_clock(visual_cx, Duration::from_millis(2100));
+    settle_frames(visual_cx, 60, 8);
     assert_eq!(thumb_alpha(visual_cx), None);
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
+    assert_idle_frames(
+        visual_cx,
+        "scrollbar after mouse exit fade-out must be idle",
     );
-}
-
-struct ScrollOnlyScrollbarTestView {
-    scroll_handle: ScrollHandle,
-}
-
-impl Render for ScrollOnlyScrollbarTestView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .relative()
-            .size_full()
-            .child(
-                div()
-                    .id("scroll-only-area")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .child(div().w_full().h(px(1600.0))),
-            )
-            .child(
-                Scrollbar::vertical(self.scroll_handle.clone())
-                    .thumb_edge_inset(px(1.0))
-                    .auto_hide(Duration::from_secs(1))
-                    .reveal_on_hover(false),
-            )
-    }
 }
 
 #[gpui::test]
 fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hover_while_visible(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let (view, visual_cx) = cx.add_window_view(|_window, _cx| ScrollOnlyScrollbarTestView {
+    let (view, visual_cx) = init_light_view(cx, |_window, _cx| VerticalScrollbarTestView {
+        id: "scroll-only-area",
         scroll_handle: ScrollHandle::new(),
+        edge_inset: Some(px(1.0)),
+        delay: Duration::from_secs(1),
+        reveal_on_hover: false,
     });
-    visual_cx.run_until_parked();
     let viewport = visual_cx.update(|window, _| window.viewport_size());
-
-    let thumb_quad = |vcx: &mut VisualTestContext| -> Option<(f32, f32, f32)> {
-        vcx.update(|window, _| {
-            let scale = window.scale_factor();
-            let expected_width = 6.0 * scale;
-            let min_right = (f32::from(viewport.width) - 4.0) * scale;
-
-            window
-                .painted_quads()
-                .iter()
-                .find(|q| {
-                    (q.bounds.size.width.0 - expected_width).abs() < 1.0
-                        && q.bounds.right().0 >= min_right
-                })
-                .and_then(|q| {
-                    q.background
-                        .as_solid()
-                        .map(|color| (q.bounds.left().0, q.bounds.right().0, color.a))
-                })
-        })
-    };
-
-    let advance_frames = |vcx: &mut VisualTestContext, count: usize, step_ms: u64| {
-        for _ in 0..count {
-            vcx.background_executor
-                .advance_clock(Duration::from_millis(step_ms));
-            let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
-            vcx.run_until_parked();
-        }
-    };
+    let thumb_quad = |vcx: &mut VisualTestContext| find_thumb_quad(vcx, viewport.width, 4.0);
 
     // 1. Hidden at rest with zero idle frames.
     assert_eq!(thumb_quad(visual_cx), None);
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    assert_idle_frames(visual_cx, "hidden scroll-only scrollbar must be idle");
 
     // 2. Hovering or clicking the hidden right-edge track must neither reveal nor jump scroll.
     let track_pos = point(viewport.width - px(4.0), px(220.0));
-    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 4, 50);
+    mouse_move(visual_cx, track_pos);
+    settle_frames(visual_cx, 50, 4);
 
     assert_eq!(
         thumb_quad(visual_cx),
@@ -310,18 +241,16 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     assert_eq!(thumb_quad(visual_cx), None);
 
     // 3. Wheel scrolling fades the thumb in smoothly at the 1px right edge inset.
-    visual_cx.simulate_event(ScrollEvent {
-        position: point(px(120.0), px(120.0)),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
-        modifiers: Modifiers::default(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::default(),
-    });
+    scroll_wheel(
+        visual_cx,
+        point(px(120.0), px(120.0)),
+        point(px(0.0), px(-120.0)),
+        Modifiers::default(),
+    );
 
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 1, 50);
+    settle_frames(visual_cx, 50, 1);
     let (_, _, mid_fade_in) = thumb_quad(visual_cx).expect("thumb fades in after scroll");
-    advance_frames(visual_cx, 4, 50);
+    settle_frames(visual_cx, 50, 4);
 
     let (thumb_left, thumb_right, settled_alpha) =
         thumb_quad(visual_cx).expect("thumb settled visible");
@@ -342,50 +271,38 @@ fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hove
     );
 
     // 4. Hovering while already visible holds the thumb open beyond the 1s delay.
-    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(1500));
-    visual_cx.run_until_parked();
+    mouse_move(visual_cx, track_pos);
+    advance_clock(visual_cx, Duration::from_millis(1500));
     let (_, _, hover_alpha) =
         thumb_quad(visual_cx).expect("hovering an already-visible thumb must hold it open");
     assert!(hover_alpha >= settled_alpha);
 
     // 5. Leaving the track starts the 1s timeout, then smoothly fades out to hidden.
-    visual_cx.simulate_mouse_move(point(px(80.0), px(120.0)), None, Modifiers::none());
-    visual_cx.run_until_parked();
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(750));
-    visual_cx.run_until_parked();
+    mouse_move(visual_cx, point(px(80.0), px(120.0)));
+    advance_clock(visual_cx, Duration::from_millis(750));
     assert!(
         thumb_quad(visual_cx).is_some(),
         "thumb should stay visible before 1s inactivity timeout expires"
     );
 
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(350));
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 1, 70);
+    advance_clock(visual_cx, Duration::from_millis(350));
+    settle_frames(visual_cx, 70, 1);
     let (_, _, mid_fade_out) = thumb_quad(visual_cx).expect("thumb should still be fading out");
     assert!(
         mid_fade_out > 0.0 && mid_fade_out < settled_alpha,
         "thumb should fade out smoothly ({mid_fade_out} vs {settled_alpha})"
     );
 
-    advance_frames(visual_cx, 6, 70);
+    settle_frames(visual_cx, 70, 6);
     assert_eq!(thumb_quad(visual_cx), None);
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0
+    assert_idle_frames(
+        visual_cx,
+        "hidden scroll-only scrollbar after fade-out must be idle",
     );
 
     // 6. Once hidden again, sweeping across the track does not pop the scrollbar back in.
-    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
-    visual_cx.run_until_parked();
-    advance_frames(visual_cx, 3, 50);
+    mouse_move(visual_cx, track_pos);
+    settle_frames(visual_cx, 50, 3);
     assert_eq!(thumb_quad(visual_cx), None);
 }
 
@@ -423,16 +340,14 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
         }
     }
 
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let wide_handle = ScrollHandle::new();
     let fit_handle = ScrollHandle::new();
 
-    let (view, visual_cx) = cx.add_window_view(|_window, _cx| HorizontalHost {
+    let (view, visual_cx) = init_light_view(cx, |_window, _cx| HorizontalHost {
         wide_handle: wide_handle.clone(),
         fit_handle: fit_handle.clone(),
         render_count: Cell::new(0),
     });
-    visual_cx.run_until_parked();
 
     let max_x = f32::from(wide_handle.max_offset().x);
     assert!(
@@ -444,12 +359,8 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
         "180px content inside 300px viewport must not overflow horizontally"
     );
 
-    let wide_bounds = visual_cx
-        .debug_bounds("test-wide-hscroll")
-        .expect("wide HorizontalScrollArea bounds");
-    let fit_bounds = visual_cx
-        .debug_bounds("test-fit-hscroll")
-        .expect("fit HorizontalScrollArea bounds");
+    let wide_bounds = require_bounds(visual_cx, "test-wide-hscroll");
+    let fit_bounds = require_bounds(visual_cx, "test-fit-hscroll");
     assert!(
         f32::from(wide_bounds.size.height) > f32::from(fit_bounds.size.height),
         "overflowing HorizontalScrollArea should reserve bottom scrollbar track height while non-overflowing stays compact"
@@ -467,10 +378,13 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
 
     // 1. Clicking near the right side of the horizontal scrollbar track scrolls right.
     let track_y = wide_bounds.bottom() - px(6.0);
-    let track_right = point(wide_bounds.right() - px(16.0), track_y);
-    visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+
+    click_point(
+        visual_cx,
+        point(wide_bounds.right() - px(16.0), track_y),
+        MouseButton::Left,
+    );
+
     let after_right_click_x = -f32::from(wide_handle.offset().x);
     assert!(
         after_right_click_x > max_x * 0.6,
@@ -478,12 +392,12 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     );
 
     // 2. Dragging the thumb leftwards scrolls back toward the left edge.
-    let drag_start = point(wide_bounds.right() - px(24.0), track_y);
-    let drag_end = point(wide_bounds.left() + px(16.0), track_y);
-    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
-    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    drag_points(
+        visual_cx,
+        point(wide_bounds.right() - px(24.0), track_y),
+        point(wide_bounds.left() + px(16.0), track_y),
+    );
+
     let after_drag_left_x = -f32::from(wide_handle.offset().x);
     assert!(
         after_drag_left_x <= 24.0,
@@ -491,18 +405,16 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     );
 
     // 3. Shift + vertical wheel scrolls horizontally when OS reports vertical delta only.
-    visual_cx.simulate_event(ScrollEvent {
-        position: wide_bounds.center(),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
-        modifiers: Modifiers {
+    scroll_wheel(
+        visual_cx,
+        wide_bounds.center(),
+        point(px(0.0), px(-120.0)),
+        Modifiers {
             shift: true,
             ..Modifiers::none()
         },
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::default(),
-    });
+    );
 
-    visual_cx.run_until_parked();
     let after_shift_wheel_x = -f32::from(wide_handle.offset().x);
     assert!(
         after_shift_wheel_x >= 100.0,
@@ -570,7 +482,6 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
         }
     }
 
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let wide_code_handle = ScrollHandle::new();
     let short_code_handle = ScrollHandle::new();
     let table_handle = ScrollHandle::new();
@@ -580,14 +491,13 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
             .repeat(6),
     );
 
-    let (_view, visual_cx) = cx.add_window_view(|_window, _cx| LayoutModesHost {
+    let (_view, visual_cx) = init_light_view(cx, |_window, _cx| LayoutModesHost {
         wide_code_handle: wide_code_handle.clone(),
         short_code_handle: short_code_handle.clone(),
         table_handle: table_handle.clone(),
         wide_code,
         long_cell,
     });
-    visual_cx.run_until_parked();
 
     let code_max_x = f32::from(wide_code_handle.max_offset().x);
     let short_max_x = f32::from(short_code_handle.max_offset().x);
@@ -606,12 +516,8 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
         "table with w_full().min_w(500) inside 300px viewport must overflow by ~200px without expanding to max-content, got {table_max_x}"
     );
 
-    let wide_code_bounds = visual_cx
-        .debug_bounds("test-wide-code-hscroll")
-        .expect("wide code HorizontalScrollArea bounds");
-    let short_code_bounds = visual_cx
-        .debug_bounds("test-short-code-hscroll")
-        .expect("short code HorizontalScrollArea bounds");
+    let wide_code_bounds = require_bounds(visual_cx, "test-wide-code-hscroll");
+    let short_code_bounds = require_bounds(visual_cx, "test-short-code-hscroll");
 
     assert!(
         f32::from(wide_code_bounds.size.height) > f32::from(short_code_bounds.size.height) + 6.0,
@@ -620,13 +526,15 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
         f32::from(short_code_bounds.size.height)
     );
 
-    let track_right = point(
-        wide_code_bounds.right() - px(16.0),
-        wide_code_bounds.bottom() - px(6.0),
+    click_point(
+        visual_cx,
+        point(
+            wide_code_bounds.right() - px(16.0),
+            wide_code_bounds.bottom() - px(6.0),
+        ),
+        MouseButton::Left,
     );
-    visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+
     assert!(
         -f32::from(wide_code_handle.offset().x) > code_max_x * 0.5,
         "clicking code block horizontal scrollbar track must scroll right"
@@ -647,21 +555,15 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             self.render_count.set(self.render_count.get() + 1);
 
-            let overflow_rows = (0..10).map(|idx| {
-                div()
-                    .w_full()
-                    .h(px(30.0))
-                    .flex_shrink_0()
-                    .child(format!("overflow row {idx}"))
-            });
-
-            let keyed_rows = (0..8).map(|idx| {
-                div()
-                    .w_full()
-                    .h(px(30.0))
-                    .flex_shrink_0()
-                    .child(format!("keyed row {idx}"))
-            });
+            let make_rows = |prefix: &'static str, count: usize| {
+                (0..count).map(move |idx| {
+                    div()
+                        .w_full()
+                        .h(px(30.0))
+                        .flex_shrink_0()
+                        .child(format!("{prefix} row {idx}"))
+                })
+            };
 
             div()
                 .flex()
@@ -674,7 +576,7 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
                         .debug_selector(|| "test-vscroll-overflow".to_string())
                         .max_h(px(120.0))
                         .p(px(8.0))
-                        .children(overflow_rows),
+                        .children(make_rows("overflow", 10)),
                 )
                 .child(
                     ScrollArea::keyed("test-vscroll-fit")
@@ -688,31 +590,23 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
                     ScrollArea::keyed("test-vscroll-keyed-only")
                         .debug_selector(|| "test-vscroll-keyed-only".to_string())
                         .max_h(px(100.0))
-                        .children(keyed_rows),
+                        .children(make_rows("keyed", 8)),
                 )
         }
     }
 
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let overflow_handle = ScrollHandle::new();
     let fit_handle = ScrollHandle::new();
 
-    let (view, visual_cx) = cx.add_window_view(|_window, _cx| VerticalScrollHost {
+    let (view, visual_cx) = init_light_view(cx, |_window, _cx| VerticalScrollHost {
         overflow_handle: overflow_handle.clone(),
         fit_handle: fit_handle.clone(),
         render_count: Cell::new(0),
     });
-    visual_cx.run_until_parked();
 
-    let overflow_bounds = visual_cx
-        .debug_bounds("test-vscroll-overflow")
-        .expect("overflowing keyed ScrollArea bounds");
-    let fit_bounds = visual_cx
-        .debug_bounds("test-vscroll-fit")
-        .expect("fitting keyed ScrollArea bounds");
-    let keyed_only_bounds = visual_cx
-        .debug_bounds("test-vscroll-keyed-only")
-        .expect("internal-handle keyed ScrollArea bounds");
+    let overflow_bounds = require_bounds(visual_cx, "test-vscroll-overflow");
+    let fit_bounds = require_bounds(visual_cx, "test-vscroll-fit");
+    let keyed_only_bounds = require_bounds(visual_cx, "test-vscroll-keyed-only");
 
     assert!(
         (f32::from(overflow_bounds.size.height) - 120.0).abs() <= 1.0,
@@ -751,13 +645,14 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     );
 
     // Clicking the bottom of the vertical scrollbar track must scroll down independently.
-    let track_bottom = point(
-        overflow_bounds.right() - px(6.0),
-        overflow_bounds.bottom() - px(12.0),
+    click_point(
+        visual_cx,
+        point(
+            overflow_bounds.right() - px(6.0),
+            overflow_bounds.bottom() - px(12.0),
+        ),
+        MouseButton::Left,
     );
-    visual_cx.simulate_mouse_down(track_bottom, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(track_bottom, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
 
     let scrolled_y = -f32::from(overflow_handle.offset().y);
     assert!(
@@ -770,13 +665,15 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     );
 
     // Clicking the internal-handle sibling's vertical track must run cleanly without redraw churn.
-    let keyed_track_bottom = point(
-        keyed_only_bounds.right() - px(6.0),
-        keyed_only_bounds.bottom() - px(12.0),
+    click_point(
+        visual_cx,
+        point(
+            keyed_only_bounds.right() - px(6.0),
+            keyed_only_bounds.bottom() - px(12.0),
+        ),
+        MouseButton::Left,
     );
-    visual_cx.simulate_mouse_down(keyed_track_bottom, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(keyed_track_bottom, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+
     let after_interact = view.read_with(visual_cx, |v, _| v.render_count.get());
     visual_cx.run_until_parked();
 

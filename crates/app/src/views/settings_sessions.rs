@@ -1853,92 +1853,75 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
-    use nmd_chat::external_sessions::ExternalScanRootsOverride;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
     use crate::views::settings_dialog::SettingsSection;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn settings_sessions_scan_once_per_entry_or_workspace_change(cx: &mut TestAppContext) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-
-        runtime.set_external_scan_roots_override(Some(ExternalScanRootsOverride {
-            claude_dirs: Some(vec![]),
-            codex_dirs: Some(vec![]),
-            antigravity_dirs: Some(vec![]),
-        }));
-
-        let (view, cx) = mount_main_view(runtime, cx);
-
-        let (store, overlays, dialog) = view.update(cx, |v, cx| {
-            (
-                v.state().clone(),
-                v.overlays().clone(),
-                v.settings_dialog(cx),
-            )
-        });
-        let panel = dialog.update(cx, |d, cx| d.sessions_panel_for_test(cx));
+        let mut h = AppTestHarness::builder()
+            .with_external_scan_roots(None, None)
+            .mount(cx);
+        let store = h.store();
+        let overlays = h.overlays();
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
+        let panel = dialog.update(h.visual_cx, |d, cx| d.sessions_panel_for_test(cx));
 
         let one = TempDir::new().unwrap();
         let two = TempDir::new().unwrap();
-
-        let (first, active) = store.update(cx, |s, cx| {
-            let first = s
-                .add_workspace(one.path().to_string_lossy().into_owned(), None, cx)
-                .unwrap();
-            let second = s
-                .add_workspace(two.path().to_string_lossy().into_owned(), None, cx)
-                .unwrap();
-            s.select_workspace(&second.id, cx);
-
-            (first.id, second.id)
-        });
+        let first = h.add_workspace(one.path(), None).id;
+        let active = h.add_workspace(two.path(), None).id;
+        store.update(h.visual_cx, |s, cx| s.select_workspace(&active, cx));
 
         let scan = |p: &ExternalSessionsSettingsPanel, _: &App| {
             (p.scan_generation, p.target_workspace_id.clone())
         };
-        overlays.update(cx, |o, cx| {
+        overlays.update(h.visual_cx, |o, cx| {
             o.open_external_sessions_settings(Some(first.clone()), cx)
         });
-        cx.run_until_parked();
-        assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
-        overlays.update(cx, |o, cx| {
+        h.park();
+        assert_eq!(panel.read_with(h.visual_cx, scan), (1, Some(first.clone())));
+        overlays.update(h.visual_cx, |o, cx| {
             o.open_external_sessions_settings(Some(first.clone()), cx)
         });
 
-        panel.update(cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             p.activate(Some(first.clone()), false, cx);
         });
 
-        assert_eq!(panel.read_with(cx, scan), (1, Some(first.clone())));
-        overlays.update(cx, |o, cx| {
+        assert_eq!(panel.read_with(h.visual_cx, scan), (1, Some(first.clone())));
+        overlays.update(h.visual_cx, |o, cx| {
             o.open_external_sessions_settings(Some(active.clone()), cx)
         });
 
-        assert_eq!(panel.read_with(cx, scan), (2, Some(active.clone())));
-        panel.update(cx, |p, cx| p.trigger_disk_scan(cx));
-        assert_eq!(panel.read_with(cx, scan), (3, Some(active.clone())));
-        overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
-        overlays.update(cx, |o, cx| {
+        assert_eq!(
+            panel.read_with(h.visual_cx, scan),
+            (2, Some(active.clone()))
+        );
+        panel.update(h.visual_cx, |p, cx| p.trigger_disk_scan(cx));
+        assert_eq!(
+            panel.read_with(h.visual_cx, scan),
+            (3, Some(active.clone()))
+        );
+
+        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
+        overlays.update(h.visual_cx, |o, cx| {
             o.open_external_sessions_settings(Some(first.clone()), cx)
         });
-        assert_eq!(panel.read_with(cx, scan), (4, Some(first)));
-        overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
-        overlays.update(cx, |o, cx| o.open_settings(cx));
-        assert_eq!(panel.read_with(cx, scan), (5, Some(active)));
+        assert_eq!(panel.read_with(h.visual_cx, scan), (4, Some(first)));
+        overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
+        overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
+        assert_eq!(panel.read_with(h.visual_cx, scan), (5, Some(active)));
 
         // A newer target in the same GPUI update supersedes an intermediate request.
-        overlays.update(cx, |o, cx| {
+        overlays.update(h.visual_cx, |o, cx| {
             o.open_external_sessions_settings(Some(WorkspaceId::from("missing")), cx);
             o.open_terminal_settings(cx);
         });
-        assert_eq!(panel.read_with(cx, scan).0, 5);
-        assert!(overlays.read_with(cx, |o, _| {
+        assert_eq!(panel.read_with(h.visual_cx, scan).0, 5);
+        assert!(overlays.read_with(h.visual_cx, |o, _| {
             o.is_settings_section_active(SettingsSection::Terminal)
         }));
     }
@@ -1947,25 +1930,23 @@ mod tests {
     async fn settings_sessions_reselecting_candidate_only_notifies_on_change(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
-
-        let dialog = view.update(cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(cx, |d, cx| d.sessions_panel_for_test(cx));
+        let h = AppTestHarness::new(cx);
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
+        let panel = dialog.update(h.visual_cx, |d, cx| d.sessions_panel_for_test(cx));
 
         let count = Rc::new(Cell::new(0));
         let observed = count.clone();
-        let _sub =
-            cx.update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
+        let _sub = h
+            .visual_cx
+            .update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
         let key = (ProviderType::Codex, ExternalChatId::from("session"));
-        panel.update(cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             p.preview_loading_key = Some(key.clone());
             p.select_candidate(key.clone(), cx);
         });
+
         assert_eq!(count.get(), 1);
-        panel.update(cx, |p, cx| p.select_candidate(key.clone(), cx));
+        panel.update(h.visual_cx, |p, cx| p.select_candidate(key.clone(), cx));
         assert_eq!(count.get(), 1);
     }
 }

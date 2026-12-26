@@ -2,9 +2,8 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{
-    Bounds, Context, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement,
-    Pixels, Render, SharedString, Styled, TestAppContext, VisualTestContext, Window,
-    WindowAppearance, WindowHandle, div, px, size,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
+    TestAppContext, VisualTestContext, Window, WindowHandle, div, px,
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Checkbox, CollapsibleReveal, FileIcon, FileIconId, Radio,
@@ -13,83 +12,11 @@ use nmd_ui::{
     render_rotating_chevron,
 };
 
-fn init_light_window<V: Render + 'static>(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-) -> (WindowHandle<V>, VisualTestContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let window = cx.open_window(size(px(width), px(height)), build);
-    let visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
-    (window, visual_cx)
-}
-
-fn update_view<V: Render + 'static>(
-    window: WindowHandle<V>,
-    visual_cx: &mut VisualTestContext,
-    mutate: impl FnOnce(&mut V, &mut Context<V>),
-) {
-    window
-        .update(visual_cx, |view, _window, cx| {
-            mutate(view, cx);
-            cx.notify();
-        })
-        .expect("update test view");
-
-    visual_cx.run_until_parked();
-}
-
-fn step_frame(visual_cx: &mut VisualTestContext, ms: u64) -> usize {
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(ms));
-    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-    visual_cx.run_until_parked();
-    frames
-}
-
-fn settle_frames(visual_cx: &mut VisualTestContext, step_ms: u64, steps: usize) {
-    for _ in 0..steps {
-        let _ = step_frame(visual_cx, step_ms);
-    }
-}
-
-fn assert_idle_frames(visual_cx: &mut VisualTestContext, msg: &str) {
-    assert_eq!(
-        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "{msg}"
-    );
-}
-
-fn bounds_x(visual_cx: &mut VisualTestContext, selector: &'static str) -> f32 {
-    f32::from(
-        visual_cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
-            .origin
-            .x,
-    )
-}
-
-fn bounds_h(visual_cx: &mut VisualTestContext, selector: &'static str) -> f32 {
-    f32::from(
-        visual_cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
-            .size
-            .height,
-    )
-}
-
-fn click_bounds(visual_cx: &mut VisualTestContext, bounds: Bounds<Pixels>) {
-    let center = bounds.center();
-    visual_cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-}
+use super::common::{
+    advance_clock, assert_idle_frames, bounds_h, bounds_x, click_bounds, init_dark_window,
+    init_light_view, init_light_window, mouse_down_selector, require_bounds, settle_frames,
+    step_frame, update_view,
+};
 
 fn assert_spring_forward<V: Render + 'static>(
     window: WindowHandle<V>,
@@ -298,9 +225,7 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
         "initial SegmentedControl mount must start settled",
     );
 
-    let initial_pill = visual_cx
-        .debug_bounds("segmented-pill:anim-seg")
-        .expect("initial segmented pill bounds");
+    let initial_pill = require_bounds(&mut visual_cx, "segmented-pill:anim-seg");
     let (x0, w0) = (
         f32::from(initial_pill.origin.x),
         f32::from(initial_pill.size.width),
@@ -313,9 +238,7 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
         (40, 450),
         |view, _| view.selected = 1,
         |vcx| {
-            let mid_pill = vcx
-                .debug_bounds("segmented-pill:anim-seg")
-                .expect("mid-flight segmented pill bounds");
+            let mid_pill = require_bounds(vcx, "segmented-pill:anim-seg");
             let mid_x = f32::from(mid_pill.origin.x);
             let mid_w = f32::from(mid_pill.size.width);
             mid_x_cell.set(mid_x);
@@ -330,9 +253,7 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
             );
         },
         |vcx| {
-            let settled_pill = vcx
-                .debug_bounds("segmented-pill:anim-seg")
-                .expect("settled segmented pill bounds");
+            let settled_pill = require_bounds(vcx, "segmented-pill:anim-seg");
             let x1 = f32::from(settled_pill.origin.x);
             let w1 = f32::from(settled_pill.size.width);
 
@@ -353,9 +274,7 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
         &mut visual_cx,
         |view, _| view.selected = 0,
         |vcx| {
-            let snapped_pill = vcx
-                .debug_bounds("segmented-pill:anim-seg")
-                .expect("snapped segmented pill bounds");
+            let snapped_pill = require_bounds(vcx, "segmented-pill:anim-seg");
 
             assert!(
                 (f32::from(snapped_pill.origin.x) - x0).abs() < 0.5,
@@ -395,26 +314,17 @@ impl Render for SegmentedStableWidthView {
 
 #[gpui::test]
 fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let window = cx.add_window(|_window, _cx| SegmentedStableWidthView { selected: 0 });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
+    let (window, mut visual_cx) = init_light_window(cx, 600.0, 120.0, |_, _| {
+        SegmentedStableWidthView { selected: 0 }
+    });
 
-    let item0_before = visual_cx
-        .debug_bounds("segmented-item:stable-seg:0")
-        .expect("item 0 bounds before toggle");
-    let item1_before = visual_cx
-        .debug_bounds("segmented-item:stable-seg:1")
-        .expect("item 1 bounds before toggle");
+    let item0_before = require_bounds(&mut visual_cx, "segmented-item:stable-seg:0");
+    let item1_before = require_bounds(&mut visual_cx, "segmented-item:stable-seg:1");
 
     update_view(window, &mut visual_cx, |view, _| view.selected = 1);
 
-    let item0_after = visual_cx
-        .debug_bounds("segmented-item:stable-seg:0")
-        .expect("item 0 bounds after toggle");
-    let item1_after = visual_cx
-        .debug_bounds("segmented-item:stable-seg:1")
-        .expect("item 1 bounds after toggle");
+    let item0_after = require_bounds(&mut visual_cx, "segmented-item:stable-seg:0");
+    let item1_after = require_bounds(&mut visual_cx, "segmented-item:stable-seg:1");
     assert_eq!(item0_before.origin.x, item0_after.origin.x);
     assert_eq!(item0_before.size.width, item0_after.size.width);
     assert_eq!(item1_before.origin.x, item1_after.origin.x);
@@ -425,8 +335,6 @@ fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut 
 fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     struct RevealHarness {
         disclosure: AnimatedDisclosureSet,
     }
@@ -474,11 +382,9 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         }
     }
 
-    let window = cx.add_window(|_window, _cx| RevealHarness {
+    let (window, mut visual_cx) = init_light_window(cx, 400.0, 260.0, |_, _| RevealHarness {
         disclosure: AnimatedDisclosureSet::new(),
     });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
     assert!(visual_cx.debug_bounds("reveal-test-wrapper").is_none());
 
     let toggle = |vcx: &mut VisualTestContext| {
@@ -566,8 +472,6 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
 
 #[gpui::test]
 fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
     struct StepperHarness {
         value: i32,
     }
@@ -599,29 +503,18 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
         }
     }
 
-    let (view, visual_cx) = cx.add_window_view(|_window, _cx| StepperHarness { value: 14 });
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = init_light_view(cx, |_window, _cx| StepperHarness { value: 14 });
     assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
-    let dec_before = visual_cx
-        .debug_bounds("test-stepper-dec")
-        .expect("dec button bounds");
-    let inc_before = visual_cx
-        .debug_bounds("test-stepper-inc")
-        .expect("inc button bounds");
+    let dec_before = require_bounds(visual_cx, "test-stepper-dec");
+    let inc_before = require_bounds(visual_cx, "test-stepper-inc");
 
     // Click `+` twice at the same screen coordinate: the second click must still hit `+`.
     click_bounds(visual_cx, inc_before);
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 15);
 
-    let reset_bounds = visual_cx
-        .debug_bounds("test-stepper-reset")
-        .expect("reset button should appear after value changes");
-    let dec_after = visual_cx
-        .debug_bounds("test-stepper-dec")
-        .expect("dec button bounds after increment");
-    let inc_after = visual_cx
-        .debug_bounds("test-stepper-inc")
-        .expect("inc button bounds after increment");
+    let reset_bounds = require_bounds(visual_cx, "test-stepper-reset");
+    let dec_after = require_bounds(visual_cx, "test-stepper-dec");
+    let inc_after = require_bounds(visual_cx, "test-stepper-inc");
     assert!(reset_bounds.right() < dec_after.left());
     assert!((dec_after.origin.x - dec_before.origin.x).abs() < px(0.5));
     assert!((inc_after.origin.x - inc_before.origin.x).abs() < px(0.5));
@@ -653,10 +546,7 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
         }
     }
 
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Dark);
-        clear_file_icon_cache(cx);
-    });
+    cx.update(clear_file_icon_cache);
 
     let icons = vec![
         FileIconId::from_file_path("src/main.rs"),
@@ -666,12 +556,15 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
         FileIconId::from_file_path("unknown.no_such_ext"),
     ];
 
-    let (first_view, first_cx) = cx.add_window_view(|_window, _cx| FileIconShowcase {
-        render_count: Cell::new(0),
-        icons: icons.clone(),
-    });
-    first_cx.run_until_parked();
-    let settled = first_view.read_with(first_cx, |v, _| v.render_count.get());
+    let (first_window, first_cx) =
+        init_dark_window(cx, 320.0, 120.0, |_window, _cx| FileIconShowcase {
+            render_count: Cell::new(0),
+            icons: icons.clone(),
+        });
+
+    let settled = first_window
+        .read_with(&first_cx, |v, _| v.render_count.get())
+        .expect("read render count");
     assert_eq!(
         settled, 2,
         "4 distinct uncached FileIcons in one frame must coalesce into 1 initial render + 1 batched redraw"
@@ -679,21 +572,25 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
     first_cx.run_until_parked();
 
     assert_eq!(
-        first_view.read_with(first_cx, |v, _| v.render_count.get()),
+        first_window
+            .read_with(&first_cx, |v, _| v.render_count.get())
+            .expect("read settled render count"),
         settled,
         "FileIcon must settle with zero idle redraws once rasterized"
     );
 
     // A second view rendering the same already-cached icons must hit the cache synchronously
     // with a single render pass and zero follow-up invalidations.
-    let (second_view, second_cx) = cx.add_window_view(|_window, _cx| FileIconShowcase {
-        render_count: Cell::new(0),
-        icons,
-    });
-    second_cx.run_until_parked();
+    let (second_window, mut second_cx) =
+        init_dark_window(cx, 320.0, 120.0, |_window, _cx| FileIconShowcase {
+            render_count: Cell::new(0),
+            icons,
+        });
 
     assert_eq!(
-        second_view.read_with(second_cx, |v, _| v.render_count.get()),
+        second_window
+            .read_with(&second_cx, |v, _| v.render_count.get())
+            .expect("read cached render count"),
         1,
         "cached FileIcon sprites must render synchronously in one pass without extra redraws"
     );
@@ -766,16 +663,8 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
             .is_none()
     );
 
-    let mouse_down = |vcx: &mut VisualTestContext, selector: &'static str| {
-        let bounds = vcx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing bounds for {selector}"));
-        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-    };
-
     // Open first select by clicking its trigger.
-    mouse_down(&mut visual_cx, "auto-select-a");
+    mouse_down_selector(&mut visual_cx, "auto-select-a");
     assert!(visual_cx.read(|cx| is_select_open("auto-select-a", cx)));
     assert!(
         visual_cx
@@ -784,7 +673,7 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
     );
 
     // Select option 1 ("beta") -> updates value and closes menu.
-    mouse_down(&mut visual_cx, "select-item:auto-select-a:1");
+    mouse_down_selector(&mut visual_cx, "select-item:auto-select-a:1");
 
     assert_eq!(
         window
@@ -795,10 +684,10 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
     assert!(visual_cx.read(|cx| !has_active_select(cx)));
 
     // Open select A, then open select B -> A closes automatically and only B is active.
-    mouse_down(&mut visual_cx, "auto-select-a");
+    mouse_down_selector(&mut visual_cx, "auto-select-a");
     assert!(visual_cx.read(|cx| is_select_open("auto-select-a", cx)));
 
-    mouse_down(&mut visual_cx, "auto-select-b");
+    mouse_down_selector(&mut visual_cx, "auto-select-b");
     assert!(visual_cx.read(|cx| !is_select_open("auto-select-a", cx)));
     assert!(visual_cx.read(|cx| is_select_open("auto-select-b", cx)));
 
@@ -808,10 +697,7 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
     assert!(!visual_cx.update(|_window, cx| dismiss_active_select(cx)));
 
     // Wait for exit animation to unmount the menu cleanly.
-    visual_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(200));
-    visual_cx.run_until_parked();
+    advance_clock(&mut visual_cx, Duration::from_millis(200));
 
     assert!(
         visual_cx

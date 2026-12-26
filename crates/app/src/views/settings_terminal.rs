@@ -1124,25 +1124,19 @@ fn truncate_profile_name(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn terminal_profile_reselection_keeps_unsaved_draft(cx: &mut TestAppContext) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
+        let mut h = AppTestHarness::new(cx);
+        let overlays = h.overlays();
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
+        let panel = dialog.update(h.visual_cx, |d, cx| d.terminal_panel_for_test(cx));
+        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
 
-        let (overlays, dialog) =
-            view.update(cx, |v, cx| (v.overlays().clone(), v.settings_dialog(cx)));
-        let panel = dialog.update(cx, |d, cx| d.terminal_panel_for_test(cx));
-        overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
-
-        panel.update(cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             p.create_new_profile(cx);
             let draft = p.draft.as_mut().unwrap();
             let id = draft.profile_id.clone();
@@ -1166,8 +1160,8 @@ mod tests {
             assert_eq!(p.draft.as_ref().unwrap().profile_id, id);
         });
 
-        overlays.update(cx, |o, cx| o.open_terminal_settings(cx));
-        panel.read_with(cx, |p, _| assert!(p.draft.is_some()));
+        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
+        panel.read_with(h.visual_cx, |p, _| assert!(p.draft.is_some()));
     }
 
     #[test]
@@ -1233,23 +1227,16 @@ mod tests {
 
     #[gpui::test]
     async fn terminal_profile_hide_return_path_cancel_and_save_failure(cx: &mut TestAppContext) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, visual_cx) = mount_main_view(runtime, cx);
+        let mut h = AppTestHarness::new(cx);
+        let store = h.store();
+        let overlays = h.overlays();
+        let settings_dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
+        let panel = settings_dialog.update(h.visual_cx, |d, cx| d.terminal_panel_for_test(cx));
+        let chosen_cwd = h.temp_dir.path().join("work");
+        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
+        h.park();
 
-        let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
-            (
-                v.state().clone(),
-                v.overlays().clone(),
-                v.settings_dialog(cx),
-            )
-        });
-        let panel = settings_dialog.update(visual_cx, |d, cx| d.terminal_panel_for_test(cx));
-        overlays.update(visual_cx, |o, cx| o.open_terminal_settings(cx));
-        visual_cx.run_until_parked();
-
-        let (profile_id, cmd_input, cwd_input) = panel.update(visual_cx, |p, cx| {
+        let (profile_id, cmd_input, cwd_input) = panel.update(h.visual_cx, |p, cx| {
             p.create_new_profile(cx);
             let draft = p.draft.as_mut().unwrap();
             draft
@@ -1269,25 +1256,25 @@ mod tests {
             )
         });
 
-        // Leaving and returning closes popovers while keeping unsaved explicit-save draft edits.
-        settings_dialog.update(visual_cx, |dlg, cx| {
+        // Leaving and returning closes popovers while keeping unsaved manual-save draft edits.
+        settings_dialog.update(h.visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::General, cx);
         });
-        visual_cx.run_until_parked();
+        h.park();
 
-        panel.read_with(visual_cx, |p, cx| {
+        panel.read_with(h.visual_cx, |p, cx| {
             assert_eq!(
                 p.draft.as_ref().unwrap().name_input.read(cx).text(),
                 "Unsaved Profile"
             );
         });
 
-        settings_dialog.update(visual_cx, |dlg, cx| {
+        settings_dialog.update(h.visual_cx, |dlg, cx| {
             dlg.set_section_for_test(SettingsSection::Terminal, cx);
         });
-        visual_cx.run_until_parked();
+        h.park();
 
-        panel.read_with(visual_cx, |p, cx| {
+        panel.read_with(h.visual_cx, |p, cx| {
             assert_eq!(p.draft.as_ref().unwrap().profile_id, profile_id);
             assert_eq!(
                 p.draft.as_ref().unwrap().name_input.read(cx).text(),
@@ -1296,67 +1283,66 @@ mod tests {
         });
 
         // Canceling the path picker leaves command & cwd untouched without modifying store.
-        let rev_before_browse = store.read_with(visual_cx, |s, _| s.settings_revision());
-        panel.update(visual_cx, |p, cx| p.browse_command_path(cx));
-        assert!(visual_cx.did_prompt_for_paths());
+        let rev_before_browse = store.read_with(h.visual_cx, |s, _| s.settings_revision());
+        panel.update(h.visual_cx, |p, cx| p.browse_command_path(cx));
+        assert!(h.visual_cx.did_prompt_for_paths());
 
-        visual_cx.simulate_path_prompt_response(|_| None);
-        visual_cx.run_until_parked();
+        h.visual_cx.simulate_path_prompt_response(|_| None);
+        h.park();
         assert_eq!(
-            cmd_input.read_with(visual_cx, |i, _| i.text().to_string()),
+            cmd_input.read_with(h.visual_cx, |i, _| i.text().to_string()),
             "/bin/sh"
         );
         assert_eq!(
-            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            store.read_with(h.visual_cx, |s, _| s.settings_revision()),
             rev_before_browse
         );
 
-        let chosen_cwd = dir.path().join("work");
-        panel.update(visual_cx, |p, cx| p.browse_starting_directory(cx));
+        panel.update(h.visual_cx, |p, cx| p.browse_starting_directory(cx));
 
-        assert!(visual_cx.did_prompt_for_paths());
-        visual_cx.simulate_path_prompt_response({
+        assert!(h.visual_cx.did_prompt_for_paths());
+        h.visual_cx.simulate_path_prompt_response({
             let chosen = chosen_cwd.clone();
             move |_| Some(vec![chosen])
         });
-        visual_cx.run_until_parked();
+        h.park();
 
         assert_eq!(
-            cwd_input.read_with(visual_cx, |i, _| i.text().to_string()),
+            cwd_input.read_with(h.visual_cx, |i, _| i.text().to_string()),
             chosen_cwd.to_string_lossy()
         );
         assert_eq!(
-            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            store.read_with(h.visual_cx, |s, _| s.settings_revision()),
             rev_before_browse
         );
 
         // Save failure on empty command sets validation_error and preserves the rest of the draft.
-        cmd_input.update(visual_cx, |input, cx| input.set_value("   ", cx));
+        cmd_input.update(h.visual_cx, |input, cx| input.set_value("   ", cx));
 
-        panel.update(visual_cx, |p, cx| p.save_draft(cx));
-        visual_cx.run_until_parked();
+        panel.update(h.visual_cx, |p, cx| p.save_draft(cx));
+        h.park();
 
-        panel.read_with(visual_cx, |p, cx| {
+        panel.read_with(h.visual_cx, |p, cx| {
             let draft = p.draft.as_ref().unwrap();
             assert!(draft.validation_error.is_some());
             assert_eq!(draft.name_input.read(cx).text(), "Unsaved Profile");
         });
 
         assert_eq!(
-            store.read_with(visual_cx, |s, _| s.settings_revision()),
+            store.read_with(h.visual_cx, |s, _| s.settings_revision()),
             rev_before_browse
         );
 
         // Fixing command clears validation_error and persists the profile.
-        cmd_input.update(visual_cx, |input, cx| input.set_value("/bin/zsh", cx));
+        cmd_input.update(h.visual_cx, |input, cx| input.set_value("/bin/zsh", cx));
 
-        panel.update(visual_cx, |p, cx| p.save_draft(cx));
-        visual_cx.run_until_parked();
-        panel.read_with(visual_cx, |p, _| {
+        panel.update(h.visual_cx, |p, cx| p.save_draft(cx));
+        h.park();
+        panel.read_with(h.visual_cx, |p, _| {
             assert!(p.draft.as_ref().unwrap().validation_error.is_none());
         });
 
-        let saved = store.read_with(visual_cx, |s, _| {
+        let saved = store.read_with(h.visual_cx, |s, _| {
             s.preferences()
                 .terminal
                 .profiles

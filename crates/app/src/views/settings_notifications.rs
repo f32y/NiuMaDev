@@ -659,32 +659,21 @@ mod tests {
         MobilePushQuietHoursPatch, QUIET_HOURS_WEEKDAYS_ALL, QUIET_HOURS_WEEKDAYS_WEEKENDS,
         QUIET_HOURS_WEEKDAYS_WORKDAYS,
     };
-    use tempfile::TempDir;
 
-    use crate::app_runtime::AppRuntime;
     use crate::views::settings_dialog::SettingsSection;
-    use crate::views::test_support::{init_test_app, mount_main_view, wait_for_runtime};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn notifications_panel_edits_minute_precision_quiet_hours_and_weekdays(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().expect("temp dir");
-        let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
-        let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
-        wait_for_runtime(&runtime, visual_cx).await;
+        let mut h = AppTestHarness::builder().mount_ready(cx).await;
+        let store = h.store();
+        let overlays = h.overlays();
+        let dialog = h.open_settings_section(SettingsSection::Notifications);
+        let panel = dialog.update(h.visual_cx, |d, cx| d.notifications_panel_for_test(cx));
 
-        let (store, overlays, dialog) = view.update(visual_cx, |v, cx| {
-            (v.store.clone(), v.overlays().clone(), v.settings_dialog(cx))
-        });
-        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-        let panel = dialog.update(visual_cx, |d, cx| {
-            d.set_section_for_test(SettingsSection::Notifications, cx);
-            d.notifications_panel_for_test(cx)
-        });
-
-        store.update(visual_cx, |s, cx| {
+        store.update(h.visual_cx, |s, cx| {
             s.update_prefs(
                 |p| {
                     p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
@@ -697,30 +686,30 @@ mod tests {
             );
         });
 
-        let (start_input, end_input) = panel.read_with(visual_cx, |p, _| p.test_time_inputs());
+        let (start_input, end_input) = panel.read_with(h.visual_cx, |p, _| p.test_time_inputs());
 
         // Type exact-to-the-minute times including full-width colon via simulated keyboard input.
-        start_input.update_in(visual_cx, |input, window, cx| {
+        start_input.update_in(h.visual_cx, |input, window, cx| {
             input.clear(window, cx);
             let handle = input.focus_handle(cx);
             window.focus(&handle, cx);
         });
 
-        visual_cx.simulate_input("22:45");
-        visual_cx.simulate_keystrokes("enter");
-        visual_cx.run_until_parked();
+        h.visual_cx.simulate_input("22:45");
+        h.visual_cx.simulate_keystrokes("enter");
+        h.park();
 
-        end_input.update_in(visual_cx, |input, window, cx| {
+        end_input.update_in(h.visual_cx, |input, window, cx| {
             input.clear(window, cx);
             let handle = input.focus_handle(cx);
             window.focus(&handle, cx);
         });
 
-        visual_cx.simulate_input("7：15");
-        visual_cx.simulate_keystrokes("enter");
-        visual_cx.run_until_parked();
+        h.visual_cx.simulate_input("7：15");
+        h.visual_cx.simulate_keystrokes("enter");
+        h.park();
 
-        let quiet = store.read_with(visual_cx, |s, _| {
+        let quiet = store.read_with(h.visual_cx, |s, _| {
             s.preferences().notify_mobile_push_quiet_hours
         });
         assert!(quiet.enabled);
@@ -728,42 +717,42 @@ mod tests {
         assert_eq!(quiet.end_minute, 7 * 60 + 15);
         assert_eq!(quiet.weekdays, QUIET_HOURS_WEEKDAYS_WORKDAYS);
         assert_eq!(
-            end_input.read_with(visual_cx, |i, _| i.text().to_string()),
+            end_input.read_with(h.visual_cx, |i, _| i.text().to_string()),
             "07:15"
         );
 
         // Invalid input flags error state and reverts cleanly on Escape without closing Settings.
-        start_input.update_in(visual_cx, |input, window, cx| {
+        start_input.update_in(h.visual_cx, |input, window, cx| {
             input.clear(window, cx);
             let handle = input.focus_handle(cx);
             window.focus(&handle, cx);
         });
 
-        visual_cx.simulate_input("25:99");
-        visual_cx.run_until_parked();
-        assert!(panel.read_with(visual_cx, |p, _| p.has_invalid_time_input_for_test()));
-        visual_cx.simulate_keystrokes("escape");
-        visual_cx.run_until_parked();
-        assert!(!panel.read_with(visual_cx, |p, _| p.has_invalid_time_input_for_test()));
-        assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+        h.visual_cx.simulate_input("25:99");
+        h.park();
+        assert!(panel.read_with(h.visual_cx, |p, _| p.has_invalid_time_input_for_test()));
+        h.visual_cx.simulate_keystrokes("escape");
+        h.park();
+        assert!(!panel.read_with(h.visual_cx, |p, _| p.has_invalid_time_input_for_test()));
+        assert!(overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()));
         assert_eq!(
-            start_input.read_with(visual_cx, |i, _| i.text().to_string()),
+            start_input.read_with(h.visual_cx, |i, _| i.text().to_string()),
             "22:45"
         );
 
         // Arrow stepping adjusts by exact minutes and wraps across midnight.
-        panel.update(visual_cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             p.step_time_slot_for_test(false, 15, cx);
             p.step_time_slot_for_test(true, -1, cx);
         });
-        let quiet_stepped = store.read_with(visual_cx, |s, _| {
+        let quiet_stepped = store.read_with(h.visual_cx, |s, _| {
             s.preferences().notify_mobile_push_quiet_hours
         });
         assert_eq!(quiet_stepped.start_minute, 23 * 60);
         assert_eq!(quiet_stepped.end_minute, 7 * 60 + 14);
 
         // Weekday presets and toggles persist cleanly.
-        store.update(visual_cx, |s, cx| {
+        store.update(h.visual_cx, |s, cx| {
             s.update_prefs(
                 |p| {
                     p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
@@ -777,14 +766,14 @@ mod tests {
 
         assert_eq!(
             store
-                .read_with(visual_cx, |s, _| s
+                .read_with(h.visual_cx, |s, _| s
                     .preferences()
                     .notify_mobile_push_quiet_hours)
                 .weekdays,
             QUIET_HOURS_WEEKDAYS_WEEKENDS
         );
 
-        store.update(visual_cx, |s, cx| {
+        store.update(h.visual_cx, |s, cx| {
             s.update_prefs(
                 |p| {
                     p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
@@ -798,7 +787,7 @@ mod tests {
 
         assert_eq!(
             store
-                .read_with(visual_cx, |s, _| s
+                .read_with(h.visual_cx, |s, _| s
                     .preferences()
                     .notify_mobile_push_quiet_hours)
                 .weekdays,

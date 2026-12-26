@@ -1,3 +1,4 @@
+use std::array;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -93,26 +94,40 @@ impl AgentClientFactory for InMemoryAcpFactory {
     }
 }
 
+struct AcpSessionTx<'a> {
+    conn: &'a ConnectionTo<Client>,
+    sid: &'a str,
+}
+
+impl<'a> AcpSessionTx<'a> {
+    fn raw(&self, update: Value) -> Result<(), AcpError> {
+        let notif = UntypedMessage::new(
+            "session/update",
+            json!({ "sessionId": self.sid, "update": update }),
+        )?;
+        self.conn.send_notification(notif)
+    }
+
+    fn text(&self, update_kind: &str, text: &str) -> Result<(), AcpError> {
+        self.raw(
+            json!({ "sessionUpdate": update_kind, "content": { "type": "text", "text": text } }),
+        )
+    }
+
+    fn msg(&self, text: &str) -> Result<(), AcpError> {
+        self.text("agent_message_chunk", text)
+    }
+}
+
 fn spawn_fake_acp_agent<R, W>(incoming: R, outgoing: W, state: Arc<Mutex<FakeAgentState>>)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let transport = ByteStreams::new(outgoing.compat_write(), incoming.compat());
-
-    let (s_init, s_new, s_resume, s_fork) = (
-        Arc::clone(&state),
-        Arc::clone(&state),
-        Arc::clone(&state),
-        Arc::clone(&state),
-    );
-
-    let (s_prompt, s_cancel, s_mode, s_config) = (
-        Arc::clone(&state),
-        Arc::clone(&state),
-        Arc::clone(&state),
-        state,
-    );
+    let [s_init, s_new, s_resume, s_fork, s_prompt, s_cancel, s_mode] =
+        array::from_fn(|_| Arc::clone(&state));
+    let s_config = state;
 
     tokio::spawn(async move {
         let _ = Agent
@@ -181,18 +196,18 @@ where
             )
             .on_receive_request(
                 async move |req: acp::ResumeSessionRequest, responder, _conn| {
-                    {
-                        let mut guard = s_resume.lock();
-                        guard
-                            .resume_session_additional_dirs
-                            .push(req.additional_directories.clone());
+                    let mut guard = s_resume.lock();
+                    guard
+                        .resume_session_additional_dirs
+                        .push(req.additional_directories.clone());
 
-                        capture_builtin_mcp_endpoint(
-                            &mut guard,
-                            req.session_id.0.as_ref(),
-                            &req.mcp_servers,
-                        );
-                    }
+                    capture_builtin_mcp_endpoint(
+                        &mut guard,
+                        req.session_id.0.as_ref(),
+                        &req.mcp_servers,
+                    );
+
+                    drop(guard);
 
                     responder.respond(acp::ResumeSessionResponse::new())
                 },
@@ -218,10 +233,8 @@ where
                     };
 
                     match result {
-                        Ok(forked_id) => {
-                            responder.respond(acp::ForkSessionResponse::new(forked_id))
-                        }
-                        Err(error) => responder.respond_with_error(error),
+                        Ok(id) => responder.respond(acp::ForkSessionResponse::new(id)),
+                        Err(err) => responder.respond_with_error(err),
                     }
                 },
                 on_receive_request!(),
@@ -278,16 +291,14 @@ where
                     let state_ref = Arc::clone(&s_prompt);
                     let conn = connection.clone();
 
-                    let cancel_rx = if scenario == "slow_cancel" {
+                    let cancel_rx = (scenario == "slow_cancel").then(|| {
                         let (tx, rx) = oneshot::channel::<()>();
                         state_ref
                             .lock()
                             .cancel_waiters
                             .insert(session_id.to_string(), tx);
-                        Some(rx)
-                    } else {
-                        None
-                    };
+                        rx
+                    });
 
                     connection.spawn(async move {
                         handle_fake_prompt(
@@ -334,227 +345,172 @@ async fn handle_fake_prompt(
     cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<(), AcpError> {
     let sid = session_id.to_string();
+    let tx = AcpSessionTx {
+        conn: &connection,
+        sid: &sid,
+    };
 
-    if scenario == "auth_error" {
-        return responder.respond_with_error(AcpError::new(-32000, "Sign in required"));
+    if let Some(next_title) = scenario.strip_prefix("title_update:") {
+        tx.msg(&format!("reply for {next_title}"))?;
+
+        tx.raw(json!({
+            "sessionUpdate": "session_info_update",
+            "title": next_title,
+            "updatedAt": "2026-12-09T07:00:00Z"
+        }))?;
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
     }
 
-    if scenario == "stream_and_tools" {
-        for chunk in ["Plan ", "step ", "1."] {
-            send_text_update(&connection, &sid, "agent_thought_chunk", chunk)?;
-        }
+    match scenario {
+        "auth_error" => responder.respond_with_error(AcpError::new(-32000, "Sign in required")),
+        "stream_and_tools" => {
+            for chunk in ["Plan ", "step ", "1."] {
+                tx.text("agent_thought_chunk", chunk)?;
+            }
 
-        // Send an unknown future sessionUpdate to prove tolerant handling never fails the stream.
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({ "sessionUpdate": "future_unknown_variant_v99", "payload": { "x": 42 } }),
-        )?;
-
-        for i in 0..25 {
-            send_text_update(
-                &connection,
-                &sid,
-                "agent_message_chunk",
-                &format!("tok{i} "),
+            // Send an unknown future sessionUpdate to prove tolerant handling never fails the stream.
+            tx.raw(
+                json!({ "sessionUpdate": "future_unknown_variant_v99", "payload": { "x": 42 } }),
             )?;
-        }
 
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({
+            for i in 0..25 {
+                tx.msg(&format!("tok{i} "))?;
+            }
+
+            tx.raw(json!({
                 "sessionUpdate": "plan",
                 "entries": [
                     { "content": "Inspect workspace", "status": "completed", "priority": "high" },
                     { "content": "Run tests", "status": "in_progress", "priority": "medium" }
                 ]
-            }),
-        )?;
+            }))?;
 
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({ "sessionUpdate": "usage_update", "used": 1200, "size": 200000 }),
-        )?;
+            tx.raw(json!({ "sessionUpdate": "usage_update", "used": 1200, "size": 200000 }))?;
 
-        return responder.respond(prompt_response_with_usage("end_turn", 400, 100, 500));
-    }
+            responder.respond(prompt_response_with_usage("end_turn", 400, 100, 500))
+        }
+        "mcp_roundtrip" => {
+            let Some((url, token)) = state.lock().mcp_endpoints.get(&sid).cloned() else {
+                return responder.respond_with_internal_error("Missing built-in MCP endpoint");
+            };
 
-    if scenario == "mcp_roundtrip" {
-        let Some((url, token)) = state.lock().mcp_endpoints.get(&sid).cloned() else {
-            return responder.respond_with_internal_error("Missing built-in MCP endpoint");
-        };
-
-        let call_payload = json!({
-            "jsonrpc": "2.0",
-            "id": 99,
-            "method": "tools/call",
-            "params": {
-                "name": HTML_RENDER_TOOL_NAME,
-                "arguments": {
-                    "title": "Sales Chart",
-                    "html": "<html><body><h1>Sales</h1></body></html>",
-                    "height": 420
+            let call_payload = json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": {
+                    "name": HTML_RENDER_TOOL_NAME,
+                    "arguments": {
+                        "title": "Sales Chart",
+                        "html": "<html><body><h1>Sales</h1></body></html>",
+                        "height": 420
+                    }
                 }
-            }
-        });
+            });
 
-        let mcp_reply = post_mcp_loopback_request(&url, &token, &call_payload)
-            .await
-            .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
-        let text_out = mcp_reply["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
+            let mcp_reply = post_mcp_loopback_request(&url, &token, &call_payload)
+                .await
+                .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
+            let text_out = mcp_reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
 
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({
+            tx.raw(json!({
                 "sessionUpdate": "tool_call",
                 "toolCallId": "tc-html-1",
                 "name": "niumadev_ui__html_render",
                 "title": "Render HTML",
                 "kind": "other",
                 "status": "in_progress"
-            }),
-        )?;
+            }))?;
 
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({
+            tx.raw(json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "tc-html-1",
                 "status": "completed",
                 "content": [{ "type": "text", "text": text_out }]
-            }),
-        )?;
+            }))?;
 
-        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
-    }
-
-    if scenario == "permission_only" {
-        let chosen = request_permission(
-            &connection,
-            &session_id,
-            "tc-exec-full",
-            "Run cargo check",
-            true,
-        )
-        .await?;
-
-        send_text_update(
-            &connection,
-            &sid,
-            "agent_message_chunk",
-            &format!("perm={chosen}"),
-        )?;
-
-        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
-    }
-
-    if scenario == "permission_and_question" {
-        let chosen = request_permission(
-            &connection,
-            &session_id,
-            "tc-exec-1",
-            "Run cargo test",
-            false,
-        )
-        .await?;
-
-        let schema: acp::ElicitationSchema = serde_json::from_value(json!({
-            "type": "object",
-            "properties": {
-                "env": {
-                    "type": "string",
-                    "title": "Environment",
-                    "description": "Target environment",
-                    "enum": ["staging", "prod"]
-                }
-            },
-            "required": ["env"]
-        }))
-        .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
-
-        let elicit_req = acp::CreateElicitationRequest::new(
-            acp::ElicitationFormMode::new(
-                acp::ElicitationSessionScope::new(session_id.clone()),
-                schema,
-            ),
-            "Choose deployment target",
-        );
-        let elicit_resp = connection.send_request(elicit_req).block_task().await?;
-
-        let env_answer = match elicit_resp.action {
-            acp::ElicitationAction::Accept(accepted) => accepted
-                .content
-                .and_then(|map| map.get("env").cloned())
-                .and_then(|val| match val {
-                    acp::ElicitationContentValue::String(s) => Some(s),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            _ => "declined".to_string(),
-        };
-
-        send_text_update(
-            &connection,
-            &sid,
-            "agent_message_chunk",
-            &format!("perm={chosen};env={env_answer}"),
-        )?;
-
-        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
-    }
-
-    if scenario == "slow_cancel" {
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({ "sessionUpdate": "usage_update", "used": 42000, "size": 1000000 }),
-        )?;
-
-        send_text_update(&connection, &sid, "agent_message_chunk", "working...")?;
-
-        if let Some(rx) = cancel_rx {
-            let _ = timeout(Duration::from_secs(5), rx).await;
+            responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
         }
+        "permission_only" => {
+            let chosen = request_permission(
+                &connection,
+                &session_id,
+                "tc-exec-full",
+                "Run cargo check",
+                true,
+            )
+            .await?;
 
-        return responder.respond(prompt_response_with_usage("cancelled", 12000, 3500, 15500));
+            tx.msg(&format!("perm={chosen}"))?;
+
+            responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
+        }
+        "permission_and_question" => {
+            let chosen = request_permission(
+                &connection,
+                &session_id,
+                "tc-exec-1",
+                "Run cargo test",
+                false,
+            )
+            .await?;
+
+            let schema: acp::ElicitationSchema = serde_json::from_value(json!({
+                "type": "object",
+                "properties": {
+                    "env": {
+                        "type": "string",
+                        "title": "Environment",
+                        "description": "Target environment",
+                        "enum": ["staging", "prod"]
+                    }
+                },
+                "required": ["env"]
+            }))
+            .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
+
+            let elicit_req = acp::CreateElicitationRequest::new(
+                acp::ElicitationFormMode::new(
+                    acp::ElicitationSessionScope::new(session_id.clone()),
+                    schema,
+                ),
+                "Choose deployment target",
+            );
+            let elicit_resp = connection.send_request(elicit_req).block_task().await?;
+
+            let env_answer = match elicit_resp.action {
+                acp::ElicitationAction::Accept(accepted) => accepted
+                    .content
+                    .and_then(|map| map.get("env").cloned())
+                    .and_then(|val| match val {
+                        acp::ElicitationContentValue::String(s) => Some(s),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+                _ => "declined".to_string(),
+            };
+
+            tx.msg(&format!("perm={chosen};env={env_answer}"))?;
+
+            responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
+        }
+        "slow_cancel" => {
+            tx.raw(json!({ "sessionUpdate": "usage_update", "used": 42000, "size": 1000000 }))?;
+            tx.msg("working...")?;
+            if let Some(rx) = cancel_rx {
+                let _ = timeout(Duration::from_secs(5), rx).await;
+            }
+            responder.respond(prompt_response_with_usage("cancelled", 12000, 3500, 15500))
+        }
+        other => {
+            tx.msg(&format!("echo:{other}"))?;
+            responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
+        }
     }
-
-    if let Some(next_title) = scenario.strip_prefix("title_update:") {
-        send_text_update(
-            &connection,
-            &sid,
-            "agent_message_chunk",
-            &format!("reply for {next_title}"),
-        )?;
-
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({
-                "sessionUpdate": "session_info_update",
-                "title": next_title,
-                "updatedAt": "2026-12-09T07:00:00Z"
-            }),
-        )?;
-
-        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
-    }
-
-    send_text_update(
-        &connection,
-        &sid,
-        "agent_message_chunk",
-        &format!("echo:{scenario}"),
-    )?;
-
-    responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
 }
 
 async fn request_permission(
@@ -615,32 +571,4 @@ fn prompt_response_with_usage(
         "usage": { "inputTokens": input, "outputTokens": output, "totalTokens": total }
     }))
     .expect("serialize PromptResponse with usage")
-}
-
-fn send_text_update(
-    connection: &ConnectionTo<Client>,
-    session_id: &str,
-    update_kind: &str,
-    text: &str,
-) -> Result<(), AcpError> {
-    send_raw_update(
-        connection,
-        session_id,
-        json!({
-            "sessionUpdate": update_kind,
-            "content": { "type": "text", "text": text }
-        }),
-    )
-}
-
-fn send_raw_update(
-    connection: &ConnectionTo<Client>,
-    session_id: &str,
-    update: Value,
-) -> Result<(), AcpError> {
-    let notif = UntypedMessage::new(
-        "session/update",
-        json!({ "sessionId": session_id, "update": update }),
-    )?;
-    connection.send_notification(notif)
 }

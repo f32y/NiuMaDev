@@ -3,17 +3,36 @@ use std::rc::Rc;
 
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Edges, Entity, EntityInputHandler, Image,
-    ImageFormat, InteractiveElement, IntoElement, Modifiers, MouseButton, OperatingSystem,
-    ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, WindowAppearance,
-    div, point, px, size,
+    ImageFormat, InteractiveElement, IntoElement, MouseButton, OperatingSystem, ParentElement,
+    Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use nmd_ui::{SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView};
 
+use super::common::{
+    click_point, click_selector, clipboard_text, focus_entity, init_light_view, init_light_window,
+    mount_focused_text_area, mount_focused_text_input, mount_text_input, press_keys,
+    require_bounds, right_click_bounds, set_clipboard_text, type_text,
+};
+
+fn area_text(area: &Entity<TextAreaView>, visual_cx: &VisualTestContext) -> String {
+    area.read_with(visual_cx, |a, _| a.text().to_string())
+}
+
+fn area_selected(area: &Entity<TextAreaView>, visual_cx: &VisualTestContext) -> Option<String> {
+    area.read_with(visual_cx, |a, _| a.selected_text().map(str::to_string))
+}
+
+fn input_text(input: &Entity<TextInputView>, visual_cx: &VisualTestContext) -> String {
+    input.read_with(visual_cx, |i, _| i.text().to_string())
+}
+
+fn input_selected(input: &Entity<TextInputView>, visual_cx: &VisualTestContext) -> Option<String> {
+    input.read_with(visual_cx, |i, _| i.selected_text().map(str::to_string))
+}
+
 #[gpui::test]
 fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-    let (view, visual_cx) = cx.add_window_view(|_window, cx| TextInputView::new(cx).value("A🙂Z"));
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_text_input(cx, |cx| TextInputView::new(cx).value("A🙂Z"));
 
     view.update_in(visual_cx, |input, window, cx| {
         assert_eq!(input.text_length_utf16(window, cx), Some(4));
@@ -36,11 +55,11 @@ fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let changes: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let changes_clone = Rc::clone(&changes);
-    let (view, visual_cx) =
-        cx.add_window_view(|_window, cx| TextInputView::new(cx).search().placeholder("Search..."));
+    let (view, visual_cx) = mount_text_input(cx, |cx| {
+        TextInputView::new(cx).search().placeholder("Search...")
+    });
 
     visual_cx.update(|_window, cx| {
         cx.subscribe(&view, move |_entity, event: &TextInputEvent, _cx| {
@@ -63,14 +82,11 @@ fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn text_area_preserves_multiline_ime_and_handles_submit_shortcut(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
-    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+    let (view, visual_cx) = init_light_view(cx, |_window, cx| {
         TextAreaView::new(cx)
             .submit_shortcut(SubmitShortcut::CmdEnter)
             .placeholder("Prompt...")
     });
-    visual_cx.run_until_parked();
 
     view.update_in(visual_cx, |area, window, cx| {
         area.replace_text_in_range(None, "第一行\n第二行", window, cx);
@@ -101,21 +117,14 @@ impl Render for InlineInputTestView {
 
 #[gpui::test]
 fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let input = cx.new(|cx| TextInputView::new(cx).inline().value("Hi"));
     let input_for_view = input.clone();
-
-    let window = cx.open_window(size(px(420.0), px(80.0)), |_window, _cx| {
-        InlineInputTestView {
+    let (_window, mut visual_cx) =
+        init_light_window(cx, 420.0, 80.0, |_window, _cx| InlineInputTestView {
             input: input_for_view,
-        }
-    });
-    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.run_until_parked();
+        });
 
-    let short_bounds = visual_cx
-        .debug_bounds("inline-input-slot")
-        .expect("inline input bounds for short text");
+    let short_bounds = require_bounds(&mut visual_cx, "inline-input-slot");
     assert_eq!(short_bounds.size.height, px(26.0));
     assert!(
         short_bounds.size.width < px(140.0),
@@ -130,9 +139,8 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
     });
 
     visual_cx.run_until_parked();
-    let medium_bounds = visual_cx
-        .debug_bounds("inline-input-slot")
-        .expect("inline input bounds for medium text");
+
+    let medium_bounds = require_bounds(&mut visual_cx, "inline-input-slot");
 
     assert!(
         medium_bounds.size.width > short_bounds.size.width && medium_bounds.size.width < px(360.0),
@@ -154,9 +162,8 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
     });
 
     visual_cx.run_until_parked();
-    let long_bounds = visual_cx
-        .debug_bounds("inline-input-slot")
-        .expect("inline input bounds for long text");
+
+    let long_bounds = require_bounds(&mut visual_cx, "inline-input-slot");
 
     assert!(
         long_bounds.size.width <= px(360.0),
@@ -204,11 +211,10 @@ impl Render for InputContextMenuHost {
 fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let pasted_media_count = Rc::new(Cell::new(0usize));
     let media_counter = Rc::clone(&pasted_media_count);
 
-    let (host, visual_cx) = cx.add_window_view(|_window, cx| {
+    let (host, visual_cx) = init_light_view(cx, |_window, cx| {
         let input = cx.new(|cx| TextInputView::new(cx).value("hello world"));
         let masked_input = cx.new(|cx| TextInputView::new(cx).value("secret").masked(true));
 
@@ -218,7 +224,7 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
                 .intercept_paste(|item| {
                     item.entries
                         .iter()
-                        .any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
+                        .any(|entry| matches!(entry, ClipboardEntry::Image(_)))
                 })
         });
 
@@ -235,14 +241,11 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
             area,
         }
     });
-    visual_cx.run_until_parked();
 
     let input_entity = host.read_with(visual_cx, |h, _| h.input.clone());
     let masked_entity = host.read_with(visual_cx, |h, _| h.masked_input.clone());
     let area_entity = host.read_with(visual_cx, |h, _| h.area.clone());
-    let input_bounds = visual_cx
-        .debug_bounds("host-text-input")
-        .expect("input bounds");
+    let input_bounds = require_bounds(visual_cx, "host-text-input");
 
     // 1. Select "hello" in TextInputView, right-click preserves selection, Copy puts it in clipboard.
     input_entity.update_in(visual_cx, |input, window, cx| {
@@ -250,195 +253,74 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
     });
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-
+    right_click_bounds(visual_cx, input_bounds);
     assert!(
         visual_cx.debug_bounds("text-input-context-menu").is_some(),
         "right-click must open TextInputView context menu"
     );
     assert_eq!(
-        input_entity.read_with(visual_cx, |input, _| input
-            .selected_text()
-            .map(str::to_string)),
+        input_selected(&input_entity, visual_cx),
         Some("hello".to_string()),
         "right-click must keep existing selection intact"
     );
 
-    let copy_bounds = visual_cx
-        .debug_bounds("text-input-menu-copy")
-        .expect("copy item bounds");
-    visual_cx.simulate_mouse_down(copy_bounds.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(copy_bounds.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    click_selector(visual_cx, "text-input-menu-copy");
     assert!(visual_cx.debug_bounds("text-input-context-menu").is_none());
-    assert_eq!(
-        visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
-        Some("hello".to_string())
-    );
+    assert_eq!(clipboard_text(visual_cx), Some("hello".to_string()));
 
     // 2. Right-click again, Cut removes selected text, then Select All + Paste replaces content.
-    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let cut_bounds = visual_cx
-        .debug_bounds("text-input-menu-cut")
-        .expect("cut item bounds");
-    visual_cx.simulate_mouse_down(cut_bounds.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(cut_bounds.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    right_click_bounds(visual_cx, input_bounds);
+    click_selector(visual_cx, "text-input-menu-cut");
+    assert_eq!(input_text(&input_entity, visual_cx), " world");
 
+    right_click_bounds(visual_cx, input_bounds);
+    click_selector(visual_cx, "text-input-menu-select-all");
     assert_eq!(
-        input_entity.read_with(visual_cx, |input, _| input.text().to_string()),
-        " world"
-    );
-
-    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let select_all_bounds = visual_cx
-        .debug_bounds("text-input-menu-select-all")
-        .expect("select all item bounds");
-
-    visual_cx.simulate_mouse_down(
-        select_all_bounds.center(),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-
-    visual_cx.simulate_mouse_up(
-        select_all_bounds.center(),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        input_entity.read_with(visual_cx, |input, _| input
-            .selected_text()
-            .map(str::to_string)),
+        input_selected(&input_entity, visual_cx),
         Some(" world".to_string())
     );
 
-    visual_cx.update(|_window, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string("replaced".to_string()));
-    });
-    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let paste_bounds = visual_cx
-        .debug_bounds("text-input-menu-paste")
-        .expect("paste item bounds");
-    visual_cx.simulate_mouse_down(paste_bounds.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(paste_bounds.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        input_entity.read_with(visual_cx, |input, _| input.text().to_string()),
-        "replaced"
-    );
+    set_clipboard_text(visual_cx, "replaced");
+    right_click_bounds(visual_cx, input_bounds);
+    click_selector(visual_cx, "text-input-menu-paste");
+    assert_eq!(input_text(&input_entity, visual_cx), "replaced");
 
     // 3. Masked password TextInputView disables Cut and Copy so secret text cannot be copied.
     masked_entity.update_in(visual_cx, |input, window, cx| {
         input.select_all_text(window, cx);
     });
     visual_cx.run_until_parked();
-    let masked_bounds = visual_cx
-        .debug_bounds("host-masked-input")
-        .expect("masked bounds");
 
-    visual_cx.simulate_mouse_down(
-        masked_bounds.center(),
-        MouseButton::Right,
-        Modifiers::none(),
-    );
-
-    visual_cx.simulate_mouse_up(
-        masked_bounds.center(),
-        MouseButton::Right,
-        Modifiers::none(),
-    );
-
-    visual_cx.run_until_parked();
-    let masked_copy = visual_cx
-        .debug_bounds("text-input-menu-copy")
-        .expect("masked copy bounds");
-    let masked_cut = visual_cx
-        .debug_bounds("text-input-menu-cut")
-        .expect("masked cut bounds");
-    visual_cx.simulate_mouse_down(masked_copy.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(masked_copy.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_down(masked_cut.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(masked_cut.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    let masked_bounds = require_bounds(visual_cx, "host-masked-input");
+    right_click_bounds(visual_cx, masked_bounds);
+    click_selector(visual_cx, "text-input-menu-copy");
+    click_selector(visual_cx, "text-input-menu-cut");
 
     assert_eq!(
-        visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        clipboard_text(visual_cx),
         Some("replaced".to_string()),
         "masked copy must remain disabled"
     );
     assert_eq!(
-        masked_entity.read_with(visual_cx, |input, _| input.text().to_string()),
+        input_text(&masked_entity, visual_cx),
         "secret",
         "masked cut must remain disabled"
     );
 
     // Clicking outside closes the masked input menu.
-    visual_cx.simulate_mouse_down(
-        point(px(4.0), px(4.0)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-
-    visual_cx.simulate_mouse_up(
-        point(px(4.0), px(4.0)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-
-    visual_cx.run_until_parked();
+    click_point(visual_cx, point(px(4.0), px(4.0)), MouseButton::Left);
     assert!(visual_cx.debug_bounds("text-input-context-menu").is_none());
 
     // 4. TextAreaView context menu supports Select All, Copy, and image Paste media interception.
-    let area_bounds = visual_cx
-        .debug_bounds("host-text-area")
-        .expect("text area bounds");
-    visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
+    let area_bounds = require_bounds(visual_cx, "host-text-area");
+    right_click_bounds(visual_cx, area_bounds);
     assert!(visual_cx.debug_bounds("text-area-context-menu").is_some());
-    let area_select_all = visual_cx
-        .debug_bounds("text-area-menu-select-all")
-        .expect("area select all bounds");
+    click_selector(visual_cx, "text-area-menu-select-all");
 
-    visual_cx.simulate_mouse_down(
-        area_select_all.center(),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-
-    visual_cx.simulate_mouse_up(
-        area_select_all.center(),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-
-    visual_cx.run_until_parked();
-
-    visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let area_copy = visual_cx
-        .debug_bounds("text-area-menu-copy")
-        .expect("area copy bounds");
-    visual_cx.simulate_mouse_down(area_copy.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(area_copy.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-
+    right_click_bounds(visual_cx, area_bounds);
+    click_selector(visual_cx, "text-area-menu-copy");
     assert_eq!(
-        visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        clipboard_text(visual_cx),
         Some("line one\nline two".to_string())
     );
 
@@ -451,44 +333,31 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
         });
     });
 
-    visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let area_paste = visual_cx
-        .debug_bounds("text-area-menu-paste")
-        .expect("area paste bounds");
-    visual_cx.simulate_mouse_down(area_paste.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(area_paste.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    right_click_bounds(visual_cx, area_bounds);
+    click_selector(visual_cx, "text-area-menu-paste");
 
     assert_eq!(
         pasted_media_count.get(),
         1,
         "TextAreaView context menu Paste must route clipboard images through PasteClipboard"
     );
-    assert_eq!(
-        area_entity.read_with(visual_cx, |area, _| area.text().to_string()),
-        "line one\nline two"
-    );
+    assert_eq!(area_text(&area_entity, visual_cx), "line one\nline two");
 }
 
 #[gpui::test]
 fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
 
-    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+    let (view, visual_cx) = mount_focused_text_area(cx, |cx| {
         TextAreaView::new(cx)
             .min_lines(2)
             .max_lines(3)
             .placeholder("Prompt...")
     });
-    visual_cx.run_until_parked();
 
     view.update_in(visual_cx, |area, window, cx| {
-        window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
         area.set_text(
             "alpha beta\ngamma delta\nepsilon zeta\neta theta",
             window,
@@ -499,37 +368,27 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     visual_cx.run_until_parked();
 
     // Shift+Home selects to line start, then Shift+Up extends across lines.
-    visual_cx.simulate_keystrokes("shift-home");
-    visual_cx.run_until_parked();
-
+    press_keys(visual_cx, "shift-home");
     assert_eq!(
-        view.read_with(visual_cx, |area, _| area
-            .selected_text()
-            .map(str::to_string)),
+        area_selected(&view, visual_cx),
         Some("eta theta".to_string())
     );
 
-    visual_cx.simulate_keystrokes("shift-up");
-    visual_cx.run_until_parked();
-
+    press_keys(visual_cx, "shift-up");
     assert_eq!(
-        view.read_with(visual_cx, |area, _| area
-            .selected_text()
-            .map(str::to_string)),
+        area_selected(&view, visual_cx),
         Some("epsilon zeta\neta theta".to_string())
     );
 
     // PageUp moves upward by a page toward the top, and PageDown moves back down.
-    visual_cx.simulate_keystrokes("pageup");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "pageup");
     let after_page_up = view.read_with(visual_cx, |area, _| area.cursor_offset());
     assert!(
         after_page_up < "alpha beta\ngamma delta".len(),
         "pageup should move cursor into the upper lines, got offset {after_page_up}"
     );
 
-    visual_cx.simulate_keystrokes("pagedown");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "pagedown");
     let after_page_down = view.read_with(visual_cx, |area, _| area.cursor_offset());
     assert!(
         after_page_down > after_page_up,
@@ -538,22 +397,14 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 
     // Shift+Backspace and Shift+Delete delete like Backspace and Delete.
     view.update_in(visual_cx, |area, window, cx| {
-        area.set_text("abcd", window, cx);
+        area.set_text("abcd", window, cx)
     });
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("shift-backspace");
-    visual_cx.run_until_parked();
-    assert_eq!(
-        view.read_with(visual_cx, |area, _| area.text().to_string()),
-        "abc"
-    );
-    visual_cx.simulate_keystrokes("home shift-delete");
-    visual_cx.run_until_parked();
-    assert_eq!(
-        view.read_with(visual_cx, |area, _| area.text().to_string()),
-        "bc"
-    );
+    press_keys(visual_cx, "shift-backspace");
+    assert_eq!(area_text(&view, visual_cx), "abc");
+    press_keys(visual_cx, "home shift-delete");
+    assert_eq!(area_text(&view, visual_cx), "bc");
 
     // Platform word, line, and document shortcuts.
     view.update_in(visual_cx, |area, window, cx| {
@@ -562,152 +413,70 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
     visual_cx.run_until_parked();
 
     if is_mac {
-        visual_cx.simulate_keystrokes("cmd-up");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "cmd-up");
         assert_eq!(view.read_with(visual_cx, |area, _| area.cursor_offset()), 0);
-        visual_cx.simulate_keystrokes("alt-shift-right");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "alt-shift-right");
+        assert_eq!(area_selected(&view, visual_cx), Some("one".to_string()));
 
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area
-                .selected_text()
-                .map(str::to_string)),
-            Some("one".to_string())
-        );
-
-        visual_cx.simulate_keystrokes("cmd-down");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "cmd-down");
         assert_eq!(
             view.read_with(visual_cx, |area, _| area.cursor_offset()),
             "one two\nthree four".len()
         );
-        visual_cx.simulate_keystrokes("alt-backspace");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area.text().to_string()),
-            "one two\nthree "
-        );
+        press_keys(visual_cx, "alt-backspace");
+        assert_eq!(area_text(&view, visual_cx), "one two\nthree ");
 
-        visual_cx.simulate_keystrokes("cmd-backspace");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area.text().to_string()),
-            "one two\n"
-        );
+        press_keys(visual_cx, "cmd-backspace");
+        assert_eq!(area_text(&view, visual_cx), "one two\n");
 
-        visual_cx.simulate_keystrokes("cmd-up ctrl-f ctrl-f ctrl-k");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area.text().to_string()),
-            "on\n"
-        );
-        visual_cx.simulate_keystrokes("ctrl-a ctrl-shift-e");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "cmd-up ctrl-f ctrl-f ctrl-k");
+        assert_eq!(area_text(&view, visual_cx), "on\n");
+        press_keys(visual_cx, "ctrl-a ctrl-shift-e");
+        assert_eq!(area_selected(&view, visual_cx), Some("on".to_string()));
 
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area
-                .selected_text()
-                .map(str::to_string)),
-            Some("on".to_string())
-        );
-
-        visual_cx.simulate_keystrokes("cmd-right ctrl-h");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area.text().to_string()),
-            "o\n"
-        );
+        press_keys(visual_cx, "cmd-right ctrl-h");
+        assert_eq!(area_text(&view, visual_cx), "o\n");
     } else {
-        visual_cx.simulate_keystrokes("ctrl-home ctrl-shift-right");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "ctrl-home ctrl-shift-right");
+        assert_eq!(area_selected(&view, visual_cx), Some("one".to_string()));
 
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area
-                .selected_text()
-                .map(str::to_string)),
-            Some("one".to_string())
-        );
-
-        visual_cx.simulate_keystrokes("ctrl-end ctrl-backspace");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |area, _| area.text().to_string()),
-            "one two\nthree "
-        );
+        press_keys(visual_cx, "ctrl-end ctrl-backspace");
+        assert_eq!(area_text(&view, visual_cx), "one two\nthree ");
     }
 }
 
 #[gpui::test]
 fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
     let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
     let (view, visual_cx) =
-        cx.add_window_view(|_window, cx| TextInputView::new(cx).value("foo bar baz"));
-    visual_cx.run_until_parked();
-    view.update_in(visual_cx, |input, window, cx| {
-        window.focus(&gpui::Focusable::focus_handle(input, cx), cx);
-    });
-    visual_cx.run_until_parked();
+        mount_focused_text_input(cx, |cx| TextInputView::new(cx).value("foo bar baz"));
 
     if is_mac {
-        visual_cx.simulate_keystrokes("alt-left alt-shift-left");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "alt-left alt-shift-left");
+        assert_eq!(input_selected(&view, visual_cx), Some("bar ".to_string()));
 
-        assert_eq!(
-            view.read_with(visual_cx, |input, _| input
-                .selected_text()
-                .map(str::to_string)),
-            Some("bar ".to_string())
-        );
-
-        visual_cx.simulate_keystrokes("cmd-right alt-backspace");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |input, _| input.text().to_string()),
-            "foo bar "
-        );
-        visual_cx.simulate_keystrokes("cmd-left alt-delete");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |input, _| input.text().to_string()),
-            " bar "
-        );
+        press_keys(visual_cx, "cmd-right alt-backspace");
+        assert_eq!(input_text(&view, visual_cx), "foo bar ");
+        press_keys(visual_cx, "cmd-left alt-delete");
+        assert_eq!(input_text(&view, visual_cx), " bar ");
     } else {
-        visual_cx.simulate_keystrokes("ctrl-left ctrl-shift-left");
-        visual_cx.run_until_parked();
+        press_keys(visual_cx, "ctrl-left ctrl-shift-left");
+        assert_eq!(input_selected(&view, visual_cx), Some("bar ".to_string()));
 
-        assert_eq!(
-            view.read_with(visual_cx, |input, _| input
-                .selected_text()
-                .map(str::to_string)),
-            Some("bar ".to_string())
-        );
-
-        visual_cx.simulate_keystrokes("ctrl-end ctrl-backspace");
-        visual_cx.run_until_parked();
-        assert_eq!(
-            view.read_with(visual_cx, |input, _| input.text().to_string()),
-            "foo bar "
-        );
+        press_keys(visual_cx, "ctrl-end ctrl-backspace");
+        assert_eq!(input_text(&view, visual_cx), "foo bar ");
     }
 }
 
 #[gpui::test]
 fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
-    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+    let (view, visual_cx) = mount_focused_text_area(cx, |cx| {
         TextAreaView::new(cx)
             .frameless(true)
             .min_lines(2)
             .max_lines(3)
             .placeholder("Prompt...")
     });
-    visual_cx.run_until_parked();
-    view.update_in(visual_cx, |area, window, cx| {
-        window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
-    });
-    visual_cx.run_until_parked();
 
     let scroll_metrics = |visual_cx: &mut VisualTestContext| {
         view.read_with(visual_cx, |area, _| {
@@ -748,11 +517,10 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     );
 
     // 2. IME composition (replace_and_mark_text_in_range) on a new overflowing line also follows cursor.
-    visual_cx.simulate_keystrokes("shift-enter");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "shift-enter");
 
     view.update_in(visual_cx, |area, window, cx| {
-        gpui::EntityInputHandler::replace_and_mark_text_in_range(
+        EntityInputHandler::replace_and_mark_text_in_range(
             area,
             None,
             "中文输入",
@@ -763,6 +531,7 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     });
 
     visual_cx.run_until_parked();
+
     let (ime_scroll_y, ime_max_scroll_y, ime_cursor) = scroll_metrics(visual_cx);
     assert!(
         ime_max_scroll_y > max_scroll_y + 15.0,
@@ -775,16 +544,16 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     assert!(ime_cursor > cursor_at_end);
 
     // 3. Clicking near the top of the overflow scrollbar scrolls up without moving cursor or selecting text.
-    let scrollbar_bounds = visual_cx
-        .debug_bounds("nmd-textarea-scrollbar")
-        .expect("overflowing textarea should expose scrollbar bounds");
-    let top_track_point = gpui::point(
-        scrollbar_bounds.center().x,
-        scrollbar_bounds.top() + px(8.0),
+    let scrollbar_bounds = require_bounds(visual_cx, "nmd-textarea-scrollbar");
+
+    click_point(
+        visual_cx,
+        point(
+            scrollbar_bounds.center().x,
+            scrollbar_bounds.top() + px(8.0),
+        ),
+        MouseButton::Left,
     );
-    visual_cx.simulate_mouse_down(top_track_point, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(top_track_point, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
 
     let (after_track_scroll_y, _, cursor_after_scrollbar_click) = scroll_metrics(visual_cx);
     assert!(
@@ -797,16 +566,13 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     );
 
     assert_eq!(
-        view.read_with(visual_cx, |area, _| area
-            .selected_text()
-            .map(str::to_string)),
+        area_selected(&view, visual_cx),
         None,
         "clicking the scrollbar must not start a text selection"
     );
 
     // 4. Typing while scrolled away at the top brings the bottom cursor back into view.
-    visual_cx.simulate_input("!");
-    visual_cx.run_until_parked();
+    type_text(visual_cx, "!");
     let (refocused_scroll_y, refocused_max_scroll_y, _) = scroll_metrics(visual_cx);
     assert!(
         (refocused_scroll_y - refocused_max_scroll_y).abs() <= 1.0,
@@ -814,9 +580,7 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     );
 
     // 5. Clearing resets scroll and jumping from 1 line to 8 lines via paste scrolls to bottom.
-    view.update_in(visual_cx, |area, window, cx| {
-        area.clear(window, cx);
-    });
+    view.update_in(visual_cx, |area, window, cx| area.clear(window, cx));
     visual_cx.run_until_parked();
     let (cleared_scroll_y, cleared_max_scroll_y, _) = scroll_metrics(visual_cx);
     assert!(
@@ -824,19 +588,16 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
         "clear() should reset scroll offset and non-scrollable height: scroll={cleared_scroll_y}, max={cleared_max_scroll_y}"
     );
 
-    let paste_key = visual_cx.update(|_window, cx| {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-            "p1\np2\np3\np4\np5\np6\np7\np8".to_string(),
-        ));
+    set_clipboard_text(visual_cx, "p1\np2\np3\np4\np5\np6\np7\np8");
 
+    let paste_key = visual_cx.update(|_window, cx| {
         if cx.platform_info().os == OperatingSystem::Mac {
             "cmd-v"
         } else {
             "ctrl-v"
         }
     });
-    visual_cx.simulate_keystrokes(paste_key);
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, paste_key);
 
     let (pasted_scroll_y, pasted_max_scroll_y, _) = scroll_metrics(visual_cx);
     assert!(
@@ -869,9 +630,7 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
         }
     }
 
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-
-    let (host, visual_cx) = cx.add_window_view(|_window, cx| {
+    let (host, visual_cx) = init_light_view(cx, |_window, cx| {
         let area = cx.new(|cx| {
             TextAreaView::new(cx)
                 .frameless(true)
@@ -891,7 +650,6 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
             render_count: Cell::new(0),
         }
     });
-    visual_cx.run_until_parked();
 
     let area = host.read_with(visual_cx, |h, _| h.area.clone());
     let desired_single = area.read_with(visual_cx, |a, _| f32::from(a.desired_height()));
@@ -900,9 +658,7 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
         "single-line compact textarea desired_height should be 28px (4+20+4), got {desired_single}"
     );
 
-    let host_bounds = visual_cx
-        .debug_bounds("compact-textarea-host")
-        .expect("compact textarea host bounds");
+    let host_bounds = require_bounds(visual_cx, "compact-textarea-host");
     let text_bounds = area
         .read_with(visual_cx, |a, _| a.text_bounds())
         .expect("compact textarea painted text bounds");
@@ -923,10 +679,7 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
     );
 
     // Overflow past max_lines (3) must clamp desired_height to 68px (3*20+8) and scroll to end.
-    area.update_in(visual_cx, |a, window, cx| {
-        window.focus(&gpui::Focusable::focus_handle(a, cx), cx);
-    });
-    visual_cx.run_until_parked();
+    focus_entity(&area, visual_cx);
 
     for line in 1..=5 {
         visual_cx.simulate_input(&format!("line {line}"));
@@ -957,11 +710,20 @@ fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mu
 
 #[gpui::test]
 fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mut TestAppContext) {
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+    struct NarrowHost {
+        area: Entity<TextAreaView>,
+    }
+
+    impl Render for NarrowHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(160.0)).child(self.area.clone())
+        }
+    }
+
     let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let events_sink = Rc::clone(&events);
 
-    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+    let (view, visual_cx) = init_light_view(cx, |_window, cx| {
         let area = cx.new(|cx| TextAreaView::new(cx).min_lines(2).max_lines(4));
 
         cx.subscribe(&area, move |_this, _area, event: &TextAreaEvent, _cx| {
@@ -976,34 +738,18 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
         })
         .detach();
 
-        struct NarrowHost {
-            area: Entity<TextAreaView>,
-        }
-
-        impl Render for NarrowHost {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                div().w(px(160.0)).child(self.area.clone())
-            }
-        }
-
         NarrowHost { area }
     });
     let area = view.read_with(visual_cx, |host, _| host.area.clone());
 
-    visual_cx.run_until_parked();
-    area.update_in(visual_cx, |area, window, cx| {
-        window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
+    focus_entity(&area, visual_cx);
+    area.update_in(visual_cx, |area, _window, _cx| {
         area.set_boundary_navigation_capture(true, true);
     });
     visual_cx.run_until_parked();
 
     // 1. Empty buffer emits UpAtEmpty (not UpAtTop).
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert_eq!(events.borrow().as_slice(), &["up_empty"]);
     events.borrow_mut().clear();
 
@@ -1016,13 +762,11 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     });
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("down");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "down");
     assert_eq!(events.borrow().as_slice(), &["down_bottom"]);
     events.borrow_mut().clear();
 
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert!(
         events.borrow().is_empty(),
         "Up from a lower visual row of a soft-wrapped paragraph must move vertically first"
@@ -1034,8 +778,7 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     });
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert_eq!(events.borrow().as_slice(), &["up_top"]);
     events.borrow_mut().clear();
 
@@ -1045,20 +788,16 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     });
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert!(events.borrow().is_empty());
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert_eq!(events.borrow().as_slice(), &["up_top"]);
     events.borrow_mut().clear();
 
     // 4. Non-empty selection suppresses boundary events.
-    visual_cx.simulate_keystrokes("shift-right");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "shift-right");
     assert!(area.read_with(visual_cx, |a, _| a.selected_text().is_some()));
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert!(
         events.borrow().is_empty(),
         "Up with an active selection must not emit UpAtTop"
@@ -1067,16 +806,12 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     // 5. Active IME composition suppresses boundary events.
     area.update_in(visual_cx, |area, window, cx| {
         area.set_text("", window, cx);
-        gpui::EntityInputHandler::replace_and_mark_text_in_range(
-            area, None, "nihao", None, window, cx,
-        );
+        EntityInputHandler::replace_and_mark_text_in_range(area, None, "nihao", None, window, cx);
     });
-
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.simulate_keystrokes("down");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
+    press_keys(visual_cx, "down");
     assert!(
         events.borrow().is_empty(),
         "IME marked text must suppress UpAtTop and DownAtBottom"
@@ -1089,8 +824,7 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
     });
     visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert!(events.borrow().is_empty());
     assert_eq!(area.read_with(visual_cx, |a, _| a.cursor_offset()), 0);
 
@@ -1100,7 +834,6 @@ fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mu
         area.set_boundary_navigation_capture(true, true);
         area.set_text_with_cursor("first line\nsecond line", true, Some(window), cx);
     });
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    press_keys(visual_cx, "up");
     assert_eq!(events.borrow().as_slice(), &["up_top"]);
 }

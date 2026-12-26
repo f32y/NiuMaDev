@@ -42,6 +42,30 @@ pub struct WorkspaceConfig {
     pub updated_at_ms: u64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl WorkspaceConfig {
+    pub fn test(
+        id: impl Into<WorkspaceId>,
+        name: impl Into<String>,
+        root_path: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            root_path: root_path.into(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TerminalPlacement {
@@ -115,6 +139,30 @@ impl TerminalRecord {
 
         "Terminal"
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test(
+        id: impl Into<TerminalId>,
+        workspace_id: impl Into<WorkspaceId>,
+        placement: TerminalPlacement,
+        cwd: impl Into<String>,
+        shell: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            workspace_id: workspace_id.into(),
+            placement,
+            profile_id: None,
+            cwd: cwd.into(),
+            shell: shell.into(),
+            title: title.into(),
+            custom_title: None,
+            hibernated: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +201,47 @@ impl ChatRecord {
     /// automatic harness `title`. Returns an empty string when the chat is still untitled.
     pub fn effective_title(&self) -> &str {
         effective_chat_title(self.custom_title.as_deref(), &self.title).unwrap_or("")
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test(
+        chat_id: impl Into<ChatId>,
+        workspace_id: impl Into<WorkspaceId>,
+        provider_id: Option<&str>,
+        cwd: impl Into<String>,
+    ) -> Self {
+        let chat_id = chat_id.into();
+        let external_chat_id = ExternalChatId::from(format!("ext-{}", chat_id.as_str()));
+
+        Self {
+            chat_id,
+            workspace_id: workspace_id.into(),
+            provider_id: provider_id.map(ProviderId::from),
+            provider_type: ProviderType::Claude,
+            external_chat_id,
+            cwd: cwd.into(),
+            title: "Test chat".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            pinned: false,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 100,
+            updated_at_ms: 200,
+            last_activity_at_ms: Some(200),
+            archived_at_ms: None,
+        }
     }
 }
 
@@ -394,6 +483,32 @@ pub struct StoredRemotePairedDevice {
     pub push_types: Vec<RemotePushType>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl StoredRemotePairedDevice {
+    pub fn test(
+        device_id: impl Into<DeviceId>,
+        public_key_b64: impl Into<String>,
+        name: impl Into<String>,
+        platform: RemoteDevicePlatform,
+    ) -> Self {
+        Self {
+            device_id: device_id.into(),
+            public_key_b64: public_key_b64.into(),
+            name: name.into(),
+            platform,
+            app_version: "1.0.0".to_string(),
+            paired_at_ms: 100,
+            last_seen_at_ms: 100,
+            last_hello_ms: 100,
+            push_endpoint: None,
+            push_token: None,
+            push_environment: None,
+            push_key_enc: None,
+            push_types: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteDeviceHandshakeUpdate {
     pub device_id: DeviceId,
@@ -521,26 +636,20 @@ pub struct EarlierChatFindSummary {
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::{TerminalId, WorkspaceId};
     use nmd_protocol::terminal::{TERMINAL_CUSTOM_TITLE_MAX_LEN, normalize_terminal_custom_title};
 
     use super::{TerminalPlacement, TerminalRecord};
 
     #[test]
     fn display_title_follows_priority_and_custom_title_truncates() {
-        let mut record = TerminalRecord {
-            id: TerminalId::from("term-1"),
-            workspace_id: WorkspaceId::from("ws-1"),
-            placement: TerminalPlacement::WorkspaceTab,
-            profile_id: None,
-            cwd: "/tmp".to_string(),
-            shell: "zsh".to_string(),
-            title: String::new(),
-            custom_title: None,
-            hibernated: false,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        };
+        let mut record = TerminalRecord::test(
+            "term-1",
+            "ws-1",
+            TerminalPlacement::WorkspaceTab,
+            "/tmp",
+            "zsh",
+            "",
+        );
         assert_eq!(record.display_title(None), "zsh");
         assert_eq!(record.display_title(Some("PowerShell 7")), "PowerShell 7");
 

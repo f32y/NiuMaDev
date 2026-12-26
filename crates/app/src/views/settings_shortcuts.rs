@@ -668,25 +668,20 @@ mod tests {
 
     use gpui::TestAppContext;
     use nmd_storage::preferences::ThemePreference;
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn prepared_shortcuts_cache_reuses_rows_across_search_and_updates_on_conflict(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
+        let mut h = AppTestHarness::new(cx);
+        let store = h.store();
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
+        let panel = dialog.update(h.visual_cx, |d, cx| d.shortcuts_panel_for_test(cx));
 
-        let dialog = view.update(cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(cx, |d, cx| d.shortcuts_panel_for_test(cx));
-
-        let (rows_ptr, total_visible) = panel.update(cx, |p, cx| {
+        let (rows_ptr, total_visible) = panel.update(h.visual_cx, |p, cx| {
             let os = cx.platform_info().os;
             let total = p.ensure_visible_indices(os, cx).len();
             let cache = p.prepared_cache.as_ref().unwrap();
@@ -695,7 +690,7 @@ mod tests {
         });
 
         // Search and filter changes reuse the prepared row buffer without recomputing conflicts.
-        panel.update(cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             let os = cx.platform_info().os;
             let search = p.search_input.clone();
             search.update(cx, |input, cx| input.set_value("settings", cx));
@@ -708,16 +703,14 @@ mod tests {
         });
 
         // Creating a keybinding conflict bumps settings_revision and refreshes conflict badges.
-        let store = view.read_with(cx, |v, _| v.store.clone());
-
         let first_id = SHORTCUT_SPECS[0].id;
         let second_id = SHORTCUT_SPECS[1].id;
-        store.update(cx, |s, cx| {
+        store.update(h.visual_cx, |s, cx| {
             s.set_keybinding(first_id, Some("ctrl-alt-k".to_string()), cx);
             s.set_keybinding(second_id, Some("ctrl-alt-k".to_string()), cx);
         });
 
-        panel.update(cx, |p, cx| {
+        panel.update(h.visual_cx, |p, cx| {
             let os = cx.platform_info().os;
             let search = p.search_input.clone();
             search.update(cx, |input, cx| input.set_value("", cx));
@@ -739,16 +732,12 @@ mod tests {
     async fn inactive_settings_panels_skip_theme_locale_and_store_notifications(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
-
-        let store = view.read_with(cx, |v, _| v.store.clone());
-        let dialog = view.update(cx, |v, cx| v.settings_dialog(cx));
+        let mut h = AppTestHarness::new(cx);
+        let store = h.store();
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
 
         let (appearance, workspaces, providers, shortcuts, mcp, terminal, sessions) = dialog
-            .update(cx, |d, cx| {
+            .update(h.visual_cx, |d, cx| {
                 (
                     d.appearance_panel_for_test(cx),
                     d.workspaces_panel_for_test(cx),
@@ -771,7 +760,7 @@ mod tests {
             }
         }
 
-        let _subs = cx.update(|_window, cx| {
+        let _subs = h.visual_cx.update(|_window, cx| {
             vec![
                 cx.observe(&dialog, count_notifies(&notifications)),
                 cx.observe(&appearance, count_notifies(&notifications)),
@@ -784,13 +773,13 @@ mod tests {
             ]
         });
 
-        store.update(cx, |s, cx| {
+        store.update(h.visual_cx, |s, cx| {
             s.update_prefs(|p| p.theme = Some(ThemePreference::Light), cx);
             s.toggle_locale(cx);
             s.set_keybinding(SHORTCUT_SPECS[0].id, Some("ctrl-alt-k".to_string()), cx);
         });
 
-        cx.run_until_parked();
+        h.park();
 
         assert_eq!(
             notifications.get(),

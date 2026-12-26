@@ -1110,42 +1110,37 @@ impl Render for UsageSettingsPanel {
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn usage_view_cache_reuses_derived_cards_until_revision_or_locale_changes(
         cx: &mut TestAppContext,
     ) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, cx) = mount_main_view(runtime, cx);
-
-        let store = view.read_with(cx, |v, _| v.store.clone());
-        let overlays = view.read_with(cx, |v, _| v.overlays.clone());
-        let panel = cx.update(|_window, app| {
+        let mut h = AppTestHarness::new(cx);
+        let store = h.store();
+        let overlays = h.overlays();
+        let panel = h.visual_cx.update(|_window, app| {
             app.new(|cx| UsageSettingsPanel::new(store.clone(), overlays.clone(), cx))
         });
-        let first_ptr = panel.update(cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
-        let second_ptr = panel.update(cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
+        let first_ptr = panel.update(h.visual_cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
+        let second_ptr = panel.update(h.visual_cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
         assert_eq!(first_ptr, second_ptr);
 
         // Changing display mode bumps quota_revision and rebuilds the view cache.
-        store.update(cx, |s, cx| {
+        store.update(h.visual_cx, |s, cx| {
             s.update_prefs(|p| p.quota_display_mode = Some(QuotaDisplayMode::Used), cx);
         });
-        let after_mode = panel.update(cx, |p, cx| p.ensure_view_cache(cx));
+        let after_mode = panel.update(h.visual_cx, |p, cx| p.ensure_view_cache(cx));
         assert_ne!(Rc::as_ptr(&after_mode), first_ptr);
         assert_eq!(after_mode.display_mode, QuotaDisplayMode::Used);
 
         // Changing locale rebuilds translated labels even without a store revision bump.
         let before_locale_ptr = Rc::as_ptr(&after_mode);
-        store.update(cx, |s, cx| s.toggle_locale(cx));
-        let after_locale_ptr = panel.update(cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
+        store.update(h.visual_cx, |s, cx| s.toggle_locale(cx));
+        let after_locale_ptr =
+            panel.update(h.visual_cx, |p, cx| Rc::as_ptr(&p.ensure_view_cache(cx)));
         assert_ne!(after_locale_ptr, before_locale_ptr);
     }
 }

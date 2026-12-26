@@ -1310,11 +1310,9 @@ mod tests {
 
     use gpui::TestAppContext;
     use nmd_i18n::{ResolvedLocale, translate_for};
-    use tempfile::TempDir;
 
     use super::SettingsSection;
-    use crate::app_runtime::AppRuntime;
-    use crate::views::test_support::{init_test_app, mount_main_view};
+    use crate::views::test_support::AppTestHarness;
 
     #[test]
     fn settings_section_specs_have_unique_keys_and_valid_translations() {
@@ -1341,46 +1339,41 @@ mod tests {
 
     #[gpui::test]
     async fn settings_dialog_instantiates_panels_lazily_on_first_visit(cx: &mut TestAppContext) {
-        init_test_app(cx);
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let (view, visual_cx) = mount_main_view(runtime, cx);
-
-        let (overlays, dialog) = view.update(visual_cx, |v, cx| {
-            (v.overlays().clone(), v.settings_dialog(cx))
-        });
+        let mut h = AppTestHarness::new(cx);
+        let overlays = h.overlays();
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
 
         // Cold start must allocate zero section panels before Settings is visited.
         assert_eq!(
-            dialog.read_with(visual_cx, |d, _| d.initialized_panel_count_for_test()),
+            dialog.read_with(h.visual_cx, |d, _| d.initialized_panel_count_for_test()),
             0
         );
 
         // Opening General does not instantiate any secondary panel entity.
-        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-        visual_cx.run_until_parked();
+        overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
+        h.park();
         assert_eq!(
-            dialog.read_with(visual_cx, |d, _| d.initialized_panel_count_for_test()),
+            dialog.read_with(h.visual_cx, |d, _| d.initialized_panel_count_for_test()),
             0
         );
 
         // Visiting Providers allocates only ProvidersSettingsPanel.
-        dialog.update(visual_cx, |d, cx| {
+        dialog.update(h.visual_cx, |d, cx| {
             d.set_section_for_test(SettingsSection::Providers, cx);
         });
-        visual_cx.run_until_parked();
+        h.park();
         assert_eq!(
-            dialog.read_with(visual_cx, |d, _| d.initialized_panel_count_for_test()),
+            dialog.read_with(h.visual_cx, |d, _| d.initialized_panel_count_for_test()),
             1
         );
 
         // Visiting MCP allocates only McpSettingsPanel.
-        dialog.update(visual_cx, |d, cx| {
+        dialog.update(h.visual_cx, |d, cx| {
             d.set_section_for_test(SettingsSection::Mcp, cx);
         });
-        visual_cx.run_until_parked();
+        h.park();
         assert_eq!(
-            dialog.read_with(visual_cx, |d, _| d.initialized_panel_count_for_test()),
+            dialog.read_with(h.visual_cx, |d, _| d.initialized_panel_count_for_test()),
             2
         );
     }

@@ -674,6 +674,40 @@ impl ProviderConfig {
     pub fn ty(&self) -> ProviderType {
         self.options.ty()
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test(id: impl Into<ProviderId>, name: impl Into<String>, ty: ProviderType) -> Self {
+        let (icon, options) = match ty {
+            ProviderType::Antigravity => (
+                "antigravity",
+                ProviderOptions::Antigravity(AntigravityProviderOptions::default()),
+            ),
+            ProviderType::Claude => (
+                "claude",
+                ProviderOptions::Claude(ClaudeProviderOptions::default()),
+            ),
+            ProviderType::Codex => (
+                "codex",
+                ProviderOptions::Codex(CodexProviderOptions::default()),
+            ),
+            ProviderType::Dsh => ("dsh", ProviderOptions::Dsh(DshProviderOptions::default())),
+            ProviderType::Acp => ("acp", ProviderOptions::Acp(AcpProviderOptions::default())),
+        };
+
+        Self {
+            id: id.into(),
+            name: name.into(),
+            icon: icon.to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options,
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        }
+    }
 }
 
 #[cfg(test)]

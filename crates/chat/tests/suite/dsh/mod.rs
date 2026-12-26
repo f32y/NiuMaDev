@@ -1,64 +1,80 @@
 mod fake_server;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{ExternalChatId, McpServerId, WorkspaceId};
-use nmd_chat::agent_client::{AgentClient, OpenSessionMode, OpenSessionRequest, QuestionDecision};
+use nmd_base::id::{McpServerId, ProviderId, WorkspaceId};
+use nmd_chat::agent_client::SharedAgentClient;
 use nmd_chat::dsh::normalize::{
     build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
     parse_dsh_launch_url_line,
 };
 use nmd_chat::dsh::{DshClient, DshProcessPool, DshSharedServer, parse_http_url};
 use nmd_chat::mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
-use nmd_chat::runtime::{ChatRuntime, DefaultAgentClientFactory};
-use nmd_protocol::chat::{
-    BackgroundTaskStatus, ChatPhase, NoticeType, SlashCommandType, ToolCallStatus, TranscriptItem,
-};
+use nmd_chat::runtime::DefaultAgentClientFactory;
+use nmd_protocol::chat::{BackgroundTaskStatus, NoticeType, SlashCommandType, TranscriptItem};
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
-use serde_json::json;
-use tempfile::TempDir;
-use tokio::time::sleep;
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use self::fake_server::{FakeDshConnector, FakeDshState};
 use crate::common::conformance::{
-    PooledServerProbe, assert_driver_lifecycle_conformance,
-    assert_pooled_driver_isolation_idle_and_reconnect, assert_slow_cancel_pauses_queue,
+    ConfigRollbackSpec, InteractiveConformanceSpec, PooledBackend, PooledMultiplexSpec,
+    TitleConformanceSpec, assert_config_mutations_and_rollback_conformance,
+    assert_driver_lifecycle_conformance, assert_interactive_cancel_and_auth_conformance,
+    assert_missing_resume_not_found, assert_pooled_driver_isolation_idle_and_reconnect,
+    assert_pooled_multiplex_and_isolation_conformance,
+    assert_session_title_lock_and_rename_conformance, assert_two_provider_pool_isolation,
 };
 use crate::common::{
-    DEFAULT_WAIT, assistant_text, config_value, create_chat_req, create_test_chat, fork_chat_req,
-    has_config_value, make_provider, resume_chat_req, select_permission, start_runtime_env,
-    submit_and_wait, thought_text, wait_for_permission, wait_for_question, wait_for_title,
-    wait_for_turn_count, wait_until, wait_until_phase,
+    BackendTestHarness, DEFAULT_WAIT, has_config_value, make_provider, snapshot, wait_until,
 };
 
-struct DshServerProbe {
-    state: Arc<FakeDshState>,
-    server: Arc<DshSharedServer>,
+struct DshBackend {
+    fake: Arc<FakeDshState>,
+    pool: Arc<DshProcessPool>,
 }
 
-impl PooledServerProbe for DshServerProbe {
+impl DshBackend {
+    fn server(&self, provider_id: &ProviderId) -> Option<Arc<DshSharedServer>> {
+        self.pool
+            .servers_for_provider(provider_id)
+            .into_iter()
+            .next()
+    }
+}
+
+impl PooledBackend for DshBackend {
     fn spawn_count(&self) -> usize {
-        self.state.spawn_count.load(Ordering::SeqCst)
+        self.fake.spawn_count.load(Ordering::SeqCst)
     }
 
-    fn active_subscriber_count(&self) -> usize {
-        self.server.active_subscriber_count()
+    fn pool_size(&self) -> usize {
+        self.pool.pool_size()
     }
 
-    fn is_running(&self) -> bool {
-        self.server.is_running()
+    fn active_subscriber_count(&self, provider_id: &ProviderId) -> usize {
+        self.server(provider_id)
+            .map_or(0, |srv| srv.active_subscriber_count())
+    }
+
+    fn is_server_running(&self, provider_id: &ProviderId) -> bool {
+        self.server(provider_id).is_some_and(|srv| srv.is_running())
     }
 
     fn trigger_crash(&self) {
-        self.state.trigger_latest_ws_crash();
+        self.fake.trigger_latest_ws_crash();
+    }
+
+    fn open_probe_client(&self, provider_id: &ProviderId) -> SharedAgentClient {
+        DshClient::new(self.server(provider_id).expect("pooled dsh server")).0 as SharedAgentClient
     }
 }
+
+type DshHarness = BackendTestHarness<DshBackend>;
 
 fn make_dsh_provider(
     id: &str,
@@ -84,32 +100,85 @@ fn make_dsh_provider(
     )
 }
 
-async fn setup_dsh_runtime(
-    state: Arc<FakeDshState>,
+fn mcp_stdio_cfg(id: &str, name: &str, script: &str, env_kv: (&str, &str)) -> McpServerConfig {
+    McpServerConfig {
+        id: McpServerId::from(id),
+        name: name.to_string(),
+        scope: McpServerScope::Global,
+        workspace_id: None,
+        enabled: true,
+        transport: McpTransportConfig::Stdio {
+            command: "node".to_string(),
+            args: vec![script.to_string()],
+            env: vec![McpKeyValueEntry {
+                name: env_kv.0.to_string(),
+                value: env_kv.1.to_string(),
+            }],
+            share_via_http: false,
+        },
+        updated_at_ms: 1,
+    }
+}
+
+fn mcp_http_cfg(
+    id: &str,
+    name: &str,
+    url: &str,
+    workspace_id: Option<WorkspaceId>,
+    auth_header: Option<&str>,
+) -> McpServerConfig {
+    let scope = if workspace_id.is_some() {
+        McpServerScope::Workspace
+    } else {
+        McpServerScope::Global
+    };
+
+    let headers = auth_header
+        .map(|val| {
+            vec![McpKeyValueEntry {
+                name: "Authorization".to_string(),
+                value: val.to_string(),
+            }]
+        })
+        .unwrap_or_default();
+
+    McpServerConfig {
+        id: McpServerId::from(id),
+        name: name.to_string(),
+        scope,
+        workspace_id,
+        enabled: true,
+        transport: McpTransportConfig::Http {
+            url: url.to_string(),
+            headers,
+            launch: None,
+        },
+        updated_at_ms: 1,
+    }
+}
+
+async fn setup_dsh_harness(
+    fake: Arc<FakeDshState>,
     idle_shutdown: Duration,
-) -> (
-    TempDir,
-    WorkspaceId,
-    String,
-    Arc<DshProcessPool>,
-    Arc<ChatRuntime>,
-) {
-    let connector = Arc::new(FakeDshConnector { state });
+    home_path: &str,
+) -> DshHarness {
+    let connector = Arc::new(FakeDshConnector {
+        state: Arc::clone(&fake),
+    });
     let pool = DshProcessPool::with_options(connector, idle_shutdown, Duration::from_secs(10));
     let factory = Arc::new(DefaultAgentClientFactory::with_dsh_pool(Arc::clone(&pool)));
-    let provider = make_dsh_provider("dsh", "", true, Vec::new());
+    let provider = make_dsh_provider("dsh", home_path, true, Vec::new());
 
-    let env = start_runtime_env(
+    BackendTestHarness::start(
         "ws-dsh",
         "DSH Workspace",
         Some("dsh"),
-        Some(&provider),
+        provider,
         factory,
         5,
+        DshBackend { fake, pool },
     )
-    .await;
-    let cwd = env.workspace_dir.to_string_lossy().to_string();
-    (env.temp, env.workspace_id, cwd, pool, env.runtime)
+    .await
 }
 
 #[test]
@@ -136,39 +205,19 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
     assert!(cli_args.contains(&"--verbose".to_string()));
 
     let servers = vec![
-        McpServerConfig {
-            id: McpServerId::from("srv-1"),
-            name: "niumadev".to_string(),
-            scope: McpServerScope::Global,
-            workspace_id: None,
-            enabled: true,
-            transport: McpTransportConfig::Http {
-                url: "http://127.0.0.1:9000/mcp".to_string(),
-                headers: vec![McpKeyValueEntry {
-                    name: "Authorization".to_string(),
-                    value: "Bearer super-secret-value".to_string(),
-                }],
-                launch: None,
-            },
-            updated_at_ms: 1,
-        },
-        McpServerConfig {
-            id: McpServerId::from("srv-2"),
-            name: "local_tools".to_string(),
-            scope: McpServerScope::Global,
-            workspace_id: None,
-            enabled: true,
-            transport: McpTransportConfig::Stdio {
-                command: "node".to_string(),
-                args: vec!["tool.js".to_string()],
-                env: vec![McpKeyValueEntry {
-                    name: "API_TOKEN".to_string(),
-                    value: "raw-stdio-secret".to_string(),
-                }],
-                share_via_http: false,
-            },
-            updated_at_ms: 1,
-        },
+        mcp_http_cfg(
+            "srv-1",
+            "niumadev",
+            "http://127.0.0.1:9000/mcp",
+            None,
+            Some("Bearer super-secret-value"),
+        ),
+        mcp_stdio_cfg(
+            "srv-2",
+            "local_tools",
+            "tool.js",
+            ("API_TOKEN", "raw-stdio-secret"),
+        ),
     ];
     let spec = build_dsh_patch_spec(&servers);
 
@@ -196,331 +245,181 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
 
 #[tokio::test]
 async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() {
-    let state = FakeDshState::new(Duration::from_millis(35));
-    let (_dir, workspace_id, cwd, pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-    let provider = make_dsh_provider("dsh", "/tmp/dsh-home", true, Vec::new());
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::from_millis(35)),
+        Duration::from_secs(30),
+        "/tmp/dsh-home",
+    )
+    .await;
 
-    let (r1, r2, r3) = tokio::join!(
-        runtime.create_chat(create_chat_req(
-            workspace_id.clone(),
-            provider.clone(),
-            cwd.clone(),
-            Some("DSH A"),
-        )),
-        runtime.create_chat(create_chat_req(
-            workspace_id.clone(),
-            provider.clone(),
-            cwd.clone(),
-            Some("DSH B"),
-        )),
-        runtime.create_chat(create_chat_req(
-            workspace_id.clone(),
-            provider.clone(),
-            cwd.clone(),
-            Some("DSH C"),
-        )),
-    );
-
-    let (chat_a, chat_b, chat_c) = (
-        r1.expect("chat A"),
-        r2.expect("chat B"),
-        r3.expect("chat C"),
-    );
-
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
-    assert_eq!(state.auth_exchanges.load(Ordering::SeqCst), 1);
-    assert_eq!(state.ws_connections.load(Ordering::SeqCst), 1);
-    assert_eq!(pool.pool_size(), 1);
-
-    let (snap_a, _) = chat_a.attach(None).await;
-
-    assert!(config_value(&snap_a.slots.config_options, "mode").is_some());
-    assert!(has_config_value(
-        &snap_a.slots.config_options,
-        "model",
-        "deepseek-official/deepseek-reasoner"
-    ));
-    assert!(has_config_value(
-        &snap_a.slots.config_options,
-        "thought_level",
-        "medium"
-    ));
-    assert!(
-        snap_a
-            .slots
-            .commands
-            .iter()
-            .any(|cmd| cmd.name == "compact" && cmd.command_type == SlashCommandType::Command)
-    );
-    assert!(
-        snap_a
-            .slots
-            .commands
-            .iter()
-            .any(|cmd| cmd.name == "review-skill" && cmd.command_type == SlashCommandType::Skill)
-    );
-
-    runtime
-        .submit_prompt(
-            &chat_a.chat_id(),
-            "run_full_turn".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("submit A");
-
-    runtime
-        .submit_prompt(
-            &chat_b.chat_id(),
-            "only_for_b".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("submit B");
-
-    for chat in [&chat_a, &chat_b] {
-        wait_for_turn_count(chat, 1).await;
-        wait_until_phase(chat, ChatPhase::Ready).await;
-    }
-
-    assert!(state.pong_count.load(Ordering::SeqCst) >= 1);
-    let (final_a, _) = chat_a.attach(None).await;
-    let (final_b, _) = chat_b.attach(None).await;
-    assert_eq!(assistant_text(&final_a), "Session A complete.");
-    assert_eq!(thought_text(&final_a), "Checking workspace files");
-
-    assert!(final_a.items.iter().any(|item| match item {
-        TranscriptItem::ToolCall(tc) => {
-            tc.name == "bash" && tc.status == ToolCallStatus::Completed && tc.exit_code == Some(0)
-        }
-        _ => false,
-    }));
-
-    assert!(final_a.items.iter().any(|item| match item {
-        TranscriptItem::ToolCall(tc) => {
-            tc.name == "edit"
-                && tc.diffs.as_ref().is_some_and(|diffs| {
-                    diffs.len() == 1
-                        && diffs[0].path == "src/lib.rs"
-                        && diffs[0].old_text.is_none()
-                        && diffs[0].new_text.is_empty()
-                        && diffs[0].precomputed.as_ref().is_some_and(|pre| {
-                            pre.added == 1
-                                && pre.deleted == 1
-                                && pre
-                                    .hunks
-                                    .iter()
-                                    .flat_map(|h| h.lines.iter())
-                                    .any(|line| line == "+fn updated() {}")
+    assert_pooled_multiplex_and_isolation_conformance(
+        &harness,
+        PooledMultiplexSpec {
+            titles: ["DSH A", "DSH B", "DSH C"],
+            expected_model: "deepseek-official/deepseek-reasoner",
+            expected_thought_level: "medium",
+            expected_assistant_a: "Session A complete.",
+            expected_thought_a: "Checking workspace files",
+            shell_tool_name: "bash",
+            shell_output_needle: None,
+            diff_tool_name: "edit",
+            expected_diff_count: 1,
+            expected_usage: (12_500, 128_000),
+            leaked_needle_for_b: "Session A",
+        },
+        |snap_a| {
+            assert_eq!(harness.state.fake.auth_exchanges.load(Ordering::SeqCst), 1);
+            assert_eq!(harness.state.fake.ws_connections.load(Ordering::SeqCst), 1);
+            assert!(snap_a.slots.commands.iter().any(|cmd| {
+                cmd.name == "compact" && cmd.command_type == SlashCommandType::Command
+            }));
+            assert!(snap_a.slots.commands.iter().any(|cmd| {
+                cmd.name == "review-skill" && cmd.command_type == SlashCommandType::Skill
+            }));
+        },
+        |final_a| {
+            assert!(harness.state.fake.pong_count.load(Ordering::SeqCst) >= 1);
+            assert!(final_a.items.iter().any(|item| matches!(
+                item,
+                TranscriptItem::ToolCall(tc)
+                    if tc.name == "edit"
+                        && tc.diffs.as_ref().is_some_and(|diffs| {
+                            diffs[0].path == "src/lib.rs"
+                                && diffs[0].precomputed.as_ref().is_some_and(|pre| {
+                                    pre.hunks
+                                        .iter()
+                                        .flat_map(|h| h.lines.iter())
+                                        .any(|line| line == "+fn updated() {}")
+                                })
                         })
-                })
-        }
-        _ => false,
-    }));
+            )));
+            assert!(
+                final_a
+                    .slots
+                    .background_tasks
+                    .as_ref()
+                    .is_some_and(|tasks| tasks
+                        .iter()
+                        .any(|t| t.status == BackgroundTaskStatus::Running))
+            );
+        },
+        |listed| {
+            assert!(
+                listed
+                    .iter()
+                    .all(|c| c.external_chat_id.as_str() != "dsh-subagent-hidden")
+            );
+        },
+    )
+    .await;
 
-    assert_eq!(final_a.slots.plan.len(), 2);
-    assert_eq!(
-        final_a
-            .slots
-            .usage
-            .map(|u| (u.used_tokens, u.window_tokens)),
-        Some((12_500, 128_000))
-    );
-    assert!(
-        final_a
-            .slots
-            .background_tasks
-            .as_ref()
-            .is_some_and(|tasks| tasks
-                .iter()
-                .any(|t| t.status == BackgroundTaskStatus::Running))
-    );
-
-    let assistant_b = assistant_text(&final_b);
-    assert!(assistant_b.contains("only_for_b"));
-    assert!(!assistant_b.contains("Session A"));
-
-    // Verify list_chats filters out subagents, plus fork and hibernate/resume.
-    let shared = pool
-        .servers_for_provider(&provider.id)
-        .into_iter()
-        .next()
-        .expect("pooled dsh server");
-    let (probe, _probe_rx) = DshClient::new(shared);
-    probe.initialize().await.expect("probe init");
-
-    let listed = probe
-        .list_chats(Some(cwd.clone()))
-        .await
-        .expect("list chats");
-    assert_eq!(listed.len(), 3);
-    assert!(
-        listed
-            .iter()
-            .all(|c| c.external_chat_id.as_str() != "dsh-subagent-hidden")
-    );
-
-    probe.close().await;
-
-    let forked = runtime
-        .fork_chat(fork_chat_req(chat_a.chat_id(), provider.clone(), None))
-        .await
-        .expect("fork chat");
-    assert_ne!(forked.chat_id(), chat_a.chat_id());
-    runtime.hibernate_chat(&chat_c.chat_id()).await;
-
-    let resumed = runtime
-        .resume_chat(resume_chat_req(chat_c.chat_id(), provider))
-        .await
-        .expect("resume chat");
-    assert_eq!(resumed.chat_id(), chat_c.chat_id());
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
-
-    runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
-    let state = FakeDshState::new(Duration::ZERO);
-    let (_dir, workspace_id, cwd, pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_millis(90)).await;
-    let provider = make_dsh_provider("dsh", "/tmp/dsh-idle", true, Vec::new());
-    let provider_id = provider.id.clone();
-
-    assert_pooled_driver_isolation_idle_and_reconnect(
-        &runtime,
-        workspace_id,
-        provider,
-        cwd,
-        "after_reconnect",
-        || DshServerProbe {
-            state: Arc::clone(&state),
-            server: pool
-                .servers_for_provider(&provider_id)
-                .into_iter()
-                .next()
-                .expect("pooled dsh server"),
-        },
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::ZERO),
+        Duration::from_millis(90),
+        "/tmp/dsh-idle",
     )
     .await;
+
+    assert_pooled_driver_isolation_idle_and_reconnect(&harness, "after_reconnect").await;
 }
 
 #[tokio::test]
 async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
-    let state = FakeDshState::new(Duration::ZERO);
-    let (_dir, workspace_id, cwd, _pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-    let provider = make_dsh_provider("dsh", "/tmp/dsh-interactive", true, Vec::new());
-
-    let chat = create_test_chat(&runtime, workspace_id, provider, cwd, Some("Interactive")).await;
-    let chat_id = chat.chat_id();
-
-    // 1. Waterfall approval + user question + server-side waterfall cancellation.
-    runtime
-        .submit_prompt(
-            &chat_id,
-            "interactive_turn".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("submit interactive");
-
-    let perm_id = wait_for_permission(&chat).await;
-    runtime
-        .respond_permission(&chat_id, &perm_id, select_permission("allow-once"))
-        .await
-        .expect("respond approval");
-
-    let q_id = wait_for_question(&chat).await;
-    let answers = BTreeMap::from([("plan_choice".to_string(), json!("opt_0"))]);
-    runtime
-        .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
-        .await
-        .expect("respond question");
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    assert!(
-        !state
-            .waterfall_results
-            .lock()
-            .contains_key("wf-cancelled-1")
-    );
-
-    // 2. Registered /compact slash command executes via commands/execute and emits ContextCompacted.
-    submit_and_wait(&runtime, &chat, "/compact", 2).await;
-
-    assert!(
-        state
-            .executed_commands
-            .lock()
-            .iter()
-            .any(|cmd| cmd == "/compact")
-    );
-
-    let (after_cmd, _) = chat.attach(None).await;
-
-    assert!(after_cmd.items.iter().any(|item| matches!(
-        item,
-        TranscriptItem::Notice(notice)
-            if notice.turn == 2
-                && notice.notice_type == NoticeType::ContextCompacted
-                && notice.message == "ok"
-    )));
-    assert!(!after_cmd.items.iter().any(|item| matches!(
-        item,
-        TranscriptItem::AssistantMessage(msg) if msg.turn == 2
-    )));
-
-    // 2a. Non-compact registered slash commands still emit their output as assistant text.
-    submit_and_wait(&runtime, &chat, "/status", 3).await;
-    assert!(chat.attach(None).await.0.items.iter().any(|item| matches!(
-        item,
-        TranscriptItem::AssistantMessage(msg) if msg.turn == 3 && msg.text == "ok"
-    )));
-
-    // 2b. DSH skills must route through session/prompt instead of commands/execute.
-    submit_and_wait(&runtime, &chat, "/review-skill check diff", 4).await;
-
-    assert!(
-        !state
-            .executed_commands
-            .lock()
-            .iter()
-            .any(|cmd| cmd.starts_with("/review-skill"))
-    );
-
-    // 3. Interrupt turn and pause queued prompt.
-    assert_slow_cancel_pauses_queue(
-        &runtime,
-        &chat,
-        "slow_turn",
-        "Running slow DSH",
-        "queued_followup",
-        5,
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::ZERO),
+        Duration::from_secs(30),
+        "/tmp/dsh-interactive",
     )
     .await;
 
-    assert!(!state.cancelled_sessions.lock().is_empty());
+    assert_interactive_cancel_and_auth_conformance(
+        &harness,
+        InteractiveConformanceSpec {
+            chat_title: Some("Interactive"),
+            prompt: "interactive_turn",
+            permissions: &["allow-once"],
+            check_permission: None,
+            question_answer: ("plan_choice", json!("opt_0")),
+            check_question: None,
+            url_host: None,
+            slow_prompt: "slow_turn",
+            slow_needle: "Running slow DSH",
+            queued_prompt: "queued_followup",
+            cancel_expected_turns: 5,
+            auth_prompt: "auth_fail",
+            auth_expected_turns: None,
+        },
+        async |chat, _| {
+            let fake = &harness.state.fake;
+            assert!(!fake.waterfall_results.lock().contains_key("wf-cancelled-1"));
 
-    // 4. Auth failure transitions to AuthRequired.
-    runtime
-        .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit auth fail");
-    wait_until_phase(&chat, ChatPhase::AuthRequired).await;
-    runtime.shutdown().await;
+            // Registered /compact slash command executes via commands/execute and emits ContextCompacted.
+            harness.submit_and_wait(chat, "/compact", 2).await;
+
+            assert!(
+                fake.executed_commands
+                    .lock()
+                    .iter()
+                    .any(|cmd| cmd == "/compact")
+            );
+
+            let after_cmd = snapshot(chat).await;
+
+            assert!(after_cmd.items.iter().any(|item| matches!(
+                item,
+                TranscriptItem::Notice(notice)
+                    if notice.turn == 2
+                        && notice.notice_type == NoticeType::ContextCompacted
+                        && notice.message == "ok"
+            )));
+            assert!(!after_cmd.items.iter().any(|item| matches!(
+                item,
+                TranscriptItem::AssistantMessage(msg) if msg.turn == 2
+            )));
+
+            // Non-compact registered slash commands still emit their output as assistant text.
+            harness.submit_and_wait(chat, "/status", 3).await;
+            assert!(snapshot(chat).await.items.iter().any(|item| matches!(
+                item,
+                TranscriptItem::AssistantMessage(msg) if msg.turn == 3 && msg.text == "ok"
+            )));
+
+            // DSH skills must route through session/prompt instead of commands/execute.
+            harness
+                .submit_and_wait(chat, "/review-skill check diff", 4)
+                .await;
+
+            assert!(
+                !fake
+                    .executed_commands
+                    .lock()
+                    .iter()
+                    .any(|cmd| cmd.starts_with("/review-skill"))
+            );
+        },
+        |_| {
+            assert!(!harness.state.fake.cancelled_sessions.lock().is_empty());
+        },
+    )
+    .await;
+
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
-    let state = FakeDshState::new(Duration::ZERO);
-    let (_dir, workspace_id, cwd, pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::ZERO),
+        Duration::from_secs(30),
+        "",
+    )
+    .await;
+
     let provider_a = make_dsh_provider("dsh-a", "/tmp/dsh-home-a", false, Vec::new());
 
     let provider_b = make_dsh_provider(
@@ -538,29 +437,14 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         }],
     );
 
-    runtime
-        .upsert_provider(&provider_a)
-        .await
-        .expect("seed dsh-a");
-    runtime
-        .upsert_provider(&provider_b)
-        .await
-        .expect("seed dsh-b");
-
-    let chat_a = create_test_chat(
-        &runtime,
-        workspace_id.clone(),
+    let (chat_a, _chat_b) = assert_two_provider_pool_isolation(
+        &harness,
         provider_a.clone(),
-        cwd.clone(),
-        Some("Restricted"),
+        provider_b,
+        "Restricted",
+        "Alt",
     )
     .await;
-
-    let chat_b =
-        create_test_chat(&runtime, workspace_id, provider_b, cwd.clone(), Some("Alt")).await;
-
-    assert_eq!(pool.pool_size(), 2);
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
     let chat_a_id = chat_a.chat_id();
 
     let mode_opt = chat_a
@@ -591,10 +475,7 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     }
 
     // Bypass mode is enabled by default even for legacy configs with allow_bypass_permissions = false.
-    runtime
-        .set_mode(&chat_a_id, "danger-full-access".to_string())
-        .await
-        .expect("danger-full-access should succeed by default");
+    harness.set_mode(&chat_a_id, "danger-full-access").await;
 
     assert!(has_config_value(
         &chat_a.config_options(),
@@ -602,137 +483,87 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         "danger-full-access"
     ));
 
-    let custom_err = runtime
+    let custom_err = harness
+        .runtime
         .set_mode(&chat_a_id, "custom".to_string())
         .await
         .expect_err("custom mode cannot be selected directly");
     assert_eq!(custom_err.code(), DomainErrorCode::InvalidRequest);
 
     // Switch to plan, then to read-only (must emit /plan, /plan off, /permission read-only).
-    runtime
-        .set_mode(&chat_a_id, "plan".to_string())
-        .await
-        .expect("enter plan");
-    runtime
-        .set_mode(&chat_a_id, "read-only".to_string())
-        .await
-        .expect("leave plan to read-only");
-    let cmds = state.executed_commands.lock().clone();
+    harness.set_mode(&chat_a_id, "plan").await;
+    harness.set_mode(&chat_a_id, "read-only").await;
+    let cmds = harness.state.fake.executed_commands.lock().clone();
 
     for expected_cmd in ["/plan", "/plan off", "/permission read-only"] {
         assert!(cmds.iter().any(|c| c == expected_cmd));
     }
 
-    // Concurrent model + effort updates serialize cleanly, and a rejected update keeps committed state.
-    let (m_res, e_res) = tokio::join!(
-        runtime.set_config_option(
-            &chat_a_id,
-            "model".to_string(),
-            "deepseek-official/deepseek-reasoner".to_string(),
-        ),
-        runtime.set_config_option(&chat_a_id, "thought_level".to_string(), "high".to_string()),
-    );
-    m_res.expect("set model");
-    e_res.expect("set effort");
-    *state.reject_next_model.lock() = Some("deepseek-chat".to_string());
-
-    let reject_err = runtime
-        .set_config_option(
-            &chat_a_id,
-            "model".to_string(),
-            "deepseek-official/deepseek-chat".to_string(),
-        )
-        .await
-        .expect_err("rejected model must error");
-    assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
-
-    let (snap, _) = chat_a.attach(None).await;
-
-    assert!(has_config_value(
-        &snap.slots.config_options,
-        "model",
-        "deepseek-official/deepseek-reasoner"
-    ));
-    assert!(has_config_value(
-        &snap.slots.config_options,
-        "thought_level",
-        "high"
-    ));
+    assert_config_mutations_and_rollback_conformance(
+        &harness.runtime,
+        &chat_a,
+        ConfigRollbackSpec {
+            concurrent_pair: Some([
+                ("model", "deepseek-official/deepseek-reasoner"),
+                ("thought_level", "high"),
+            ]),
+            sequential_rejected: Some((
+                "model",
+                "deepseek-official/deepseek-chat",
+                Some(DomainErrorCode::InvalidRequest),
+            )),
+            expected_values: &[
+                ("model", "deepseek-official/deepseek-reasoner"),
+                ("thought_level", "high"),
+            ],
+            ..ConfigRollbackSpec::default()
+        },
+        || {
+            *harness.state.fake.reject_next_model.lock() = Some("deepseek-chat".to_string());
+        },
+    )
+    .await;
 
     // Resuming a non-existent session returns NotFound without harming the shared server.
-    let shared_a = pool
-        .servers_for_provider(&provider_a.id)
-        .into_iter()
-        .next()
-        .expect("pooled dsh server A");
-    let (probe, _rx) = DshClient::new(Arc::clone(&shared_a));
+    let probe = harness.state.open_probe_client(&provider_a.id);
     probe.initialize().await.expect("probe init");
-
-    let nf_err = probe
-        .open_session(OpenSessionRequest::with_mode(
-            OpenSessionMode::Resume(ExternalChatId::from("missing-session")),
-            cwd,
-            Vec::new(),
-            Vec::new(),
-        ))
-        .await
-        .expect_err("missing session should return not found");
-    assert_eq!(nf_err.code(), DomainErrorCode::NotFound);
-    assert!(shared_a.is_running());
-
+    assert_missing_resume_not_found(&*probe, harness.cwd(), "missing-session").await;
+    assert!(harness.state.is_server_running(&provider_a.id));
     probe.close().await;
-    assert_ne!(chat_a.chat_id(), chat_b.chat_id());
-    runtime.shutdown().await;
-    assert_eq!(pool.pool_size(), 0);
+
+    harness.shutdown().await;
+    assert_eq!(harness.state.pool.pool_size(), 0);
 }
 
 #[tokio::test]
 async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
-    let state = FakeDshState::new(Duration::ZERO);
-    let (_dir, workspace_id, cwd, pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-    let provider = make_dsh_provider("dsh", "/tmp/dsh-mcp", true, Vec::new());
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::ZERO),
+        Duration::from_secs(30),
+        "/tmp/dsh-mcp",
+    )
+    .await;
 
-    let user_stdio = McpServerConfig {
-        id: McpServerId::from("mcp-stdio"),
-        name: "docs_stdio".to_string(),
-        scope: McpServerScope::Global,
-        workspace_id: None,
-        enabled: true,
-        transport: McpTransportConfig::Stdio {
-            command: "node".to_string(),
-            args: vec!["server.js".to_string()],
-            env: vec![McpKeyValueEntry {
-                name: "DOCS_KEY".to_string(),
-                value: "secret-docs-token".to_string(),
-            }],
-            share_via_http: false,
-        },
-        updated_at_ms: 1,
-    };
-
-    let mut req_a = create_chat_req(
-        workspace_id.clone(),
-        provider.clone(),
-        cwd.clone(),
-        Some("MCP A"),
+    let user_stdio = mcp_stdio_cfg(
+        "mcp-stdio",
+        "docs_stdio",
+        "server.js",
+        ("DOCS_KEY", "secret-docs-token"),
     );
-    req_a.mcp_servers = vec![user_stdio.clone()];
-    let chat_a = runtime.create_chat(req_a).await.expect("create A");
 
-    let mut req_b = create_chat_req(
-        workspace_id.clone(),
-        provider.clone(),
-        cwd.clone(),
-        Some("MCP B"),
-    );
-    req_b.mcp_servers = vec![user_stdio.clone()];
-    let chat_b = runtime.create_chat(req_b).await.expect("create B");
+    let chat_a = harness
+        .create_chat_with_mcp(Some("MCP A"), vec![user_stdio.clone()])
+        .await;
+    let chat_b = harness
+        .create_chat_with_mcp(Some("MCP B"), vec![user_stdio.clone()])
+        .await;
 
-    assert_eq!(pool.pool_size(), 1);
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.state.pool.pool_size(), 1);
+    assert_eq!(harness.state.fake.spawn_count.load(Ordering::SeqCst), 1);
 
-    let first_cfg = state
+    let first_cfg = harness
+        .state
+        .fake
         .captured_configs
         .lock()
         .first()
@@ -785,7 +616,7 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
         })
         .expect("built-in HTTP MCP config");
 
-    runtime.close_chat(&chat_a.chat_id()).await;
+    harness.runtime.close_chat(&chat_a.chat_id()).await;
 
     let ping = post_mcp_loopback_request(
         &builtin_url,
@@ -797,28 +628,22 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     assert!(ping.get("result").is_some());
 
     // Changing user MCP servers spawns a distinct pooled DSH server with a new fingerprint.
-    let extra_http = McpServerConfig {
-        id: McpServerId::from("mcp-http"),
-        name: "metrics_http".to_string(),
-        scope: McpServerScope::Workspace,
-        workspace_id: Some(workspace_id.clone()),
-        enabled: true,
-        transport: McpTransportConfig::Http {
-            url: "http://127.0.0.1:19999/mcp".to_string(),
-            headers: Vec::new(),
-            launch: None,
-        },
-        updated_at_ms: 2,
-    };
+    let extra_http = mcp_http_cfg(
+        "mcp-http",
+        "metrics_http",
+        "http://127.0.0.1:19999/mcp",
+        Some(harness.workspace_id.clone()),
+        None,
+    );
 
-    let mut req_c = create_chat_req(workspace_id, provider, cwd, Some("MCP C"));
-    req_c.mcp_servers = vec![user_stdio, extra_http];
-    let _chat_c = runtime.create_chat(req_c).await.expect("create C");
+    let _chat_c = harness
+        .create_chat_with_mcp(Some("MCP C"), vec![user_stdio, extra_http])
+        .await;
 
-    assert_eq!(pool.pool_size(), 2);
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
+    assert_eq!(harness.state.pool.pool_size(), 2);
+    assert_eq!(harness.state.fake.spawn_count.load(Ordering::SeqCst), 2);
 
-    let configs = state.captured_configs.lock().clone();
+    let configs = harness.state.fake.captured_configs.lock().clone();
 
     assert_eq!(configs.len(), 2);
     assert_ne!(
@@ -833,156 +658,101 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     );
     assert!(chat_b.is_live());
 
-    runtime.shutdown().await;
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
-    let state = FakeDshState::new(Duration::ZERO);
-    let (_dir, workspace_id, cwd, _pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-    let provider = make_dsh_provider("dsh", "/tmp/dsh-title", true, Vec::new());
-
-    let chat = create_test_chat(&runtime, workspace_id, provider.clone(), cwd, None).await;
-    let chat_id = chat.chat_id();
-
-    let external_sid = runtime
-        .get_chat(&chat_id)
-        .await
-        .expect("get record")
-        .expect("chat record")
-        .external_chat_id
-        .as_str()
-        .to_string();
-
-    assert_eq!(chat.attach(None).await.0.slots.title, "");
-
-    // 1. Live projection update pushes DeepSeek Harness's generated title.
-    let instance = state
-        .instances
-        .lock()
-        .last()
-        .cloned()
-        .expect("fake DSH instance");
-
-    let ctrl_id = instance
-        .control_stream_id
-        .lock()
-        .clone()
-        .expect("control stream id");
-
-    instance.send_mux_item(
-        &ctrl_id,
-        json!({
-            "type": "projection",
-            "sessionId": external_sid,
-            "seq": 11,
-            "changes": [{
-                "key": "sessionTitle",
-                "val": { "title": "Refactor DSH Transport" }
-            }]
-        }),
-    );
-
-    wait_for_title(&chat, "Refactor DSH Transport").await;
-    assert_eq!(
-        chat.attach(None).await.0.slots.title,
-        "Refactor DSH Transport"
-    );
-
-    let stored = runtime
-        .get_chat(&chat_id)
-        .await
-        .expect("read record")
-        .expect("stored");
-    assert_eq!(stored.title, "Refactor DSH Transport");
-    assert_eq!(stored.custom_title, None);
-
-    // 2. Manual user rename forwards session/rename to DSH and locks via custom_title.
-    runtime
-        .rename_chat(&chat_id, Some("Pinned DSH Chat"))
-        .await
-        .expect("rename DSH chat");
-    wait_until("rename request", DEFAULT_WAIT, || {
-        !state.rename_requests.lock().is_empty()
-    })
-    .await;
-    assert_eq!(
-        state.rename_requests.lock().as_slice(),
-        &[(external_sid.clone(), "Pinned DSH Chat".to_string())]
-    );
-
-    instance.send_mux_item(
-        &ctrl_id,
-        json!({
-            "type": "projection",
-            "sessionId": external_sid,
-            "seq": 12,
-            "changes": [{ "key": "title", "val": "Overwritten By Harness" }]
-        }),
-    );
-
-    sleep(Duration::from_millis(80)).await;
-    assert_eq!(chat.attach(None).await.0.slots.title, "Pinned DSH Chat");
-
-    let locked_record = runtime
-        .get_chat(&chat_id)
-        .await
-        .expect("read locked record")
-        .expect("record");
-    assert_eq!(locked_record.title, "Overwritten By Harness");
-    assert_eq!(
-        locked_record.custom_title.as_deref(),
-        Some("Pinned DSH Chat")
-    );
-    assert_eq!(locked_record.effective_title(), "Pinned DSH Chat");
-
-    // 3. Follow snapshot includes initial sessionTitle on resume for an unlocked chat.
-    let chat2 = create_test_chat(
-        &runtime,
-        stored.workspace_id,
-        provider.clone(),
-        stored.cwd,
-        None,
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::ZERO),
+        Duration::from_secs(30),
+        "/tmp/dsh-title",
     )
     .await;
-    let chat2_id = chat2.chat_id();
 
-    let chat2_sid = runtime
-        .get_chat(&chat2_id)
-        .await
-        .expect("read chat2")
-        .expect("chat2 record")
-        .external_chat_id
-        .as_str()
-        .to_string();
+    let send_projection = |sid: &str, seq: i64, changes: Value| {
+        let instance = harness
+            .state
+            .fake
+            .instances
+            .lock()
+            .last()
+            .cloned()
+            .expect("fake DSH instance");
 
-    runtime.hibernate_chat(&chat2_id).await;
-    state
-        .snapshot_titles
-        .lock()
-        .insert(chat2_sid, "Snapshot Restored Title".to_string());
+        let ctrl_id = instance
+            .control_stream_id
+            .lock()
+            .clone()
+            .expect("control stream id");
 
-    let resumed = runtime
-        .resume_chat(resume_chat_req(chat2_id, provider))
-        .await
-        .expect("resume chat2");
-    wait_for_title(&resumed, "Snapshot Restored Title").await;
-    assert_eq!(
-        resumed.attach(None).await.0.slots.title,
-        "Snapshot Restored Title"
-    );
-    runtime.shutdown().await;
+        instance.send_mux_item(
+            &ctrl_id,
+            json!({
+                "type": "projection",
+                "sessionId": sid,
+                "seq": seq,
+                "changes": changes,
+            }),
+        );
+    };
+
+    assert_session_title_lock_and_rename_conformance(
+        &harness,
+        TitleConformanceSpec {
+            slash_skip_prompt: None,
+            expected_initial_title: "Refactor DSH Transport",
+            manual_title: "Pinned DSH Chat",
+            expected_later_title: Some("Overwritten By Harness"),
+            verify_unlock: false,
+            expected_resumed_title: Some("Snapshot Restored Title"),
+        },
+        async |chat| {
+            send_projection(
+                chat.external_chat_id().as_str(),
+                11,
+                json!([{ "key": "sessionTitle", "val": { "title": "Refactor DSH Transport" } }]),
+            );
+        },
+        async |external_sid| {
+            wait_until("rename request", DEFAULT_WAIT, || {
+                !harness.state.fake.rename_requests.lock().is_empty()
+            })
+            .await;
+            assert_eq!(
+                harness.state.fake.rename_requests.lock().as_slice(),
+                &[(external_sid.to_string(), "Pinned DSH Chat".to_string())]
+            );
+        },
+        async |chat| {
+            send_projection(
+                chat.external_chat_id().as_str(),
+                12,
+                json!([{ "key": "title", "val": "Overwritten By Harness" }]),
+            );
+        },
+        |chat2_sid| {
+            harness
+                .state
+                .fake
+                .snapshot_titles
+                .lock()
+                .insert(chat2_sid.to_string(), "Snapshot Restored Title".to_string());
+        },
+    )
+    .await;
+
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn dsh_driver_lifecycle_conformance() {
-    let state = FakeDshState::new(Duration::ZERO);
-    let (_dir, workspace_id, cwd, _pool, runtime) =
-        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
-    let provider = make_dsh_provider("dsh", "", true, Vec::new());
-
-    assert_driver_lifecycle_conformance(&runtime, workspace_id, provider, cwd, "dsh").await;
-
-    runtime.shutdown().await;
+    let harness = setup_dsh_harness(
+        FakeDshState::new(Duration::ZERO),
+        Duration::from_secs(30),
+        "",
+    )
+    .await;
+    assert_driver_lifecycle_conformance(&harness, "dsh").await;
+    harness.shutdown().await;
 }
