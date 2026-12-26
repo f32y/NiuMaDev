@@ -951,7 +951,10 @@ impl BotActor {
                 .get_active_chat(chat_id)
                 .filter(|active| active.is_live())
             {
-                match active.submit_prompt(wake_prompt.clone(), Vec::new(), Vec::new()) {
+                match active
+                    .submit_prompt(wake_prompt.clone(), Vec::new(), Vec::new())
+                    .await
+                {
                     Ok(()) => woke_live_chat = true,
                     Err(error) => warn!(
                         chat_id = chat_id.as_str(),

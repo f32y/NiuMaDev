@@ -2,6 +2,7 @@ pub mod conformance;
 pub mod duplex;
 
 use std::fs;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -241,6 +242,23 @@ pub async fn wait_until(label: &str, limit: Duration, mut predicate: impl FnMut(
     panic!("timed out waiting for {label}");
 }
 
+pub async fn wait_until_async<Fut: Future<Output = bool>>(
+    label: &str,
+    limit: Duration,
+    mut predicate: impl FnMut() -> Fut,
+) {
+    let deadline = Instant::now() + limit;
+
+    while Instant::now() < deadline {
+        if predicate().await {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for {label}");
+}
+
 pub async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Duration) {
     let deadline = Instant::now() + limit;
 
@@ -258,8 +276,8 @@ pub async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Du
 }
 
 pub async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize, limit: Duration) {
-    wait_until(&format!("{expected} completed turns"), limit, || {
-        let (snap, _) = chat.attach(None);
+    wait_until_async(&format!("{expected} completed turns"), limit, || async {
+        let (snap, _) = chat.attach(None).await;
         snap.items
             .iter()
             .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
@@ -277,7 +295,7 @@ pub async fn wait_for_slot<T>(
     let deadline = Instant::now() + DEFAULT_WAIT;
 
     while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
+        let (snap, _) = chat.attach(None).await;
         if let Some(value) = extract(&snap.slots) {
             return value;
         }
@@ -346,20 +364,21 @@ pub async fn submit_and_wait(
 ) {
     runtime
         .submit_prompt(&chat.chat_id(), prompt.to_string(), Vec::new(), Vec::new())
+        .await
         .unwrap_or_else(|err| panic!("submit prompt {prompt:?} failed: {err}"));
     wait_for_turn_count(chat, expected_turns).await;
     wait_until_phase(chat, ChatPhase::Ready).await;
 }
 
 pub async fn wait_for_assistant_contains(chat: &Arc<ActiveChat>, needle: &str) {
-    wait_until(
+    wait_until_async(
         &format!("assistant message containing {needle:?}"),
         DEFAULT_WAIT,
-        || {
-            let (snap, _) = chat.attach(None);
+        || async {
+            let (snap, _) = chat.attach(None).await;
             snap.items.iter().any(|item| {
-            matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains(needle))
-        })
+                matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains(needle))
+            })
         },
     )
     .await;
@@ -367,7 +386,7 @@ pub async fn wait_for_assistant_contains(chat: &Arc<ActiveChat>, needle: &str) {
 
 pub async fn wait_for_title(chat: &Arc<ActiveChat>, expected: &str) {
     wait_until(&format!("title {expected:?}"), DEFAULT_WAIT, || {
-        chat.attach(None).0.slots.title == expected
+        chat.slots().title == expected
     })
     .await;
 }

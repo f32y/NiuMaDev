@@ -5,7 +5,7 @@ use nmd_protocol::workspace::ChatType;
 use super::setup_test_harness;
 use crate::common::{
     DEFAULT_WAIT, select_permission, submit_and_wait, turn_assistant_text,
-    wait_for_assistant_contains, wait_for_permission, wait_for_turn_count, wait_until,
+    wait_for_assistant_contains, wait_for_permission, wait_for_turn_count, wait_until_async,
     wait_until_phase,
 };
 
@@ -52,7 +52,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
     let forked_active = harness
         .resume_chat(forked_record.chat_id.clone(), false)
         .await;
-    let (forked_snap, _) = forked_active.attach(None);
+    let (forked_snap, _) = forked_active.attach(None).await;
 
     assert!(
         forked_snap.items.iter().all(|item| item.turn() <= 2),
@@ -66,7 +66,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
     // First prompt in forked chat delivers <niuma_fork_context> to the agent while keeping
     // the displayed UserMessage text clean.
     submit_and_wait(&harness.runtime, &forked_active, "explore_option_b", 3).await;
-    let (after_first, _) = forked_active.attach(None);
+    let (after_first, _) = forked_active.attach(None).await;
 
     let first_fork_user = after_first
         .items
@@ -100,7 +100,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
 
     // Second prompt in forked chat must not resend <niuma_fork_context>.
     submit_and_wait(&harness.runtime, &forked_active, "second_follow_up", 4).await;
-    let (after_second, _) = forked_active.attach(None);
+    let (after_second, _) = forked_active.attach(None).await;
     assert_eq!(
         turn_assistant_text(&after_second, 4),
         "echo:second_follow_up"
@@ -181,7 +181,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
     assert!(reloaded.backend_meta.pending_native_fork.is_none());
 
     submit_and_wait(&harness.runtime, &forked_active, "continue_natively", 3).await;
-    let (snap, _) = forked_active.attach(None);
+    let (snap, _) = forked_active.attach(None).await;
 
     assert_eq!(
         turn_assistant_text(&snap, 3),
@@ -227,7 +227,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
     )
     .await;
 
-    let (snap, _) = forked_active.attach(None);
+    let (snap, _) = forked_active.attach(None).await;
     let reply = turn_assistant_text(&snap, 2);
     assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
     assert!(reply.contains("initial_context_turn"));
@@ -286,7 +286,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
     assert!(reloaded.pending_handoff_text.is_some());
 
     submit_and_wait(&harness.runtime, &forked_active, "recover_via_handoff", 2).await;
-    let (snap, _) = forked_active.attach(None);
+    let (snap, _) = forked_active.attach(None).await;
     let reply = turn_assistant_text(&snap, 2);
     assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
     assert!(reply.contains("context_before_failure"));
@@ -337,7 +337,7 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
     )
     .await;
 
-    let (snap, _) = forked_active.attach(None);
+    let (snap, _) = forked_active.attach(None).await;
     let reply = turn_assistant_text(&snap, 3);
     assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
     assert!(reply.contains("turn_two_fork_point"));
@@ -358,18 +358,22 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     harness
         .runtime
         .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit slow_cancel");
+
     wait_for_assistant_contains(&chat, "working...").await;
 
     for text in ["first_queued", "second_queued", "third_queued"] {
         harness
             .runtime
             .submit_prompt(&chat_id, text.to_string(), Vec::new(), Vec::new())
+            .await
             .expect("enqueue item");
     }
 
     let queued = chat
         .attach(None)
+        .await
         .0
         .slots
         .queued_prompts
@@ -384,14 +388,15 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
 
     chat.pause_queue();
     assert_eq!(
-        chat.attach(None).0.slots.queue_paused_reason,
+        chat.attach(None).await.0.slots.queue_paused_reason,
         Some(QueuePauseReason::Manual)
     );
 
-    assert!(chat.move_queued_prompt(&id_third, -1));
+    assert!(chat.move_queued_prompt(&id_third, -1).await);
 
     let texts: Vec<String> = chat
         .attach(None)
+        .await
         .0
         .slots
         .queued_prompts
@@ -403,6 +408,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
 
     assert!(
         chat.set_queued_prompt_editing(&id_first, true)
+            .await
             .expect("lock edit")
     );
     assert!(
@@ -416,11 +422,14 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("save edit")
     );
 
-    chat.resume_queue().expect("clear manual pause while busy");
-    assert_eq!(chat.attach(None).0.slots.queue_paused_reason, None);
+    chat.resume_queue()
+        .await
+        .expect("clear manual pause while busy");
+    assert_eq!(chat.attach(None).await.0.slots.queue_paused_reason, None);
 
     // Steer "second_queued": cancels Turn 1 and immediately runs Turn 2 without pausing.
     chat.steer_queued_prompt(&id_second)
@@ -428,7 +437,7 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
         .expect("steer queued prompt");
     wait_for_turn_count(&chat, 4).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    let (snap_done, _) = chat.attach(None);
+    let (snap_done, _) = chat.attach(None).await;
     assert_eq!(snap_done.slots.queue_paused_reason, None);
     assert_eq!(
         snap_done.slots.queued_prompts.as_ref().map(Vec::len),
@@ -458,10 +467,11 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     harness
         .runtime
         .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit second slow_cancel");
 
-    wait_until("turn 5 working stream", DEFAULT_WAIT, || {
-        chat.attach(None).0.items.iter().any(|item| {
+    wait_until_async("turn 5 working stream", DEFAULT_WAIT, || async {
+        chat.attach(None).await.0.items.iter().any(|item| {
             matches!(
                 item,
                 TranscriptItem::AssistantMessage(msg)
@@ -474,10 +484,12 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     harness
         .runtime
         .submit_prompt(&chat_id, "drop_me".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("enqueue drop_me");
+
     chat.pause_queue();
     chat.clear_queue();
-    let (snap_cleared, _) = chat.attach(None);
+    let (snap_cleared, _) = chat.attach(None).await;
     assert_eq!(snap_cleared.slots.queue_paused_reason, None);
     assert_eq!(
         snap_cleared.slots.queued_prompts.as_ref().map(Vec::len),
@@ -506,6 +518,7 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit permission_only");
 
     let perm_id = wait_for_permission(&chat).await;
@@ -513,10 +526,12 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
     harness
         .runtime
         .submit_prompt(&chat_id, "edit_me".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("enqueue edit_me");
 
     let item_id = chat
         .attach(None)
+        .await
         .0
         .slots
         .queued_prompts
@@ -528,18 +543,21 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
 
     assert!(
         chat.set_queued_prompt_editing(&item_id, true)
+            .await
             .expect("lock edit")
     );
+
     harness
         .runtime
         .respond_permission(&chat_id, &perm_id, select_permission("allow_once"))
+        .await
         .expect("allow permission");
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
     // Front item is being edited, so Turn 1 completing must leave it queued in Ready phase.
-    let (snap_held, _) = chat.attach(None);
+    let (snap_held, _) = chat.attach(None).await;
     let held_items = snap_held.slots.queued_prompts.expect("held queue");
     assert_eq!(held_items.len(), 1);
     assert_eq!(held_items[0].text, "edit_me");
@@ -554,13 +572,14 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("save and auto-drain")
     );
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
-    let (snap_after, _) = chat.attach(None);
+    let (snap_after, _) = chat.attach(None).await;
     assert_eq!(
         snap_after.slots.queued_prompts.as_ref().map(Vec::len),
         Some(0)

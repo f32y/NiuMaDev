@@ -41,6 +41,7 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
 
     let caps = chat
         .attach(None)
+        .await
         .0
         .slots
         .rewind_capabilities
@@ -83,7 +84,14 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
         vec![(thread_id.as_str().to_string(), "turn-2".to_string())]
     );
     assert!(state.rollback_requests.lock().is_empty());
-    assert!(chat.attach(None).0.items.iter().all(|item| item.turn() < 2));
+    assert!(
+        chat.attach(None)
+            .await
+            .0
+            .items
+            .iter()
+            .all(|item| item.turn() < 2)
+    );
 
     // Send a replacement Turn 2, then simulate an older Codex server lacking thread/revert.
     submit_and_wait(&runtime, &chat, "codex_turn_two_retry", 2).await;
@@ -107,7 +115,15 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
         *state.rollback_requests.lock(),
         vec![(thread_id.as_str().to_string(), 1)]
     );
-    assert!(chat.attach(None).0.items.iter().all(|item| item.turn() < 2));
+    assert!(
+        chat.attach(None)
+            .await
+            .0
+            .items
+            .iter()
+            .all(|item| item.turn() < 2)
+    );
+
     runtime.shutdown().await;
 }
 
@@ -513,12 +529,12 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         .as_str()
         .to_string();
 
-    assert_eq!(chat.attach(None).0.slots.title, "");
+    assert_eq!(chat.attach(None).await.0.slots.title, "");
 
     // 1. Slash prompt must not spawn an ephemeral title thread.
     submit_and_wait(&runtime, &chat, "/review", 1).await;
     assert!(state.thread_name_sets.lock().is_empty());
-    assert_eq!(chat.attach(None).0.slots.title, "");
+    assert_eq!(chat.attach(None).await.0.slots.title, "");
 
     // 2. First plain prompt spawns ephemeral thread_title turn, sets thread name, and unsubscribes.
     submit_and_wait(
@@ -530,12 +546,12 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     .await;
 
     wait_until("generated title and unsubscribe", DEFAULT_WAIT, || {
-        chat.attach(None).0.slots.title == "Investigate auth crash"
+        chat.slots().title == "Investigate auth crash"
             && !state.unsubscribed_threads.lock().is_empty()
     })
     .await;
 
-    let (snap, _) = chat.attach(None);
+    let (snap, _) = chat.attach(None).await;
 
     assert_eq!(snap.slots.title, "Investigate auth crash");
     assert!(
@@ -566,7 +582,10 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         json!({ "threadId": primary_tid, "threadName": "Remote Updated Title" }),
     );
     wait_for_title(&chat, "Remote Updated Title").await;
-    assert_eq!(chat.attach(None).0.slots.title, "Remote Updated Title");
+    assert_eq!(
+        chat.attach(None).await.0.slots.title,
+        "Remote Updated Title"
+    );
 
     // 4. Manual rename syncs thread/name/set and locks against subsequent thread/name/updated.
     runtime
@@ -596,7 +615,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         json!({ "threadId": primary_tid, "threadName": "Late Harness Rename" }),
     );
     sleep(Duration::from_millis(80)).await;
-    assert_eq!(chat.attach(None).0.slots.title, "Pinned Codex Title");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Pinned Codex Title");
 
     // 5. Resuming a chat with thread.name in thread/resume response applies the restored name.
     let chat2 = create_test_chat(&runtime, workspace_id, provider.clone(), cwd, None).await;
@@ -622,6 +641,9 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
         .await
         .expect("resume chat2");
     wait_for_title(&resumed, "Resumed Thread Name").await;
-    assert_eq!(resumed.attach(None).0.slots.title, "Resumed Thread Name");
+    assert_eq!(
+        resumed.attach(None).await.0.slots.title,
+        "Resumed Thread Name"
+    );
     runtime.shutdown().await;
 }

@@ -228,6 +228,7 @@ impl RemoteHostService {
                     }
                     PromptSubmitIntent::Auto | PromptSubmitIntent::Queue => {
                         rt.submit_prompt(&chat_id, text, attachments, references)
+                            .await
                             .map_err(chat_err)?;
                     }
                 }
@@ -247,6 +248,7 @@ impl RemoteHostService {
             RemoteCommand::QueueRemove { chat_id, item_id } => {
                 let removed = rt
                     .remove_queued_prompt(&chat_id, &item_id)
+                    .await
                     .map_err(chat_err)?;
                 Ok(json!({ "removed": removed }))
             }
@@ -257,6 +259,7 @@ impl RemoteHostService {
             } => {
                 let updated = rt
                     .update_queued_prompt(&chat_id, &item_id, text, Vec::new(), Vec::new())
+                    .await
                     .map_err(chat_err)?;
                 Ok(json!({ "updated": updated }))
             }
@@ -264,13 +267,17 @@ impl RemoteHostService {
                 chat_id,
                 item_id,
                 target_index,
-            } => self.rpc_queue_reorder(&chat_id, &item_id, target_index),
+            } => {
+                self.rpc_queue_reorder(&chat_id, &item_id, target_index)
+                    .await
+            }
             RemoteCommand::QueueSetEditing { chat_id, item_id } => {
                 let updated = if let Some(id) = item_id {
                     rt.set_queued_prompt_editing(&chat_id, &id, true)
+                        .await
                         .map_err(chat_err)?
                 } else {
-                    let _ = rt.clear_queued_prompt_editing(&chat_id);
+                    let _ = rt.clear_queued_prompt_editing(&chat_id).await;
                     true
                 };
 
@@ -281,7 +288,7 @@ impl RemoteHostService {
                 ok_response()
             }
             RemoteCommand::QueueResume { chat_id } => {
-                rt.resume_queue(&chat_id).map_err(chat_err)?;
+                rt.resume_queue(&chat_id).await.map_err(chat_err)?;
                 ok_response()
             }
             RemoteCommand::QueueClear { chat_id } => {
@@ -329,7 +336,7 @@ impl RemoteHostService {
                     None => PermissionDecision::Cancelled,
                 };
 
-                map_prompt_response(rt.respond_permission(&chat_id, &request_id, decision))
+                map_prompt_response(rt.respond_permission(&chat_id, &request_id, decision).await)
             }
             RemoteCommand::QuestionRespond {
                 chat_id,
@@ -354,7 +361,7 @@ impl RemoteHostService {
                     UrlElicitationAction::Cancel => UrlDecision::Cancelled,
                 };
 
-                map_prompt_response(rt.respond_url(&chat_id, &request_id, decision))
+                map_prompt_response(rt.respond_url(&chat_id, &request_id, decision).await)
             }
             RemoteCommand::ArtifactReview {
                 chat_id,

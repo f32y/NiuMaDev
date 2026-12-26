@@ -295,7 +295,7 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 
     // 1. Streaming deltas + deduplication + TodoWrite plan + Edit diff + unknown message tolerance.
     submit_and_wait(&harness.runtime, &chat, "stream_diff_plan", 1).await;
-    let (snap1, _) = chat.attach(None);
+    let (snap1, _) = chat.attach(None).await;
     assert_eq!(assistant_text(&snap1), "Hello from Claude!");
     assert_eq!(thought_text(&snap1), "Analyzing codebase...");
     assert_eq!(snap1.slots.plan.len(), 2);
@@ -354,7 +354,7 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
     assert!(bad_model_res.is_err());
     assert!(effort_res.is_ok());
 
-    let (snap_cfg, _) = chat.attach(None);
+    let (snap_cfg, _) = chat.attach(None).await;
     assert_eq!(
         config_value(&snap_cfg.slots.config_options, "mode"),
         Some("acceptEdits")
@@ -371,13 +371,16 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 
     let resumed = harness.resume_chat(chat_id.clone(), true).await;
     assert!(resumed.is_live());
-    let source_item_count = resumed.attach(None).0.items.len();
+    let source_item_count = resumed.attach(None).await.0.items.len();
 
     let native_forked = harness.fork_chat(chat_id.clone(), None, true).await;
-    assert_eq!(native_forked.attach(None).0.items.len(), source_item_count);
+    assert_eq!(
+        native_forked.attach(None).await.0.items.len(),
+        source_item_count
+    );
 
     let truncated_forked = harness.fork_chat(chat_id, Some(2), true).await;
-    assert_eq!(truncated_forked.attach(None).0.items.len(), 3);
+    assert_eq!(truncated_forked.attach(None).await.0.items.len(), 3);
 
     let truncated_record = harness
         .runtime
@@ -413,6 +416,7 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
     harness
         .runtime
         .submit_prompt(&chat_id, "interactions".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit interactions");
 
     // 1. Approve Bash permission with allow_always.
@@ -432,6 +436,7 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
     harness
         .runtime
         .respond_permission(&chat_id, &perm_id, select_permission("allow_always"))
+        .await
         .expect("respond permission");
 
     // 2. Answer AskUserQuestion selecting option opt_0 ("Tokio").
@@ -461,7 +466,9 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
     harness
         .runtime
         .respond_url(&chat_id, &url_id, UrlDecision::Accepted)
+        .await
         .expect("respond url");
+
     wait_for_turns(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
@@ -497,7 +504,9 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
     harness
         .runtime
         .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit auth_fail");
+
     wait_for_turns(&chat, 3).await;
     wait_until_phase(&chat, ChatPhase::AuthRequired).await;
     harness.runtime.shutdown().await;
@@ -531,6 +540,7 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
             vec![blob_ref],
             vec![file_ref],
         )
+        .await
         .expect("submit large image prompt");
 
     wait_for_turns(&chat, 1).await;
@@ -557,6 +567,7 @@ async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cle
     harness
         .runtime
         .submit_prompt(&chat_id, "interactions".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit interactions");
 
     wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
@@ -586,6 +597,7 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
 
     let caps = chat
         .attach(None)
+        .await
         .0
         .slots
         .rewind_capabilities
@@ -622,6 +634,7 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
     assert_eq!(harness.state.lock().spawned_args.len(), 1);
     assert_eq!(
         chat.attach(None)
+            .await
             .0
             .items
             .iter()
@@ -671,7 +684,12 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
     assert_ne!(chat.external_chat_id(), initial_ext_id);
 
     assert!(
-        chat.attach(None).0.items.iter().all(|item| item.turn() < 2),
+        chat.attach(None)
+            .await
+            .0
+            .items
+            .iter()
+            .all(|item| item.turn() < 2),
         "turn 2 items must be truncated from active transcript"
     );
 
@@ -881,18 +899,21 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
 
     let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
-    assert_eq!(chat.attach(None).0.slots.title, "");
+    assert_eq!(chat.attach(None).await.0.slots.title, "");
 
     // 1. Slash command must not trigger title generation.
     submit_and_wait(&harness.runtime, &chat, "/compact", 1).await;
     assert!(harness.state.lock().title_generation_requests.is_empty());
-    assert_eq!(chat.attach(None).0.slots.title, "");
+    assert_eq!(chat.attach(None).await.0.slots.title, "");
 
     // 2. Normal prompt triggers generate_session_title(persist=true) and updates title + SQLite.
     let prompt2 = "Help debug the Rust borrow checker error in active_chat.rs";
     submit_and_wait(&harness.runtime, &chat, prompt2, 2).await;
     wait_for_title(&chat, "Debug Rust borrow checker").await;
-    assert_eq!(chat.attach(None).0.slots.title, "Debug Rust borrow checker");
+    assert_eq!(
+        chat.attach(None).await.0.slots.title,
+        "Debug Rust borrow checker"
+    );
     assert_eq!(
         harness.state.lock().title_generation_requests,
         vec![(prompt2.to_string(), true)]
@@ -934,11 +955,12 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
         !harness.state.lock().rename_session_requests.is_empty()
     })
     .await;
+
     assert_eq!(
         harness.state.lock().rename_session_requests,
         vec!["Pinned Claude Title".to_string()]
     );
-    assert_eq!(chat.attach(None).0.slots.title, "Pinned Claude Title");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Pinned Claude Title");
     harness.runtime.shutdown().await;
 }
 
@@ -957,12 +979,11 @@ async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_erro
         submit_and_wait(&harness.runtime, &chat, prompt, 1).await;
 
         wait_until("provisional fallback title", DEFAULT_WAIT, || {
-            chat.attach(None).0.slots.title == prompt
-                && !harness.state.lock().rename_session_requests.is_empty()
+            chat.slots().title == prompt && !harness.state.lock().rename_session_requests.is_empty()
         })
         .await;
 
-        assert_eq!(chat.attach(None).0.slots.title, prompt);
+        assert_eq!(chat.attach(None).await.0.slots.title, prompt);
         assert_eq!(
             harness.state.lock().rename_session_requests,
             vec![prompt.to_string()]

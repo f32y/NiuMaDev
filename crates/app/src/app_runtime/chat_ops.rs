@@ -56,7 +56,7 @@ macro_rules! runtime_chat_ops {
             pub fn $f_fn(&self, $fid: &ChatId $(, $fa: $ft)*, cx: &App) {
                 let $fid = $fid.clone();
                 $($(let $fa = $fconv;)?)*
-                self.spawn_chat_runtime(cx, move |$frt| {
+                self.spawn_chat_runtime(cx, move |$frt| async move {
                     let _ = $fbody;
                 });
             }
@@ -70,7 +70,7 @@ macro_rules! runtime_chat_ops {
                 cx: &mut App,
                 on_result: impl FnOnce(Result<$dret, String>, &mut AsyncApp) + 'static,
             ) {
-                self.spawn_chat_runtime_or_default(cx, $dlabel, move |$drt| $dbody, on_result);
+                self.spawn_chat_runtime_or_default(cx, $dlabel, move |$drt| async move { $dbody }, on_result);
             }
         )*
         $(
@@ -791,7 +791,7 @@ impl AppRuntime {
         );
 
         call_tokio(cx, "recover chat stream task failed", async move {
-            if let Some(missed) = runtime.chat_patches_since(&chat_id, from_revision)
+            if let Some(missed) = runtime.chat_patches_since(&chat_id, from_revision).await
                 && !missed.is_empty()
             {
                 return Ok(RecoveredChatStream::Patches(missed));
@@ -889,7 +889,7 @@ impl AppRuntime {
                 let result = if should_steer {
                     active.steer_prompt(text, attachments, references).await
                 } else {
-                    active.submit_prompt(text, attachments, references)
+                    active.submit_prompt(text, attachments, references).await
                 };
 
                 result.map_err(|err| {
@@ -941,7 +941,7 @@ impl AppRuntime {
                     .await?;
 
                 if resume_paused_queue && started.is_queue_paused_by_error() {
-                    let _ = started.resume_queue();
+                    let _ = started.resume_queue().await;
                 }
 
                 Ok(())
@@ -1094,25 +1094,33 @@ impl AppRuntime {
         );
     }
 
-    fn spawn_chat_runtime(&self, cx: &App, op: impl FnOnce(Arc<ChatRuntime>) + Send + 'static) {
+    fn spawn_chat_runtime<F, Fut>(&self, cx: &App, op: F)
+    where
+        F: FnOnce(Arc<ChatRuntime>) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         if let Some(runtime) = self.chat_runtime() {
-            self.spawn_detached_tokio(cx, async move { op(runtime) });
+            self.spawn_detached_tokio(cx, async move { op(runtime).await });
         }
     }
 
-    fn spawn_chat_runtime_or_default<T: Default + Send + 'static>(
+    fn spawn_chat_runtime_or_default<T, F, Fut>(
         &self,
         cx: &mut App,
         join_err_label: &'static str,
-        op: impl FnOnce(Arc<ChatRuntime>) -> result::Result<T, ChatError> + Send + 'static,
+        op: F,
         on_result: impl FnOnce(Result<T, String>, &mut AsyncApp) + 'static,
-    ) {
+    ) where
+        T: Default + Send + 'static,
+        F: FnOnce(Arc<ChatRuntime>) -> Fut + Send + 'static,
+        Fut: Future<Output = result::Result<T, ChatError>> + Send + 'static,
+    {
         self.bridge_ready_runtime(
             cx,
             join_err_label,
             || Ok(T::default()),
             move |rt| async move {
-                match op(rt) {
+                match op(rt).await {
                     Ok(value) => Ok(value),
                     Err(err) if err.code() == DomainErrorCode::NotFound => Ok(T::default()),
                     Err(err) => Err(err),
@@ -1123,23 +1131,23 @@ impl AppRuntime {
     }
 
     runtime_chat_ops! {
-        fire remove_queued_prompt(item_id: &str => item_id.to_owned()) => |rt, chat_id| rt.remove_queued_prompt(&chat_id, &item_id);
+        fire remove_queued_prompt(item_id: &str => item_id.to_owned()) => |rt, chat_id| rt.remove_queued_prompt(&chat_id, &item_id).await;
         fire pause_queue() => |rt, chat_id| rt.pause_queue(&chat_id);
         fire clear_queue() => |rt, chat_id| rt.clear_queue(&chat_id);
-        fire move_queued_prompt(item_id: &str => item_id.to_owned(), delta: isize) => |rt, chat_id| rt.move_queued_prompt(&chat_id, &item_id, delta);
-        fire set_artifact_status(artifact_id: &str => artifact_id.to_owned(), status: ArtifactStatus) => |rt, chat_id| rt.set_artifact_status(&chat_id, &artifact_id, status);
+        fire move_queued_prompt(item_id: &str => item_id.to_owned(), delta: isize) => |rt, chat_id| rt.move_queued_prompt(&chat_id, &item_id, delta).await;
+        fire set_artifact_status(artifact_id: &str => artifact_id.to_owned(), status: ArtifactStatus) => |rt, chat_id| rt.set_artifact_status(&chat_id, &artifact_id, status).await;
 
-        or_default set_queued_prompt_editing(item_id: String, editing: bool) -> bool, "Set queued prompt editing task failed" => |rt, chat_id| rt.set_queued_prompt_editing(&chat_id, &item_id, editing);
-        or_default update_queued_prompt(item_id: String, text: String, attachments: Vec<BlobRef>, references: Vec<FileReference>) -> bool, "Update queued prompt task failed" => |rt, chat_id| rt.update_queued_prompt(&chat_id, &item_id, text, attachments, references);
-        or_default resume_queue() -> (), "Resume queue task failed" => |rt, chat_id| rt.resume_queue(&chat_id);
+        or_default set_queued_prompt_editing(item_id: String, editing: bool) -> bool, "Set queued prompt editing task failed" => |rt, chat_id| rt.set_queued_prompt_editing(&chat_id, &item_id, editing).await;
+        or_default update_queued_prompt(item_id: String, text: String, attachments: Vec<BlobRef>, references: Vec<FileReference>) -> bool, "Update queued prompt task failed" => |rt, chat_id| rt.update_queued_prompt(&chat_id, &item_id, text, attachments, references).await;
+        or_default resume_queue() -> (), "Resume queue task failed" => |rt, chat_id| rt.resume_queue(&chat_id).await;
 
         ready cancel_turn() -> (), "Cancel task failed", Ok(()) => |rt, chat_id| rt.cancel_turn(&chat_id).await;
         ready steer_queued_prompt(item_id: String) -> (), "Steer queued prompt task failed", Err("Chat is not running".to_string()) => |rt, chat_id| rt.steer_queued_prompt(&chat_id, &item_id).await;
         ready stop_subagent(subagent_id: SubagentId) -> SubagentStopOutcome, "Stop subagent task failed", Ok(SubagentStopOutcome::NotRunning) => |rt, chat_id| rt.stop_subagent(&chat_id, subagent_id).await;
         ready stop_background_task(task_id: BackgroundTaskId) -> SubagentStopOutcome, "Stop background task failed", Ok(SubagentStopOutcome::NotRunning) => |rt, chat_id| rt.stop_background_task(&chat_id, task_id).await;
-        ready respond_permission(permission_request_id: String, decision: PermissionDecision) -> (), "Respond permission task failed", Err(RUNTIME_NOT_READY_ERR.to_string()) => |rt, chat_id| rt.respond_permission(&chat_id, &permission_request_id, decision);
-        ready reopen_async_question(message_id: String) -> (), "Reopen async question task failed", Err(RUNTIME_NOT_READY_ERR.to_string()) => |rt, chat_id| rt.reopen_async_question(&chat_id, &message_id);
-        ready respond_url(elicitation_request_id: String, decision: UrlDecision) -> (), "Respond url task failed", Err(RUNTIME_NOT_READY_ERR.to_string()) => |rt, chat_id| rt.respond_url(&chat_id, &elicitation_request_id, decision);
+        ready respond_permission(permission_request_id: String, decision: PermissionDecision) -> (), "Respond permission task failed", Err(RUNTIME_NOT_READY_ERR.to_string()) => |rt, chat_id| rt.respond_permission(&chat_id, &permission_request_id, decision).await;
+        ready reopen_async_question(message_id: String) -> (), "Reopen async question task failed", Err(RUNTIME_NOT_READY_ERR.to_string()) => |rt, chat_id| rt.reopen_async_question(&chat_id, &message_id).await;
+        ready respond_url(elicitation_request_id: String, decision: UrlDecision) -> (), "Respond url task failed", Err(RUNTIME_NOT_READY_ERR.to_string()) => |rt, chat_id| rt.respond_url(&chat_id, &elicitation_request_id, decision).await;
     }
 
     pub fn open_subagent(
@@ -1283,7 +1291,7 @@ async fn attach_or_load_chat(
     page_size: usize,
 ) -> Result<AttachedChat> {
     let (snapshot, patches_rx) = if let Some(active) = runtime.get_active_chat(chat_id) {
-        active.attach(Some(page_size))
+        active.attach(Some(page_size)).await
     } else {
         let _ = db.flush().await;
         runtime.attach_chat(chat_id, Some(page_size)).await?

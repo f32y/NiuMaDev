@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    BackgroundTaskType, ChatBackendMeta, McpPermissionTarget, PermissionOption,
-    PermissionOptionType, PermissionPrompt, PlanStepStatus, QuestionField, QuestionFieldType,
-    QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType, ViewOp,
+    BackgroundTaskStatus, BackgroundTaskType, ChatBackendMeta, McpPermissionTarget,
+    PermissionOption, PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus,
+    QuestionField, QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode,
+    QuestionPromptSource, ToolCallType, UserMessageItem, ViewOp, ViewSlotPatch,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
@@ -21,7 +22,7 @@ use tokio::sync::broadcast;
 use tokio::time::sleep;
 
 use super::*;
-use crate::agent_client::{TranscriptEvent, TurnCheckpointType};
+use crate::agent_client::{PromptOutcome, PromptStopReason, TranscriptEvent, TurnCheckpointType};
 use crate::host_events::HostEventBus;
 use crate::test_support::{ScriptedAgentClient, ScriptedAgentHandle, TurnScript};
 

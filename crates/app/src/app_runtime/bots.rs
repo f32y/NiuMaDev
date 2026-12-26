@@ -302,7 +302,10 @@ impl AppRuntime {
         };
 
         match active {
-            Ok(active) => match active.submit_prompt(wake_prompt, Vec::new(), Vec::new()) {
+            Ok(active) => match active
+                .submit_prompt(wake_prompt, Vec::new(), Vec::new())
+                .await
+            {
                 Ok(()) => true,
                 Err(err) => {
                     warn!(

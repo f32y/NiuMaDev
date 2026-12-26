@@ -72,7 +72,8 @@ impl RemoteHostService {
         }
 
         let (attach_result, patch_rx) = if let Some(since_rev) = since_revision
-            && let Some((patches, current_revision, rx)) = rt.attach_chat_since(&chat_id, since_rev)
+            && let Some((patches, current_revision, rx)) =
+                rt.attach_chat_since(&chat_id, since_rev).await
         {
             (
                 RemoteAttachResult::Catchup {
@@ -116,6 +117,7 @@ impl RemoteHostService {
             .map_err(chat_err)?;
         let revision = rt
             .chat_snapshot(&chat_id, Some(1))
+            .await
             .map_or(0, |snap| snap.cursor.revision);
         let start_index = page.cursor_start_index();
         let end_index = start_index.saturating_add(page.items.len());

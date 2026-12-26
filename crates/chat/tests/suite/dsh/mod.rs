@@ -233,7 +233,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
     assert_eq!(state.ws_connections.load(Ordering::SeqCst), 1);
     assert_eq!(pool.pool_size(), 1);
 
-    let (snap_a, _) = chat_a.attach(None);
+    let (snap_a, _) = chat_a.attach(None).await;
 
     assert!(config_value(&snap_a.slots.config_options, "mode").is_some());
     assert!(has_config_value(
@@ -268,6 +268,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit A");
 
     runtime
@@ -277,6 +278,7 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit B");
 
     for chat in [&chat_a, &chat_b] {
@@ -285,8 +287,8 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
     }
 
     assert!(state.pong_count.load(Ordering::SeqCst) >= 1);
-    let (final_a, _) = chat_a.attach(None);
-    let (final_b, _) = chat_b.attach(None);
+    let (final_a, _) = chat_a.attach(None).await;
+    let (final_b, _) = chat_b.attach(None).await;
     assert_eq!(assistant_text(&final_a), "Session A complete.");
     assert_eq!(thought_text(&final_a), "Checking workspace files");
 
@@ -424,11 +426,13 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit interactive");
 
     let perm_id = wait_for_permission(&chat).await;
     runtime
         .respond_permission(&chat_id, &perm_id, select_permission("allow-once"))
+        .await
         .expect("respond approval");
 
     let q_id = wait_for_question(&chat).await;
@@ -458,7 +462,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
             .any(|cmd| cmd == "/compact")
     );
 
-    let (after_cmd, _) = chat.attach(None);
+    let (after_cmd, _) = chat.attach(None).await;
 
     assert!(after_cmd.items.iter().any(|item| matches!(
         item,
@@ -474,7 +478,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
 
     // 2a. Non-compact registered slash commands still emit their output as assistant text.
     submit_and_wait(&runtime, &chat, "/status", 3).await;
-    assert!(chat.attach(None).0.items.iter().any(|item| matches!(
+    assert!(chat.attach(None).await.0.items.iter().any(|item| matches!(
         item,
         TranscriptItem::AssistantMessage(msg) if msg.turn == 3 && msg.text == "ok"
     )));
@@ -506,6 +510,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
     // 4. Auth failure transitions to AuthRequired.
     runtime
         .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit auth fail");
     wait_until_phase(&chat, ChatPhase::AuthRequired).await;
     runtime.shutdown().await;
@@ -641,7 +646,7 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         .expect_err("rejected model must error");
     assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
 
-    let (snap, _) = chat_a.attach(None);
+    let (snap, _) = chat_a.attach(None).await;
 
     assert!(has_config_value(
         &snap.slots.config_options,
@@ -850,7 +855,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .as_str()
         .to_string();
 
-    assert_eq!(chat.attach(None).0.slots.title, "");
+    assert_eq!(chat.attach(None).await.0.slots.title, "");
 
     // 1. Live projection update pushes DeepSeek Harness's generated title.
     let instance = state
@@ -880,7 +885,10 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
     );
 
     wait_for_title(&chat, "Refactor DSH Transport").await;
-    assert_eq!(chat.attach(None).0.slots.title, "Refactor DSH Transport");
+    assert_eq!(
+        chat.attach(None).await.0.slots.title,
+        "Refactor DSH Transport"
+    );
 
     let stored = runtime
         .get_chat(&chat_id)
@@ -915,7 +923,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
     );
 
     sleep(Duration::from_millis(80)).await;
-    assert_eq!(chat.attach(None).0.slots.title, "Pinned DSH Chat");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Pinned DSH Chat");
 
     let locked_record = runtime
         .get_chat(&chat_id)
@@ -961,7 +969,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
         .expect("resume chat2");
     wait_for_title(&resumed, "Snapshot Restored Title").await;
     assert_eq!(
-        resumed.attach(None).0.slots.title,
+        resumed.attach(None).await.0.slots.title,
         "Snapshot Restored Title"
     );
     runtime.shutdown().await;

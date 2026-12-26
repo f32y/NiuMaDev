@@ -816,12 +816,14 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         .build();
     let mock_client: SharedAgentClient = Arc::new(scripted);
 
-    dormant_active.attach_client(
-        ExternalChatId::from("ext-bot-items"),
-        ClientCapabilities::default(),
-        mock_client,
-        events_rx,
-    );
+    dormant_active
+        .attach_client(
+            ExternalChatId::from("ext-bot-items"),
+            ClientCapabilities::default(),
+            mock_client,
+            events_rx,
+        )
+        .await;
 
     let normal_ep = stack.issue_grant(
         &chat_id,

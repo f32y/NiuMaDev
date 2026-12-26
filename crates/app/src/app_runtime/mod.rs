@@ -1701,7 +1701,7 @@ impl AppRuntime {
             "load full transcript task failed",
             move |rt| async move {
                 if let Some(active) = rt.get_active_chat(&chat_id) {
-                    let snapshot = active.snapshot(Some(usize::MAX));
+                    let snapshot = active.snapshot(Some(usize::MAX)).await;
 
                     if snapshot.cursor.start_index == 0
                         && snapshot.cursor.end_index >= snapshot.cursor.total_items
@@ -1772,7 +1772,7 @@ impl AppRuntime {
             false,
             "load recent user prompts task failed",
             move |rt| async move {
-                if let Some(prompts) = rt.recent_user_prompts_if_active(&chat_id, limit) {
+                if let Some(prompts) = rt.recent_user_prompts_if_active(&chat_id, limit).await {
                     return Ok(prompts);
                 }
                 rt.db()

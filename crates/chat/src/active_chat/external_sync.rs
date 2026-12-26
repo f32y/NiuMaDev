@@ -1,33 +1,33 @@
 //! External session file watermark tracking, local-write suppression, and delayed sync follow-ups.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::pin::Pin;
+use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
 use nmd_base::id::ChatId;
 use nmd_protocol::chat::ChatBackendMeta;
-use tokio::runtime::Handle as TokioHandle;
+use nmd_storage::Database;
+use tokio::sync::oneshot;
+use tokio::time::{Sleep, sleep};
 
-use super::ActiveChat;
-use super::supervisor::{SupervisorBoot, SupervisorCmd};
+use super::supervisor::{InternalEvent, SessionSupervisor};
 use crate::external_sessions::jsonl::{FileWatermark, read_file_watermark};
-use crate::external_sessions::{LOCAL_WRITE_SUPPRESSION_MS, refresh_chat_sync_watermark};
-use crate::time::now_ms;
+use crate::external_sessions::{
+    EXTERNAL_WATERMARK_FOLLOWUP_MS, EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+    refresh_chat_sync_watermark, refresh_chat_sync_watermark_if_changed,
+};
 
-pub(super) struct ExternalSyncState {
-    pub(super) last_local_activity_ms: AtomicU64,
-    pub(super) allow_local_watermark_sync: AtomicBool,
-    pub(super) monitoring_enabled: AtomicBool,
+#[derive(Clone, Copy)]
+pub(super) enum WatermarkStage {
+    Primary,
+    Secondary,
+    Tertiary,
 }
 
-impl ExternalSyncState {
-    pub(super) fn new() -> Self {
-        Self {
-            last_local_activity_ms: AtomicU64::new(0),
-            allow_local_watermark_sync: AtomicBool::new(true),
-            monitoring_enabled: AtomicBool::new(false),
-        }
-    }
+pub(super) struct WatermarkFollowup {
+    pub(super) stage: WatermarkStage,
+    pub(super) timer: Pin<Box<Sleep>>,
 }
 
 /// Updates an imported chat's `external_import` watermark metadata after a local write and
@@ -57,120 +57,124 @@ pub(super) fn stamp_external_import_watermark(
     true
 }
 
-impl ActiveChat {
-    pub fn set_allow_local_external_watermark_sync(&self, allow: bool) {
-        self.external_sync
-            .allow_local_watermark_sync
-            .store(allow, Ordering::Relaxed);
-    }
+pub(super) async fn read_external_disk_watermark(
+    db: &Database,
+    chat_id: &ChatId,
+) -> Option<FileWatermark> {
+    let chat_id = chat_id.clone();
 
-    pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
-        self.external_sync
-            .monitoring_enabled
-            .store(enabled, Ordering::Relaxed);
-        if !enabled {
-            self.cancel_external_watermark_followup();
-        }
-    }
+    let file_path = db
+        .read(move |db| {
+            Ok(db
+                .get_chat(&chat_id)?
+                .and_then(|record| record.backend_meta.external_import)
+                .and_then(|meta| meta.file_path))
+        })
+        .await
+        .ok()
+        .flatten()?;
+    let path_buf = PathBuf::from(file_path);
 
-    pub(crate) fn is_external_sync_monitoring_enabled(&self) -> bool {
-        self.external_sync
-            .monitoring_enabled
-            .load(Ordering::Relaxed)
-    }
+    spawn_blocking(move || read_file_watermark(&path_buf))
+        .await
+        .unwrap_or(None)
+}
 
+impl SessionSupervisor {
     pub(super) fn should_sync_external_watermark(&self) -> bool {
-        self.is_external_sync_monitoring_enabled()
-            && self
-                .external_sync
-                .allow_local_watermark_sync
-                .load(Ordering::Relaxed)
+        self.checkpoint.external_sync_monitoring && self.checkpoint.allow_local_watermark_sync
     }
 
-    pub(super) async fn read_external_disk_watermark(&self) -> Option<FileWatermark> {
-        let chat_id = self.chat_id.clone();
-
-        let file_path = self
-            .db
-            .read(move |db| {
-                Ok(db
-                    .get_chat(&chat_id)?
-                    .and_then(|record| record.backend_meta.external_import)
-                    .and_then(|meta| meta.file_path))
-            })
-            .await
-            .ok()
-            .flatten()?;
-        let path_buf = PathBuf::from(file_path);
-        spawn_blocking(move || read_file_watermark(&path_buf))
-            .await
-            .unwrap_or(None)
-    }
-
-    pub fn note_local_external_activity(&self) {
-        self.external_sync
-            .last_local_activity_ms
-            .store(now_ms(), Ordering::Relaxed);
-    }
-
-    /// Returns `true` while this live chat is actively running, settling background work, or
-    /// within the short post-write suppression window so local harness disk writes do not look
-    /// like external edits.
-    pub fn is_likely_local_external_write(&self, check_now_ms: u64) -> bool {
-        let last_activity = self
-            .external_sync
-            .last_local_activity_ms
-            .load(Ordering::Relaxed);
-
-        if last_activity > 0
-            && check_now_ms.saturating_sub(last_activity) <= LOCAL_WRITE_SUPPRESSION_MS
-        {
-            return true;
+    pub(super) fn schedule_external_watermark(&mut self) {
+        if !self.should_sync_external_watermark() {
+            self.cancel_external_watermark();
+            return;
         }
 
-        self.status_rx.borrow().busy_for_external_sync || self.supervisor_flags.is_active()
+        self.watermark_followup = Some(WatermarkFollowup {
+            stage: WatermarkStage::Primary,
+            timer: Box::pin(sleep(Duration::from_millis(EXTERNAL_WATERMARK_FOLLOWUP_MS))),
+        });
     }
 
-    pub async fn record_local_external_write_and_followup(&self, force_enable_sync: bool) {
-        if force_enable_sync {
-            self.set_allow_local_external_watermark_sync(true);
+    pub(super) fn cancel_external_watermark(&mut self) {
+        self.watermark_followup = None;
+    }
+
+    pub(super) fn handle_watermark_timer_fired(&mut self, followup: WatermarkFollowup) {
+        if !self.should_sync_external_watermark() {
+            return;
+        }
+
+        let db = self.db.clone();
+        let chat_id = self.chat_id.clone();
+        let internal_tx = self.internal_tx.clone();
+        let stage = followup.stage;
+
+        tokio::spawn(async move {
+            let changed = refresh_chat_sync_watermark_if_changed(&db, &chat_id, false)
+                .await
+                .unwrap_or(false);
+            let _ = internal_tx.send(InternalEvent::WatermarkFollowupChecked { stage, changed });
+        });
+    }
+
+    pub(super) fn handle_watermark_followup_checked(
+        &mut self,
+        stage: WatermarkStage,
+        changed: bool,
+    ) {
+        if changed {
+            self.note_local_external_activity();
         }
 
         if !self.should_sync_external_watermark() {
+            return;
+        }
+
+        let next_stage = match stage {
+            WatermarkStage::Primary => Some(WatermarkStage::Secondary),
+            WatermarkStage::Secondary if changed => Some(WatermarkStage::Tertiary),
+            WatermarkStage::Secondary | WatermarkStage::Tertiary => None,
+        };
+
+        if let Some(stage) = next_stage {
+            self.watermark_followup = Some(WatermarkFollowup {
+                stage,
+                timer: Box::pin(sleep(Duration::from_millis(
+                    EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+                ))),
+            });
+        }
+    }
+
+    pub(super) fn handle_record_local_external_write(
+        &mut self,
+        force_enable_sync: bool,
+        reply: oneshot::Sender<()>,
+    ) {
+        if force_enable_sync {
+            self.checkpoint.allow_local_watermark_sync = true;
+        }
+
+        if !self.should_sync_external_watermark() {
+            let _ = reply.send(());
             return;
         }
 
         self.note_local_external_activity();
-        self.cancel_external_watermark_followup();
+        self.cancel_external_watermark();
 
-        if refresh_chat_sync_watermark(&self.db, &self.chat_id, true)
-            .await
-            .unwrap_or(false)
-        {
-            self.schedule_external_watermark_followup(self.chat_id.clone());
-        }
-    }
+        let db = self.db.clone();
+        let chat_id = self.chat_id.clone();
+        let internal_tx = self.internal_tx.clone();
 
-    pub(super) fn cancel_external_watermark_followup(&self) {
-        self.run_on_supervisor(|local| local.cancel_external_watermark());
-    }
-
-    pub(crate) fn set_tokio_handle(&self, handle: Option<TokioHandle>) {
-        if let Some(handle) = handle {
-            SupervisorBoot::set_handle(&self.supervisor_boot, handle);
-        }
-    }
-
-    pub(super) fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
-        SupervisorBoot::ensure_started(&self.supervisor_boot)
-    }
-
-    pub(super) fn schedule_external_watermark_followup(&self, chat_id: ChatId) {
-        if !self.should_sync_external_watermark() {
-            self.cancel_external_watermark_followup();
-            return;
-        }
-
-        self.send_supervisor(SupervisorCmd::ScheduleExternalWatermark { chat_id });
+        tokio::spawn(async move {
+            let refreshed = refresh_chat_sync_watermark(&db, &chat_id, true)
+                .await
+                .unwrap_or(false);
+            let _ =
+                internal_tx.send(InternalEvent::LocalExternalWriteRecorded { refreshed, reply });
+        });
     }
 }

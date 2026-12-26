@@ -167,7 +167,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
     assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
     assert_eq!(pool.pool_size(), 1);
 
-    let (snap_a, _) = chat_a.attach(None);
+    let (snap_a, _) = chat_a.attach(None).await;
     assert!(config_value(&snap_a.slots.config_options, "mode").is_some());
     assert!(has_config_value(
         &snap_a.slots.config_options,
@@ -188,6 +188,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit A");
 
     runtime
@@ -197,6 +198,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit B");
 
     for chat in [&chat_a, &chat_b] {
@@ -204,8 +206,8 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
         wait_until_phase(chat, ChatPhase::Ready).await;
     }
 
-    let (final_a, _) = chat_a.attach(None);
-    let (final_b, _) = chat_b.attach(None);
+    let (final_a, _) = chat_a.attach(None).await;
+    let (final_b, _) = chat_b.attach(None).await;
     assert_eq!(assistant_text(&final_a), "Thread A complete.");
     assert_eq!(thought_text(&final_a), "Inspecting repository layout");
 
@@ -342,22 +344,26 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit interactive");
 
     // 1-3. Command, file change, and sandbox permission approvals.
     let perm_id_1 = wait_for_permission(&chat).await;
     runtime
         .respond_permission(&chat_id, &perm_id_1, select_permission("accept_session"))
+        .await
         .expect("reply cmd approval");
 
     let perm_id_2 = wait_for_permission_ne(&chat, &perm_id_1).await;
     runtime
         .respond_permission(&chat_id, &perm_id_2, select_permission("accept"))
+        .await
         .expect("reply file approval");
 
     let perm_id_3 = wait_for_permission_ne(&chat, &perm_id_2).await;
     runtime
         .respond_permission(&chat_id, &perm_id_3, select_permission("allow_session"))
+        .await
         .expect("reply perm approval");
 
     // 4. Tool user input question.
@@ -372,6 +378,7 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
     let url_id = wait_for_url(&chat).await;
     runtime
         .respond_url(&chat_id, &url_id, UrlDecision::Accepted)
+        .await
         .expect("reply url elicitation");
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
@@ -395,6 +402,7 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
     // 7. Auth failure transitions to AuthRequired.
     runtime
         .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit auth fail");
     wait_until_phase(&chat, ChatPhase::AuthRequired).await;
     runtime.shutdown().await;
@@ -486,7 +494,7 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
         .await
         .expect_err("rejected model must fail");
     assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
-    let (snap, _) = chat_a.attach(None);
+    let (snap, _) = chat_a.attach(None).await;
 
     assert!(has_config_value(
         &snap.slots.config_options,

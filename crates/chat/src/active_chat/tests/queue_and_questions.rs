@@ -10,7 +10,7 @@ use nmd_chat_core::{
 };
 use nmd_protocol::chat::{
     FileReference, FileReferenceType, QuestionAnswerOutcome, QuestionFieldType, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, ViewOp, ViewSlotPatch,
+    QuestionPrompt, QuestionPromptSource, QueuedPromptItem, ViewOp, ViewSlotPatch,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -18,7 +18,7 @@ use tokio::time::{sleep, timeout};
 use super::super::interactions::{build_async_question_reply_entries, build_question_receipt};
 use super::super::*;
 use super::{ActiveChatHarness, async_question_prompt, question_field, wait_phase};
-use crate::agent_client::QuestionDecision;
+use crate::agent_client::{QuestionDecision, SteerOutcome};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
 
 fn q_option(id: &str, label: &str, recommended: Option<bool>) -> QuestionOption {
@@ -34,6 +34,7 @@ async fn wait_pending_question(active: &ActiveChat) {
     timeout(Duration::from_secs(2), async {
         while active
             .attach(None)
+            .await
             .0
             .slots
             .pending_questions
@@ -172,15 +173,18 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
 
     active
         .submit_prompt("turn-1".into(), Vec::new(), Vec::new())
+        .await
         .expect("start turn 1");
     active
         .submit_prompt("queued-1".into(), Vec::new(), Vec::new())
+        .await
         .expect("enqueue 1");
     active
         .submit_prompt("queued-2".into(), Vec::new(), Vec::new())
+        .await
         .expect("enqueue 2");
 
-    let (snap, _) = active.attach(None);
+    let (snap, _) = active.attach(None).await;
     let rev_before = snap.cursor.revision;
     let items = snap.slots.queued_prompts.expect("queued");
     let (id1, id2) = (items[0].id.clone(), items[1].id.clone());
@@ -188,27 +192,35 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
     // 1. Invalid empty update returns InvalidRequest and publishes zero patches.
     let err = active
         .update_queued_prompt(&id1, "   ".into(), Vec::new(), Vec::new())
+        .await
         .expect_err("empty update must fail");
     assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
-    assert_eq!(active.attach(None).0.cursor.revision, rev_before);
+    assert_eq!(active.attach(None).await.0.cursor.revision, rev_before);
 
     // 2. Missing item update returns Ok(false) and publishes zero patches.
     assert!(
         !active
             .update_queued_prompt("missing", "ok".into(), Vec::new(), Vec::new())
+            .await
             .expect("missing update")
     );
-    assert_eq!(active.attach(None).0.cursor.revision, rev_before);
+    assert_eq!(active.attach(None).await.0.cursor.revision, rev_before);
 
     // 3. No-op move (delta=0 / out-of-bounds / missing) returns false and publishes zero patches.
-    assert!(!active.move_queued_prompt(&id1, 0));
-    assert!(!active.move_queued_prompt(&id1, -1));
-    assert!(!active.move_queued_prompt("missing", 1));
-    assert_eq!(active.attach(None).0.cursor.revision, rev_before);
+    assert!(!active.move_queued_prompt(&id1, 0).await);
+    assert!(!active.move_queued_prompt(&id1, -1).await);
+    assert!(!active.move_queued_prompt("missing", 1).await);
+    assert_eq!(active.attach(None).await.0.cursor.revision, rev_before);
 
     // 4. Valid move reorders queue and lock blocks steering + auto-drain after turn 1 finishes.
-    assert!(active.move_queued_prompt(&id2, -1));
-    assert!(active.set_queued_prompt_editing(&id2, true).expect("lock"));
+    assert!(active.move_queued_prompt(&id2, -1).await);
+    assert!(
+        active
+            .set_queued_prompt_editing(&id2, true)
+            .await
+            .expect("lock")
+    );
+
     let steer_err = active
         .steer_queued_prompt(&id2)
         .await
@@ -238,6 +250,7 @@ async fn queue_update_reorder_edit_lock_and_steer_edge_cases() {
                 vec![attachment],
                 vec![reference.clone()],
             )
+            .await
             .expect("update and drain")
     );
 
@@ -277,6 +290,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
 
     active
         .submit_prompt("start turn".into(), vec![], vec![])
+        .await
         .expect("start turn");
 
     handle.emit(ClientEvent::AsyncQuestionMessage {
@@ -293,13 +307,19 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         .respond_question("async-msg:msg-1", QuestionDecision::Accepted { answers })
         .await
         .expect("queue async reply");
+
     assert_eq!(
-        active.reopen_async_question("msg-1").unwrap_err().code(),
+        active
+            .reopen_async_question("msg-1")
+            .await
+            .unwrap_err()
+            .code(),
         DomainErrorCode::AlreadyResolved
     );
 
     let queued_id = active
         .attach(None)
+        .await
         .0
         .slots
         .queued_prompts
@@ -313,13 +333,20 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         .steer_queued_prompt(&queued_id)
         .await
         .expect("begin cancel-and-steer");
+
     assert_eq!(
-        active.reopen_async_question("msg-1").unwrap_err().code(),
+        active
+            .reopen_async_question("msg-1")
+            .await
+            .unwrap_err()
+            .code(),
         DomainErrorCode::AlreadyResolved
     );
+
     active.prepare_reconnect().await;
     active
         .reopen_async_question("msg-1")
+        .await
         .expect("discarded pending steer must release reservation");
 
     // 3. A failed `start_queued_item` (hibernated client) must also release its reservation.
@@ -333,15 +360,19 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         editing: None,
     };
 
-    active
-        .core
-        .lock()
-        .answered_async_questions
-        .insert("msg-1".into());
+    let start_failed = active
+        .with_supervisor_for_test(move |sup| {
+            sup.interaction
+                .answered_async_questions
+                .insert("msg-1".into());
+            sup.start_queued_item(orphan).is_err()
+        })
+        .await;
 
-    assert!(active.start_queued_item(orphan).is_err());
+    assert!(start_failed);
     active
         .reopen_async_question("msg-1")
+        .await
         .expect("failed queued start must release reservation");
 }
 
@@ -497,6 +528,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
         if start_busy {
             active
                 .submit_prompt("busy turn".into(), vec![], vec![])
+                .await
                 .expect("start busy turn");
         }
 
@@ -511,7 +543,7 @@ async fn async_question_submission_flushes_once_across_idle_queue_and_native_ste
 
         wait_pending_question(&active).await;
 
-        let (_snap, mut rx) = active.attach(None);
+        let (_snap, mut rx) = active.attach(None).await;
         let answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
         active
             .respond_question("async-msg:msg-1", QuestionDecision::Accepted { answers })

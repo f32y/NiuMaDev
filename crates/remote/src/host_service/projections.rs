@@ -3,9 +3,8 @@
 use std::collections::HashMap;
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
-    ArtifactStatus, ChatPhase, ChatSnapshot, PlanStepStatus, TranscriptItem, ViewCursor, ViewSlots,
+    ArtifactStatus, ChatPhase, ChatSnapshot, PlanStepStatus, ViewCursor, ViewSlots,
     classify_chat_feed_bucket, derive_view_slots_activity, question_prompt_title,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
@@ -178,10 +177,12 @@ impl RemoteHostService {
             }
         }
 
-        if let Some(snap) = rt.chat_snapshot(&record.chat_id, Some(10)) {
-            let derived = derive_view_slots_activity(&snap.slots);
-            phase = snap.slots.phase;
-            is_hibernated = !rt.is_chat_live(&record.chat_id) && record.hibernated;
+        if let Some(active) = rt.get_active_chat(&record.chat_id) {
+            let status = active.status_snapshot();
+            let derived = derive_view_slots_activity(&status.slots);
+
+            phase = status.phase;
+            is_hibernated = !status.is_live && record.hibernated;
             has_pending_permission = derived.has_pending_permission;
             has_pending_question = derived.has_pending_question;
             has_pending_url_elicitation = derived.has_pending_url_elicitation;
@@ -191,12 +192,10 @@ impl RemoteHostService {
             plan_total = derived.plan_total as u32;
             plan_completed = derived.plan_completed as u32;
 
-            for item in snap.items.iter().rev() {
-                if let TranscriptItem::AssistantMessage(msg) = item {
-                    latest_preview = format_assistant_reply_preview(&msg.text, 140);
-                    break;
-                }
-            }
+            latest_preview = status
+                .latest_assistant_preview
+                .as_deref()
+                .map(str::to_owned);
         }
 
         RemoteChatSummary {
@@ -343,7 +342,7 @@ impl RemoteHostService {
     ) -> Result<ChatSnapshot, RemoteError> {
         let rt = &self.inner.runtime;
 
-        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)) {
+        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
             return Ok(snapshot);
         }
 
@@ -358,7 +357,7 @@ impl RemoteHostService {
             .await
             .map_err(chat_err)?;
 
-        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)) {
+        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
             return Ok(snapshot);
         }
 

@@ -288,25 +288,19 @@ pub fn new_local_chat_record(
 
 macro_rules! delegate_active_chat {
     (
-        $(req_sync $r_fn:ident($($ra:ident: $rt:ty),*) -> $rret:ty;)*
-        $(req_ok $o_fn:ident($($oa:ident: $ot:ty),*) -> $oret:ty;)*
         $(req_unit $u_fn:ident($($ua:ident: $ut:ty),*);)*
+        $(req_ok_async $oa_fn:ident($($oaa:ident: $oat:ty),*) -> $oaret:ty;)*
         $(req_async $a_fn:ident($($aa:ident: $at:ty),*) -> $aret:ty;)*
     ) => {
-        $(
-            pub fn $r_fn(&self, chat_id: &ChatId $(, $ra: $rt)*) -> Result<$rret, ChatError> {
-                self.require_active_chat(chat_id)?.$r_fn($($ra),*)
-            }
-        )*
-        $(
-            pub fn $o_fn(&self, chat_id: &ChatId $(, $oa: $ot)*) -> Result<$oret, ChatError> {
-                Ok(self.require_active_chat(chat_id)?.$o_fn($($oa),*))
-            }
-        )*
         $(
             pub fn $u_fn(&self, chat_id: &ChatId $(, $ua: $ut)*) -> Result<(), ChatError> {
                 self.require_active_chat(chat_id)?.$u_fn($($ua),*);
                 Ok(())
+            }
+        )*
+        $(
+            pub async fn $oa_fn(&self, chat_id: &ChatId $(, $oaa: $oat)*) -> Result<$oaret, ChatError> {
+                Ok(self.require_active_chat(chat_id)?.$oa_fn($($oaa),*).await)
             }
         )*
         $(
@@ -618,7 +612,7 @@ impl ChatRuntime {
         {
             rt_handle.spawn(async move {
                 for active in live_chats {
-                    if active.is_external_sync_monitoring_enabled() && active.is_live() {
+                    if active.is_live() {
                         active.record_local_external_write_and_followup(true).await;
                     }
                 }
@@ -1101,38 +1095,38 @@ impl ChatRuntime {
         self.get_active_chat(chat_id).map(|active| active.slots())
     }
 
-    pub fn chat_snapshot(
+    pub async fn chat_snapshot(
         &self,
         chat_id: &ChatId,
         page_size: Option<usize>,
     ) -> Option<ChatSnapshot> {
-        self.get_active_chat(chat_id)
-            .map(|active| active.snapshot(page_size))
+        let active = self.get_active_chat(chat_id)?;
+        Some(active.snapshot(page_size).await)
     }
 
     /// Returns all transcript items from memory only when the active chat holds a complete
     /// prefix starting at sequence 0.
-    pub fn full_items_if_complete(&self, chat_id: &ChatId) -> Option<Vec<TranscriptItem>> {
-        self.get_active_chat(chat_id)
-            .and_then(|active| active.full_items_if_complete())
+    pub async fn full_items_if_complete(&self, chat_id: &ChatId) -> Option<Vec<TranscriptItem>> {
+        let active = self.get_active_chat(chat_id)?;
+        active.full_items_if_complete().await
     }
 
-    pub fn chat_patches_since(
+    pub async fn chat_patches_since(
         &self,
         chat_id: &ChatId,
         from_revision: u64,
     ) -> Option<Vec<ChatPatch>> {
-        self.get_active_chat(chat_id)
-            .and_then(|active| active.patches_since(from_revision))
+        let active = self.get_active_chat(chat_id)?;
+        active.patches_since(from_revision).await
     }
 
-    pub fn attach_chat_since(
+    pub async fn attach_chat_since(
         &self,
         chat_id: &ChatId,
         from_revision: u64,
     ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
-        self.get_active_chat(chat_id)
-            .and_then(|active| active.attach_since(from_revision))
+        let active = self.get_active_chat(chat_id)?;
+        active.attach_since(from_revision).await
     }
 
     pub fn subscribe_subagent_events(
@@ -1148,13 +1142,13 @@ impl ChatRuntime {
             .is_some_and(|active| active.is_likely_local_external_write(check_now_ms))
     }
 
-    pub fn recent_user_prompts_if_active(
+    pub async fn recent_user_prompts_if_active(
         &self,
         chat_id: &ChatId,
         limit: usize,
     ) -> Option<Vec<String>> {
-        self.get_active_chat(chat_id)
-            .map(|active| active.recent_user_prompts(limit))
+        let active = self.get_active_chat(chat_id)?;
+        Some(active.recent_user_prompts(limit).await)
     }
 
     pub async fn set_draft(
@@ -1257,7 +1251,9 @@ impl ChatRuntime {
         if let Some(ref record) = updated
             && let Some(active) = self.get_active_chat(chat_id)
         {
-            active.apply_custom_title(record.custom_title.as_deref());
+            let _ = active
+                .apply_custom_title_and_sync(record.custom_title.as_deref())
+                .await;
         }
 
         Ok(updated)
@@ -1370,7 +1366,7 @@ impl ChatRuntime {
         page_size: usize,
     ) -> Result<TranscriptPage, ChatError> {
         let active_total = if let Some(active) = self.get_active_chat(chat_id) {
-            if let Some(mut snapshot) = active.page_before(before_seq, page_size) {
+            if let Some(mut snapshot) = active.page_before(before_seq, page_size).await {
                 ensure_items_diffs_precomputed(&mut snapshot.items);
                 return Ok(transcript_page_from_snapshot(snapshot));
             }
@@ -1523,7 +1519,7 @@ impl ChatRuntime {
     pub async fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, ChatError> {
         if let Some(active) = self.get_active_chat(chat_id) {
             let (first_seq, leading_assistant_preview, memory_outline) =
-                active.outline_with_window_boundary();
+                active.outline_with_window_boundary().await;
 
             if first_seq == 0 {
                 return Ok(memory_outline);
@@ -1621,7 +1617,7 @@ impl ChatRuntime {
             .await
     }
 
-    pub fn respond_permission(
+    pub async fn respond_permission(
         &self,
         chat_id: &ChatId,
         permission_request_id: &str,
@@ -1632,7 +1628,8 @@ impl ChatRuntime {
             PermissionDecision::Selected { option_id } if option_id == MCP_ALLOW_ALWAYS_OPTION_ID
         );
         self.require_active_chat(chat_id)?
-            .respond_permission(permission_request_id, decision)?;
+            .respond_permission(permission_request_id, decision)
+            .await?;
 
         if granted_always {
             self.for_each_active_chat(|chat| {
@@ -1718,25 +1715,25 @@ impl ChatRuntime {
         }
     }
 
-    pub fn clear_queued_prompt_editing(&self, chat_id: &ChatId) -> Result<bool, ChatError> {
+    pub async fn clear_queued_prompt_editing(&self, chat_id: &ChatId) -> Result<bool, ChatError> {
         match self.get_active_chat(chat_id) {
-            Some(active) => active.clear_queued_prompt_editing(),
+            Some(active) => active.clear_queued_prompt_editing().await,
             None => Ok(false),
         }
     }
 
     delegate_active_chat! {
-        req_sync submit_prompt(text: String, attachments: Vec<BlobRef>, references: Vec<FileReference>) -> ();
-        req_sync reopen_async_question(message_id: &str) -> ();
-        req_sync respond_url(elicitation_request_id: &str, decision: UrlDecision) -> ();
-        req_sync update_queued_prompt(item_id: &str, text: String, attachments: Vec<BlobRef>, references: Vec<FileReference>) -> bool;
-        req_sync set_queued_prompt_editing(item_id: &str, editing: bool) -> bool;
-        req_sync resume_queue() -> ();
-        req_ok set_artifact_status(artifact_id: &str, status: ArtifactStatus) -> bool;
-        req_ok remove_queued_prompt(item_id: &str) -> bool;
-        req_ok move_queued_prompt(item_id: &str, delta: isize) -> bool;
         req_unit pause_queue();
         req_unit clear_queue();
+        req_ok_async set_artifact_status(artifact_id: &str, status: ArtifactStatus) -> bool;
+        req_ok_async remove_queued_prompt(item_id: &str) -> bool;
+        req_ok_async move_queued_prompt(item_id: &str, delta: isize) -> bool;
+        req_async submit_prompt(text: String, attachments: Vec<BlobRef>, references: Vec<FileReference>) -> ();
+        req_async reopen_async_question(message_id: &str) -> ();
+        req_async respond_url(elicitation_request_id: &str, decision: UrlDecision) -> ();
+        req_async update_queued_prompt(item_id: &str, text: String, attachments: Vec<BlobRef>, references: Vec<FileReference>) -> bool;
+        req_async set_queued_prompt_editing(item_id: &str, editing: bool) -> bool;
+        req_async resume_queue() -> ();
         req_async cancel_turn() -> ();
         req_async set_mode(mode_id: String) -> ();
         req_async set_config_option(config_id: String, value: String) -> ();
@@ -2575,7 +2572,7 @@ mod tests {
         runtime.register_active_chat(chat_id.clone(), Arc::clone(&active));
 
         // Partial window must return None from full_items_if_complete.
-        assert!(runtime.full_items_if_complete(&chat_id).is_none());
+        assert!(runtime.full_items_if_complete(&chat_id).await.is_none());
 
         // Outline merges turns 1..2 from SQLite with turns 3..4 from memory with exact abs seqs.
         let outline = runtime.outline(&chat_id).await.expect("merged outline");

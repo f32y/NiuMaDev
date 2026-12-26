@@ -132,7 +132,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 
     // 1. Streaming + unknown sessionUpdate tolerance + plan + usage.
     submit_and_wait(&harness.runtime, &chat, "stream_and_tools", 1).await;
-    let (snap1, _) = chat.attach(None);
+    let (snap1, _) = chat.attach(None).await;
     let reply1 = assistant_text(&snap1);
 
     assert!(reply1.contains("tok0 "));
@@ -154,7 +154,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 
     // 2. Built-in MCP html_render roundtrip triggered by the ACP agent during a prompt turn.
     submit_and_wait(&harness.runtime, &chat, "mcp_roundtrip", 2).await;
-    let (snap2, _) = chat.attach(None);
+    let (snap2, _) = chat.attach(None).await;
 
     let html_ref = snap2
         .items
@@ -239,7 +239,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 
     assert!(resumed.is_live());
     assert_eq!(resumed.phase(), ChatPhase::Ready);
-    assert_eq!(resumed.attach(None).0.items.len(), snap2.items.len());
+    assert_eq!(resumed.attach(None).await.0.items.len(), snap2.items.len());
     assert!(
         !harness
             .runtime
@@ -254,7 +254,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     // 5. Fork chat copies transcript prefix into a new persisted chat.
     let forked = harness.fork_chat(chat_id.clone(), Some(2), true).await;
     assert_ne!(forked.chat_id(), chat_id);
-    assert_eq!(forked.attach(None).0.items.len(), 3);
+    assert_eq!(forked.attach(None).await.0.items.len(), 3);
 
     harness.runtime.shutdown().await;
 }
@@ -273,6 +273,7 @@ async fn permission_and_form_elicitation_roundtrip() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit");
 
     let perm_id = wait_for_slot(&chat, "permission", |slots| {
@@ -286,6 +287,7 @@ async fn permission_and_form_elicitation_roundtrip() {
     harness
         .runtime
         .respond_permission(&chat_id, &perm_id, select_permission("allow_once"))
+        .await
         .expect("respond permission");
 
     let question_id = wait_for_slot(&chat, "question", |slots| {
@@ -310,7 +312,7 @@ async fn permission_and_form_elicitation_roundtrip() {
 
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    let (snap, _) = chat.attach(None);
+    let (snap, _) = chat.attach(None).await;
 
     assert!(
         snap.items
@@ -344,10 +346,10 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     );
 
     // Resuming the queue runs the queued follow-up turn to completion.
-    chat.resume_queue().expect("resume queue");
+    chat.resume_queue().await.expect("resume queue");
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    let (snap_done, _) = chat.attach(None);
+    let (snap_done, _) = chat.attach(None).await;
     assert_eq!(snap_done.slots.queue_paused_reason, None);
     assert_eq!(
         snap_done.slots.queued_prompts.as_ref().map(Vec::len),
@@ -359,7 +361,9 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     harness
         .runtime
         .submit_prompt(&chat_id, "auth_error".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit auth error");
+
     wait_for_turn_count(&chat, 3).await;
     wait_until_phase(&chat, ChatPhase::AuthRequired).await;
     harness.runtime.shutdown().await;
@@ -416,7 +420,7 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
 
     // Permission prompt completes automatically with AllowAlways while full-access is active.
     submit_and_wait(&harness.runtime, &chat, "permission_only", 1).await;
-    let (snap, _) = chat.attach(None);
+    let (snap, _) = chat.attach(None).await;
     let reply = assistant_text(&snap);
     assert!(reply.contains("perm=allow_always"), "got reply: {reply}");
     assert!(snap.slots.pending_permissions.is_empty());
@@ -436,12 +440,14 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit second permission_only");
 
     wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
 
     let req_id = chat
         .attach(None)
+        .await
         .0
         .slots
         .pending_permissions
@@ -453,6 +459,7 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
     harness
         .runtime
         .respond_permission(&chat_id, &req_id, select_permission("allow_once"))
+        .await
         .expect("approve permission");
 
     wait_for_turn_count(&chat, 2).await;
@@ -525,10 +532,10 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     let harness = setup_test_harness(0).await;
     let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
-    assert_eq!(chat.attach(None).0.slots.title, "");
+    assert_eq!(chat.attach(None).await.0.slots.title, "");
 
     submit_and_wait(&harness.runtime, &chat, "title_update:Fix login timeout", 1).await;
-    assert_eq!(chat.attach(None).0.slots.title, "Fix login timeout");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Fix login timeout");
 
     let stored1 = harness
         .runtime
@@ -550,7 +557,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     assert_eq!(renamed.title, "Fix login timeout");
     assert_eq!(renamed.custom_title.as_deref(), Some("Pinned Manual Title"));
     assert_eq!(renamed.effective_title(), "Pinned Manual Title");
-    assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Pinned Manual Title");
 
     // Subsequent ACP session_info_update updates `title` without overwriting `custom_title`.
     submit_and_wait(
@@ -561,7 +568,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     )
     .await;
 
-    assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Pinned Manual Title");
 
     let stored2 = harness
         .runtime
@@ -583,7 +590,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     assert_eq!(unlocked.title, "Later Harness Title");
     assert_eq!(unlocked.custom_title, None);
     assert_eq!(unlocked.effective_title(), "Later Harness Title");
-    assert_eq!(chat.attach(None).0.slots.title, "Later Harness Title");
+    assert_eq!(chat.attach(None).await.0.slots.title, "Later Harness Title");
     harness.runtime.shutdown().await;
 }
 

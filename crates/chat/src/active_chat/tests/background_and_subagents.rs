@@ -1,15 +1,20 @@
-use std::future::pending;
+use std::future::{Future, pending};
+use std::pin::pin;
 use std::sync::atomic::AtomicUsize;
-use std::thread;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
 use std::time::Duration;
 
-use nmd_protocol::chat::BackgroundTaskItem;
+use nmd_protocol::chat::{BackgroundTaskItem, BackgroundTaskStatus, SubagentStatus};
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::super::*;
 use super::{ActiveChatHarness, bg_task};
-use crate::agent_client::{BoxFuture, LoadedSubagentHistory, SubagentDelta, TranscriptEvent};
+use crate::agent_client::{
+    BoxFuture, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
+    SubagentDelta, TranscriptEvent,
+};
 use crate::test_support::TestAgentClient;
 
 struct BackgroundTurnClient {
@@ -69,13 +74,14 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
     active
         .submit_prompt("Run tests".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit prompt");
 
     // Allow send_prompt to resolve with EndTurn and drain events.
     sleep(Duration::from_millis(80)).await;
 
     assert_eq!(
-        active.attach(None).0.slots.phase,
+        active.attach(None).await.0.slots.phase,
         ChatPhase::Prompting,
         "phase must stay Prompting while a non-daemon background task is running"
     );
@@ -96,7 +102,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
     sleep(Duration::from_millis(50)).await;
 
     assert_eq!(
-        active.attach(None).0.slots.phase,
+        active.attach(None).await.0.slots.phase,
         ChatPhase::Prompting,
         "phase must stay Prompting during reactive follow-up streaming"
     );
@@ -105,7 +111,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
     let mut settled = false;
 
     for _ in 0..40 {
-        if active.attach(None).0.slots.phase == ChatPhase::Ready {
+        if active.attach(None).await.0.slots.phase == ChatPhase::Ready {
             settled = true;
             break;
         }
@@ -138,11 +144,15 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
 
     active
         .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit");
     sleep(Duration::from_millis(80)).await;
-    assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Prompting);
+    assert_eq!(
+        active.attach(None).await.0.slots.phase,
+        ChatPhase::Prompting
+    );
     active.cancel_turn().await.expect("cancel turn");
-    assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Ready);
+    assert_eq!(active.attach(None).await.0.slots.phase, ChatPhase::Ready);
     active.close().await;
 
     // 2. Long-lived daemons (IsDaemon: true) must not hold the chat in Prompting after EndTurn.
@@ -163,11 +173,12 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
 
     daemon_active
         .submit_prompt("Start dev server".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit daemon");
     sleep(Duration::from_millis(80)).await;
 
     assert_eq!(
-        daemon_active.attach(None).0.slots.phase,
+        daemon_active.attach(None).await.0.slots.phase,
         ChatPhase::Ready,
         "daemon background tasks must not keep the composer locked in Prompting"
     );
@@ -266,9 +277,10 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
 
     active
         .submit_prompt("Analyze files".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit");
     sleep(Duration::from_millis(80)).await;
-    let (waiting_snap, _) = active.attach(None);
+    let (waiting_snap, _) = active.attach(None).await;
     assert_eq!(waiting_snap.slots.phase, ChatPhase::Prompting);
     assert_eq!(
         waiting_snap.slots.background_tasks.as_ref().map(Vec::len),
@@ -279,7 +291,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     let mut settled = false;
 
     for _ in 0..80 {
-        if active.attach(None).0.slots.phase == ChatPhase::Ready {
+        if active.attach(None).await.0.slots.phase == ChatPhase::Ready {
             settled = true;
             break;
         }
@@ -296,7 +308,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     );
 
     // Verify start and settlement entries both exist when intervening items separate them.
-    let (final_snap, _) = active.attach(None);
+    let (final_snap, _) = active.attach(None).await;
 
     let bg_items: Vec<&BackgroundTaskItem> = final_snap
         .items
@@ -421,10 +433,36 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
     assert!(!snap.view.items.is_empty());
 
     // 3. Submitting a prompt from a non-Tokio OS thread uses stored tokio_handle cleanly.
+    struct ThreadWaker(Thread);
+
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on_off_thread<F: Future>(future: F) -> F::Output {
+        let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = pin!(future);
+
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(output) => return output,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+
     let active_off_thread = Arc::clone(&active);
 
     let submit_result = thread::spawn(move || {
-        active_off_thread.submit_prompt("from ui thread".to_string(), Vec::new(), Vec::new())
+        assert!(TokioHandle::try_current().is_err());
+        block_on_off_thread(active_off_thread.submit_prompt(
+            "from ui thread".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ))
     })
     .join()
     .expect("non-tokio thread must not panic");

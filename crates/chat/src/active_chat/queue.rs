@@ -1,18 +1,54 @@
-//! Prompt queue editing, reordering, pausing/resuming, and mid-turn steering.
+//! Turn execution lifecycle, reactive settle, prompt queue editing, reordering, and steering
+//! owned by `SessionSupervisor`.
 
 use std::sync::Arc;
 
-use nmd_base::id::ExternalChatId;
+use gpui_tokio::spawn_blocking;
+use nmd_base::FieldPatch;
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{ExternalChatId, TranscriptItemId};
 use nmd_protocol::chat::{
-    BlobRef, ChatPhase, FileReference, QueuePauseReason, QueuedPromptItem, ViewSlotPatch,
+    ArtifactStatus, BackgroundTaskStatus, BlobRef, ChatPhase, FileReference, NoticeItem,
+    NoticeLevel, NoticeType, QueuePauseReason, QueuedPromptItem, SubagentStatus, TranscriptItem,
+    TurnOutcome, UserMessageItem, ViewSlotPatch, derive_last_model_activity_at_ms,
 };
+use nmd_storage::records::ChatRecordPatch;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{ActiveChat, AsyncQuestionSource, ChatCore};
-use crate::agent_client::{SharedAgentClient, SteerOutcome};
+use super::background_tasks::settle_pending_artifact_reviews;
+use super::inline_images::{is_duplicate_error_text, load_prompt_images};
+use super::supervisor::{
+    AsyncQuestionSourceOwned, InternalEvent, PendingTurnDispatch, PendingTurnFinish,
+    SessionSupervisor,
+};
+use crate::agent_client::{
+    PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient, SteerOutcome,
+    is_nameable_prompt_text,
+};
 use crate::error::ChatError;
+use crate::metrics_tracker::MetricsUpdate;
 use crate::prompt_queue::PromptQueue;
 use crate::time::now_ms;
+
+pub(super) enum SteerRpcContext {
+    Queued {
+        item: QueuedPromptItem,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    },
+    Fresh {
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    },
+    AsyncQuestion {
+        request_id: String,
+        source_message_id: String,
+        reply_message: String,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    },
+}
 
 fn validate_prompt_non_empty(
     text: &str,
@@ -25,99 +61,671 @@ fn validate_prompt_non_empty(
     Ok(())
 }
 
-fn require_live_client(core: &ChatCore) -> Result<SharedAgentClient, ChatError> {
-    if core.closed {
+fn require_live_client(sup: &SessionSupervisor) -> Result<SharedAgentClient, ChatError> {
+    if sup.conn.closed {
         return Err(ChatError::not_ready("Chat is closed"));
     }
-    core.client
+
+    sup.conn
+        .client
         .clone()
         .ok_or_else(|| ChatError::not_ready("Chat client is hibernated"))
 }
 
 fn begin_cancel_for_steer(
-    core: &mut ChatCore,
+    sup: &mut SessionSupervisor,
     item: QueuedPromptItem,
     sync_queue: bool,
 ) -> ExternalChatId {
-    core.cancel_blocking_pending_interactions();
-    core.pending_steer = Some(item);
-    core.publisher
+    sup.cancel_blocking_pending_interactions();
+    sup.turn.pending_steer = Some(item);
+    sup.publisher
         .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
-    core.summary_dirty = true;
+    sup.summary_dirty = true;
 
     if sync_queue {
-        core.sync_queue_slots();
+        sup.sync_queue_slots();
     }
 
-    core.publisher.flush();
+    sup.publisher.flush();
+    sup.commit_state_change(true);
 
-    core.external_chat_id.clone()
+    sup.conn.external_chat_id.clone()
 }
 
-impl ActiveChat {
-    fn dispatch_queued_item_with_rollback(
-        self: &Arc<Self>,
-        item: QueuedPromptItem,
-        dispatch: impl FnOnce(&Arc<Self>, QueuedPromptItem) -> Result<(), ChatError>,
+impl SessionSupervisor {
+    pub(super) fn handle_submit_prompt(
+        &mut self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        async_question: Option<AsyncQuestionSourceOwned>,
     ) -> Result<(), ChatError> {
+        validate_prompt_non_empty(&text, &attachments, &references)?;
+
+        if self.conn.closed {
+            return Err(ChatError::not_ready("Chat is closed"));
+        }
+        if self.conn.client.is_none() {
+            return Err(ChatError::not_ready("Chat client is hibernated"));
+        }
+        if self.checkpoint.rewinding {
+            return Err(ChatError::busy("Cannot submit prompt while rewinding"));
+        }
+
+        let busy = matches!(
+            self.publisher.slots().phase,
+            ChatPhase::Prompting
+                | ChatPhase::AwaitingPermission
+                | ChatPhase::Cancelling
+                | ChatPhase::Starting
+                | ChatPhase::Replaying
+        );
+
+        if busy {
+            let refs_opt = (!references.is_empty()).then_some(references);
+
+            self.queue.enqueue_item(QueuedPromptItem {
+                id: Uuid::new_v4().to_string(),
+                text,
+                async_question_message_id: async_question
+                    .as_ref()
+                    .map(|source| source.message_id.clone()),
+                attachments,
+                references: refs_opt,
+                created_at_ms: now_ms(),
+                editing: None,
+            })?;
+
+            // Reserve the batch and clear its pending slot before publishing the queue.
+            if let Some(source) = async_question {
+                self.settle_async_question(source);
+            }
+
+            self.sync_queue_slots();
+            self.publisher.flush();
+            self.commit_state_change(true);
+
+            Ok(())
+        } else {
+            self.start_turn(text, attachments, references, async_question)
+        }
+    }
+
+    pub(super) fn start_turn(
+        &mut self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        async_question: Option<AsyncQuestionSourceOwned>,
+    ) -> Result<(), ChatError> {
+        let Some(client) = self.conn.client.clone() else {
+            return Err(ChatError::not_ready("Chat client is not running"));
+        };
+
+        self.cancel_reactive_and_background_timers();
+        self.checkpoint.allow_local_watermark_sync = true;
+        self.note_local_external_activity();
+        let started_at_ms = now_ms();
+        let prompt_attachments = attachments.clone();
+        let raw_user_text = text.clone();
+
+        self.turn.turn_gen = self.turn.turn_gen.saturating_add(1);
+        let turn_gen = self.turn.turn_gen;
+        self.turn.turn_in_flight = true;
+        self.turn.turn_plan_updated = false;
+        self.turn.waiting_for_background_work = false;
+        self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
+
+        if !self.publisher.slots().plan.is_empty() {
+            self.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+        }
+
+        let turn = self.publisher.next_turn();
+        let active_handoff = self.turn.pending_handoff_text.take();
+
+        if active_handoff.is_some() {
+            self.turn.handoff_in_flight = active_handoff.clone();
+        }
+
+        let submission_text = match active_handoff.as_deref() {
+            Some(prefix) if !text.trim().is_empty() => format!("{prefix}\n\n{text}"),
+            Some(prefix) => prefix.to_string(),
+            None => text.clone(),
+        };
+
+        let title_prompt = (self.config.custom_title.is_none()
+            && self.config.auto_title.is_empty()
+            && is_nameable_prompt_text(&text))
+        .then(|| text.clone());
+
+        let user_item = UserMessageItem {
+            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+            turn,
+            text,
+            attachments,
+            references: (!references.is_empty()).then_some(references.clone()),
+            created_at_ms: started_at_ms,
+        };
+
+        self.publisher.finish_streaming_blocks();
+        settle_pending_artifact_reviews(self, ArtifactStatus::Dismissed);
+        self.publisher
+            .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
+        self.turn.active_turn_started_at_ms = Some(started_at_ms);
+
+        if let MetricsUpdate::EmitNow(metrics) =
+            self.turn.metrics_tracker.begin_turn(turn, started_at_ms)
+        {
+            self.publisher
+                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+        }
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
+        self.publisher
+            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+        self.publisher.replace_slot(ViewSlotPatch::LastError(None));
+        self.summary_dirty = true;
+
+        if let Some(source) = async_question {
+            self.settle_async_question(source);
+        }
+
+        self.publisher.flush();
+
+        if self.has_active_background_work() {
+            self.ensure_background_poller();
+        }
+
+        let dispatch = PendingTurnDispatch {
+            turn_gen,
+            client,
+            external_chat_id: self.conn.external_chat_id.clone(),
+            raw_user_text,
+            submission_text,
+            attachments: prompt_attachments,
+            references,
+            title_prompt,
+            started_at_ms,
+            prompt_injector: self.turn.prompt_injector.clone(),
+        };
+
+        if self.config.config_in_flight {
+            self.config.pending_turn_dispatch = Some(dispatch);
+        } else {
+            self.spawn_turn_dispatch(dispatch);
+        }
+
+        self.commit_state_change(true);
+        self.queue_background_checkpoint(true, true);
+
+        Ok(())
+    }
+
+    pub(super) fn spawn_turn_dispatch(&mut self, dispatch: PendingTurnDispatch) {
+        let chat_id = self.chat_id.clone();
+        let workspace_id = self.workspace_id.clone();
+        let blobs = Arc::clone(&self.blobs);
+        let internal_tx = self.internal_tx.clone();
+
+        let handle = tokio::spawn(async move {
+            let injected_prefix = if let Some(injector) = dispatch.prompt_injector {
+                injector
+                    .prepare_prompt_prefix(&chat_id, &workspace_id, &dispatch.raw_user_text)
+                    .await
+            } else {
+                None
+            };
+
+            let submission_text = match injected_prefix.as_deref().map(str::trim) {
+                Some(prefix)
+                    if !prefix.is_empty() && !dispatch.submission_text.trim().is_empty() =>
+                {
+                    format!("{prefix}\n\n{}", dispatch.submission_text)
+                }
+                Some(prefix) if !prefix.is_empty() => prefix.to_string(),
+                _ => dispatch.submission_text,
+            };
+
+            let images = if dispatch.attachments.is_empty() {
+                Vec::new()
+            } else {
+                let attachments = dispatch.attachments;
+                spawn_blocking(move || load_prompt_images(&blobs, &attachments))
+                    .await
+                    .unwrap_or_default()
+            };
+
+            let submission = PromptSubmission {
+                text: submission_text,
+                images,
+                references: dispatch.references,
+                title_prompt: dispatch.title_prompt,
+            };
+
+            let result = dispatch
+                .client
+                .send_prompt(dispatch.external_chat_id, submission)
+                .await;
+
+            let _ = internal_tx.send(InternalEvent::TurnRpcFinished {
+                turn_gen: dispatch.turn_gen,
+                result,
+                started_at_ms: dispatch.started_at_ms,
+            });
+        });
+
+        self.active_turn_handle = Some(handle);
+    }
+
+    pub(super) async fn handle_turn_rpc_finished(
+        &mut self,
+        turn_gen: u64,
+        result: Result<PromptOutcome, ChatError>,
+        started_at_ms: u64,
+    ) {
+        if turn_gen != self.turn.turn_gen || self.conn.closed || self.conn.tearing_down {
+            return;
+        }
+
+        self.active_turn_handle = None;
+
+        // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
+        // before finalizing streaming blocks, pushing `TurnStatus`, or starting queued work.
+        self.drain_client_events_inline().await;
+
+        let pending = PendingTurnFinish {
+            turn_gen,
+            result,
+            started_at_ms,
+        };
+
+        if self.turn.in_flight_steers > 0 {
+            self.turn.pending_turn_finish = Some(pending);
+            return;
+        }
+
+        self.complete_turn_finish(pending);
+    }
+
+    pub(super) fn complete_turn_finish(&mut self, pending: PendingTurnFinish) {
+        if pending.turn_gen != self.turn.turn_gen || self.conn.closed || self.conn.tearing_down {
+            return;
+        }
+
+        let ended_at_ms = now_ms();
+
+        let PendingTurnFinish {
+            turn_gen,
+            result,
+            started_at_ms,
+        } = pending;
+
+        self.turn.turn_in_flight = false;
+        self.publisher.finish_streaming_blocks();
+        self.cancel_blocking_pending_interactions();
+        let turn = self.publisher.turn_counter();
+        let was_cancelling = self.publisher.slots().phase == ChatPhase::Cancelling;
+
+        if let Ok(outcome) = &result
+            && !matches!(outcome.stop_reason, PromptStopReason::Cancelled)
+            && !was_cancelling
+            && self.turn.pending_steer.is_none()
+            && self.session_policy().awaits_background_work_after_turn
+            && self.has_awaited_background_work()
+        {
+            if let Some(usage) = outcome.usage {
+                self.publisher
+                    .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+            }
+
+            self.turn.waiting_for_background_work = true;
+            self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
+            self.sync_metrics_external_wait(ended_at_ms);
+
+            let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
+            self.publisher
+                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+            self.summary_dirty = true;
+            self.publisher.flush();
+            self.start_background_poller();
+            self.commit_state_change(true);
+            self.queue_background_checkpoint(false, true);
+
+            return;
+        }
+
+        self.turn.waiting_for_background_work = false;
+
+        let (turn_outcome, next_phase, pause_reason) = match result {
+            Ok(outcome) => {
+                if let Some(usage) = outcome.usage {
+                    self.publisher
+                        .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                }
+
+                if matches!(outcome.stop_reason, PromptStopReason::Cancelled) || was_cancelling {
+                    (
+                        TurnOutcome::Cancelled,
+                        ChatPhase::Ready,
+                        Some(QueuePauseReason::Cancelled),
+                    )
+                } else {
+                    (TurnOutcome::Completed, ChatPhase::Ready, None)
+                }
+            }
+            Err(error) => {
+                let is_auth_required = error.code() == DomainErrorCode::AuthRequired;
+
+                let phase = if is_auth_required {
+                    ChatPhase::AuthRequired
+                } else {
+                    ChatPhase::Error
+                };
+
+                let error_message = error.user_message();
+                self.publisher
+                    .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
+
+                let duplicate_assistant_seq = self.publisher.items().last().and_then(|last| {
+                    if let TranscriptItem::AssistantMessage(msg) = last
+                        && msg.turn == turn
+                        && msg.images.as_ref().is_none_or(Vec::is_empty)
+                        && is_duplicate_error_text(&msg.text, &error_message)
+                    {
+                        Some(self.publisher.end_seq().saturating_sub(1))
+                    } else {
+                        None
+                    }
+                });
+
+                if is_auth_required {
+                    if let Some(abs_seq) = duplicate_assistant_seq {
+                        self.publisher.truncate_from_abs(abs_seq);
+                    }
+                } else {
+                    let notice = TranscriptItem::Notice(Box::new(NoticeItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn,
+                        level: NoticeLevel::Error,
+                        notice_type: NoticeType::General,
+                        message: error_message,
+                        created_at_ms: ended_at_ms,
+                    }));
+
+                    if let Some(abs_seq) = duplicate_assistant_seq {
+                        self.publisher.replace_item(abs_seq, notice);
+                    } else {
+                        self.publisher.push_item(notice);
+                    }
+                }
+
+                (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
+            }
+        };
+
+        if turn_outcome == TurnOutcome::Cancelled {
+            let only_non_bg = self
+                .session_policy()
+                .cancel_turn_stops_only_non_background_work;
+
+            self.settle_active_background_work(
+                BackgroundTaskStatus::Stopped,
+                SubagentStatus::Stopped,
+                only_non_bg,
+                ended_at_ms,
+            );
+        }
+
+        let clear_handoff = if turn_outcome == TurnOutcome::Completed {
+            self.turn.handoff_in_flight.take().is_some()
+        } else {
+            self.restore_in_flight_handoff();
+            false
+        };
+
+        let emit_attention =
+            turn_outcome != TurnOutcome::Cancelled && next_phase != ChatPhase::AuthRequired;
+
+        let next_queued = self.settle_turn_state(
+            turn_outcome,
+            next_phase,
+            pause_reason,
+            Some(started_at_ms),
+            ended_at_ms,
+            emit_attention,
+        );
+
+        self.schedule_post_settle_effects(turn_gen, clear_handoff, Some(turn_outcome), next_queued);
+
+        self.publisher.flush();
+        self.commit_state_change(true);
+    }
+
+    pub(super) fn try_settle_reactive_turn(&mut self, expected_epoch: u64) {
+        if self.turn.reactive_activity_epoch != expected_epoch
+            || self.reactive_settle_plan(0).is_none()
+        {
+            return;
+        }
+
+        let ended_at_ms = now_ms();
+        self.turn.waiting_for_background_work = false;
+        self.publisher.finish_streaming_blocks();
+        let clear_handoff = self.turn.handoff_in_flight.take().is_some();
+
+        let next_queued = self.settle_turn_state(
+            TurnOutcome::Completed,
+            ChatPhase::Ready,
+            None,
+            None,
+            ended_at_ms,
+            true,
+        );
+
+        self.cancel_background_poller();
+
+        self.schedule_post_settle_effects(
+            self.turn.turn_gen,
+            clear_handoff,
+            Some(TurnOutcome::Completed),
+            next_queued,
+        );
+
+        self.publisher.flush();
+        self.commit_state_change(true);
+    }
+
+    fn schedule_post_settle_effects(
+        &mut self,
+        turn_gen: u64,
+        clear_persisted_handoff: bool,
+        settled_outcome: Option<TurnOutcome>,
+        next_queued: Option<QueuedPromptItem>,
+    ) {
+        let (ckpt_tx, ckpt_rx) = oneshot::channel();
+        self.request_explicit_checkpoint(false, true, ckpt_tx);
+
+        let injector = settled_outcome
+            .and_then(|outcome| self.turn.prompt_injector.clone().map(|inj| (inj, outcome)));
+
+        if !clear_persisted_handoff && injector.is_none() && next_queued.is_none() {
+            return;
+        }
+
+        let db = self.db.clone();
+        let chat_id = self.chat_id.clone();
+        let workspace_id = self.workspace_id.clone();
+        let internal_tx = self.internal_tx.clone();
+
+        tokio::spawn(async move {
+            let _ = ckpt_rx.await;
+
+            if clear_persisted_handoff {
+                let chat_id_patch = chat_id.clone();
+                let patch = ChatRecordPatch {
+                    pending_handoff_text: FieldPatch::Clear,
+                    ..ChatRecordPatch::default()
+                };
+                let _ = db
+                    .write(move |db| db.update_chat(&chat_id_patch, &patch))
+                    .await;
+            }
+
+            if let Some((injector, outcome)) = injector {
+                injector
+                    .on_turn_finished(&chat_id, &workspace_id, outcome)
+                    .await;
+            }
+
+            if let Some(item) = next_queued {
+                let _ = internal_tx.send(InternalEvent::DispatchNextQueued { turn_gen, item });
+            }
+        });
+    }
+
+    pub(super) fn handle_dispatch_next_queued(&mut self, turn_gen: u64, item: QueuedPromptItem) {
+        if turn_gen != self.turn.turn_gen || !self.is_ready_for_turn() {
+            self.release_queued_item_reservation(&item);
+            return;
+        }
+
+        let _ = self.start_queued_item(item);
+    }
+
+    pub(super) fn handle_cancel_turn(&mut self, reply: oneshot::Sender<Result<(), ChatError>>) {
+        self.cancel_reactive_and_background_timers();
+
+        let Some(client) = self.conn.client.clone() else {
+            let _ = reply.send(Err(ChatError::not_ready("Chat client is not running")));
+            return;
+        };
+
+        let phase = self.publisher.slots().phase;
+
+        if !matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission) {
+            let _ = reply.send(Ok(()));
+            return;
+        }
+
+        self.cancel_blocking_pending_interactions();
+        let external_chat_id = self.conn.external_chat_id.clone();
+        self.note_local_external_activity();
+
+        if self.turn.waiting_for_background_work && !self.turn.turn_in_flight {
+            let ended_at_ms = now_ms();
+            self.turn.waiting_for_background_work = false;
+            self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
+            self.publisher.finish_streaming_blocks();
+
+            self.settle_active_background_work(
+                BackgroundTaskStatus::Stopped,
+                SubagentStatus::Stopped,
+                false,
+                ended_at_ms,
+            );
+
+            self.settle_turn_state(
+                TurnOutcome::Cancelled,
+                ChatPhase::Ready,
+                Some(QueuePauseReason::Cancelled),
+                None,
+                ended_at_ms,
+                false,
+            );
+
+            let (ckpt_tx, ckpt_rx) = oneshot::channel();
+            self.request_explicit_checkpoint(false, true, ckpt_tx);
+            self.publisher.flush();
+            self.commit_state_change(true);
+
+            let injector = self.turn.prompt_injector.clone();
+            let chat_id = self.chat_id.clone();
+            let workspace_id = self.workspace_id.clone();
+
+            tokio::spawn(async move {
+                let _ = ckpt_rx.await;
+
+                if let Some(injector) = injector {
+                    injector
+                        .on_turn_finished(&chat_id, &workspace_id, TurnOutcome::Cancelled)
+                        .await;
+                }
+
+                let res = client.cancel_turn(external_chat_id).await;
+                let _ = reply.send(res);
+            });
+        } else {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+            self.summary_dirty = true;
+            self.publisher.flush();
+            self.commit_state_change(true);
+
+            tokio::spawn(async move {
+                let res = client.cancel_turn(external_chat_id).await;
+                let _ = reply.send(res);
+            });
+        }
+    }
+
+    pub(super) fn start_queued_item(&mut self, item: QueuedPromptItem) -> Result<(), ChatError> {
         let async_question_message_id = item.async_question_message_id.clone();
-        let result = dispatch(self, item);
+
+        let result = self.start_turn(
+            item.text,
+            item.attachments,
+            item.references.unwrap_or_default(),
+            None,
+        );
 
         if result.is_err()
             && let Some(id) = async_question_message_id.as_deref()
         {
-            self.lock_core_mut().release_async_question_reservation(id);
+            self.release_async_question_reservation(id);
         }
 
         result
     }
 
-    pub(super) fn start_queued_item(
-        self: &Arc<Self>,
-        item: QueuedPromptItem,
-    ) -> Result<(), ChatError> {
-        self.dispatch_queued_item_with_rollback(item, |this, item| {
-            this.start_turn(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-                None,
-            )
-        })
-    }
+    fn fallback_submit_queued_item(&mut self, item: QueuedPromptItem) -> Result<(), ChatError> {
+        let async_question_message_id = item.async_question_message_id.clone();
 
-    fn fallback_submit_queued_item(
-        self: &Arc<Self>,
-        item: QueuedPromptItem,
-    ) -> Result<(), ChatError> {
-        self.dispatch_queued_item_with_rollback(item, |this, item| {
-            this.submit_prompt_with_source(
-                item.text,
-                item.attachments,
-                item.references.unwrap_or_default(),
-                item.async_question_message_id
-                    .map(|message_id| AsyncQuestionSource {
-                        message_id,
-                        pending_request_id: None,
-                    }),
-            )
-        })
+        let result = self.handle_submit_prompt(
+            item.text,
+            item.attachments,
+            item.references.unwrap_or_default(),
+            item.async_question_message_id
+                .map(|message_id| AsyncQuestionSourceOwned {
+                    message_id,
+                    pending_request_id: None,
+                }),
+        );
+
+        if result.is_err()
+            && let Some(id) = async_question_message_id.as_deref()
+        {
+            self.release_async_question_reservation(id);
+        }
+
+        result
     }
 
     fn mutate_queue_and_drain(
-        &self,
+        &mut self,
         allow_drain: bool,
         mutate: impl FnOnce(&mut PromptQueue) -> bool,
     ) -> (bool, Option<QueuedPromptItem>) {
-        let mut core = self.lock_core_mut();
-
-        if !mutate(&mut core.queue) {
+        if !mutate(&mut self.queue) {
             return (false, None);
         }
 
-        // Only an explicit removal or replacement releases the reservation. Draining the
-        // next item below must keep it reserved until the reply appears in the transcript.
-        let prev_reply_ids: Vec<String> = core
+        // Only an explicit removal or replacement releases the reservation. Draining the next
+        // item below keeps it reserved until the reply appears in the transcript.
+        let prev_reply_ids: Vec<String> = self
             .publisher
             .slots()
             .queued_prompts
@@ -131,22 +739,23 @@ impl ActiveChat {
             .unwrap_or_default();
 
         for id in &prev_reply_ids {
-            core.release_async_question_reservation(id);
+            self.release_async_question_reservation(id);
         }
 
-        let popped = if allow_drain && core.is_ready_for_turn() {
-            core.queue.pop_next()
+        let popped = if allow_drain && self.is_ready_for_turn() {
+            self.queue.pop_next()
         } else {
             None
         };
 
-        core.sync_queue_slots();
-        core.publisher.flush();
+        self.sync_queue_slots();
+        self.publisher.flush();
+        self.commit_state_change(true);
 
         (true, popped)
     }
 
-    pub fn remove_queued_prompt(self: &Arc<Self>, id: &str) -> bool {
+    pub(super) fn handle_remove_queued_prompt(&mut self, id: &str) -> bool {
         let (removed, next) = self.mutate_queue_and_drain(true, |q| q.remove(id));
         if let Some(item) = next {
             let _ = self.start_queued_item(item);
@@ -154,7 +763,7 @@ impl ActiveChat {
         removed
     }
 
-    pub fn pause_queue(&self) {
+    pub(super) fn handle_pause_queue(&mut self) {
         self.mutate_queue_and_drain(false, |q| {
             if q.is_empty() {
                 return false;
@@ -164,7 +773,7 @@ impl ActiveChat {
         });
     }
 
-    pub fn clear_queue(&self) {
+    pub(super) fn handle_clear_queue(&mut self) {
         self.mutate_queue_and_drain(false, |q| {
             if q.is_empty() && q.paused_reason().is_none() {
                 return false;
@@ -174,8 +783,8 @@ impl ActiveChat {
         });
     }
 
-    pub fn set_queued_prompt_editing(
-        self: &Arc<Self>,
+    pub(super) fn handle_set_queued_prompt_editing(
+        &mut self,
         id: &str,
         editing: bool,
     ) -> Result<bool, ChatError> {
@@ -186,10 +795,8 @@ impl ActiveChat {
         Ok(updated)
     }
 
-    pub fn clear_queued_prompt_editing(self: &Arc<Self>) -> Result<bool, ChatError> {
+    pub(super) fn handle_clear_queued_prompt_editing(&mut self) -> Result<bool, ChatError> {
         let editing_ids: Vec<String> = self
-            .core
-            .lock()
             .publisher
             .slots()
             .queued_prompts
@@ -205,7 +812,7 @@ impl ActiveChat {
         let mut cleared_any = false;
 
         for id in editing_ids {
-            if self.set_queued_prompt_editing(&id, false)? {
+            if self.handle_set_queued_prompt_editing(&id, false)? {
                 cleared_any = true;
             }
         }
@@ -213,8 +820,8 @@ impl ActiveChat {
         Ok(cleared_any)
     }
 
-    pub fn update_queued_prompt(
-        self: &Arc<Self>,
+    pub(super) fn handle_update_queued_prompt(
+        &mut self,
         id: &str,
         text: String,
         attachments: Vec<BlobRef>,
@@ -232,215 +839,137 @@ impl ActiveChat {
         Ok(updated)
     }
 
-    pub fn move_queued_prompt(&self, id: &str, delta: isize) -> bool {
+    pub(super) fn handle_move_queued_prompt(&mut self, id: &str, delta: isize) -> bool {
         self.mutate_queue_and_drain(false, |q| q.move_item(id, delta))
             .0
     }
 
-    /// Sends a queued prompt immediately. Uses native mid-turn steering (e.g. Codex `turn/steer`)
-    /// when supported and no blocking interaction is active; otherwise cancels the active turn
-    /// before launching the queued prompt.
-    pub async fn steer_queued_prompt(self: &Arc<Self>, id: &str) -> Result<(), ChatError> {
-        enum SteerPlan {
-            StartNow(QueuedPromptItem),
-            TryNativeSteer(QueuedPromptItem),
-            CancelThenRun {
-                client: SharedAgentClient,
-                external_chat_id: ExternalChatId,
-            },
+    pub(super) fn handle_resume_queue(&mut self) -> Result<(), ChatError> {
+        let (_, next) = self.mutate_queue_and_drain(true, |q| {
+            q.resume();
+            true
+        });
+
+        if let Some(item) = next {
+            self.start_queued_item(item)?;
         }
 
-        let plan = {
-            let mut core = self.lock_core_mut();
-            let client = require_live_client(&core)?;
+        Ok(())
+    }
 
-            if core.queue.is_editing(id) {
-                return Err(ChatError::busy(
-                    "Finish editing this queued prompt before sending it",
-                ));
-            }
-
-            match core.publisher.slots().phase {
-                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error => {
-                    let Some(item) = core.queue.take(id) else {
-                        return Ok(());
-                    };
-                    core.sync_queue_slots();
-                    core.publisher.flush();
-                    SteerPlan::StartNow(item)
-                }
-                ChatPhase::Prompting | ChatPhase::AwaitingPermission => {
-                    if core.pending_steer.is_some() {
-                        return Err(ChatError::busy("Another prompt is already steering"));
-                    }
-                    let Some(item) = core.queue.take(id) else {
-                        return Ok(());
-                    };
-
-                    if core.waiting_for_background_work && !core.turn_in_flight {
-                        core.abort_background_wait();
-                        core.sync_queue_slots();
-                        core.publisher.flush();
-
-                        SteerPlan::StartNow(item)
-                    } else if core.can_try_native_steer() {
-                        core.sync_queue_slots();
-                        core.publisher.flush();
-                        SteerPlan::TryNativeSteer(item)
-                    } else {
-                        let external_chat_id = begin_cancel_for_steer(&mut core, item, true);
-                        SteerPlan::CancelThenRun {
-                            client,
-                            external_chat_id,
-                        }
-                    }
-                }
-                ChatPhase::Cancelling | ChatPhase::Starting | ChatPhase::Replaying => {
-                    return Err(ChatError::busy(
-                        "Wait for the current transition to finish before steering",
-                    ));
-                }
-                ChatPhase::AuthRequired | ChatPhase::Closed => {
-                    return Err(ChatError::not_ready("Chat is not ready to send prompts"));
-                }
+    pub(super) fn handle_steer_queued_prompt(
+        &mut self,
+        id: &str,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        let client = match require_live_client(self) {
+            Ok(client) => client,
+            Err(err) => {
+                let _ = reply.send(Err(err));
+                return;
             }
         };
 
-        match plan {
-            SteerPlan::StartNow(item) => self.start_queued_item(item),
-            SteerPlan::TryNativeSteer(item) => {
-                match self
-                    .try_native_steer(
-                        &item.text,
-                        &item.attachments,
-                        item.references.as_deref().unwrap_or_default(),
-                        None,
-                    )
-                    .await
-                {
-                    Ok(SteerOutcome::Steered) => Ok(()),
-                    Ok(SteerOutcome::NoActiveTurn) => self.fallback_submit_queued_item(item),
-                    Ok(SteerOutcome::Unsupported) => self.cancel_and_steer_item(item).await,
-                    Err(err) => {
-                        let mut core = self.lock_core_mut();
-                        core.queue.push_front(item);
-                        core.sync_queue_slots();
-                        core.publisher.flush();
-                        Err(err)
-                    }
-                }
-            }
-            SteerPlan::CancelThenRun {
-                client,
-                external_chat_id,
-            } => {
-                self.dispatch_cancel_for_pending_steer(client, external_chat_id)
-                    .await
-            }
+        if self.queue.is_editing(id) {
+            let _ = reply.send(Err(ChatError::busy(
+                "Finish editing this queued prompt before sending it",
+            )));
+            return;
         }
-    }
 
-    async fn cancel_and_steer_item(
-        self: &Arc<Self>,
-        item: QueuedPromptItem,
-    ) -> Result<(), ChatError> {
-        let cancel_target = {
-            let mut core = self.lock_core_mut();
+        match self.publisher.slots().phase {
+            ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error => {
+                let Some(item) = self.queue.take(id) else {
+                    let _ = reply.send(Ok(()));
+                    return;
+                };
 
-            let client = match require_live_client(&core) {
-                Ok(client) => client,
-                Err(err) => {
-                    core.release_queued_item_reservation(&item);
-                    return Err(err);
+                self.sync_queue_slots();
+                self.publisher.flush();
+                self.commit_state_change(true);
+                let _ = reply.send(self.start_queued_item(item));
+            }
+            ChatPhase::Prompting | ChatPhase::AwaitingPermission => {
+                if self.turn.pending_steer.is_some() {
+                    let _ = reply.send(Err(ChatError::busy("Another prompt is already steering")));
+                    return;
                 }
-            };
+                let Some(item) = self.queue.take(id) else {
+                    let _ = reply.send(Ok(()));
+                    return;
+                };
 
-            let phase = core.publisher.slots().phase;
-
-            if matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission)
-                && core.pending_steer.is_none()
-            {
-                if core.waiting_for_background_work && !core.turn_in_flight {
-                    core.abort_background_wait();
-                    drop(core);
+                if self.turn.waiting_for_background_work && !self.turn.turn_in_flight {
+                    self.abort_background_wait();
                     self.cancel_reactive_and_background_timers();
+                    self.sync_queue_slots();
+                    self.publisher.flush();
+                    self.commit_state_change(true);
+                    let _ = reply.send(self.start_queued_item(item));
+                } else if self.can_try_native_steer() {
+                    self.sync_queue_slots();
+                    self.publisher.flush();
+                    self.commit_state_change(true);
 
-                    return self.start_queued_item(item);
+                    let text = item.text.clone();
+                    let attachments = item.attachments.clone();
+                    let references = item.references.clone().unwrap_or_default();
+
+                    self.start_native_steer(
+                        text,
+                        attachments,
+                        references,
+                        SteerRpcContext::Queued { item, reply },
+                    );
+                } else {
+                    let external_chat_id = begin_cancel_for_steer(self, item, true);
+                    self.dispatch_cancel_for_pending_steer(client, external_chat_id, reply);
                 }
-
-                let external_chat_id = begin_cancel_for_steer(&mut core, item, false);
-                Some((client, external_chat_id))
-            } else {
-                drop(core);
-                return self.fallback_submit_queued_item(item);
             }
-        };
-
-        if let Some((client, external_chat_id)) = cancel_target {
-            self.dispatch_cancel_for_pending_steer(client, external_chat_id)
-                .await?;
-        }
-
-        Ok(())
-    }
-
-    async fn dispatch_cancel_for_pending_steer(
-        self: &Arc<Self>,
-        client: SharedAgentClient,
-        external_chat_id: ExternalChatId,
-    ) -> Result<(), ChatError> {
-        if let Err(err) = client.cancel_turn(external_chat_id).await {
-            let mut core = self.lock_core_mut();
-
-            if let Some(steered) = core.pending_steer.take() {
-                core.queue.push_front(steered);
-
-                if core.publisher.slots().phase == ChatPhase::Cancelling
-                    && core.active_turn_started_at_ms.is_some()
-                {
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-                    core.summary_dirty = true;
-                }
-
-                core.sync_queue_slots();
-                core.publisher.flush();
-
-                return Err(err);
+            ChatPhase::Cancelling | ChatPhase::Starting | ChatPhase::Replaying => {
+                let _ = reply.send(Err(ChatError::busy(
+                    "Wait for the current transition to finish before steering",
+                )));
+            }
+            ChatPhase::AuthRequired | ChatPhase::Closed => {
+                let _ = reply.send(Err(ChatError::not_ready(
+                    "Chat is not ready to send prompts",
+                )));
             }
         }
-
-        Ok(())
     }
 
-    /// Steers an active turn with a freshly submitted prompt. Uses native mid-turn steering
-    /// (`turn/steer` on Codex) when supported and no blocking interaction is active; otherwise
-    /// cancels the active turn and immediately runs the prompt once settled.
-    pub async fn steer_prompt(
-        self: &Arc<Self>,
+    pub(super) fn handle_steer_prompt(
+        &mut self,
         text: String,
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
-    ) -> Result<(), ChatError> {
-        validate_prompt_non_empty(&text, &attachments, &references)?;
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        if let Err(err) = validate_prompt_non_empty(&text, &attachments, &references) {
+            let _ = reply.send(Err(err));
+            return;
+        }
 
-        let try_native = {
-            let core = self.core.lock();
-            let _ = require_live_client(&core)?;
-            core.can_try_native_steer()
-        };
+        if let Err(err) = require_live_client(self) {
+            let _ = reply.send(Err(err));
+            return;
+        }
 
-        if try_native {
-            match self
-                .try_native_steer(&text, &attachments, &references, None)
-                .await?
-            {
-                SteerOutcome::Steered => return Ok(()),
-                SteerOutcome::NoActiveTurn => {
-                    return self.submit_prompt(text, attachments, references);
-                }
-                SteerOutcome::Unsupported => {}
-            }
+        if self.can_try_native_steer() {
+            self.start_native_steer(
+                text.clone(),
+                attachments.clone(),
+                references.clone(),
+                SteerRpcContext::Fresh {
+                    text,
+                    attachments,
+                    references,
+                    reply,
+                },
+            );
+
+            return;
         }
 
         let item = QueuedPromptItem {
@@ -453,19 +982,381 @@ impl ActiveChat {
             editing: None,
         };
 
-        self.cancel_and_steer_item(item).await
+        self.begin_cancel_and_steer(item, reply);
     }
 
-    pub fn resume_queue(self: &Arc<Self>) -> Result<(), ChatError> {
-        let (_, next) = self.mutate_queue_and_drain(true, |q| {
-            q.resume();
-            true
-        });
+    pub(super) fn start_native_steer(
+        &mut self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        context: SteerRpcContext,
+    ) {
+        let Some(client) = self.conn.client.clone() else {
+            self.finish_steer_with_outcome(
+                context,
+                Err(ChatError::not_ready("Chat client is hibernated")),
+                None,
+            );
+            return;
+        };
 
-        if let Some(item) = next {
-            self.start_queued_item(item)?;
+        if !self.turn.turn_in_flight || self.turn.pending_turn_finish.is_some() {
+            self.finish_steer_with_outcome(context, Ok(SteerOutcome::NoActiveTurn), None);
+            return;
         }
 
-        Ok(())
+        if !self.can_try_native_steer() {
+            self.finish_steer_with_outcome(context, Ok(SteerOutcome::Unsupported), None);
+            return;
+        }
+
+        self.turn.in_flight_steers = self.turn.in_flight_steers.saturating_add(1);
+        let turn_gen = self.turn.turn_gen;
+        let turn = self.publisher.turn_counter();
+        let external_chat_id = self.conn.external_chat_id.clone();
+        let blobs = Arc::clone(&self.blobs);
+        let internal_tx = self.internal_tx.clone();
+        let created_at_ms = now_ms();
+
+        tokio::spawn(async move {
+            let images = if attachments.is_empty() {
+                Vec::new()
+            } else {
+                spawn_blocking(move || load_prompt_images(&blobs, &attachments))
+                    .await
+                    .unwrap_or_default()
+            };
+
+            let submission = PromptSubmission {
+                text,
+                images,
+                references,
+                title_prompt: None,
+            };
+
+            let result = client.steer_turn(external_chat_id, submission).await;
+
+            let _ = internal_tx.send(InternalEvent::SteerRpcFinished {
+                context,
+                turn_gen,
+                turn,
+                client,
+                created_at_ms,
+                result,
+            });
+        });
+    }
+
+    pub(super) async fn handle_steer_rpc_finished(
+        &mut self,
+        context: SteerRpcContext,
+        turn_gen: u64,
+        turn: u32,
+        client: SharedAgentClient,
+        created_at_ms: u64,
+        result: Result<SteerOutcome, ChatError>,
+    ) {
+        self.turn.in_flight_steers = self.turn.in_flight_steers.saturating_sub(1);
+
+        self.finish_steer_with_outcome(
+            context,
+            result,
+            Some((turn_gen, turn, client, created_at_ms)),
+        );
+
+        if self.turn.in_flight_steers == 0
+            && let Some(pending_finish) = self.turn.pending_turn_finish.take()
+        {
+            self.drain_client_events_inline().await;
+            self.complete_turn_finish(pending_finish);
+        }
+    }
+
+    fn finish_steer_with_outcome(
+        &mut self,
+        context: SteerRpcContext,
+        result: Result<SteerOutcome, ChatError>,
+        rpc_meta: Option<(u64, u32, SharedAgentClient, u64)>,
+    ) {
+        match result {
+            Ok(SteerOutcome::Steered) => {
+                let Some((turn_gen, turn, client, created_at_ms)) = rpc_meta else {
+                    return;
+                };
+
+                let still_active = self.turn.turn_in_flight
+                    && self.turn.turn_gen == turn_gen
+                    && self.publisher.turn_counter() == turn
+                    && self
+                        .conn
+                        .client
+                        .as_ref()
+                        .is_some_and(|live| Arc::ptr_eq(live, &client));
+
+                if !still_active {
+                    let err = Err(ChatError::not_ready("Steered turn is no longer active"));
+
+                    match context {
+                        SteerRpcContext::Queued { item, reply } => {
+                            self.queue.push_front(item);
+                            self.sync_queue_slots();
+                            self.publisher.flush();
+                            self.commit_state_change(true);
+                            let _ = reply.send(err);
+                        }
+                        SteerRpcContext::Fresh { reply, .. } => {
+                            let _ = reply.send(err);
+                        }
+                        SteerRpcContext::AsyncQuestion {
+                            request_id, reply, ..
+                        } => {
+                            self.handle_abort_async_question_submit(&request_id);
+                            let _ = reply.send(err);
+                        }
+                    }
+
+                    return;
+                }
+
+                let (text, attachments, references, async_question, reply) = match context {
+                    SteerRpcContext::Queued { item, reply } => {
+                        (item.text, item.attachments, item.references, None, reply)
+                    }
+                    SteerRpcContext::Fresh {
+                        text,
+                        attachments,
+                        references,
+                        reply,
+                    } => (
+                        text,
+                        attachments,
+                        (!references.is_empty()).then_some(references),
+                        None,
+                        reply,
+                    ),
+                    SteerRpcContext::AsyncQuestion {
+                        request_id,
+                        source_message_id,
+                        reply_message,
+                        reply,
+                    } => (
+                        reply_message,
+                        Vec::new(),
+                        None,
+                        Some(AsyncQuestionSourceOwned {
+                            message_id: source_message_id,
+                            pending_request_id: Some(request_id),
+                        }),
+                        reply,
+                    ),
+                };
+
+                let item = Box::new(UserMessageItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn,
+                    text,
+                    attachments,
+                    references,
+                    created_at_ms,
+                });
+
+                self.publisher.finish_streaming_blocks();
+                self.publisher.push_item(TranscriptItem::UserMessage(item));
+
+                if let Some(source) = async_question {
+                    self.settle_async_question(source);
+                }
+
+                self.publisher.flush();
+                self.commit_state_change(true);
+                self.queue_background_checkpoint(true, true);
+
+                let _ = reply.send(Ok(()));
+            }
+            Ok(SteerOutcome::NoActiveTurn) => match context {
+                SteerRpcContext::Queued { item, reply } => {
+                    let _ = reply.send(self.fallback_submit_queued_item(item));
+                }
+                SteerRpcContext::Fresh {
+                    text,
+                    attachments,
+                    references,
+                    reply,
+                } => {
+                    let _ =
+                        reply.send(self.handle_submit_prompt(text, attachments, references, None));
+                }
+                SteerRpcContext::AsyncQuestion {
+                    request_id,
+                    source_message_id,
+                    reply_message,
+                    reply,
+                } => {
+                    let res = self.handle_submit_prompt(
+                        reply_message,
+                        Vec::new(),
+                        Vec::new(),
+                        Some(AsyncQuestionSourceOwned {
+                            message_id: source_message_id,
+                            pending_request_id: Some(request_id.clone()),
+                        }),
+                    );
+
+                    if res.is_err() {
+                        self.handle_abort_async_question_submit(&request_id);
+                    }
+
+                    let _ = reply.send(res);
+                }
+            },
+            Ok(SteerOutcome::Unsupported) => match context {
+                SteerRpcContext::Queued { item, reply } => {
+                    self.begin_cancel_and_steer(item, reply);
+                }
+                SteerRpcContext::Fresh {
+                    text,
+                    attachments,
+                    references,
+                    reply,
+                } => {
+                    let item = QueuedPromptItem {
+                        id: Uuid::new_v4().to_string(),
+                        text,
+                        async_question_message_id: None,
+                        attachments,
+                        references: (!references.is_empty()).then_some(references),
+                        created_at_ms: now_ms(),
+                        editing: None,
+                    };
+                    self.begin_cancel_and_steer(item, reply);
+                }
+                SteerRpcContext::AsyncQuestion {
+                    request_id,
+                    source_message_id,
+                    reply_message,
+                    reply,
+                } => {
+                    let res = self.handle_submit_prompt(
+                        reply_message,
+                        Vec::new(),
+                        Vec::new(),
+                        Some(AsyncQuestionSourceOwned {
+                            message_id: source_message_id,
+                            pending_request_id: Some(request_id.clone()),
+                        }),
+                    );
+
+                    if res.is_err() {
+                        self.handle_abort_async_question_submit(&request_id);
+                    }
+
+                    let _ = reply.send(res);
+                }
+            },
+            Err(err) => match context {
+                SteerRpcContext::Queued { item, reply } => {
+                    self.queue.push_front(item);
+                    self.sync_queue_slots();
+                    self.publisher.flush();
+                    self.commit_state_change(true);
+                    let _ = reply.send(Err(err));
+                }
+                SteerRpcContext::Fresh { reply, .. } => {
+                    let _ = reply.send(Err(err));
+                }
+                SteerRpcContext::AsyncQuestion {
+                    request_id, reply, ..
+                } => {
+                    self.handle_abort_async_question_submit(&request_id);
+                    let _ = reply.send(Err(err));
+                }
+            },
+        }
+    }
+
+    fn begin_cancel_and_steer(
+        &mut self,
+        item: QueuedPromptItem,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        let client = match require_live_client(self) {
+            Ok(client) => client,
+            Err(err) => {
+                self.release_queued_item_reservation(&item);
+                let _ = reply.send(Err(err));
+                return;
+            }
+        };
+
+        let phase = self.publisher.slots().phase;
+
+        if matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission)
+            && self.turn.pending_steer.is_none()
+        {
+            if self.turn.waiting_for_background_work && !self.turn.turn_in_flight {
+                self.abort_background_wait();
+                self.cancel_reactive_and_background_timers();
+                self.commit_state_change(true);
+                let _ = reply.send(self.start_queued_item(item));
+                return;
+            }
+
+            let external_chat_id = begin_cancel_for_steer(self, item, false);
+            self.dispatch_cancel_for_pending_steer(client, external_chat_id, reply);
+        } else {
+            let _ = reply.send(self.fallback_submit_queued_item(item));
+        }
+    }
+
+    fn dispatch_cancel_for_pending_steer(
+        &self,
+        client: SharedAgentClient,
+        external_chat_id: ExternalChatId,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        let turn_gen = self.turn.turn_gen;
+        let internal_tx = self.internal_tx.clone();
+
+        tokio::spawn(async move {
+            let result = client.cancel_turn(external_chat_id).await;
+            let _ = internal_tx.send(InternalEvent::CancelForSteerFinished {
+                turn_gen,
+                result,
+                reply,
+            });
+        });
+    }
+
+    pub(super) fn handle_cancel_for_steer_finished(
+        &mut self,
+        turn_gen: u64,
+        result: Result<(), ChatError>,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        if let Err(err) = result
+            && turn_gen == self.turn.turn_gen
+            && let Some(steered) = self.turn.pending_steer.take()
+        {
+            self.queue.push_front(steered);
+
+            if self.publisher.slots().phase == ChatPhase::Cancelling
+                && self.turn.active_turn_started_at_ms.is_some()
+            {
+                self.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                self.summary_dirty = true;
+            }
+
+            self.sync_queue_slots();
+            self.publisher.flush();
+            self.commit_state_change(true);
+
+            let _ = reply.send(Err(err));
+
+            return;
+        }
+
+        let _ = reply.send(Ok(()));
     }
 }

@@ -1,9 +1,11 @@
-//! Single-lock live chat session coordinator (`ChatCore` + `ActiveChat`) managing turn lifecycle,
-//! reactive settle, view publishing, subagent/background task tracking, and storage checkpointing.
+//! Thin, lock-free `ChatHandle` (aliased as `ActiveChat`) backed by a single-owner
+//! `SessionSupervisor` Tokio actor managing turn lifecycle, view publishing, subagents,
+//! interactive prompts, and SQLite checkpointing.
 
 pub use nmd_protocol::chat::{RewindChatOutcome, RewoundPromptDraft};
 
 pub use self::background_tasks::dismiss_superseded_artifact_reviews;
+pub use self::status::SessionStatusSnapshot;
 
 mod background_tasks;
 mod checkpoint;
@@ -22,69 +24,56 @@ mod supervisor;
 #[cfg(test)]
 mod tests;
 
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::mem::size_of;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
-use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_chat_core::{
-    InitialTranscriptWindow, OUTLINE_PREVIEW_MAX_CHARS, TranscriptStreamKey,
-    format_assistant_reply_preview, is_async_question_message_answered,
-    parse_async_question_reply_message, record_answered_async_question_id,
+    InitialTranscriptWindow, TranscriptStreamKey, parse_async_question_reply_message,
     record_answered_async_question_replies,
 };
 use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch,
-    ChatPhase, ChatSnapshot, ConversationOutline, FileReference, NoticeItem, NoticeLevel,
-    NoticeType, PlanStep, QueuePauseReason, QueuedPromptItem, SlashCommand, SubagentStatus,
-    TranscriptItem, TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UserMessageItem,
-    ViewSlotPatch, ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
+    ArtifactStatus, BackgroundTask, BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    ConversationOutline, FileReference, RewindScope, SlashCommand, SubagentStopOutcome,
+    SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem, TurnOutcome, ViewCursor, ViewSlots,
+    derive_last_model_activity_at_ms,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord, TranscriptPage};
+use nmd_storage::mcp::{McpServerConfig, normalize_mcp_server_key};
+use nmd_storage::records::{ChatRecord, StoredSubagentRecord, TranscriptPage};
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
-use uuid::Uuid;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use self::background_tasks::{
-    max_user_message_turn, scan_transcript_indices, settle_pending_artifact_reviews,
-    upsert_background_task,
-};
+use self::background_tasks::{max_user_message_turn, scan_transcript_indices};
 use self::config::{
     apply_client_full_access_overlay, config_options_have_native_full_access,
     extract_selected_model_and_thought,
 };
-use self::domain_events::{
-    SessionDomainEvent, emit_domain_event, extract_latest_turn_assistant_text,
-};
-use self::external_sync::ExternalSyncState;
-use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::PendingInteractionStore;
-use self::status::{CoreGuard, SessionStatusSnapshot, SupervisorActivityFlags};
-use self::supervisor::{SupervisorBoot, SupervisorCmd, SupervisorLocal};
+use self::supervisor::{
+    CheckpointState, ConfigState, ConnectionState, InteractionState, SessionCmd, SessionSupervisor,
+    SubagentState, SupervisorBoot, TurnState,
+};
 use crate::agent_client::{
-    BoxFuture, ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree,
-    PromptImagePayload, PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient,
-    SteerOutcome, is_nameable_prompt_text, normalize_chat_title,
+    BoxFuture, ClientCapabilities, ClientEvent, OwnedProcessTree, PermissionDecision,
+    SharedAgentClient, UrlDecision, normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
+use crate::external_sessions::LOCAL_WRITE_SUPPRESSION_MS;
 use crate::host_events::HostEventBus;
 use crate::mcp_approvals::McpApprovalStore;
-use crate::metrics_tracker::{MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics};
+use crate::metrics_tracker::{SessionMetricsTracker, parse_cached_turn_metrics};
 use crate::prompt_queue::PromptQueue;
-use crate::subagent_coordinator::SubagentCoordinator;
+use crate::subagent_coordinator::{SubagentCoordinator, SubagentStreamHandle};
 use crate::thought_level_memory::{ModelThoughtLevelMemory, SessionThoughtLevelTracker};
 use crate::time::now_ms;
 use crate::transcript_reducer::TranscriptReducer;
@@ -94,6 +83,9 @@ const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
 const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
 pub(crate) const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
+
+/// Alias preserving existing call sites while exposing the lock-free `ChatHandle` name.
+pub type ActiveChat = ChatHandle;
 
 pub(crate) fn initial_window_from_page(page: TranscriptPage) -> InitialTranscriptWindow {
     if page.items.is_empty() && !page.has_more_before {
@@ -132,563 +124,14 @@ fn initial_window_items_mut(window: &mut InitialTranscriptWindow) -> &mut [Trans
 }
 
 #[derive(Default)]
-struct BackgroundTaskSlot {
-    task: Option<BackgroundTask>,
-    start_index: Option<usize>,
-    settled_index: Option<usize>,
-}
-
-pub(super) struct AsyncQuestionSource<'a> {
-    pub(super) message_id: String,
-    pub(super) pending_request_id: Option<&'a str>,
-}
-
-struct ChatCore {
-    provider_id: ProviderId,
-    provider_kind: ProviderType,
-    external_chat_id: ExternalChatId,
-    client: Option<SharedAgentClient>,
-    capabilities: ClientCapabilities,
-    publisher: TranscriptReducer,
-    subagents: SubagentCoordinator,
-    queue: PromptQueue,
-    pending_steer: Option<QueuedPromptItem>,
-    active_turn_started_at_ms: Option<u64>,
-    turn_plan_updated: bool,
-    turn_in_flight: bool,
-    waiting_for_background_work: bool,
-    reactive_activity_epoch: u64,
-    background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot>,
-    artifact_indices: HashMap<String, usize>,
-    last_notified_review_artifact: Option<String>,
-    summary_dirty: bool,
-    pending_domain_events: Vec<SessionDomainEvent>,
-    interactions: PendingInteractionStore,
-    answered_async_questions: HashSet<String>,
-    pending_handoff_text: Option<String>,
-    handoff_in_flight: Option<String>,
-    turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
-    metrics_tracker: SessionMetricsTracker,
-    thought_level_tracker: SessionThoughtLevelTracker,
-    session_allowed_mcp_servers: HashSet<String>,
-    mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
-    auto_allow_mcp_in_auto_mode: bool,
-    last_mode_id: Option<String>,
-    driver_has_native_full_access: bool,
-    full_access_active: bool,
-    auto_title: String,
-    custom_title: Option<String>,
-    prompt_injector: Option<Arc<dyn PromptInjector>>,
-    in_flight_subagent_loads: HashSet<SubagentId>,
-    flush_scheduled: bool,
-    tearing_down: bool,
-    closed: bool,
-}
-
-impl ChatCore {
-    pub(super) fn push_domain_event(&mut self, event: SessionDomainEvent) {
-        self.pending_domain_events.push(event);
-    }
-
-    pub(super) fn session_policy(&self) -> ClientSessionPolicy {
-        self.capabilities
-            .session_policy
-            .unwrap_or_else(|| driver_for_kind(self.provider_kind).default_session_policy())
-    }
-
-    fn take_turn_plan_snapshot(&mut self, outcome: TurnOutcome) -> Option<Vec<PlanStep>> {
-        let should_attach = self.turn_plan_updated && !self.publisher.slots().plan.is_empty();
-        self.turn_plan_updated = false;
-
-        if !should_attach {
-            return None;
-        }
-
-        let settled = settle_turn_plan_steps(&self.publisher.slots().plan, outcome);
-
-        if let Cow::Owned(steps) = settled {
-            self.publisher
-                .replace_slot(ViewSlotPatch::Plan(steps.clone()));
-            self.summary_dirty = true;
-            Some(steps)
-        } else {
-            Some(self.publisher.slots().plan.clone())
-        }
-    }
-
-    fn is_in_auto_mode(&self) -> bool {
-        if let Some(mode_opt) = self
-            .publisher
-            .slots()
-            .config_options
-            .iter()
-            .find(|opt| opt.is_mode())
-        {
-            return mode_opt.current_value.trim().eq_ignore_ascii_case("auto");
-        }
-
-        self.last_mode_id
-            .as_deref()
-            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("auto"))
-    }
-
-    fn should_auto_allow_all_mcp(&self) -> bool {
-        self.session_policy().auto_allows_mcp_in_auto_mode
-            && self.auto_allow_mcp_in_auto_mode
-            && self.is_in_auto_mode()
-    }
-}
-
-impl ChatCore {
-    fn record_answered_async_question_ids(&mut self, ids: &[String]) {
-        for id in ids {
-            record_answered_async_question_id(&mut self.answered_async_questions, id);
-        }
-    }
-
-    fn is_async_question_message_answered(&self, message_id: &str, question_count: usize) -> bool {
-        is_async_question_message_answered(
-            &self.answered_async_questions,
-            message_id,
-            question_count,
-        )
-    }
-
-    pub(super) fn rebuild_answered_async_questions(&mut self) {
-        let mut answered = collect_answered_async_questions(self.publisher.items());
-        answered.extend(self.queue.async_question_message_ids().map(str::to_owned));
-
-        if let Some(id) = self
-            .pending_steer
-            .as_ref()
-            .and_then(|item| item.async_question_message_id.as_deref())
-        {
-            answered.insert(id.to_owned());
-        }
-
-        self.answered_async_questions = answered;
-    }
-
-    pub(super) fn release_async_question_reservation(&mut self, message_id: &str) {
-        let still_queued = self.queue.contains_reply(message_id)
-            || self
-                .pending_steer
-                .as_ref()
-                .and_then(|item| item.async_question_message_id.as_deref())
-                == Some(message_id);
-
-        if !still_queued {
-            self.answered_async_questions.remove(message_id);
-        }
-    }
-
-    pub(super) fn release_queued_item_reservation(&mut self, item: &QueuedPromptItem) {
-        if let Some(id) = item.async_question_message_id.as_deref() {
-            self.release_async_question_reservation(id);
-        }
-    }
-
-    pub(super) fn prune_orphaned_async_questions(&mut self) -> bool {
-        self.interactions
-            .prune_orphaned_async_questions(self.publisher.items())
-    }
-
-    fn prune_answered_async_questions(&mut self) -> bool {
-        self.interactions
-            .prune_answered_async_questions(&self.answered_async_questions)
-    }
-
-    fn settle_async_question(&mut self, source: AsyncQuestionSource<'_>) {
-        self.answered_async_questions.insert(source.message_id);
-
-        if let Some(request_id) = source.pending_request_id {
-            self.interactions
-                .questions
-                .retain(|entry| entry.prompt.question_request_id != request_id);
-            self.sync_pending_slots();
-        }
-    }
-
-    fn sync_pending_slots(&mut self) {
-        let (perms, questions, urls, has_waiting) = self.interactions.slot_snapshots();
-
-        self.publisher
-            .replace_slot(ViewSlotPatch::PendingPermissions(perms));
-        self.publisher
-            .replace_slot(ViewSlotPatch::PendingQuestions(questions));
-        self.publisher
-            .replace_slot(ViewSlotPatch::PendingUrlElicitations(urls));
-
-        if has_waiting && self.publisher.slots().phase == ChatPhase::Prompting {
-            self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::AwaitingPermission));
-        } else if !has_waiting && self.publisher.slots().phase == ChatPhase::AwaitingPermission {
-            self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-        }
-
-        self.summary_dirty = true;
-    }
-
-    fn sync_queue_slots(&mut self) {
-        self.publisher
-            .replace_slot(ViewSlotPatch::QueuedPrompts(self.queue.snapshot()));
-        self.publisher
-            .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
-    }
-
-    fn effective_title(&self) -> &str {
-        self.custom_title
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(self.auto_title.as_str())
-    }
-
-    fn is_ready_for_turn(&self) -> bool {
-        !self.closed
-            && !self.tearing_down
-            && self.client.is_some()
-            && matches!(
-                self.publisher.slots().phase,
-                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error
-            )
-    }
-
-    fn cancel_blocking_pending_interactions(&mut self) {
-        self.interactions.cancel_blocking();
-        self.sync_pending_slots();
-    }
-
-    fn cancel_all_pending_interactions(&mut self) {
-        self.interactions.cancel_all();
-        self.sync_pending_slots();
-    }
-
-    fn has_blocking_pending_interactions(&self) -> bool {
-        self.interactions.has_blocking()
-    }
-
-    pub(super) fn can_try_native_steer(&self) -> bool {
-        self.turn_in_flight
-            && self.publisher.slots().phase == ChatPhase::Prompting
-            && !self.has_blocking_pending_interactions()
-            && self.pending_steer.is_none()
-    }
-
-    pub(super) fn abort_background_wait(&mut self) {
-        self.waiting_for_background_work = false;
-        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
-        self.cancel_blocking_pending_interactions();
-    }
-
-    pub(super) fn finish_interaction_update(&mut self, now: u64) -> Option<(u64, u64)> {
-        self.sync_metrics_external_wait(now);
-        self.sync_pending_slots();
-        self.publisher.flush();
-        self.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
-    }
-
-    fn restore_in_flight_handoff(&mut self) {
-        if let Some(handoff) = self.handoff_in_flight.take()
-            && self.pending_handoff_text.is_none()
-        {
-            self.pending_handoff_text = Some(handoff);
-        }
-    }
-
-    pub(super) fn reset_active_turn_for_stop(
-        &mut self,
-        bg_status: BackgroundTaskStatus,
-        subagent_status: SubagentStatus,
-        outcome: TurnOutcome,
-        now: u64,
-    ) {
-        self.turn_in_flight = false;
-        self.waiting_for_background_work = false;
-        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
-        self.cancel_all_pending_interactions();
-        self.publisher.finish_streaming_blocks();
-        self.settle_active_background_work(bg_status, subagent_status, false, now);
-
-        if let MetricsUpdate::EmitNow(metrics) = self.metrics_tracker.settle_turn(outcome, now) {
-            self.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-        }
-    }
-
-    fn settle_turn_state(
-        &mut self,
-        turn_outcome: TurnOutcome,
-        next_phase: ChatPhase,
-        pause_reason: Option<QueuePauseReason>,
-        explicit_started_at_ms: Option<u64>,
-        ended_at_ms: u64,
-        emit_attention: bool,
-    ) -> Option<QueuedPromptItem> {
-        let started_at_ms = explicit_started_at_ms
-            .unwrap_or_else(|| self.active_turn_started_at_ms.take().unwrap_or(ended_at_ms));
-        self.active_turn_started_at_ms = None;
-        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
-        let turn = self.publisher.turn_counter();
-        let assistant_text = extract_latest_turn_assistant_text(self.publisher.items());
-        let error_message = (turn_outcome == TurnOutcome::Error)
-            .then(|| self.publisher.slots().last_error.clone())
-            .flatten();
-
-        self.publisher
-            .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-        let turn_plan = self.take_turn_plan_snapshot(turn_outcome);
-
-        self.publisher
-            .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                turn,
-                status: turn_outcome,
-                started_at_ms,
-                ended_at_ms,
-                duration_ms,
-                plan: turn_plan,
-                created_at_ms: ended_at_ms,
-            })));
-
-        let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
-
-        if let MetricsUpdate::EmitNow(metrics) =
-            self.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
-        {
-            self.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-        }
-
-        self.publisher
-            .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-        self.publisher
-            .replace_slot(ViewSlotPatch::Phase(next_phase));
-        self.summary_dirty = true;
-
-        self.push_domain_event(SessionDomainEvent::TurnSettled {
-            outcome: turn_outcome,
-            assistant_text,
-            error_message,
-            emit_attention,
-        });
-
-        let popped = if let Some(steered) = self.pending_steer.take() {
-            if turn_outcome == TurnOutcome::Error {
-                self.queue.push_front(steered);
-                self.queue.pause(QueuePauseReason::Error);
-                None
-            } else {
-                Some(steered)
-            }
-        } else if let Some(reason) = pause_reason {
-            self.queue.pause(reason);
-            None
-        } else {
-            self.queue.pop_next()
-        };
-
-        self.sync_queue_slots();
-        self.publisher.flush();
-
-        popped
-    }
-
-    fn has_active_background_work(&self) -> bool {
-        let has_active_bg = self
-            .background_tasks
-            .values()
-            .filter_map(|slot| slot.task.as_ref())
-            .any(|task| task.status.is_active());
-        has_active_bg || self.subagents.has_active()
-    }
-
-    fn has_awaited_background_work(&self) -> bool {
-        let has_active_bg = self
-            .background_tasks
-            .values()
-            .filter_map(|slot| slot.task.as_ref())
-            .any(BackgroundTask::is_active_awaited);
-        has_active_bg || self.subagents.has_active()
-    }
-
-    fn is_metrics_external_wait_active(&self) -> bool {
-        self.publisher.has_in_progress_tool_calls()
-            || self.has_blocking_pending_interactions()
-            || (self.waiting_for_background_work && self.has_awaited_background_work())
-    }
-
-    pub(super) fn should_poll_background_work(&self) -> bool {
-        !self.closed
-            && ((self.turn_in_flight && self.has_active_background_work())
-                || (self.waiting_for_background_work
-                    && !self.turn_in_flight
-                    && self.has_awaited_background_work()))
-    }
-
-    fn sync_metrics_external_wait(&mut self, now: u64) {
-        let waiting = self.is_metrics_external_wait_active();
-        self.metrics_tracker.set_external_wait(waiting, now);
-    }
-
-    fn reactive_settle_plan(&self, delay_ms: u64) -> Option<(u64, u64)> {
-        if self.closed
-            || self.turn_in_flight
-            || !self.waiting_for_background_work
-            || self.has_awaited_background_work()
-            || self.publisher.has_in_progress_tool_calls()
-            || self.has_blocking_pending_interactions()
-        {
-            return None;
-        }
-
-        Some((self.reactive_activity_epoch, delay_ms))
-    }
-
-    fn next_reactive_settle_action(&mut self, delay_ms: u64) -> ReactiveSettleAction {
-        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
-
-        if self.has_awaited_background_work()
-            || self.publisher.has_in_progress_tool_calls()
-            || self.has_blocking_pending_interactions()
-        {
-            ReactiveSettleAction::Cancel
-        } else {
-            ReactiveSettleAction::Schedule {
-                epoch: self.reactive_activity_epoch,
-                delay_ms,
-            }
-        }
-    }
-
-    fn note_reactive_model_activity(
-        &mut self,
-        now: u64,
-        flush_immediately: &mut bool,
-    ) -> ReactiveSettleAction {
-        if self.turn_in_flight {
-            return ReactiveSettleAction::None;
-        }
-
-        if !self.waiting_for_background_work {
-            if !self.session_policy().supports_reactive_background_activity
-                || self.publisher.slots().phase != ChatPhase::Ready
-            {
-                return ReactiveSettleAction::None;
-            }
-
-            self.waiting_for_background_work = true;
-            self.active_turn_started_at_ms = Some(now);
-            self.publisher
-                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(now)));
-            self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-            self.summary_dirty = true;
-            *flush_immediately = true;
-        }
-
-        self.next_reactive_settle_action(REACTIVE_STREAM_IDLE_SETTLE_MS)
-    }
-
-    fn note_background_work_updated(&mut self) -> ReactiveSettleAction {
-        if self.turn_in_flight || !self.waiting_for_background_work {
-            return ReactiveSettleAction::None;
-        }
-
-        self.next_reactive_settle_action(REACTIVE_AFTER_TASK_SETTLE_MS)
-    }
-
-    fn settle_active_background_work(
-        &mut self,
-        bg_status: BackgroundTaskStatus,
-        subagent_status: SubagentStatus,
-        only_non_background_subagents: bool,
-        now: u64,
-    ) {
-        let active_bg_ids: Vec<BackgroundTaskId> = self
-            .background_tasks
-            .iter()
-            .filter(|(_, slot)| {
-                slot.task
-                    .as_ref()
-                    .is_some_and(BackgroundTask::is_active_awaited)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-
-        for task_id in active_bg_ids {
-            if let Some(mut task) = self
-                .background_tasks
-                .get(&task_id)
-                .and_then(|slot| slot.task.clone())
-            {
-                task.status = bg_status;
-                task.settled_at_ms = Some(now);
-                task.duration_ms = Some(now.saturating_sub(task.started_at_ms));
-                task.can_stop = Some(false);
-                upsert_background_task(self, task, now);
-            }
-        }
-
-        if self.subagents.has_active() {
-            let settled_ids: Vec<SubagentId> = self
-                .subagents
-                .ordered_summaries()
-                .into_iter()
-                .filter(|summary| {
-                    summary.status.is_active()
-                        && (!only_non_background_subagents || !summary.is_background)
-                })
-                .map(|summary| summary.subagent_id)
-                .collect();
-
-            self.subagents.settle_active(
-                subagent_status,
-                only_non_background_subagents,
-                now,
-                &mut self.publisher,
-            );
-
-            if !settled_ids.is_empty() {
-                self.summary_dirty = true;
-
-                for subagent_id in settled_ids {
-                    self.push_domain_event(SessionDomainEvent::SubagentSettled {
-                        subagent_id,
-                        status: subagent_status,
-                    });
-                }
-            }
-        }
-    }
-
-    fn stamp_subagent_attribution(
-        &self,
-        subagent_id: Option<&SubagentId>,
-        subagent_label: &mut Option<String>,
-    ) {
-        if subagent_label.is_none()
-            && let Some(id) = subagent_id
-            && let Some(label) = self.subagents.resolve_label(id)
-        {
-            *subagent_label = Some(label);
-        }
-    }
-
-    fn rebind_pending_interaction_subagent(
-        &mut self,
-        from: &SubagentId,
-        to: &SubagentId,
-        resolved_label: Option<&str>,
-    ) {
-        if self.interactions.rebind_subagent(from, to, resolved_label) {
-            self.sync_pending_slots();
-        }
-    }
+pub(super) struct BackgroundTaskSlot {
+    pub(super) task: Option<BackgroundTask>,
+    pub(super) start_index: Option<usize>,
+    pub(super) settled_index: Option<usize>,
 }
 
 #[derive(Default)]
-enum ReactiveSettleAction {
+pub(super) enum ReactiveSettleAction {
     #[default]
     None,
     Cancel,
@@ -708,8 +151,8 @@ pub trait PromptInjector: Send + Sync + 'static {
         user_text: &'a str,
     ) -> BoxFuture<'a, Option<String>>;
 
-    /// Invoked off-lock when a turn settles so stateful injectors can commit or roll back
-    /// speculative delivery state before the next turn runs.
+    /// Invoked when a turn settles so stateful injectors can commit or roll back speculative
+    /// delivery state before the next turn runs.
     fn on_turn_finished<'a>(
         &'a self,
         _chat_id: &'a ChatId,
@@ -737,44 +180,46 @@ pub struct ActiveChatInit {
     pub host_events: Option<HostEventBus>,
 }
 
-struct TurnActiveGuard {
-    flags: Arc<SupervisorActivityFlags>,
+/// Provider identity and sticky thought-level memory attached atomically with a live client.
+pub struct ProviderSyncPayload {
+    pub provider_id: ProviderId,
+    pub provider_kind: ProviderType,
+    pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
 }
 
-impl Drop for TurnActiveGuard {
-    fn drop(&mut self) {
-        self.flags.turn_active.store(false, Ordering::Release);
-    }
+/// Atomic payload attaching a live agent client and updating session metadata in one actor step.
+pub struct AttachClientPayload {
+    pub external_chat_id: ExternalChatId,
+    pub capabilities: ClientCapabilities,
+    pub client: SharedAgentClient,
+    pub events_rx: mpsc::UnboundedReceiver<ClientEvent>,
+    pub provider_sync: Option<ProviderSyncPayload>,
+    pub pending_handoff: FieldPatch<String>,
+    pub external_sync_monitoring: Option<bool>,
+    pub allow_local_watermark_sync: Option<bool>,
+    pub auto_allow_mcp_in_auto_mode: Option<bool>,
+    pub config_options: Vec<ChatConfigOption>,
+    pub commands: Vec<SlashCommand>,
 }
 
-/// Live chat execution host managing one conversation's state machine, streaming patches,
-/// pending interactive approvals, prompt queue, and WAL persistence checkpoints.
-pub struct ActiveChat {
+/// Thin lock-free handle to a single-owner `SessionSupervisor` actor managing one conversation.
+pub struct ChatHandle {
     chat_id: ChatId,
     workspace_id: WorkspaceId,
     cwd: String,
     bot_session: Option<BotSessionMeta>,
-    core: Mutex<ChatCore>,
-    status_tx: watch::Sender<SessionStatusSnapshot>,
+    cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+    boot: Mutex<SupervisorBoot>,
     status_rx: watch::Receiver<SessionStatusSnapshot>,
-    db: Database,
-    blobs: Arc<BlobStore>,
-    config_mutation_lock: AsyncMutex<()>,
-    // Steers may run concurrently, but must commit before this turn's status and queue drain.
-    steer_barrier: AsyncRwLock<()>,
-    supervisor_tx: mpsc::UnboundedSender<SupervisorCmd>,
-    supervisor_boot: Mutex<SupervisorBoot>,
-    supervisor_flags: Arc<SupervisorActivityFlags>,
-    external_sync: Arc<ExternalSyncState>,
-    coalesce_ms: AtomicU64,
-    host_events: Option<HostEventBus>,
+    subagent_events_tx: broadcast::Sender<SubagentStreamEvent>,
+    last_local_activity_ms: Arc<AtomicU64>,
 }
 
-impl ActiveChat {
-    /// Synchronously constructs a dormant `ActiveChat` for a brand-new empty local conversation
+impl ChatHandle {
+    /// Synchronously constructs a dormant `ChatHandle` for a brand-new empty local conversation
     /// without issuing any SQLite reads.
     pub fn open_empty(init: ActiveChatInit) -> Arc<Self> {
-        Self::build_active_chat(init, Vec::new())
+        Self::build_chat_handle(init, Vec::new())
     }
 
     pub async fn open(init: ActiveChatInit) -> Arc<Self> {
@@ -790,10 +235,10 @@ impl ActiveChat {
             .await
             .unwrap_or_default();
 
-        Self::build_active_chat(init, stored_subagents)
+        Self::build_chat_handle(init, stored_subagents)
     }
 
-    fn build_active_chat(
+    fn build_chat_handle(
         init: ActiveChatInit,
         stored_subagents: Vec<StoredSubagentRecord>,
     ) -> Arc<Self> {
@@ -834,6 +279,7 @@ impl ActiveChat {
             subagents.seed_from_storage(stored_subagents);
         }
 
+        let subagent_events_tx = subagents.events_sender();
         let mut initial_slots = initial_slots;
         let seeded_subagents = subagents.ordered_summaries();
 
@@ -903,7 +349,6 @@ impl ActiveChat {
             extract_selected_model_and_thought(&initial_slots.config_options);
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
         let answered_async_questions = collect_answered_async_questions(initial_items);
-
         let initial_coalesce_ms = publisher_config.coalesce_ms;
 
         let last_notified_review_artifact = initial_slots
@@ -919,229 +364,218 @@ impl ActiveChat {
             publisher_config,
         );
 
-        let core_state = ChatCore {
+        let last_local_activity_ms = Arc::new(AtomicU64::new(0));
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (internal_tx, internal_rx) = mpsc::unbounded_channel();
+
+        let conn = ConnectionState {
             provider_id: resolved_provider_id,
             provider_kind: record.provider_type,
             external_chat_id: record.external_chat_id.clone(),
             client,
             capabilities,
-            publisher,
-            subagents,
-            queue: PromptQueue::new(),
-            pending_steer: None,
+            closed: false,
+            tearing_down: false,
+        };
+
+        let turn = TurnState {
+            turn_gen: 0,
             active_turn_started_at_ms: None,
             turn_plan_updated: false,
             turn_in_flight: false,
             waiting_for_background_work: false,
             reactive_activity_epoch: 0,
-            background_tasks,
-            artifact_indices,
-            last_notified_review_artifact,
-            summary_dirty: false,
-            pending_domain_events: Vec::new(),
-            interactions: PendingInteractionStore::default(),
-            answered_async_questions,
+            pending_steer: None,
+            in_flight_steers: 0,
+            pending_turn_finish: None,
             pending_handoff_text: record.pending_handoff_text.clone(),
             handoff_in_flight: None,
-            turn_checkpoints,
             metrics_tracker: SessionMetricsTracker::new(initial_metrics),
-            thought_level_tracker,
+            prompt_injector,
+        };
+
+        let interaction = InteractionState {
+            interactions: PendingInteractionStore::default(),
+            answered_async_questions,
             session_allowed_mcp_servers: HashSet::new(),
             mcp_approvals,
             auto_allow_mcp_in_auto_mode,
+        };
+
+        let subagent = SubagentState {
+            subagents,
+            in_flight_subagent_loads: HashSet::new(),
+            background_tasks,
+            artifact_indices,
+        };
+
+        let config = ConfigState {
+            thought_level_tracker,
             last_mode_id: record.last_mode_id.clone(),
             driver_has_native_full_access,
             full_access_active,
             auto_title,
             custom_title,
-            prompt_injector,
-            in_flight_subagent_loads: HashSet::new(),
-            flush_scheduled: false,
-            tearing_down: false,
-            closed: false,
+            config_in_flight: false,
+            pending_config_cmds: VecDeque::new(),
+            pending_turn_dispatch: None,
         };
 
-        let initial_status = SessionStatusSnapshot::from_core(&core_state);
-        let (status_tx, status_rx) = watch::channel(initial_status);
-        let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
-        let core = Mutex::new(core_state);
+        let checkpoint = CheckpointState {
+            turn_checkpoints,
+            pending_bg_checkpoint: None,
+            pending_explicit_checkpoint: None,
+            in_flight_checkpoints: VecDeque::new(),
+            rewinding: false,
+            pending_rewind: None,
+            last_notified_review_artifact,
+            external_sync_monitoring: false,
+            allow_local_watermark_sync: true,
+        };
 
         let bot_session = record.backend_meta.bot_session.clone();
 
-        let active = Arc::new(Self {
+        let placeholder_snapshot = SessionStatusSnapshot {
+            phase: publisher.slots().phase,
+            is_live: conn.client.is_some(),
+            closed: false,
+            provider_id: conn.provider_id.clone(),
+            provider_kind: conn.provider_kind,
+            external_chat_id: conn.external_chat_id.clone(),
+            capabilities: conn.capabilities.clone(),
+            slots: Arc::new(publisher.slots().clone()),
+            auto_title: Arc::from(config.auto_title.as_str()),
+            custom_title: config.custom_title.as_deref().map(Arc::from),
+            latest_assistant_preview: None,
+            is_queue_paused_by_error: false,
+            transcript_item_count: publisher.total_items(),
+            last_item_id: publisher.items().last().map(|item| item.id().clone()),
+            pending_handoff_text: turn.pending_handoff_text.clone(),
+            client: conn.client.clone(),
+            busy_for_external_sync: false,
+            turn_active: false,
+            reactive_settle_armed: false,
+            external_sync_monitoring: false,
+            estimated_memory_bytes: 0,
+            coalesce_ms: initial_coalesce_ms,
+        };
+        let (status_tx, status_rx) = watch::channel(placeholder_snapshot);
+
+        let supervisor = SessionSupervisor {
+            chat_id: record.chat_id.clone(),
+            workspace_id: record.workspace_id.clone(),
+            cwd: record.cwd.clone(),
+            db,
+            blobs,
+            host_events,
+            status_tx,
+            last_local_activity_ms: Arc::clone(&last_local_activity_ms),
+            coalesce_ms: initial_coalesce_ms,
+            conn,
+            publisher,
+            turn,
+            queue: PromptQueue::new(),
+            interaction,
+            subagent,
+            config,
+            checkpoint,
+            internal_tx,
+            internal_rx,
+            client_rx: events_rx,
+            flush_timer: None,
+            reactive_settle_timer: None,
+            background_poll_timer: None,
+            active_bg_poll: None,
+            watermark_followup: None,
+            active_turn_handle: None,
+            summary_dirty: false,
+            pending_domain_events: Vec::new(),
+        };
+
+        let initial_status = SessionStatusSnapshot::from_supervisor(&supervisor);
+        let _ = supervisor.status_tx.send(initial_status);
+
+        let handle = Arc::new(Self {
             chat_id: record.chat_id,
             workspace_id: record.workspace_id,
             cwd: record.cwd,
             bot_session,
-            core,
-            status_tx,
+            cmd_tx,
+            boot: Mutex::new(SupervisorBoot::new(TokioHandle::try_current().ok())),
             status_rx,
-            db,
-            blobs,
-            config_mutation_lock: AsyncMutex::new(()),
-            steer_barrier: AsyncRwLock::new(()),
-            supervisor_tx,
-            supervisor_boot: Mutex::new(SupervisorBoot::new(TokioHandle::try_current().ok())),
-            supervisor_flags: Arc::new(SupervisorActivityFlags::default()),
-            external_sync: Arc::new(ExternalSyncState::new()),
-            coalesce_ms: AtomicU64::new(initial_coalesce_ms),
-            host_events,
+            subagent_events_tx,
+            last_local_activity_ms,
         });
 
-        SupervisorBoot::attach_or_spawn(
-            &active.supervisor_boot,
-            Arc::downgrade(&active),
-            supervisor_rx,
-        );
+        SupervisorBoot::attach_or_spawn(&handle.boot, supervisor, cmd_rx);
 
-        if let Some(rx) = events_rx {
-            active.run_on_supervisor(move |local| local.attach_client_stream(rx));
-        }
-
-        active
+        handle
     }
 
-    fn lock_core_mut(&self) -> CoreGuard<'_> {
-        CoreGuard::new(
-            self.core.lock(),
-            &self.status_tx,
-            &self.chat_id,
-            &self.workspace_id,
-            self.host_events.as_ref(),
-        )
+    fn send_cmd(&self, cmd: SessionCmd) {
+        let _ = SupervisorBoot::ensure_started(&self.boot);
+        let _ = self.cmd_tx.send(cmd);
     }
 
-    pub(super) fn emit_summary_changed(&self) {
-        emit_domain_event(
-            self.host_events.as_ref(),
-            &self.chat_id,
-            &self.workspace_id,
-            "",
-            SessionDomainEvent::SummaryChanged,
-        );
-    }
-
-    fn send_supervisor(&self, cmd: SupervisorCmd) {
-        let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
-        let _ = self.supervisor_tx.send(cmd);
-    }
-
-    fn run_on_supervisor(&self, f: impl FnOnce(&mut SupervisorLocal) + Send + 'static) {
-        self.send_supervisor(SupervisorCmd::Local(Box::new(f)));
-    }
-
-    async fn request_supervisor<R>(
+    async fn request_cmd<R>(
         &self,
-        build: impl FnOnce(oneshot::Sender<R>) -> SupervisorCmd,
+        build: impl FnOnce(oneshot::Sender<R>) -> SessionCmd,
     ) -> Option<R> {
-        let _ = SupervisorBoot::ensure_started(&self.supervisor_boot);
+        let _ = SupervisorBoot::ensure_started(&self.boot);
         let (reply_tx, reply_rx) = oneshot::channel();
 
-        if self.supervisor_tx.send(build(reply_tx)).is_err() {
+        if self.cmd_tx.send(build(reply_tx)).is_err() {
             return None;
         }
 
         reply_rx.await.ok()
     }
 
-    async fn acquire_persistence_lease(&self) -> Option<oneshot::Sender<()>> {
-        self.request_supervisor(|reply| SupervisorCmd::AcquirePersistenceLease { reply })
+    async fn request_result<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<Result<T, ChatError>>) -> SessionCmd,
+    ) -> Result<T, ChatError> {
+        self.request_cmd(build)
             .await
+            .unwrap_or_else(|| Err(ChatError::not_ready("Chat session is closed")))
     }
+
+    pub(crate) fn set_tokio_handle(&self, handle: Option<TokioHandle>) {
+        if let Some(handle) = handle {
+            SupervisorBoot::set_handle(&self.boot, handle);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Lock-free O(1) reads
+    // -------------------------------------------------------------------------
 
     pub fn chat_id(&self) -> ChatId {
         self.chat_id.clone()
-    }
-
-    pub fn pending_handoff_text(&self) -> Option<String> {
-        self.status_rx.borrow().pending_handoff_text.clone()
-    }
-
-    pub fn clear_pending_handoff(&self) {
-        self.set_pending_handoff(None);
-    }
-
-    pub fn set_pending_handoff(&self, text: Option<String>) {
-        let mut core = self.lock_core_mut();
-        core.pending_handoff_text = text;
-        core.handoff_in_flight = None;
-    }
-
-    pub fn last_item_id(&self) -> Option<TranscriptItemId> {
-        self.status_rx.borrow().last_item_id.clone()
     }
 
     pub fn workspace_id(&self) -> WorkspaceId {
         self.workspace_id.clone()
     }
 
-    pub(crate) fn live_client_if_provider(
-        &self,
-        provider_id: &ProviderId,
-    ) -> Option<SharedAgentClient> {
-        let snap = self.status_rx.borrow();
-        if snap.closed || &snap.provider_id != provider_id {
-            return None;
-        }
-        snap.client.clone()
+    pub fn cwd(&self) -> String {
+        self.cwd.clone()
     }
 
-    /// Estimates backend in-memory heap usage held by this active chat runtime.
-    pub fn estimate_memory_bytes(&self) -> usize {
-        let opt_cap = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
-        let core = self.core.lock();
-
-        let items_bytes: usize = core
-            .publisher
-            .items()
-            .iter()
-            .map(TranscriptItem::estimated_bytes)
-            .sum();
-
-        let bg_tasks_bytes: usize = core
-            .background_tasks
-            .values()
-            .filter_map(|slot| slot.task.as_ref())
-            .map(|task| {
-                size_of::<BackgroundTask>()
-                    + task.group_id.capacity()
-                    + task.label.capacity()
-                    + opt_cap(&task.command)
-                    + opt_cap(&task.cwd)
-                    + opt_cap(&task.progress)
-                    + opt_cap(&task.summary)
-                    + opt_cap(&task.error)
-                    + opt_cap(&task.output_preview)
-                    + opt_cap(&task.output_file)
-            })
-            .sum();
-
-        let slots_plan_bytes: usize = core
-            .publisher
-            .slots()
-            .plan
-            .iter()
-            .map(|step| size_of::<PlanStep>() + step.content.capacity())
-            .sum();
-
-        let strings = self.cwd.capacity()
-            + core.auto_title.capacity()
-            + opt_cap(&core.custom_title)
-            + opt_cap(&core.pending_handoff_text)
-            + opt_cap(&core.handoff_in_flight);
-
-        size_of::<Self>()
-            + size_of::<ChatCore>()
-            + items_bytes
-            + bg_tasks_bytes
-            + slots_plan_bytes
-            + strings
+    pub fn bot_session(&self) -> Option<&BotSessionMeta> {
+        self.bot_session.as_ref()
     }
 
-    /// Returns external OS process trees currently attached to this active chat's agent client.
-    pub fn process_trees(&self) -> Vec<OwnedProcessTree> {
-        let client = self.status_rx.borrow().client.clone();
-        client.map_or_else(Vec::new, |client| client.process_trees())
+    pub fn status_snapshot(&self) -> SessionStatusSnapshot {
+        self.status_rx.borrow().clone()
+    }
+
+    pub fn subscribe_status(&self) -> watch::Receiver<SessionStatusSnapshot> {
+        self.status_rx.clone()
+    }
+
+    pub fn subscribe_subagent_events(&self) -> broadcast::Receiver<SubagentStreamEvent> {
+        self.subagent_events_tx.subscribe()
     }
 
     pub fn provider_id(&self) -> ProviderId {
@@ -1152,12 +586,12 @@ impl ActiveChat {
         self.status_rx.borrow().provider_kind
     }
 
-    pub fn cwd(&self) -> String {
-        self.cwd.clone()
-    }
-
     pub fn external_chat_id(&self) -> ExternalChatId {
         self.status_rx.borrow().external_chat_id.clone()
+    }
+
+    pub fn capabilities(&self) -> ClientCapabilities {
+        self.status_rx.borrow().capabilities.clone()
     }
 
     pub fn phase(&self) -> ChatPhase {
@@ -1172,139 +606,109 @@ impl ActiveChat {
         self.status_rx.borrow().is_queue_paused_by_error
     }
 
-    fn mark_phase_error(&self, phase: ChatPhase, message: String) {
-        let mut core = self.lock_core_mut();
-        let prev_phase = core.publisher.slots().phase;
-        core.publisher
-            .replace_slot(ViewSlotPatch::LastError(Some(message.clone())));
-        core.publisher.replace_slot(ViewSlotPatch::Phase(phase));
-        core.summary_dirty = true;
-
-        if phase == ChatPhase::Error && prev_phase != ChatPhase::Error {
-            core.push_domain_event(SessionDomainEvent::ErrorEntered {
-                message: Some(message),
-            });
-        }
-
-        core.publisher.flush();
+    pub fn transcript_item_count(&self) -> usize {
+        self.status_rx.borrow().transcript_item_count
     }
 
-    pub fn mark_auth_required(&self, message: String) {
-        self.mark_phase_error(ChatPhase::AuthRequired, message);
+    pub fn last_item_id(&self) -> Option<TranscriptItemId> {
+        self.status_rx.borrow().last_item_id.clone()
     }
 
-    pub fn mark_error(&self, message: String) {
-        self.mark_phase_error(ChatPhase::Error, message);
-    }
-
-    pub fn config_options(&self) -> Vec<ChatConfigOption> {
-        self.core.lock().publisher.slots().config_options.clone()
-    }
-
-    pub fn set_coalesce_ms(&self, coalesce_ms: u64) {
-        self.coalesce_ms.store(coalesce_ms, Ordering::Relaxed);
-    }
-
-    pub fn attach(
-        &self,
-        page_size: Option<usize>,
-    ) -> (ChatSnapshot, broadcast::Receiver<ChatPatch>) {
-        let core = self.core.lock();
-        (
-            core.publisher.snapshot(page_size),
-            core.publisher.subscribe(),
-        )
-    }
-
-    /// Atomically returns catchup patches since `from_revision`, the current revision, and a
-    /// live patch receiver under a single lock so no intermediate patch can be missed.
-    pub fn attach_since(
-        &self,
-        from_revision: u64,
-    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
-        let core = self.core.lock();
-        let patches = core.publisher.patches_since(from_revision)?;
-        let current_revision = core.publisher.revision();
-        let rx = core.publisher.subscribe();
-        Some((patches, current_revision, rx))
-    }
-
-    pub fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
-        self.core.lock().publisher.snapshot(page_size)
-    }
-
-    pub fn page_before(&self, before_seq: usize, page_size: usize) -> Option<ChatSnapshot> {
-        self.core
-            .lock()
-            .publisher
-            .page_before(before_seq, page_size)
-    }
-
-    /// Returns a cloned copy of all transcript items only when the loaded window covers the full
-    /// prefix starting at sequence 0. Returns `None` on partial windows so callers read SQLite.
-    pub fn full_items_if_complete(&self) -> Option<Vec<TranscriptItem>> {
-        let core = self.core.lock();
-
-        core.publisher
-            .is_complete_prefix()
-            .then(|| core.publisher.items().to_vec())
+    pub fn pending_handoff_text(&self) -> Option<String> {
+        self.status_rx.borrow().pending_handoff_text.clone()
     }
 
     pub fn slots(&self) -> ViewSlots {
-        self.core.lock().publisher.slots().clone()
+        (*self.status_rx.borrow().slots).clone()
     }
 
-    pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
-        self.core.lock().publisher.patches_since(from_revision)
+    pub fn slots_arc(&self) -> Arc<ViewSlots> {
+        Arc::clone(&self.status_rx.borrow().slots)
     }
 
-    pub fn outline(&self) -> ConversationOutline {
-        self.core.lock().publisher.outline()
+    pub fn config_options(&self) -> Vec<ChatConfigOption> {
+        self.status_rx.borrow().slots.config_options.clone()
     }
 
-    pub(crate) fn outline_with_window_boundary(
+    pub fn latest_assistant_preview(&self) -> Option<Arc<str>> {
+        self.status_rx.borrow().latest_assistant_preview.clone()
+    }
+
+    pub fn estimate_memory_bytes(&self) -> usize {
+        self.status_rx.borrow().estimated_memory_bytes
+    }
+
+    pub fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        let client = self.status_rx.borrow().client.clone();
+        client.map_or_else(Vec::new, |client| client.process_trees())
+    }
+
+    pub(crate) fn live_client_if_provider(
         &self,
-    ) -> (usize, Option<String>, ConversationOutline) {
-        let core = self.core.lock();
-        let first_seq = core.publisher.first_seq();
-        let outline = core.publisher.outline();
+        provider_id: &ProviderId,
+    ) -> Option<SharedAgentClient> {
+        let snap = self.status_rx.borrow();
 
-        let leading_assistant_preview = if first_seq > 0 {
-            let items = core.publisher.items();
-            let first_user_local = items
-                .iter()
-                .position(|item| matches!(item, TranscriptItem::UserMessage(_)))
-                .unwrap_or(items.len());
+        if snap.closed || &snap.provider_id != provider_id {
+            return None;
+        }
 
-            items[..first_user_local]
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    TranscriptItem::AssistantMessage(msg) => {
-                        format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS)
-                    }
-                    _ => None,
-                })
-        } else {
-            None
-        };
-
-        (first_seq, leading_assistant_preview, outline)
+        snap.client.clone()
     }
 
-    pub fn recent_user_prompts(&self, limit: usize) -> Vec<String> {
-        self.core.lock().publisher.recent_user_prompts(limit)
+    pub fn note_local_external_activity(&self) {
+        self.last_local_activity_ms
+            .store(now_ms(), Ordering::Relaxed);
     }
 
-    pub fn flush_now(&self) -> Option<ChatPatch> {
-        self.run_on_supervisor(SupervisorLocal::cancel_flush);
-        self.flush_now_inner()
+    /// Returns `true` while this live chat is actively running, settling background work, or
+    /// within the short post-write suppression window so local harness disk writes do not look
+    /// like external edits.
+    pub fn is_likely_local_external_write(&self, check_now_ms: u64) -> bool {
+        let last_activity = self.last_local_activity_ms.load(Ordering::Relaxed);
+
+        if last_activity > 0
+            && check_now_ms.saturating_sub(last_activity) <= LOCAL_WRITE_SUPPRESSION_MS
+        {
+            return true;
+        }
+
+        let snap = self.status_rx.borrow();
+        snap.busy_for_external_sync || snap.turn_active || snap.reactive_settle_armed
     }
 
-    pub(super) fn flush_now_inner(&self) -> Option<ChatPatch> {
-        let mut core = self.lock_core_mut();
-        core.flush_scheduled = false;
-        core.publisher.flush()
+    // -------------------------------------------------------------------------
+    // Fire-and-forget commands
+    // -------------------------------------------------------------------------
+
+    pub fn set_coalesce_ms(&self, coalesce_ms: u64) {
+        self.send_cmd(SessionCmd::SetCoalesceMs(coalesce_ms));
+    }
+
+    pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
+        self.send_cmd(SessionCmd::SetPromptInjector(injector));
+    }
+
+    pub fn set_pending_handoff(&self, text: Option<String>) {
+        self.send_cmd(SessionCmd::SetPendingHandoff(text));
+    }
+
+    pub fn clear_pending_handoff(&self) {
+        self.set_pending_handoff(None);
+    }
+
+    pub fn mark_auth_required(&self, message: String) {
+        self.send_cmd(SessionCmd::MarkPhaseError {
+            phase: ChatPhase::AuthRequired,
+            message,
+        });
+    }
+
+    pub fn mark_error(&self, message: String) {
+        self.send_cmd(SessionCmd::MarkPhaseError {
+            phase: ChatPhase::Error,
+            message,
+        });
     }
 
     pub fn sync_provider(
@@ -1313,303 +717,537 @@ impl ActiveChat {
         provider_kind: ProviderType,
         thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     ) {
-        let mut core = self.lock_core_mut();
-
-        if core.provider_id == provider_id && core.provider_kind == provider_kind {
-            return;
-        }
-
-        core.provider_id = provider_id.clone();
-        core.provider_kind = provider_kind;
-        core.last_mode_id = None;
-        core.driver_has_native_full_access = false;
-        core.full_access_active = false;
-
-        let mut tracker = SessionThoughtLevelTracker::new(provider_id, thought_level_memory);
-        let (active_model, active_thought) =
-            extract_selected_model_and_thought(&core.publisher.slots().config_options);
-        tracker.seed_if_absent(active_model.as_deref(), active_thought.as_deref());
-        core.thought_level_tracker = tracker;
-        core.publisher
-            .replace_slot(ViewSlotPatch::RewindCapabilities(
-                driver_for_kind(provider_kind).rewind_capabilities(),
-            ));
-        core.publisher.flush();
+        self.send_cmd(SessionCmd::SyncProvider {
+            provider_id,
+            provider_kind,
+            thought_level_memory,
+        });
     }
 
-    pub fn attach_client(
-        self: &Arc<Self>,
+    pub fn set_allow_local_external_watermark_sync(&self, allow: bool) {
+        self.send_cmd(SessionCmd::SetAllowLocalExternalWatermarkSync(allow));
+    }
+
+    pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
+        self.send_cmd(SessionCmd::SetExternalSyncMonitoringEnabled(enabled));
+    }
+
+    pub fn pause_queue(&self) {
+        self.send_cmd(SessionCmd::PauseQueue);
+    }
+
+    pub fn clear_queue(&self) {
+        self.send_cmd(SessionCmd::ClearQueue);
+    }
+
+    pub fn revoke_session_mcp_server(&self, server_name: &str) {
+        let Some(key) = normalize_mcp_server_key(server_name) else {
+            return;
+        };
+
+        self.send_cmd(SessionCmd::RevokeSessionMcpServer(key));
+    }
+
+    pub fn clear_session_mcp_servers(&self) {
+        self.send_cmd(SessionCmd::ClearSessionMcpServers);
+    }
+
+    pub fn set_auto_allow_mcp_in_auto_mode(&self, enabled: bool) {
+        self.send_cmd(SessionCmd::SetAutoAllowMcpInAutoMode(enabled));
+    }
+
+    pub fn auto_approve_allowed_mcp_permissions(&self) {
+        self.send_cmd(SessionCmd::AutoApproveAllowedMcpPermissions);
+    }
+
+    pub(crate) fn clear_session_sticky_thought_level(&self, model_slug: &str) {
+        self.send_cmd(SessionCmd::ClearSessionStickyThoughtLevel(
+            model_slug.to_owned(),
+        ));
+    }
+
+    pub(crate) fn clear_all_session_sticky_thought_levels(&self) {
+        self.send_cmd(SessionCmd::ClearAllSessionStickyThoughtLevels);
+    }
+
+    /// Computes the resulting effective display title synchronously from the lock-free status
+    /// snapshot while queuing the title update and live harness rename onto `SessionSupervisor`.
+    pub fn apply_custom_title(&self, custom_title: Option<&str>) -> String {
+        let normalized = custom_title
+            .map(normalize_chat_title)
+            .filter(|value| !value.is_empty());
+        let effective = normalized
+            .clone()
+            .unwrap_or_else(|| self.status_rx.borrow().auto_title.to_string());
+
+        self.send_cmd(SessionCmd::ApplyCustomTitle {
+            custom_title: normalized,
+            reply: None,
+        });
+
+        effective
+    }
+
+    pub async fn apply_custom_title_and_sync(&self, custom_title: Option<&str>) -> String {
+        let normalized = custom_title
+            .map(normalize_chat_title)
+            .filter(|value| !value.is_empty());
+        let fallback = normalized
+            .clone()
+            .unwrap_or_else(|| self.status_rx.borrow().auto_title.to_string());
+
+        self.request_cmd(|reply| SessionCmd::ApplyCustomTitle {
+            custom_title: normalized,
+            reply: Some(reply),
+        })
+        .await
+        .unwrap_or(fallback)
+    }
+
+    // -------------------------------------------------------------------------
+    // Async queries
+    // -------------------------------------------------------------------------
+
+    pub async fn attach(
+        &self,
+        page_size: Option<usize>,
+    ) -> (ChatSnapshot, broadcast::Receiver<ChatPatch>) {
+        self.request_cmd(|reply| SessionCmd::Attach { page_size, reply })
+            .await
+            .unwrap_or_else(|| {
+                let (_, rx) = broadcast::channel(1);
+                (self.fallback_closed_snapshot(), rx)
+            })
+    }
+
+    /// Atomically returns catchup patches since `from_revision`, the current revision, and a
+    /// live patch receiver inside one actor step so no intermediate patch can be missed.
+    pub async fn attach_since(
+        &self,
+        from_revision: u64,
+    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
+        self.request_cmd(|reply| SessionCmd::AttachSince {
+            from_revision,
+            reply,
+        })
+        .await
+        .flatten()
+    }
+
+    pub async fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
+        self.request_cmd(|reply| SessionCmd::Snapshot { page_size, reply })
+            .await
+            .unwrap_or_else(|| self.fallback_closed_snapshot())
+    }
+
+    pub async fn page_before(&self, before_seq: usize, page_size: usize) -> Option<ChatSnapshot> {
+        self.request_cmd(|reply| SessionCmd::PageBefore {
+            before_seq,
+            page_size,
+            reply,
+        })
+        .await
+        .flatten()
+    }
+
+    /// Returns a cloned copy of all transcript items only when the loaded window covers the full
+    /// prefix starting at sequence 0. Returns `None` on partial windows so callers read SQLite.
+    pub async fn full_items_if_complete(&self) -> Option<Vec<TranscriptItem>> {
+        self.request_cmd(|reply| SessionCmd::FullItemsIfComplete { reply })
+            .await
+            .flatten()
+    }
+
+    pub async fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
+        self.request_cmd(|reply| SessionCmd::PatchesSince {
+            from_revision,
+            reply,
+        })
+        .await
+        .flatten()
+    }
+
+    pub async fn outline(&self) -> ConversationOutline {
+        self.request_cmd(|reply| SessionCmd::Outline { reply })
+            .await
+            .unwrap_or_else(|| ConversationOutline {
+                chat_id: self.chat_id.clone(),
+                total_items: 0,
+                entries: Vec::new(),
+            })
+    }
+
+    pub(crate) async fn outline_with_window_boundary(
+        &self,
+    ) -> (usize, Option<String>, ConversationOutline) {
+        self.request_cmd(|reply| SessionCmd::OutlineWithWindowBoundary { reply })
+            .await
+            .unwrap_or_else(|| {
+                (
+                    0,
+                    None,
+                    ConversationOutline {
+                        chat_id: self.chat_id.clone(),
+                        total_items: 0,
+                        entries: Vec::new(),
+                    },
+                )
+            })
+    }
+
+    pub async fn recent_user_prompts(&self, limit: usize) -> Vec<String> {
+        self.request_cmd(|reply| SessionCmd::RecentUserPrompts { limit, reply })
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn flush_now(&self) -> Option<ChatPatch> {
+        self.request_cmd(|reply| SessionCmd::FlushNow { reply })
+            .await
+            .flatten()
+    }
+
+    #[cfg(test)]
+    async fn drain_pending_events(&self) {
+        let _ = self
+            .request_cmd(|reply| SessionCmd::DrainEvents { reply })
+            .await;
+    }
+
+    fn fallback_closed_snapshot(&self) -> ChatSnapshot {
+        let slots = (*self.status_rx.borrow().slots).clone();
+
+        ChatSnapshot {
+            chat_id: self.chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 0,
+                start_index: 0,
+                end_index: 0,
+                total_items: 0,
+            },
+            items: Vec::new(),
+            slots,
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Async mutations & RPCs
+    // -------------------------------------------------------------------------
+
+    pub async fn attach_client(
+        &self,
         external_chat_id: ExternalChatId,
         capabilities: ClientCapabilities,
         client: SharedAgentClient,
         events_rx: mpsc::UnboundedReceiver<ClientEvent>,
     ) {
-        {
-            let mut core = self.lock_core_mut();
-            core.external_chat_id = external_chat_id;
-            core.capabilities = capabilities.clone();
-            core.client = Some(client);
-            core.closed = false;
-            core.publisher
-                .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
-            core.publisher
-                .replace_slot(ViewSlotPatch::RewindCapabilities(
-                    capabilities.rewind_capabilities(),
-                ));
-
-            if let Some(steering) = capabilities.steering_mode {
-                core.publisher
-                    .replace_slot(ViewSlotPatch::SteeringMode(steering));
-            }
-
-            core.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-            core.publisher.replace_slot(ViewSlotPatch::LastError(None));
-            core.summary_dirty = true;
-            core.publisher.flush();
-        }
-
-        self.run_on_supervisor(move |local| local.attach_client_stream(events_rx));
+        self.attach_client_with_payload(AttachClientPayload {
+            external_chat_id,
+            capabilities,
+            client,
+            events_rx,
+            provider_sync: None,
+            pending_handoff: FieldPatch::Unchanged,
+            external_sync_monitoring: None,
+            allow_local_watermark_sync: None,
+            auto_allow_mcp_in_auto_mode: None,
+            config_options: Vec::new(),
+            commands: Vec::new(),
+        })
+        .await;
     }
 
-    pub fn apply_session_start_slots(
+    pub async fn attach_client_with_payload(&self, payload: AttachClientPayload) {
+        let _ = self
+            .request_cmd(|reply| SessionCmd::AttachClient {
+                payload: Box::new(payload),
+                reply,
+            })
+            .await;
+    }
+
+    pub async fn apply_session_start_slots(
         &self,
         config_options: Vec<ChatConfigOption>,
         commands: Vec<SlashCommand>,
     ) {
-        let mut core = self.lock_core_mut();
-
-        if !config_options.is_empty() {
-            core.set_config_options(config_options);
-        }
-
-        if !commands.is_empty() {
-            core.publisher
-                .replace_slot(ViewSlotPatch::Commands(commands));
-        }
-
-        core.publisher.flush();
+        let _ = self
+            .request_cmd(|reply| SessionCmd::ApplySessionStartSlots {
+                config_options,
+                commands,
+                reply,
+            })
+            .await;
     }
 
-    /// Updates the status of a recorded artifact item and synchronizes `latest_plan_artifact`
-    /// when it refers to the same artifact.
-    pub fn set_artifact_status(
-        self: &Arc<Self>,
-        artifact_id: &str,
-        status: ArtifactStatus,
-    ) -> bool {
-        let changed = {
-            let mut core = self.lock_core_mut();
-
-            if core.closed {
-                return false;
-            }
-
-            let mut changed = false;
-
-            if let Some(&abs_seq) = core.artifact_indices.get(artifact_id)
-                && let Some(TranscriptItem::Artifact(existing)) =
-                    core.publisher.get_abs(abs_seq).cloned()
-                && existing.status != status
-            {
-                let mut updated = *existing;
-                updated.status = status;
-                core.publisher
-                    .replace_item(abs_seq, TranscriptItem::Artifact(Box::new(updated)));
-                changed = true;
-            }
-
-            if let Some(latest) = core.publisher.slots().latest_plan_artifact.clone()
-                && latest.artifact_id == artifact_id
-                && latest.status != status
-            {
-                let mut updated = latest;
-                updated.status = status;
-
-                if status != ArtifactStatus::AwaitingReview
-                    && core.last_notified_review_artifact.as_deref()
-                        == Some(updated.artifact_id.as_str())
-                {
-                    core.last_notified_review_artifact = None;
-                }
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
-                core.summary_dirty = true;
-                changed = true;
-            }
-
-            if changed {
-                core.publisher.flush();
-            }
-
-            changed
-        };
-
-        if changed {
-            self.schedule_background_checkpoint();
-        }
-
-        changed
+    pub async fn set_artifact_status(&self, artifact_id: &str, status: ArtifactStatus) -> bool {
+        self.request_cmd(|reply| SessionCmd::SetArtifactStatus {
+            artifact_id: artifact_id.to_owned(),
+            status,
+            reply,
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Submits a prompt immediately if idle/ready, or queues it when a turn is already active.
-    pub fn submit_prompt(
-        self: &Arc<Self>,
+    pub async fn submit_prompt(
+        &self,
         text: String,
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<(), ChatError> {
-        self.submit_prompt_with_source(text, attachments, references, None)
-    }
-
-    fn submit_prompt_with_source(
-        self: &Arc<Self>,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
-        async_question: Option<AsyncQuestionSource<'_>>,
-    ) -> Result<(), ChatError> {
-        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
-            return Err(ChatError::invalid_request("Prompt cannot be empty"));
-        }
-
-        let start_immediately = {
-            let mut core = self.lock_core_mut();
-
-            if core.closed {
-                return Err(ChatError::not_ready("Chat is closed"));
-            }
-            if core.client.is_none() {
-                return Err(ChatError::not_ready("Chat client is hibernated"));
-            }
-
-            let busy = matches!(
-                core.publisher.slots().phase,
-                ChatPhase::Prompting
-                    | ChatPhase::AwaitingPermission
-                    | ChatPhase::Cancelling
-                    | ChatPhase::Starting
-                    | ChatPhase::Replaying
-            );
-
-            if busy {
-                let refs_opt = (!references.is_empty()).then_some(references);
-
-                core.queue.enqueue_item(QueuedPromptItem {
-                    id: Uuid::new_v4().to_string(),
-                    text,
-                    async_question_message_id: async_question
-                        .as_ref()
-                        .map(|source| source.message_id.clone()),
-                    attachments,
-                    references: refs_opt,
-                    created_at_ms: now_ms(),
-                    editing: None,
-                })?;
-
-                // Reserve the batch and clear its pending slot before publishing the queue.
-                if let Some(source) = async_question {
-                    core.settle_async_question(source);
-                }
-
-                core.sync_queue_slots();
-                core.publisher.flush();
-
-                None
-            } else {
-                Some((text, attachments, references, async_question))
-            }
-        };
-
-        if let Some((prompt_text, prompt_attachments, prompt_refs, async_question)) =
-            start_immediately
-        {
-            self.start_turn(prompt_text, prompt_attachments, prompt_refs, async_question)?;
-        }
-
-        Ok(())
+        self.request_result(|reply| SessionCmd::SubmitPrompt {
+            text,
+            attachments,
+            references,
+            reply,
+        })
+        .await
     }
 
     pub async fn cancel_turn(&self) -> Result<(), ChatError> {
-        self.cancel_reactive_and_background_timers();
-
-        let (client, external_chat_id, settled_background_wait) = {
-            let mut core = self.lock_core_mut();
-
-            let Some(client) = core.client.clone() else {
-                return Err(ChatError::not_ready("Chat client is not running"));
-            };
-
-            let phase = core.publisher.slots().phase;
-
-            if !matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission) {
-                return Ok(());
-            }
-
-            core.cancel_blocking_pending_interactions();
-
-            if core.waiting_for_background_work && !core.turn_in_flight {
-                let ended_at_ms = now_ms();
-                core.waiting_for_background_work = false;
-                core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-                core.publisher.finish_streaming_blocks();
-
-                core.settle_active_background_work(
-                    BackgroundTaskStatus::Stopped,
-                    SubagentStatus::Stopped,
-                    false,
-                    ended_at_ms,
-                );
-
-                core.settle_turn_state(
-                    TurnOutcome::Cancelled,
-                    ChatPhase::Ready,
-                    Some(QueuePauseReason::Cancelled),
-                    None,
-                    ended_at_ms,
-                    false,
-                );
-
-                (client, core.external_chat_id.clone(), true)
-            } else {
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
-                core.summary_dirty = true;
-                core.publisher.flush();
-                (client, core.external_chat_id.clone(), false)
-            }
-        };
-
-        self.note_local_external_activity();
-
-        if settled_background_wait {
-            self.checkpoint_to_storage().await;
-
-            if let Some(injector) = self.prompt_injector() {
-                injector
-                    .on_turn_finished(&self.chat_id, &self.workspace_id, TurnOutcome::Cancelled)
-                    .await;
-            }
-        }
-
-        client.cancel_turn(external_chat_id).await
+        self.request_result(|reply| SessionCmd::CancelTurn { reply })
+            .await
     }
 
-    pub fn bot_session(&self) -> Option<&BotSessionMeta> {
-        self.bot_session.as_ref()
+    pub async fn remove_queued_prompt(&self, id: &str) -> bool {
+        self.request_cmd(|reply| SessionCmd::RemoveQueuedPrompt {
+            id: id.to_owned(),
+            reply,
+        })
+        .await
+        .unwrap_or(false)
     }
 
-    pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
-        self.core.lock().prompt_injector = injector;
+    pub async fn set_queued_prompt_editing(
+        &self,
+        id: &str,
+        editing: bool,
+    ) -> Result<bool, ChatError> {
+        self.request_result(|reply| SessionCmd::SetQueuedPromptEditing {
+            id: id.to_owned(),
+            editing,
+            reply,
+        })
+        .await
     }
 
-    fn prompt_injector(&self) -> Option<Arc<dyn PromptInjector>> {
-        self.core.lock().prompt_injector.clone()
+    pub async fn clear_queued_prompt_editing(&self) -> Result<bool, ChatError> {
+        self.request_result(|reply| SessionCmd::ClearQueuedPromptEditing { reply })
+            .await
     }
 
-    pub fn transcript_item_count(&self) -> usize {
-        self.status_rx.borrow().transcript_item_count
+    pub async fn update_queued_prompt(
+        &self,
+        id: &str,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<bool, ChatError> {
+        self.request_result(|reply| SessionCmd::UpdateQueuedPrompt {
+            id: id.to_owned(),
+            text,
+            attachments,
+            references,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn move_queued_prompt(&self, id: &str, delta: isize) -> bool {
+        self.request_cmd(|reply| SessionCmd::MoveQueuedPrompt {
+            id: id.to_owned(),
+            delta,
+            reply,
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    pub async fn resume_queue(&self) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::ResumeQueue { reply })
+            .await
+    }
+
+    pub async fn steer_queued_prompt(&self, id: &str) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::SteerQueuedPrompt {
+            id: id.to_owned(),
+            reply,
+        })
+        .await
+    }
+
+    pub async fn steer_prompt(
+        &self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::SteerPrompt {
+            text,
+            attachments,
+            references,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn set_mode(&self, mode_id: String) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::SetMode { mode_id, reply })
+            .await
+    }
+
+    pub async fn set_config_option(
+        &self,
+        config_id: String,
+        value: String,
+    ) -> Result<(), ChatError> {
+        self.set_config_option_with_options(config_id, value, true, true)
+            .await
+    }
+
+    pub async fn set_config_option_with_options(
+        &self,
+        config_id: String,
+        value: String,
+        record_manual: bool,
+        sync_thought_on_model_switch: bool,
+    ) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::SetConfigOption {
+            config_id,
+            value,
+            record_manual,
+            sync_thought_on_model_switch,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn record_matched_thought_level(&self, value: String, record_manual: bool) {
+        let _ = self
+            .request_cmd(|reply| SessionCmd::RecordMatchedThoughtLevel {
+                value,
+                record_manual,
+                reply,
+            })
+            .await;
+    }
+
+    pub async fn respond_permission(
+        &self,
+        permission_request_id: &str,
+        decision: PermissionDecision,
+    ) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::RespondPermission {
+            permission_request_id: permission_request_id.to_owned(),
+            decision,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn reopen_async_question(&self, message_id: &str) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::ReopenAsyncQuestion {
+            message_id: message_id.to_owned(),
+            reply,
+        })
+        .await
+    }
+
+    pub async fn respond_url(
+        &self,
+        elicitation_request_id: &str,
+        decision: UrlDecision,
+    ) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::RespondUrl {
+            elicitation_request_id: elicitation_request_id.to_owned(),
+            decision,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn rewind_to_turn(
+        &self,
+        target_turn: u32,
+        scope: RewindScope,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<RewindChatOutcome, ChatError> {
+        self.request_result(|reply| SessionCmd::RewindToTurn {
+            target_turn,
+            scope,
+            additional_dirs,
+            mcp_servers,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn open_subagent(
+        &self,
+        subagent_id: &SubagentId,
+        page_size: Option<usize>,
+    ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
+        self.request_cmd(|reply| SessionCmd::OpenSubagent {
+            subagent_id: subagent_id.clone(),
+            page_size,
+            reply,
+        })
+        .await
+        .flatten()
+    }
+
+    pub async fn load_subagent_page(
+        &self,
+        subagent_id: &SubagentId,
+        before_index: usize,
+        page_size: usize,
+    ) -> Option<ChatSnapshot> {
+        self.request_cmd(|reply| SessionCmd::LoadSubagentPage {
+            subagent_id: subagent_id.clone(),
+            before_index,
+            page_size,
+            reply,
+        })
+        .await
+        .flatten()
+    }
+
+    pub async fn stop_subagent(
+        &self,
+        subagent_id: SubagentId,
+    ) -> Result<SubagentStopOutcome, ChatError> {
+        self.request_result(|reply| SessionCmd::StopSubagent { subagent_id, reply })
+            .await
+    }
+
+    pub async fn stop_background_task(
+        &self,
+        task_id: BackgroundTaskId,
+    ) -> Result<SubagentStopOutcome, ChatError> {
+        self.request_result(|reply| SessionCmd::StopBackgroundTask { task_id, reply })
+            .await
+    }
+
+    pub async fn checkpoint_to_storage(&self) {
+        let _ = self
+            .request_cmd(|reply| SessionCmd::CheckpointNow {
+                skip_if_closed: false,
+                schedule_followup: true,
+                reply,
+            })
+            .await;
+    }
+
+    pub async fn record_local_external_write_and_followup(&self, force_enable_sync: bool) {
+        let _ = self
+            .request_cmd(|reply| SessionCmd::RecordLocalExternalWrite {
+                force_enable_sync,
+                reply,
+            })
+            .await;
     }
 
     /// Gracefully releases the underlying agent process while preserving persisted SQLite state.
@@ -1639,579 +1277,50 @@ impl ActiveChat {
         mark_closed: bool,
         persist_checkpoint: bool,
     ) {
-        let _ = self
-            .request_supervisor(|reply| SupervisorCmd::StopActivities { reply })
-            .await;
-
-        let client = {
-            let mut core = self.lock_core_mut();
-            core.tearing_down = true;
-            core.closed = mark_closed;
-
-            if let Some(steered) = core.pending_steer.take() {
-                core.release_queued_item_reservation(&steered);
-            }
-
-            core.reset_active_turn_for_stop(
-                BackgroundTaskStatus::Stopped,
-                SubagentStatus::Stopped,
-                TurnOutcome::Cancelled,
-                now_ms(),
-            );
-
-            core.restore_in_flight_handoff();
-            core.active_turn_started_at_ms = None;
-            core.publisher
-                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-            core.publisher
-                .replace_slot(ViewSlotPatch::Phase(final_phase));
-            core.summary_dirty = true;
-            core.publisher.flush();
-
-            core.client.clone()
-        };
-
-        if persist_checkpoint {
-            self.checkpoint_to_storage_inner(false, false).await;
-        }
+        let client = self
+            .request_cmd(|reply| SessionCmd::BeginTeardown {
+                final_phase,
+                mark_closed,
+                persist_checkpoint,
+                reply,
+            })
+            .await
+            .flatten();
 
         if let Some(client) = client {
             client.close().await;
+
             if persist_checkpoint {
                 self.record_local_external_write_and_followup(false).await;
             }
         }
 
-        let mut core = self.lock_core_mut();
-        core.client = None;
-        core.tearing_down = false;
+        let _ = self
+            .request_cmd(|reply| SessionCmd::FinishTeardown { reply })
+            .await;
     }
 
-    async fn load_prompt_images_async(&self, attachments: Vec<BlobRef>) -> Vec<PromptImagePayload> {
-        if attachments.is_empty() {
-            return Vec::new();
-        }
-
-        // Decode and Base64-encode prompt image blobs off Tokio workers so disk I/O and
-        // encoding never stall concurrent UI reads, event pumps, or other sessions.
-        let blobs = Arc::clone(&self.blobs);
-        spawn_blocking(move || load_prompt_images(&blobs, &attachments))
-            .await
-            .unwrap_or_default()
-    }
-
-    fn start_turn(
-        self: &Arc<Self>,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
-        async_question: Option<AsyncQuestionSource<'_>>,
-    ) -> Result<(), ChatError> {
-        let runtime_handle = self
-            .resolve_tokio_handle()
-            .ok_or_else(|| ChatError::not_ready("Tokio runtime is unavailable"))?;
-        self.cancel_reactive_and_background_timers();
-        self.set_allow_local_external_watermark_sync(true);
-        self.note_local_external_activity();
-        let started_at_ms = now_ms();
-        let prompt_attachments = attachments.clone();
-        let raw_user_text = text.clone();
-
-        let (client, external_chat_id, submission_text, title_prompt, has_active_bg_work) = {
-            let mut core = self.lock_core_mut();
-
-            let Some(client) = core.client.clone() else {
-                return Err(ChatError::not_ready("Chat client is not running"));
-            };
-
-            core.turn_in_flight = true;
-            core.turn_plan_updated = false;
-            core.waiting_for_background_work = false;
-            core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-
-            if !core.publisher.slots().plan.is_empty() {
-                core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
-            }
-
-            let turn = core.publisher.next_turn();
-
-            let active_handoff = core.pending_handoff_text.take();
-
-            if active_handoff.is_some() {
-                core.handoff_in_flight = active_handoff.clone();
-            }
-
-            let submission_text = match active_handoff.as_deref() {
-                Some(prefix) if !text.trim().is_empty() => format!("{prefix}\n\n{text}"),
-                Some(prefix) => prefix.to_string(),
-                None => text.clone(),
-            };
-
-            let title_prompt = (core.custom_title.is_none()
-                && core.auto_title.is_empty()
-                && is_nameable_prompt_text(&text))
-            .then(|| text.clone());
-
-            let user_item = UserMessageItem {
-                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                turn,
-                text,
-                attachments,
-                references: (!references.is_empty()).then_some(references.clone()),
-                created_at_ms: started_at_ms,
-            };
-
-            core.publisher.finish_streaming_blocks();
-            settle_pending_artifact_reviews(&mut core, ArtifactStatus::Dismissed);
-            core.publisher
-                .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
-            core.active_turn_started_at_ms = Some(started_at_ms);
-
-            if let MetricsUpdate::EmitNow(metrics) =
-                core.metrics_tracker.begin_turn(turn, started_at_ms)
-            {
-                core.publisher
-                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-            }
-
-            core.publisher
-                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
-            core.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-            core.publisher.replace_slot(ViewSlotPatch::LastError(None));
-            core.summary_dirty = true;
-
-            if let Some(source) = async_question {
-                core.settle_async_question(source);
-            }
-
-            core.publisher.flush();
-
-            (
-                client,
-                core.external_chat_id.clone(),
-                submission_text,
-                title_prompt,
-                core.has_active_background_work(),
-            )
-        };
-
-        if has_active_bg_work {
-            self.run_on_supervisor(SupervisorLocal::ensure_background_poller);
-        }
-
-        let active = Arc::clone(self);
-        self.supervisor_flags
-            .turn_active
-            .store(true, Ordering::Release);
-
-        let handle = runtime_handle.spawn(async move {
-            let _turn_active_guard = TurnActiveGuard {
-                flags: Arc::clone(&active.supervisor_flags),
-            };
-
-            // Wait for any in-flight model/effort/mode update to complete before dispatching the
-            // prompt so sending a message right after switching models never uses the old model.
-            let config_barrier = active.config_mutation_lock.lock().await;
-            drop(config_barrier);
-
-            let injected_prefix = if let Some(injector) = active.prompt_injector() {
-                injector
-                    .prepare_prompt_prefix(&active.chat_id, &active.workspace_id, &raw_user_text)
-                    .await
-            } else {
-                None
-            };
-
-            let submission_text = match injected_prefix.as_deref().map(str::trim) {
-                Some(prefix) if !prefix.is_empty() && !submission_text.trim().is_empty() => {
-                    format!("{prefix}\n\n{submission_text}")
-                }
-                Some(prefix) if !prefix.is_empty() => prefix.to_string(),
-                _ => submission_text,
-            };
-
-            let images = active.load_prompt_images_async(prompt_attachments).await;
-
-            let submission = PromptSubmission {
-                text: submission_text,
-                images,
-                references,
-                title_prompt,
-            };
-            let result = client.send_prompt(external_chat_id, submission).await;
-
-            // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
-            // before finalizing streaming blocks, pushing `TurnStatus`, or starting queued work.
-            active.drain_pending_events().await;
-            active.finish_turn(result, started_at_ms).await;
-        });
-        self.run_on_supervisor(move |local| local.register_turn_task(handle));
-        self.schedule_background_checkpoint();
-
-        Ok(())
-    }
-
-    async fn try_native_steer(
-        self: &Arc<Self>,
-        text: &str,
-        attachments: &[BlobRef],
-        references: &[FileReference],
-        async_question: Option<AsyncQuestionSource<'_>>,
-    ) -> Result<SteerOutcome, ChatError> {
-        // A waiting writer means the turn is already finishing. Never wait to steer a later turn.
-        let Ok(_steer) = self.steer_barrier.try_read() else {
-            return Ok(SteerOutcome::NoActiveTurn);
-        };
-
-        let (client, external_chat_id, turn) = {
-            let core = self.core.lock();
-
-            if core.closed {
-                return Err(ChatError::not_ready("Chat is closed"));
-            }
-            let Some(client) = core.client.clone() else {
-                return Err(ChatError::not_ready("Chat client is hibernated"));
-            };
-            if !core.turn_in_flight {
-                return Ok(SteerOutcome::NoActiveTurn);
-            }
-            if !core.can_try_native_steer() {
-                return Ok(SteerOutcome::Unsupported);
-            }
-
-            (
-                client,
-                core.external_chat_id.clone(),
-                core.publisher.turn_counter(),
-            )
-        };
-
-        let created_at_ms = now_ms();
-        let images = self.load_prompt_images_async(attachments.to_vec()).await;
-
-        let submission = PromptSubmission {
-            text: text.to_owned(),
-            images,
-            references: references.to_vec(),
-            title_prompt: None,
-        };
-        let outcome = client.steer_turn(external_chat_id, submission).await?;
-
-        if outcome == SteerOutcome::Steered {
-            let item = Box::new(UserMessageItem {
-                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                turn,
-                text: text.to_owned(),
-                attachments: attachments.to_vec(),
-                references: (!references.is_empty()).then(|| references.to_vec()),
-                created_at_ms,
-            });
-
-            {
-                let mut core = self.lock_core_mut();
-
-                // Teardown can abort the turn task independently of the completion barrier.
-                if !core.turn_in_flight
-                    || core.publisher.turn_counter() != turn
-                    || !core
-                        .client
-                        .as_ref()
-                        .is_some_and(|live| Arc::ptr_eq(live, &client))
-                {
-                    return Err(ChatError::not_ready("Steered turn is no longer active"));
-                }
-
-                core.publisher.finish_streaming_blocks();
-                core.publisher.push_item(TranscriptItem::UserMessage(item));
-
-                if let Some(source) = async_question {
-                    core.settle_async_question(source);
-                }
-
-                core.publisher.flush();
-            }
-
-            self.schedule_background_checkpoint();
-        }
-
-        Ok(outcome)
-    }
-
-    pub(super) fn schedule_reactive_settle(&self, expected_epoch: u64, delay_ms: u64) {
-        self.run_on_supervisor(move |local| {
-            local.schedule_reactive_settle(expected_epoch, delay_ms)
-        });
-    }
-
-    pub(super) fn maybe_schedule_reactive_settle(&self, plan: Option<(u64, u64)>) {
-        if let Some((epoch, delay_ms)) = plan {
-            self.schedule_reactive_settle(epoch, delay_ms);
-        }
-    }
-
-    pub(super) fn cancel_reactive_and_background_timers(&self) {
-        self.run_on_supervisor(|local| {
-            local.cancel_reactive_settle();
-            local.cancel_background_poller();
-        });
-    }
-
-    pub(super) fn next_background_poll_target(
+    #[cfg(test)]
+    async fn with_supervisor_for_test<R: Send + 'static>(
         &self,
-    ) -> Option<(SharedAgentClient, ExternalChatId)> {
-        let core = self.core.lock();
+        f: impl FnOnce(&mut SessionSupervisor) -> R + Send + 'static,
+    ) -> R {
+        let (res_tx, res_rx) = oneshot::channel();
 
-        if core.should_poll_background_work() {
-            core.client
-                .clone()
-                .map(|client| (client, core.external_chat_id.clone()))
-        } else {
-            None
-        }
-    }
-
-    async fn run_post_settle_effects(
-        self: &Arc<Self>,
-        clear_persisted_handoff: bool,
-        settled_outcome: Option<TurnOutcome>,
-        next_queued: Option<QueuedPromptItem>,
-    ) {
-        if clear_persisted_handoff {
-            self.persist_chat_patch(ChatRecordPatch {
-                pending_handoff_text: FieldPatch::Clear,
-                ..ChatRecordPatch::default()
+        let _ = self
+            .request_cmd(|reply| SessionCmd::TestHook {
+                op: Box::new(move |sup| {
+                    let _ = res_tx.send(f(sup));
+                }),
+                reply,
             })
             .await;
-        }
 
-        if let Some(outcome) = settled_outcome
-            && let Some(injector) = self.prompt_injector()
-        {
-            injector
-                .on_turn_finished(&self.chat_id, &self.workspace_id, outcome)
-                .await;
-        }
-
-        if let Some(item) = next_queued {
-            let _ = self.start_queued_item(item);
-        }
-    }
-
-    async fn try_settle_reactive_turn(
-        self: &Arc<Self>,
-        expected_epoch: u64,
-        local: &mut SupervisorLocal,
-    ) {
-        let ended_at_ms = now_ms();
-
-        let (settled, next_queued, clear_persisted_handoff) = {
-            let mut core = self.lock_core_mut();
-
-            if core.reactive_activity_epoch != expected_epoch
-                || core.reactive_settle_plan(0).is_none()
-            {
-                return;
-            }
-
-            core.waiting_for_background_work = false;
-            core.publisher.finish_streaming_blocks();
-            let clear_handoff = core.handoff_in_flight.take().is_some();
-
-            let popped = core.settle_turn_state(
-                TurnOutcome::Completed,
-                ChatPhase::Ready,
-                None,
-                None,
-                ended_at_ms,
-                true,
-            );
-
-            (true, popped, clear_handoff)
-        };
-
-        if !settled {
-            return;
-        }
-
-        local.cancel_background_poller();
-        self.execute_checkpoint_inline(false, true, local).await;
-
-        self.run_post_settle_effects(
-            clear_persisted_handoff,
-            Some(TurnOutcome::Completed),
-            next_queued,
-        )
-        .await;
-    }
-
-    async fn finish_turn(
-        self: &Arc<Self>,
-        result: Result<PromptOutcome, ChatError>,
-        started_at_ms: u64,
-    ) {
-        let ended_at_ms = now_ms();
-
-        let (next_queued, clear_persisted_handoff, held_for_background, settled_outcome) = {
-            let _steers_finished = self.steer_barrier.write().await;
-            let mut core = self.lock_core_mut();
-
-            if core.closed {
-                return;
-            }
-
-            core.turn_in_flight = false;
-            core.publisher.finish_streaming_blocks();
-            core.cancel_blocking_pending_interactions();
-            let turn = core.publisher.turn_counter();
-            let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
-
-            if let Ok(outcome) = &result
-                && !matches!(outcome.stop_reason, PromptStopReason::Cancelled)
-                && !was_cancelling
-                && core.pending_steer.is_none()
-                && core.session_policy().awaits_background_work_after_turn
-                && core.has_awaited_background_work()
-            {
-                if let Some(usage) = outcome.usage {
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::Usage(Some(usage)));
-                }
-
-                core.waiting_for_background_work = true;
-                core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-                core.sync_metrics_external_wait(ended_at_ms);
-                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
-                core.publisher
-                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-                core.summary_dirty = true;
-                core.publisher.flush();
-
-                (None, false, true, None)
-            } else {
-                core.waiting_for_background_work = false;
-
-                let (turn_outcome, next_phase, pause_reason) = match result {
-                    Ok(outcome) => {
-                        if let Some(usage) = outcome.usage {
-                            core.publisher
-                                .replace_slot(ViewSlotPatch::Usage(Some(usage)));
-                        }
-
-                        if matches!(outcome.stop_reason, PromptStopReason::Cancelled)
-                            || was_cancelling
-                        {
-                            (
-                                TurnOutcome::Cancelled,
-                                ChatPhase::Ready,
-                                Some(QueuePauseReason::Cancelled),
-                            )
-                        } else {
-                            (TurnOutcome::Completed, ChatPhase::Ready, None)
-                        }
-                    }
-                    Err(error) => {
-                        let is_auth_required = error.code() == DomainErrorCode::AuthRequired;
-
-                        let phase = if is_auth_required {
-                            ChatPhase::AuthRequired
-                        } else {
-                            ChatPhase::Error
-                        };
-
-                        let error_message = error.user_message();
-                        core.publisher
-                            .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
-
-                        let duplicate_assistant_seq =
-                            core.publisher.items().last().and_then(|last| {
-                                if let TranscriptItem::AssistantMessage(msg) = last
-                                    && msg.turn == turn
-                                    && msg.images.as_ref().is_none_or(Vec::is_empty)
-                                    && is_duplicate_error_text(&msg.text, &error_message)
-                                {
-                                    Some(core.publisher.end_seq().saturating_sub(1))
-                                } else {
-                                    None
-                                }
-                            });
-
-                        if is_auth_required {
-                            if let Some(abs_seq) = duplicate_assistant_seq {
-                                core.publisher.truncate_from_abs(abs_seq);
-                            }
-                        } else {
-                            let notice = TranscriptItem::Notice(Box::new(NoticeItem {
-                                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                                turn,
-                                level: NoticeLevel::Error,
-                                notice_type: NoticeType::General,
-                                message: error_message,
-                                created_at_ms: ended_at_ms,
-                            }));
-
-                            if let Some(abs_seq) = duplicate_assistant_seq {
-                                core.publisher.replace_item(abs_seq, notice);
-                            } else {
-                                core.publisher.push_item(notice);
-                            }
-                        }
-
-                        (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
-                    }
-                };
-
-                if turn_outcome == TurnOutcome::Cancelled {
-                    let only_non_bg = core
-                        .session_policy()
-                        .cancel_turn_stops_only_non_background_work;
-
-                    core.settle_active_background_work(
-                        BackgroundTaskStatus::Stopped,
-                        SubagentStatus::Stopped,
-                        only_non_bg,
-                        ended_at_ms,
-                    );
-                }
-
-                let clear_handoff = if turn_outcome == TurnOutcome::Completed {
-                    core.handoff_in_flight.take().is_some()
-                } else {
-                    core.restore_in_flight_handoff();
-                    false
-                };
-
-                let emit_attention =
-                    turn_outcome != TurnOutcome::Cancelled && next_phase != ChatPhase::AuthRequired;
-
-                let popped = core.settle_turn_state(
-                    turn_outcome,
-                    next_phase,
-                    pause_reason,
-                    Some(started_at_ms),
-                    ended_at_ms,
-                    emit_attention,
-                );
-
-                (popped, clear_handoff, false, Some(turn_outcome))
-            }
-        };
-
-        self.checkpoint_to_storage().await;
-
-        if held_for_background {
-            self.run_on_supervisor(SupervisorLocal::start_background_poller);
-            return;
-        }
-
-        self.run_post_settle_effects(clear_persisted_handoff, settled_outcome, next_queued)
-            .await;
+        res_rx.await.expect("test hook result")
     }
 }
 
-fn collect_answered_async_questions(items: &[TranscriptItem]) -> HashSet<String> {
+pub(super) fn collect_answered_async_questions(items: &[TranscriptItem]) -> HashSet<String> {
     let mut answered = HashSet::new();
 
     for item in items {

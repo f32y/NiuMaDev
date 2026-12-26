@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactType, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID,
-    MCP_ALLOW_SESSION_OPTION_ID, McpPermissionTarget, PlanStepStatus,
+    MCP_ALLOW_SESSION_OPTION_ID, McpPermissionTarget, NoticeType, PlanStepStatus, TurnOutcome,
+    TurnStatusItem,
 };
 use tokio::sync::Notify;
 use tokio::time::sleep;
@@ -11,7 +12,10 @@ use super::super::*;
 use super::{
     ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, user_msg_item, wait_phase,
 };
-use crate::agent_client::{ArtifactUpsertData, BoxFuture, PermissionDecision, TranscriptEvent};
+use crate::agent_client::{
+    ArtifactUpsertData, BoxFuture, PermissionDecision, PromptOutcome, PromptStopReason,
+    PromptSubmission, TranscriptEvent,
+};
 use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
 
 fn allow_decision() -> PermissionDecision {
@@ -88,7 +92,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 
     active.drain_pending_events().await;
 
-    let pending = active.attach(None).0.slots.pending_permissions;
+    let pending = active.attach(None).await.0.slots.pending_permissions;
 
     assert_eq!(pending.len(), 3);
     assert_eq!(
@@ -121,6 +125,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
                 option_id: MCP_ALLOW_SESSION_OPTION_ID.to_string(),
             },
         )
+        .await
         .expect("respond session allow");
 
     assert_eq!(rx1.await.unwrap(), allow_decision());
@@ -133,12 +138,13 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
             .is_empty()
     );
 
-    let remaining = active.attach(None).0.slots.pending_permissions;
+    let remaining = active.attach(None).await.0.slots.pending_permissions;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].permission_request_id, "req-shell-1");
 
     active
         .respond_permission("req-shell-1", allow_decision())
+        .await
         .unwrap();
     assert_eq!(rx_shell.await.unwrap(), allow_decision());
 
@@ -152,7 +158,15 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 
     active.drain_pending_events().await;
     assert_eq!(rx3.await.unwrap(), allow_decision());
-    assert!(active.attach(None).0.slots.pending_permissions.is_empty());
+    assert!(
+        active
+            .attach(None)
+            .await
+            .0
+            .slots
+            .pending_permissions
+            .is_empty()
+    );
 
     // 4. Different MCP server (`renderdoc`) prompts; "Always allow" persists to SQLite.
     let rx_rd1 = send_perm(
@@ -163,7 +177,10 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
     );
 
     active.drain_pending_events().await;
-    assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 1);
+    assert_eq!(
+        active.attach(None).await.0.slots.pending_permissions.len(),
+        1
+    );
 
     active
         .respond_permission(
@@ -172,6 +189,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
                 option_id: MCP_ALLOW_ALWAYS_OPTION_ID.to_string(),
             },
         )
+        .await
         .expect("respond always allow");
 
     assert_eq!(rx_rd1.await.unwrap(), allow_decision());
@@ -206,7 +224,10 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
     );
 
     active.drain_pending_events().await;
-    assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 1);
+    assert_eq!(
+        active.attach(None).await.0.slots.pending_permissions.len(),
+        1
+    );
     active.close().await;
 }
 
@@ -277,17 +298,21 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     let rx_mcp1 = send_mcp("mcp-1", "fastsh");
     let rx_shell1 = send_shell("shell-1");
     active.drain_pending_events().await;
-    assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 2);
+    assert_eq!(
+        active.attach(None).await.0.slots.pending_permissions.len(),
+        2
+    );
 
     // 2. Toggle ON live: queued MCP prompt is auto-approved immediately, shell stays pending.
     active.set_auto_allow_mcp_in_auto_mode(true);
     assert_eq!(rx_mcp1.await.unwrap(), allow_decision());
-    let pending = active.attach(None).0.slots.pending_permissions;
+    let pending = active.attach(None).await.0.slots.pending_permissions;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].permission_request_id, "shell-1");
 
     active
         .respond_permission("shell-1", allow_decision())
+        .await
         .unwrap();
     assert_eq!(rx_shell1.await.unwrap(), allow_decision());
 
@@ -296,7 +321,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     let _rx_shell2 = send_shell("shell-2");
     active.drain_pending_events().await;
     assert_eq!(rx_mcp2.await.unwrap(), allow_decision());
-    let pending = active.attach(None).0.slots.pending_permissions;
+    let pending = active.attach(None).await.0.slots.pending_permissions;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].permission_request_id, "shell-2");
 
@@ -309,7 +334,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
 
     let _rx_mcp3 = send_mcp("mcp-3", "fastsh");
     active.drain_pending_events().await;
-    let pending = active.attach(None).0.slots.pending_permissions;
+    let pending = active.attach(None).await.0.slots.pending_permissions;
     assert_eq!(pending.len(), 2);
     assert!(pending.iter().any(|p| p.permission_request_id == "mcp-3"));
 
@@ -328,6 +353,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     assert!(
         active
             .attach(None)
+            .await
             .0
             .slots
             .pending_permissions
@@ -364,7 +390,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
     }
 
     active.drain_pending_events().await;
-    let (snapshot, _) = active.attach(None);
+    let (snapshot, _) = active.attach(None).await;
 
     let compacted_count = snapshot
         .items
@@ -428,6 +454,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
     assert_eq!(
         active
             .attach(None)
+            .await
             .0
             .slots
             .latest_plan_artifact
@@ -438,10 +465,11 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
 
     active
         .submit_prompt("Change step 2 instead".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit follow-up");
     wait_phase(&active, ChatPhase::Ready).await;
 
-    let (snap_after_continue, _) = active.attach(None);
+    let (snap_after_continue, _) = active.attach(None).await;
 
     assert_eq!(
         snap_after_continue
@@ -459,7 +487,12 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
 
     handle.emit(plan_event("plan-2", "Revised plan"));
     active.drain_pending_events().await;
-    assert!(active.set_artifact_status("plan-2", ArtifactStatus::Approved));
+
+    assert!(
+        active
+            .set_artifact_status("plan-2", ArtifactStatus::Approved)
+            .await
+    );
 
     active
         .submit_prompt(
@@ -467,6 +500,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit proceed");
 
     wait_phase(&active, ChatPhase::Ready).await;
@@ -474,6 +508,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
     assert_eq!(
         active
             .attach(None)
+            .await
             .0
             .slots
             .latest_plan_artifact
@@ -553,10 +588,11 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
     active
         .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 1");
     wait_phase(&active, ChatPhase::Ready).await;
 
-    let (snap1, _) = active.attach(None);
+    let (snap1, _) = active.attach(None).await;
     assert_eq!(snap1.slots.plan.len(), 2);
     assert_eq!(
         turn_status_for(&snap1.items, 1).plan.as_ref().map(Vec::len),
@@ -566,10 +602,11 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
     active
         .submit_prompt("Turn 2".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 2");
     wait_phase(&active, ChatPhase::Ready).await;
 
-    let (snap2, _) = active.attach(None);
+    let (snap2, _) = active.attach(None).await;
     assert!(
         snap2.slots.plan.is_empty(),
         "starting Turn 2 without a new plan must clear slots.plan"
@@ -640,10 +677,11 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
     // Turn 1: completed with trailing InProgress and no Pending -> promoted to Completed.
     active
         .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 1");
     wait_phase(&active, ChatPhase::Ready).await;
 
-    let (snap1, _) = active.attach(None);
+    let (snap1, _) = active.attach(None).await;
 
     assert!(
         snap1
@@ -666,10 +704,11 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
     // Turn 2: completed with a remaining Pending step -> InProgress stays untouched.
     active
         .submit_prompt("Turn 2".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 2");
     wait_phase(&active, ChatPhase::Ready).await;
 
-    let turn2_plan = turn_status_for(&active.attach(None).0.items, 2)
+    let turn2_plan = turn_status_for(&active.attach(None).await.0.items, 2)
         .plan
         .as_ref()
         .expect("turn 2 plan")
@@ -680,9 +719,10 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
     // Turn 3: cancelled with trailing InProgress -> InProgress stays untouched.
     active
         .submit_prompt("Turn 3".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 3");
     wait_phase(&active, ChatPhase::Ready).await;
-    let snap3 = active.attach(None).0;
+    let snap3 = active.attach(None).await.0;
     let turn3_status = turn_status_for(&snap3.items, 3);
     assert_eq!(turn3_status.status, TurnOutcome::Cancelled);
     assert_eq!(
@@ -764,8 +804,10 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         Some(Arc::clone(&memory)),
     );
 
-    assert_eq!(active.core.lock().provider_id.as_str(), "codex-custom");
-    assert_eq!(active.core.lock().provider_kind, ProviderType::Codex);
+    active.drain_pending_events().await;
+
+    assert_eq!(active.provider_id().as_str(), "codex-custom");
+    assert_eq!(active.provider_kind(), ProviderType::Codex);
 
     let active_model = Arc::new(Mutex::new("old-model".to_string()));
     let prompt_models_seen = Arc::new(Mutex::new(Vec::new()));
@@ -780,12 +822,14 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         model_switch_entered: Arc::clone(&model_switch_entered),
     });
 
-    active.attach_client(
-        ExternalChatId::from("ext-sync"),
-        ClientCapabilities::default(),
-        client,
-        events_rx,
-    );
+    active
+        .attach_client(
+            ExternalChatId::from("ext-sync"),
+            ClientCapabilities::default(),
+            client,
+            events_rx,
+        )
+        .await;
 
     // Start a slow model switch and immediately submit a prompt before it finishes.
     let active_for_switch = Arc::clone(&active);
@@ -805,6 +849,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit prompt");
 
     sleep(Duration::from_millis(20)).await;

@@ -1,6 +1,8 @@
 //! Pending permission, question, and URL interaction resolution and MCP auto-approval helpers.
 
 use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::mem;
 use std::sync::Arc;
 
 use nmd_base::id::{SubagentId, TranscriptItemId};
@@ -15,13 +17,15 @@ use nmd_protocol::chat::{
     QuestionFieldType, QuestionPrompt, TranscriptItem, UrlPrompt,
 };
 use nmd_storage::CoalesceKey;
-use nmd_storage::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
+use nmd_storage::mcp::normalize_mcp_server_key;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{ActiveChat, AsyncQuestionSource, ChatCore};
-use crate::agent_client::{PermissionDecision, QuestionDecision, SteerOutcome, UrlDecision};
+use super::ChatHandle;
+use super::queue::SteerRpcContext;
+use super::supervisor::{AsyncQuestionSourceOwned, SessionCmd, SessionSupervisor};
+use crate::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use crate::error::ChatError;
 use crate::mcp_approvals::find_native_mcp_allow_option_id;
 use crate::time::now_ms;
@@ -45,29 +49,6 @@ pub(super) struct PendingQuestion {
     pub(super) channel: PendingQuestionChannel,
 }
 
-// Keep the prompt published while the submission is in flight. Dropping the future or
-// returning an error must also release the reservation so the same draft can be retried.
-struct QuestionSubmission<'a> {
-    chat: &'a ActiveChat,
-    request_id: &'a str,
-}
-
-impl Drop for QuestionSubmission<'_> {
-    fn drop(&mut self) {
-        let mut core = self.chat.core.lock();
-
-        if let Some(entry) = core
-            .interactions
-            .questions
-            .iter_mut()
-            .find(|entry| entry.prompt.question_request_id == self.request_id)
-            && let PendingQuestionChannel::Async { submitting, .. } = &mut entry.channel
-        {
-            *submitting = false;
-        }
-    }
-}
-
 impl PendingQuestion {
     pub(super) fn cancel_if_blocking(self) {
         if let PendingQuestionChannel::Blocking(responder) = self.channel {
@@ -79,6 +60,35 @@ impl PendingQuestion {
 pub(super) struct PendingUrl {
     pub(super) prompt: UrlPrompt,
     pub(super) responder: oneshot::Sender<UrlDecision>,
+}
+
+pub(super) enum QuestionBeginOutcome {
+    BlockingSettled,
+    AsyncDismissed,
+    AsyncSubmit {
+        source_message_id: String,
+        reply_message: String,
+        turn_in_flight: bool,
+        needs_resume: bool,
+    },
+}
+
+// Fire-and-forget drop guard keeping async question `submitting` state clean if `resume.await`
+// returns an error or the caller's future is cancelled mid-await.
+struct AsyncQuestionSubmitGuard<'a> {
+    chat: &'a ChatHandle,
+    request_id: String,
+    armed: bool,
+}
+
+impl Drop for AsyncQuestionSubmitGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let request_id = mem::take(&mut self.request_id);
+            self.chat
+                .send_cmd(SessionCmd::AbortAsyncQuestionSubmit { request_id });
+        }
+    }
 }
 
 /// Holds pending permission, question, and URL interaction queues for a chat session.
@@ -289,163 +299,9 @@ impl PendingInteractionStore {
     }
 }
 
-impl ActiveChat {
-    pub fn respond_permission(
-        self: &Arc<Self>,
-        permission_request_id: &str,
-        decision: PermissionDecision,
-    ) -> Result<(), ChatError> {
-        let now = now_ms();
-
-        let (reschedule, persisted_mcp_approvals): (
-            Option<(u64, u64)>,
-            Option<PersistedMcpApprovals>,
-        ) = {
-            let mut core = self.lock_core_mut();
-
-            let Some(pos) = core
-                .interactions
-                .permissions
-                .iter()
-                .position(|entry| entry.prompt.permission_request_id == permission_request_id)
-            else {
-                return Err(ChatError::already_resolved(
-                    "Permission request already resolved",
-                ));
-            };
-
-            let pending = core.interactions.permissions.remove(pos);
-
-            let (forwarded_decision, newly_allowed_server_key, persisted_snapshot) = match decision
-            {
-                PermissionDecision::Selected { ref option_id }
-                    if option_id == MCP_ALLOW_SESSION_OPTION_ID
-                        || option_id == MCP_ALLOW_ALWAYS_OPTION_ID =>
-                {
-                    let is_always = option_id == MCP_ALLOW_ALWAYS_OPTION_ID;
-                    let native_allow = pending
-                        .mcp_native_allow_option_id
-                        .clone()
-                        .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options));
-
-                    let server_name = pending
-                        .prompt
-                        .mcp_target
-                        .as_ref()
-                        .map(|target| target.server_name.clone());
-                    let server_key = server_name.as_deref().and_then(normalize_mcp_server_key);
-
-                    let persisted = if is_always {
-                        if let Some(ref server) = server_name {
-                            if let Some(ref store) = core.mcp_approvals {
-                                let mut guard = store.lock();
-                                guard.grant_always_allow(server, now);
-                                Some(guard.to_persisted())
-                            } else {
-                                if let Some(ref key) = server_key {
-                                    core.session_allowed_mcp_servers.insert(key.clone());
-                                }
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        if let Some(ref key) = server_key {
-                            core.session_allowed_mcp_servers.insert(key.clone());
-                        }
-                        None
-                    };
-
-                    let forwarded = match native_allow {
-                        Some(id) => PermissionDecision::Selected { option_id: id },
-                        None => PermissionDecision::Cancelled,
-                    };
-
-                    (forwarded, server_key, persisted)
-                }
-                other => (other, None, None),
-            };
-
-            let _ = pending.responder.send(forwarded_decision);
-
-            if let Some(ref allowed_key) = newly_allowed_server_key {
-                core.interactions
-                    .drain_matching_mcp_permissions(|key| key == allowed_key);
-            }
-
-            (core.finish_interaction_update(now), persisted_snapshot)
-        };
-
-        if let Some(persisted) = persisted_mcp_approvals {
-            self.db
-                .write_coalesced(CoalesceKey::McpApprovals, move |db| {
-                    if let Err(error) = db.set_mcp_approvals(&persisted, now) {
-                        tracing::warn!(%error, "failed to persist mcp_approvals update");
-                    }
-                    Ok(())
-                });
-        }
-
-        self.maybe_schedule_reactive_settle(reschedule);
-
-        Ok(())
-    }
-
-    pub fn revoke_session_mcp_server(&self, server_name: &str) {
-        let Some(key) = normalize_mcp_server_key(server_name) else {
-            return;
-        };
-        self.core.lock().session_allowed_mcp_servers.remove(&key);
-    }
-
-    pub fn clear_session_mcp_servers(&self) {
-        self.core.lock().session_allowed_mcp_servers.clear();
-    }
-
-    fn drain_and_flush_mcp_permissions(
-        self: &Arc<Self>,
-        drain: impl FnOnce(&mut ChatCore) -> bool,
-    ) {
-        let reschedule = {
-            let mut core = self.lock_core_mut();
-
-            if !drain(&mut core) {
-                return;
-            }
-
-            core.finish_interaction_update(now_ms())
-        };
-
-        self.maybe_schedule_reactive_settle(reschedule);
-    }
-
-    /// Updates whether Antigravity Auto mode automatically approves all MCP tool calls.
-    /// When enabled while already in Antigravity Auto mode, any queued MCP permission prompts
-    /// are immediately auto-approved.
-    pub fn set_auto_allow_mcp_in_auto_mode(self: &Arc<Self>, enabled: bool) {
-        self.drain_and_flush_mcp_permissions(|core| {
-            core.auto_allow_mcp_in_auto_mode = enabled;
-            core.should_auto_allow_all_mcp()
-                && core.interactions.drain_matching_mcp_permissions(|_| true)
-        });
-    }
-
-    /// Auto-approves any queued MCP permission prompts whose server has just been granted
-    /// persistent approval (e.g., from another open chat).
-    pub fn auto_approve_allowed_mcp_permissions(self: &Arc<Self>) {
-        self.drain_and_flush_mcp_permissions(|core| {
-            let Some(store) = core.mcp_approvals.as_ref().map(Arc::clone) else {
-                return false;
-            };
-            let guard = store.lock();
-            core.interactions
-                .drain_matching_mcp_permissions(|key| guard.is_always_allowed(key))
-        });
-    }
-
+impl ChatHandle {
     pub async fn respond_question(
-        self: &Arc<Self>,
+        &self,
         question_request_id: &str,
         decision: QuestionDecision,
     ) -> Result<(), ChatError> {
@@ -456,182 +312,368 @@ impl ActiveChat {
     }
 
     pub(crate) async fn respond_question_with_resume(
-        self: &Arc<Self>,
+        &self,
         question_request_id: &str,
         decision: QuestionDecision,
         resume: impl Future<Output = Result<(), ChatError>>,
     ) -> Result<(), ChatError> {
-        enum QuestionDispatch {
-            BlockingSettled(Option<(u64, u64)>),
-            AsyncDismissed,
-            AsyncSubmit {
-                source_message_id: String,
-                reply_message: String,
-                turn_in_flight: bool,
-                needs_resume: bool,
-            },
-        }
+        let outcome = self
+            .request_result(|reply| SessionCmd::BeginQuestionResponse {
+                question_request_id: question_request_id.to_owned(),
+                decision,
+                reply,
+            })
+            .await?;
 
-        let dispatch = {
-            let mut core = self.lock_core_mut();
-
-            if core.closed {
-                return Err(ChatError::not_ready("Chat is closed"));
-            }
-            let Some(pos) = core
-                .interactions
-                .questions
-                .iter()
-                .position(|entry| entry.prompt.question_request_id == question_request_id)
-            else {
-                return Err(ChatError::already_resolved(
-                    "Question request already resolved",
-                ));
-            };
-
-            let pending = &mut core.interactions.questions[pos];
-
-            match &mut pending.channel {
-                PendingQuestionChannel::Blocking(_) => {
-                    let pending = core.interactions.questions.remove(pos);
-
-                    let receipt = build_question_receipt(
-                        &pending.prompt,
-                        &decision,
-                        core.publisher.turn_counter(),
-                    );
-
-                    if let PendingQuestionChannel::Blocking(responder) = pending.channel {
-                        let _ = responder.send(decision);
-                    }
-
-                    core.publisher
-                        .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
-
-                    QuestionDispatch::BlockingSettled(core.finish_interaction_update(now_ms()))
-                }
-                PendingQuestionChannel::Async {
-                    source_message_id,
-                    submitting,
-                } => {
-                    if *submitting {
-                        return Err(ChatError::busy(
-                            "Question response is already being submitted",
-                        ));
-                    }
-
-                    match decision {
-                        QuestionDecision::Cancelled | QuestionDecision::Declined => {
-                            // Dismissing/deferring an async question hides the floating card
-                            // without cancelling the active turn; the user can reopen it later
-                            // from the transcript message card.
-                            core.interactions.questions.remove(pos);
-
-                            core.sync_pending_slots();
-                            core.publisher.flush();
-                            QuestionDispatch::AsyncDismissed
-                        }
-                        QuestionDecision::Accepted { answers } => {
-                            let source_message_id = source_message_id.clone();
-
-                            let entries = build_async_question_reply_entries(
-                                &source_message_id,
-                                &pending.prompt,
-                                &answers,
-                            )?;
-                            let reply_message = format_async_question_reply_message(&entries);
-                            *submitting = true;
-
-                            QuestionDispatch::AsyncSubmit {
-                                source_message_id,
-                                reply_message,
-                                turn_in_flight: core.turn_in_flight,
-                                needs_resume: core.client.is_none(),
-                            }
-                        }
-                    }
-                }
-            }
-        };
-
-        match dispatch {
-            QuestionDispatch::BlockingSettled(reschedule) => {
-                self.maybe_schedule_reactive_settle(reschedule);
-                Ok(())
-            }
-            QuestionDispatch::AsyncDismissed => Ok(()),
-            QuestionDispatch::AsyncSubmit {
+        match outcome {
+            QuestionBeginOutcome::BlockingSettled | QuestionBeginOutcome::AsyncDismissed => Ok(()),
+            QuestionBeginOutcome::AsyncSubmit {
                 source_message_id,
                 reply_message,
                 turn_in_flight,
                 needs_resume,
             } => {
-                let _submission = QuestionSubmission {
+                let mut guard = AsyncQuestionSubmitGuard {
                     chat: self,
-                    request_id: question_request_id,
+                    request_id: question_request_id.to_owned(),
+                    armed: true,
                 };
 
                 if needs_resume {
                     resume.await?;
-                    let core = self.core.lock();
-
-                    if !core.interactions.questions.iter().any(|entry| {
-                        entry.prompt.question_request_id == question_request_id
-                            && matches!(
-                                entry.channel,
-                                PendingQuestionChannel::Async {
-                                    submitting: true,
-                                    ..
-                                }
-                            )
-                    }) {
-                        return Err(ChatError::already_resolved(
-                            "Question request already resolved",
-                        ));
-                    }
                 }
 
-                let steered = turn_in_flight
-                    && self
-                        .try_native_steer(
-                            &reply_message,
-                            &[],
-                            &[],
-                            Some(AsyncQuestionSource {
-                                message_id: source_message_id.clone(),
-                                pending_request_id: Some(question_request_id),
-                            }),
-                        )
-                        .await?
-                        == SteerOutcome::Steered;
-
-                if !steered {
-                    self.submit_prompt_with_source(
+                let result = self
+                    .request_result(|reply| SessionCmd::CompleteAsyncQuestionSubmit {
+                        request_id: question_request_id.to_owned(),
+                        source_message_id,
                         reply_message,
-                        Vec::new(),
-                        Vec::new(),
-                        Some(AsyncQuestionSource {
-                            message_id: source_message_id,
-                            pending_request_id: Some(question_request_id),
-                        }),
-                    )?;
-                }
+                        try_steer: turn_in_flight,
+                        verify_still_submitting: needs_resume,
+                        reply,
+                    })
+                    .await;
 
-                Ok(())
+                guard.armed = false;
+
+                result
+            }
+        }
+    }
+}
+
+impl SessionSupervisor {
+    pub(super) fn handle_respond_permission(
+        &mut self,
+        permission_request_id: &str,
+        decision: PermissionDecision,
+    ) -> Result<(), ChatError> {
+        let now = now_ms();
+
+        let Some(pos) = self
+            .interaction
+            .interactions
+            .permissions
+            .iter()
+            .position(|entry| entry.prompt.permission_request_id == permission_request_id)
+        else {
+            return Err(ChatError::already_resolved(
+                "Permission request already resolved",
+            ));
+        };
+
+        let pending = self.interaction.interactions.permissions.remove(pos);
+
+        let (forwarded_decision, newly_allowed_server_key, persisted_snapshot) = match decision {
+            PermissionDecision::Selected { ref option_id }
+                if option_id == MCP_ALLOW_SESSION_OPTION_ID
+                    || option_id == MCP_ALLOW_ALWAYS_OPTION_ID =>
+            {
+                let is_always = option_id == MCP_ALLOW_ALWAYS_OPTION_ID;
+                let native_allow = pending
+                    .mcp_native_allow_option_id
+                    .clone()
+                    .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options));
+
+                let server_name = pending
+                    .prompt
+                    .mcp_target
+                    .as_ref()
+                    .map(|target| target.server_name.clone());
+                let server_key = server_name.as_deref().and_then(normalize_mcp_server_key);
+
+                let persisted = if is_always {
+                    if let Some(ref server) = server_name {
+                        if let Some(ref store) = self.interaction.mcp_approvals {
+                            let mut guard = store.lock();
+                            guard.grant_always_allow(server, now);
+                            Some(guard.to_persisted())
+                        } else {
+                            if let Some(ref key) = server_key {
+                                self.interaction
+                                    .session_allowed_mcp_servers
+                                    .insert(key.clone());
+                            }
+
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    if let Some(ref key) = server_key {
+                        self.interaction
+                            .session_allowed_mcp_servers
+                            .insert(key.clone());
+                    }
+
+                    None
+                };
+
+                let forwarded = match native_allow {
+                    Some(id) => PermissionDecision::Selected { option_id: id },
+                    None => PermissionDecision::Cancelled,
+                };
+
+                (forwarded, server_key, persisted)
+            }
+            other => (other, None, None),
+        };
+
+        let _ = pending.responder.send(forwarded_decision);
+
+        if let Some(ref allowed_key) = newly_allowed_server_key {
+            self.interaction
+                .interactions
+                .drain_matching_mcp_permissions(|key| key == allowed_key);
+        }
+
+        let reschedule = self.finish_interaction_update(now);
+        self.maybe_schedule_reactive_settle(reschedule);
+        self.commit_state_change(true);
+
+        if let Some(persisted) = persisted_snapshot {
+            self.db
+                .write_coalesced(CoalesceKey::McpApprovals, move |db| {
+                    if let Err(error) = db.set_mcp_approvals(&persisted, now) {
+                        tracing::warn!(%error, "failed to persist mcp_approvals update");
+                    }
+                    Ok(())
+                });
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn handle_set_auto_allow_mcp_in_auto_mode(&mut self, enabled: bool) {
+        self.interaction.auto_allow_mcp_in_auto_mode = enabled;
+
+        if self.should_auto_allow_all_mcp()
+            && self
+                .interaction
+                .interactions
+                .drain_matching_mcp_permissions(|_| true)
+        {
+            let reschedule = self.finish_interaction_update(now_ms());
+            self.maybe_schedule_reactive_settle(reschedule);
+            self.commit_state_change(true);
+        }
+    }
+
+    pub(super) fn handle_auto_approve_allowed_mcp_permissions(&mut self) {
+        let Some(store) = self.interaction.mcp_approvals.as_ref().map(Arc::clone) else {
+            return;
+        };
+
+        let drained = {
+            let guard = store.lock();
+            self.interaction
+                .interactions
+                .drain_matching_mcp_permissions(|key| guard.is_always_allowed(key))
+        };
+
+        if drained {
+            let reschedule = self.finish_interaction_update(now_ms());
+            self.maybe_schedule_reactive_settle(reschedule);
+            self.commit_state_change(true);
+        }
+    }
+
+    pub(super) fn handle_begin_question_response(
+        &mut self,
+        question_request_id: &str,
+        decision: QuestionDecision,
+    ) -> Result<QuestionBeginOutcome, ChatError> {
+        if self.conn.closed {
+            return Err(ChatError::not_ready("Chat is closed"));
+        }
+
+        let Some(pos) = self
+            .interaction
+            .interactions
+            .questions
+            .iter()
+            .position(|entry| entry.prompt.question_request_id == question_request_id)
+        else {
+            return Err(ChatError::already_resolved(
+                "Question request already resolved",
+            ));
+        };
+
+        let is_blocking = matches!(
+            self.interaction.interactions.questions[pos].channel,
+            PendingQuestionChannel::Blocking(_)
+        );
+
+        if is_blocking {
+            let pending = self.interaction.interactions.questions.remove(pos);
+
+            let receipt =
+                build_question_receipt(&pending.prompt, &decision, self.publisher.turn_counter());
+
+            if let PendingQuestionChannel::Blocking(responder) = pending.channel {
+                let _ = responder.send(decision);
+            }
+
+            self.publisher
+                .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+
+            let reschedule = self.finish_interaction_update(now_ms());
+            self.maybe_schedule_reactive_settle(reschedule);
+            self.commit_state_change(true);
+
+            return Ok(QuestionBeginOutcome::BlockingSettled);
+        }
+
+        let pending = &mut self.interaction.interactions.questions[pos];
+
+        let PendingQuestionChannel::Async {
+            source_message_id,
+            submitting,
+        } = &mut pending.channel
+        else {
+            unreachable!();
+        };
+
+        if *submitting {
+            return Err(ChatError::busy(
+                "Question response is already being submitted",
+            ));
+        }
+
+        match decision {
+            QuestionDecision::Cancelled | QuestionDecision::Declined => {
+                // Dismissing/deferring an async question hides the floating card without
+                // cancelling the active turn; the user can reopen it from the transcript card.
+                self.interaction.interactions.questions.remove(pos);
+                self.sync_pending_slots();
+                self.publisher.flush();
+                self.commit_state_change(true);
+                Ok(QuestionBeginOutcome::AsyncDismissed)
+            }
+            QuestionDecision::Accepted { answers } => {
+                let source_message_id = source_message_id.clone();
+
+                let entries = build_async_question_reply_entries(
+                    &source_message_id,
+                    &pending.prompt,
+                    &answers,
+                )?;
+                let reply_message = format_async_question_reply_message(&entries);
+                *submitting = true;
+
+                Ok(QuestionBeginOutcome::AsyncSubmit {
+                    source_message_id,
+                    reply_message,
+                    turn_in_flight: self.turn.turn_in_flight,
+                    needs_resume: self.conn.client.is_none(),
+                })
             }
         }
     }
 
-    /// Reopens a previously deferred/dismissed (or historical) async question batch from an
-    /// assistant transcript message so the user can answer it later.
-    pub fn reopen_async_question(&self, message_id: &str) -> Result<(), ChatError> {
-        let mut core = self.lock_core_mut();
+    pub(super) fn handle_abort_async_question_submit(&mut self, request_id: &str) {
+        if let Some(entry) = self
+            .interaction
+            .interactions
+            .questions
+            .iter_mut()
+            .find(|entry| entry.prompt.question_request_id == request_id)
+            && let PendingQuestionChannel::Async { submitting, .. } = &mut entry.channel
+        {
+            *submitting = false;
+        }
+    }
 
-        if core.closed {
+    pub(super) fn handle_complete_async_question_submit(
+        &mut self,
+        request_id: String,
+        source_message_id: String,
+        reply_message: String,
+        try_steer: bool,
+        verify_still_submitting: bool,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        if verify_still_submitting
+            && !self.interaction.interactions.questions.iter().any(|entry| {
+                entry.prompt.question_request_id == request_id
+                    && matches!(
+                        entry.channel,
+                        PendingQuestionChannel::Async {
+                            submitting: true,
+                            ..
+                        }
+                    )
+            })
+        {
+            let _ = reply.send(Err(ChatError::already_resolved(
+                "Question request already resolved",
+            )));
+            return;
+        }
+
+        if try_steer && self.can_try_native_steer() {
+            self.start_native_steer(
+                reply_message.clone(),
+                Vec::new(),
+                Vec::new(),
+                SteerRpcContext::AsyncQuestion {
+                    request_id,
+                    source_message_id,
+                    reply_message,
+                    reply,
+                },
+            );
+
+            return;
+        }
+
+        let res = self.handle_submit_prompt(
+            reply_message,
+            Vec::new(),
+            Vec::new(),
+            Some(AsyncQuestionSourceOwned {
+                message_id: source_message_id,
+                pending_request_id: Some(request_id.clone()),
+            }),
+        );
+
+        if res.is_err() {
+            self.handle_abort_async_question_submit(&request_id);
+        }
+
+        let _ = reply.send(res);
+    }
+
+    pub(super) fn handle_reopen_async_question(
+        &mut self,
+        message_id: &str,
+    ) -> Result<(), ChatError> {
+        if self.conn.closed {
             return Err(ChatError::not_ready("Chat is closed"));
         }
 
-        let attachment = core
+        let attachment = self
             .publisher
             .items()
             .iter()
@@ -646,7 +688,7 @@ impl ActiveChat {
             })
             .ok_or_else(|| ChatError::not_found("Async question not found in transcript"))?;
 
-        if core.is_async_question_message_answered(message_id, attachment.questions.len()) {
+        if self.is_async_question_message_answered(message_id, attachment.questions.len()) {
             return Err(ChatError::already_resolved(
                 "Question already answered or queued",
             ));
@@ -655,16 +697,17 @@ impl ActiveChat {
         let prompt = build_async_question_prompt(&attachment.message_id, attachment.questions);
         let request_id = prompt.question_request_id.clone();
 
-        if let Some(pos) = core
+        if let Some(pos) = self
+            .interaction
             .interactions
             .questions
             .iter()
             .position(|entry| entry.prompt.question_request_id == request_id)
         {
-            let existing = core.interactions.questions.remove(pos);
-            core.interactions.questions.insert(0, existing);
+            let existing = self.interaction.interactions.questions.remove(pos);
+            self.interaction.interactions.questions.insert(0, existing);
         } else {
-            core.interactions.questions.insert(
+            self.interaction.interactions.questions.insert(
                 0,
                 PendingQuestion {
                     prompt,
@@ -676,57 +719,59 @@ impl ActiveChat {
             );
         }
 
-        core.sync_pending_slots();
-        core.publisher.flush();
+        self.sync_pending_slots();
+        self.publisher.flush();
+        self.commit_state_change(true);
 
         Ok(())
     }
 
-    pub fn respond_url(
-        self: &Arc<Self>,
+    pub(super) fn handle_respond_url(
+        &mut self,
         elicitation_request_id: &str,
         decision: UrlDecision,
     ) -> Result<(), ChatError> {
-        let reschedule =
-            {
-                let mut core = self.lock_core_mut();
+        let Some(pos) = self
+            .interaction
+            .interactions
+            .urls
+            .iter()
+            .position(|entry| entry.prompt.elicitation_request_id == elicitation_request_id)
+        else {
+            return Err(ChatError::already_resolved("URL request already resolved"));
+        };
 
-                let Some(pos) = core.interactions.urls.iter().position(|entry| {
-                    entry.prompt.elicitation_request_id == elicitation_request_id
-                }) else {
-                    return Err(ChatError::already_resolved("URL request already resolved"));
-                };
+        let pending = self.interaction.interactions.urls.remove(pos);
 
-                let pending = core.interactions.urls.remove(pos);
+        let outcome = match decision {
+            UrlDecision::Accepted => QuestionAnswerOutcome::Accepted,
+            UrlDecision::Declined => QuestionAnswerOutcome::Declined,
+            UrlDecision::Cancelled => QuestionAnswerOutcome::Cancelled,
+        };
 
-                let outcome = match decision {
-                    UrlDecision::Accepted => QuestionAnswerOutcome::Accepted,
-                    UrlDecision::Declined => QuestionAnswerOutcome::Declined,
-                    UrlDecision::Cancelled => QuestionAnswerOutcome::Cancelled,
-                };
+        let now = now_ms();
 
-                let receipt = QuestionAnswerItem {
-                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                    turn: core.publisher.turn_counter(),
-                    request_type: QuestionAnswerRequestType::Url,
-                    title: Some(pending.prompt.message.clone()),
-                    entries: Vec::new(),
-                    outcome,
-                    url: Some(pending.prompt.url.clone()),
-                    display_host: Some(pending.prompt.display_host.clone()),
-                    elicitation_id: Some(pending.prompt.elicitation_id.clone()),
-                    completed_at_ms: Some(now_ms()),
-                    created_at_ms: now_ms(),
-                };
+        let receipt = QuestionAnswerItem {
+            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+            turn: self.publisher.turn_counter(),
+            request_type: QuestionAnswerRequestType::Url,
+            title: Some(pending.prompt.message.clone()),
+            entries: Vec::new(),
+            outcome,
+            url: Some(pending.prompt.url.clone()),
+            display_host: Some(pending.prompt.display_host.clone()),
+            elicitation_id: Some(pending.prompt.elicitation_id.clone()),
+            completed_at_ms: Some(now),
+            created_at_ms: now,
+        };
 
-                let _ = pending.responder.send(decision);
-                core.publisher
-                    .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+        let _ = pending.responder.send(decision);
+        self.publisher
+            .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
 
-                core.finish_interaction_update(now_ms())
-            };
-
+        let reschedule = self.finish_interaction_update(now);
         self.maybe_schedule_reactive_settle(reschedule);
+        self.commit_state_change(true);
 
         Ok(())
     }
@@ -816,7 +861,6 @@ pub(super) fn build_async_question_reply_entries(
         let (primary_answer, write_in_answer, _has_primary) =
             extract_field_answer_parts(field, answers);
         let answer_text = format_combined_answer(&primary_answer, write_in_answer, false);
-
         let trimmed = answer_text.trim();
 
         if trimmed.is_empty() && field.required {

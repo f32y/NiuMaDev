@@ -2,8 +2,8 @@ use std::thread;
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    ArtifactType, QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode,
-    QuestionPromptSource, UrlPrompt,
+    ArtifactType, BackgroundTaskStatus, QuestionFieldType, QuestionPrompt,
+    QuestionPromptDeliveryMode, QuestionPromptSource, TurnOutcome, UrlPrompt,
 };
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
@@ -12,7 +12,9 @@ use super::super::*;
 use super::{
     ActiveChatHarness, async_question_prompt, bg_task, perm_prompt, question_field, wait_phase,
 };
-use crate::agent_client::{ArtifactUpsertData, QuestionDecision, TranscriptEvent};
+use crate::agent_client::{
+    ArtifactUpsertData, PromptOutcome, PromptStopReason, QuestionDecision, TranscriptEvent,
+};
 use crate::host_events::{HostAttentionEvent, HostAttentionType, HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
 
@@ -104,12 +106,14 @@ async fn direct_turn_settled_extracts_assistant_text_ignores_thoughts_and_auth_r
     let active = opened.active;
 
     // Idle -> Ready on attach_client must emit summary change with zero TurnSettled or Attention.
-    active.attach_client(
-        ExternalChatId::from("ext-domain"),
-        ClientCapabilities::default(),
-        Arc::new(scripted),
-        events_rx,
-    );
+    active
+        .attach_client(
+            ExternalChatId::from("ext-domain"),
+            ClientCapabilities::default(),
+            Arc::new(scripted),
+            events_rx,
+        )
+        .await;
 
     let attach_events = drain_events(&mut rx);
     assert!(collect_settled(&attach_events).is_empty());
@@ -123,6 +127,7 @@ async fn direct_turn_settled_extracts_assistant_text_ignores_thoughts_and_auth_r
     // Turn 1: Assistant text merged and thoughts excluded.
     active
         .submit_prompt("Hi".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 1");
     wait_phase(&active, ChatPhase::Ready).await;
 
@@ -140,6 +145,7 @@ async fn direct_turn_settled_extracts_assistant_text_ignores_thoughts_and_auth_r
     // Turn 2: Error turn clears prior assistant text and emits TurnFailed.
     active
         .submit_prompt("Run".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 2");
     wait_phase(&active, ChatPhase::Error).await;
 
@@ -156,6 +162,7 @@ async fn direct_turn_settled_extracts_assistant_text_ignores_thoughts_and_auth_r
     // Turn 3: Cancelled turn emits TurnSettled(Cancelled) with zero attention.
     active
         .submit_prompt("Cancel me".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 3");
     wait_phase(&active, ChatPhase::Ready).await;
 
@@ -169,6 +176,7 @@ async fn direct_turn_settled_extracts_assistant_text_ignores_thoughts_and_auth_r
     // Turn 4: AuthRequired emits TurnSettled(Error) with zero TurnFailed attention.
     active
         .submit_prompt("Auth fail".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 4");
     wait_phase(&active, ChatPhase::AuthRequired).await;
 
@@ -219,6 +227,7 @@ async fn cancelling_background_wait_emits_cancelled_without_turn_finished_attent
 
     active
         .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit prompt");
     sleep(Duration::from_millis(80)).await;
     assert_eq!(active.phase(), ChatPhase::Prompting);
@@ -271,6 +280,7 @@ async fn disconnect_and_error_transitions_emit_expected_host_events_including_of
 
     active
         .submit_prompt("Start".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit");
     let _latch = timeout(Duration::from_secs(2), handle.next_latch())
         .await
@@ -296,17 +306,20 @@ async fn disconnect_and_error_transitions_emit_expected_host_events_including_of
 
     // Repeated mark_error while already in Error must not duplicate TurnFailed attention.
     active.mark_error("still broken".to_string());
+    active.drain_pending_events().await;
     assert!(collect_attentions(&drain_events(&mut rx)).is_empty());
 
     // Disconnect while Ready emits ErrorEntered attention with zero TurnSettled.
     let (scripted2, events_rx2, handle2) = ScriptedAgentClient::builder().build();
 
-    active.attach_client(
-        ExternalChatId::from("ext-disc-2"),
-        ClientCapabilities::default(),
-        Arc::new(scripted2),
-        events_rx2,
-    );
+    active
+        .attach_client(
+            ExternalChatId::from("ext-disc-2"),
+            ClientCapabilities::default(),
+            Arc::new(scripted2),
+            events_rx2,
+        )
+        .await;
 
     let _ = drain_events(&mut rx);
 
@@ -344,6 +357,9 @@ async fn disconnect_and_error_transitions_emit_expected_host_events_including_of
     .join()
     .expect("join off-thread");
 
+    wait_phase(&active_off_thread, ChatPhase::Error).await;
+    active_off_thread.drain_pending_events().await;
+
     let off_thread_att = collect_attentions(&drain_events(&mut rx));
     assert_eq!(off_thread_att.len(), 1);
     assert_eq!(off_thread_att[0].ty, HostAttentionType::TurnFailed);
@@ -369,7 +385,12 @@ async fn interactions_artifact_review_and_reopen_async_question_emit_accurate_at
     let active = opened.active;
 
     // 1. Auto-approved full-access permission must NOT emit ApprovalNeeded.
-    active.lock_core_mut().full_access_active = true;
+    active
+        .with_supervisor_for_test(|sup| {
+            sup.config.full_access_active = true;
+        })
+        .await;
+
     let (auto_tx, auto_rx) = oneshot::channel();
     let _ = events_tx.send(ClientEvent::PermissionRequested {
         prompt: perm_prompt("perm-auto", "Run ls", None, true),
@@ -380,7 +401,12 @@ async fn interactions_artifact_review_and_reopen_async_question_emit_accurate_at
     assert!(collect_attentions(&drain_events(&mut rx)).is_empty());
 
     // 2. Queued permission emits ApprovalNeeded; question permission emits QuestionAsked.
-    active.lock_core_mut().full_access_active = false;
+    active
+        .with_supervisor_for_test(|sup| {
+            sup.config.full_access_active = false;
+        })
+        .await;
+
     let (perm_tx, _perm_rx) = oneshot::channel();
     let _ = events_tx.send(ClientEvent::PermissionRequested {
         prompt: perm_prompt("perm-1", "Run cargo build", None, false),
@@ -483,6 +509,7 @@ async fn interactions_artifact_review_and_reopen_async_question_emit_accurate_at
 
     active
         .reopen_async_question("msg-async-1")
+        .await
         .expect("reopen async question");
 
     let reopen_events = drain_events(&mut rx);

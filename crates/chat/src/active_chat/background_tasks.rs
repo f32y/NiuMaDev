@@ -8,8 +8,9 @@ use nmd_protocol::chat::{
     BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
 
+use super::BackgroundTaskSlot;
 use super::domain_events::SessionDomainEvent;
-use super::{BackgroundTaskSlot, ChatCore};
+use super::supervisor::SessionSupervisor;
 use crate::agent_client::ArtifactUpsertData;
 
 pub(super) fn scan_transcript_indices(
@@ -46,9 +47,10 @@ pub(super) fn scan_transcript_indices(
     latest_plan_artifact
 }
 
-impl ChatCore {
+impl SessionSupervisor {
     pub(super) fn sync_background_tasks_slot(&mut self) {
         let list: Vec<BackgroundTask> = self
+            .subagent
             .background_tasks
             .values()
             .filter_map(|slot| slot.task.clone())
@@ -59,51 +61,44 @@ impl ChatCore {
     }
 
     pub(super) fn rebuild_background_task_indices(&mut self) {
-        for slot in self.background_tasks.values_mut() {
+        for slot in self.subagent.background_tasks.values_mut() {
             slot.start_index = None;
             slot.settled_index = None;
         }
 
-        self.artifact_indices.clear();
-
-        let ChatCore {
-            publisher,
-            background_tasks,
-            artifact_indices,
-            ..
-        } = self;
+        self.subagent.artifact_indices.clear();
 
         scan_transcript_indices(
-            publisher.first_seq(),
-            publisher.items(),
-            background_tasks,
-            artifact_indices,
+            self.publisher.first_seq(),
+            self.publisher.items(),
+            &mut self.subagent.background_tasks,
+            &mut self.subagent.artifact_indices,
         );
 
-        background_tasks.retain(|_, slot| {
+        self.subagent.background_tasks.retain(|_, slot| {
             slot.task.is_some() || slot.start_index.is_some() || slot.settled_index.is_some()
         });
     }
 }
 
 fn rebind_task_transcript_entry(
-    core: &mut ChatCore,
+    sup: &mut SessionSupervisor,
     abs_seq: usize,
     to_task_id: &BackgroundTaskId,
     item_id: TranscriptItemId,
 ) {
-    if let Some(TranscriptItem::BackgroundTask(existing)) = core.publisher.get_abs(abs_seq).cloned()
+    if let Some(TranscriptItem::BackgroundTask(existing)) = sup.publisher.get_abs(abs_seq).cloned()
     {
         let mut rebound = *existing;
         rebound.id = item_id;
         rebound.task_id = to_task_id.clone();
-        core.publisher
+        sup.publisher
             .replace_item(abs_seq, TranscriptItem::BackgroundTask(Box::new(rebound)));
     }
 }
 
 pub(super) fn rebind_background_task(
-    core: &mut ChatCore,
+    sup: &mut SessionSupervisor,
     from_task_id: &BackgroundTaskId,
     to_task_id: &BackgroundTaskId,
 ) {
@@ -111,12 +106,16 @@ pub(super) fn rebind_background_task(
         return;
     }
 
-    if let Some(mut slot) = core.background_tasks.remove(from_task_id) {
+    if let Some(mut slot) = sup.subagent.background_tasks.remove(from_task_id) {
         let mut rebind_start = None;
         let mut rebind_settled = None;
 
         {
-            let target = core.background_tasks.entry(to_task_id.clone()).or_default();
+            let target = sup
+                .subagent
+                .background_tasks
+                .entry(to_task_id.clone())
+                .or_default();
 
             if target.task.is_none()
                 && let Some(mut task) = slot.task.take()
@@ -142,7 +141,7 @@ pub(super) fn rebind_background_task(
 
         if let Some(index) = rebind_start {
             rebind_task_transcript_entry(
-                core,
+                sup,
                 index,
                 to_task_id,
                 TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str())),
@@ -151,7 +150,7 @@ pub(super) fn rebind_background_task(
 
         if let Some(index) = rebind_settled {
             rebind_task_transcript_entry(
-                core,
+                sup,
                 index,
                 to_task_id,
                 TranscriptItemId::from(format!(
@@ -162,7 +161,7 @@ pub(super) fn rebind_background_task(
         }
     }
 
-    core.sync_background_tasks_slot();
+    sup.sync_background_tasks_slot();
 }
 
 pub(super) fn build_background_task_item(
@@ -199,20 +198,25 @@ pub(super) fn build_background_task_item(
     }
 }
 
-pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
+pub(super) fn upsert_background_task(sup: &mut SessionSupervisor, task: BackgroundTask, now: u64) {
     let task_id = task.task_id.clone();
     let is_settled = !task.status.is_active();
-    let current_turn = task.turn.max(core.publisher.turn_counter());
+    let current_turn = task.turn.max(sup.publisher.turn_counter());
     let start_id = TranscriptItemId::from(format!("bgtask-{}", task_id.as_str()));
 
     let (start_index_opt, settled_index_opt) = {
-        let slot = core.background_tasks.entry(task_id.clone()).or_default();
+        let slot = sup
+            .subagent
+            .background_tasks
+            .entry(task_id.clone())
+            .or_default();
         slot.task = Some(task.clone());
+
         (slot.start_index, slot.settled_index)
     };
 
     if let Some(start_seq) = start_index_opt {
-        let (orig_turn, orig_created) = match core.publisher.get_abs(start_seq) {
+        let (orig_turn, orig_created) = match sup.publisher.get_abs(start_seq) {
             Some(TranscriptItem::BackgroundTask(existing)) => {
                 (existing.turn, existing.created_at_ms)
             }
@@ -220,13 +224,13 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         };
 
         let start_item = build_background_task_item(&task, start_id, orig_turn, orig_created);
-        core.publisher.replace_item(
+        sup.publisher.replace_item(
             start_seq,
             TranscriptItem::BackgroundTask(Box::new(start_item)),
         );
 
         if is_settled {
-            let has_intervening_items = start_seq.saturating_add(1) < core.publisher.end_seq();
+            let has_intervening_items = start_seq.saturating_add(1) < sup.publisher.end_seq();
 
             if settled_index_opt.is_some() || has_intervening_items {
                 let settled_id = TranscriptItemId::from(format!(
@@ -236,15 +240,15 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
                 let settled_item = build_background_task_item(&task, settled_id, current_turn, now);
 
                 if let Some(settled_seq) = settled_index_opt {
-                    core.publisher.replace_item(
+                    sup.publisher.replace_item(
                         settled_seq,
                         TranscriptItem::BackgroundTask(Box::new(settled_item)),
                     );
                 } else {
-                    let settled_seq = core
+                    let settled_seq = sup
                         .publisher
                         .push_item(TranscriptItem::BackgroundTask(Box::new(settled_item)));
-                    if let Some(slot) = core.background_tasks.get_mut(&task_id) {
+                    if let Some(slot) = sup.subagent.background_tasks.get_mut(&task_id) {
                         slot.settled_index = Some(settled_seq);
                     }
                 }
@@ -252,24 +256,24 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         }
     } else {
         let item = build_background_task_item(&task, start_id, current_turn, now);
-        let index = core
+        let index = sup
             .publisher
             .push_item(TranscriptItem::BackgroundTask(Box::new(item)));
 
-        if let Some(slot) = core.background_tasks.get_mut(&task_id) {
+        if let Some(slot) = sup.subagent.background_tasks.get_mut(&task_id) {
             slot.start_index = Some(index);
         }
     }
 
-    core.sync_background_tasks_slot();
+    sup.sync_background_tasks_slot();
 }
 
-pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now: u64) {
+pub(super) fn upsert_artifact(sup: &mut SessionSupervisor, data: ArtifactUpsertData, now: u64) {
     let artifact_id = data.artifact_id.clone();
 
     let item = ArtifactItem {
         id: TranscriptItemId::from(format!("artifact-{artifact_id}")),
-        turn: core.publisher.turn_counter(),
+        turn: sup.publisher.turn_counter(),
         artifact_id: artifact_id.clone(),
         artifact_type: data.artifact_type,
         title: data.title,
@@ -280,32 +284,34 @@ pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now
         created_at_ms: now,
     };
 
-    if let Some(&index) = core.artifact_indices.get(&artifact_id) {
-        core.publisher
+    if let Some(&index) = sup.subagent.artifact_indices.get(&artifact_id) {
+        sup.publisher
             .replace_item(index, TranscriptItem::Artifact(Box::new(item.clone())));
     } else {
-        let index = core
+        let index = sup
             .publisher
             .push_item(TranscriptItem::Artifact(Box::new(item.clone())));
-        core.artifact_indices.insert(artifact_id, index);
+        sup.subagent.artifact_indices.insert(artifact_id, index);
     }
 
     if item.artifact_type == ArtifactType::Plan {
         if item.request_feedback && item.status == ArtifactStatus::AwaitingReview {
-            if core.last_notified_review_artifact.as_deref() != Some(item.artifact_id.as_str()) {
-                core.last_notified_review_artifact = Some(item.artifact_id.clone());
-                core.push_domain_event(SessionDomainEvent::ArtifactReviewRequested {
+            if sup.checkpoint.last_notified_review_artifact.as_deref()
+                != Some(item.artifact_id.as_str())
+            {
+                sup.checkpoint.last_notified_review_artifact = Some(item.artifact_id.clone());
+                sup.push_domain_event(SessionDomainEvent::ArtifactReviewRequested {
                     artifact_id: item.artifact_id.clone(),
                     title: item.title.clone(),
                 });
             }
         } else {
-            core.last_notified_review_artifact = None;
+            sup.checkpoint.last_notified_review_artifact = None;
         }
 
-        core.publisher
+        sup.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(item)));
-        core.summary_dirty = true;
+        sup.summary_dirty = true;
     }
 }
 
@@ -345,10 +351,13 @@ pub(super) fn latest_plan_artifact_from_items(items: &[TranscriptItem]) -> Optio
     })
 }
 
-pub(super) fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status: ArtifactStatus) {
-    let first_seq = core.publisher.first_seq();
+pub(super) fn settle_pending_artifact_reviews(
+    sup: &mut SessionSupervisor,
+    target_status: ArtifactStatus,
+) {
+    let first_seq = sup.publisher.first_seq();
 
-    let pending_updates: Vec<(usize, ArtifactItem)> = core
+    let pending_updates: Vec<(usize, ArtifactItem)> = sup
         .publisher
         .items()
         .iter()
@@ -366,22 +375,22 @@ pub(super) fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status
         .collect();
 
     for (abs_seq, updated) in pending_updates {
-        core.publisher
+        sup.publisher
             .replace_item(abs_seq, TranscriptItem::Artifact(Box::new(updated)));
     }
 
-    if let Some(latest) = core.publisher.slots().latest_plan_artifact.clone()
+    if let Some(latest) = sup.publisher.slots().latest_plan_artifact.clone()
         && latest.status == ArtifactStatus::AwaitingReview
     {
         let mut updated = latest;
         updated.status = target_status;
 
         if target_status != ArtifactStatus::AwaitingReview {
-            core.last_notified_review_artifact = None;
+            sup.checkpoint.last_notified_review_artifact = None;
         }
 
-        core.publisher
+        sup.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
-        core.summary_dirty = true;
+        sup.summary_dirty = true;
     }
 }

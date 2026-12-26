@@ -9,7 +9,7 @@ use super::{chat_err, ok_response};
 use crate::host_service::RemoteHostService;
 
 impl RemoteHostService {
-    pub(super) fn rpc_queue_reorder(
+    pub(super) async fn rpc_queue_reorder(
         &self,
         chat_id: &ChatId,
         item_id: &str,
@@ -25,6 +25,7 @@ impl RemoteHostService {
         let delta = target_index as isize - current_idx as isize;
         let moved = rt
             .move_queued_prompt(chat_id, item_id, delta)
+            .await
             .map_err(chat_err)?;
 
         Ok(json!({ "moved": moved }))
@@ -44,7 +45,9 @@ impl RemoteHostService {
             ArtifactReviewAction::Dismiss => ArtifactStatus::Dismissed,
         };
 
-        let _ = rt.set_artifact_status(&chat_id, &artifact_id, target_status);
+        let _ = rt
+            .set_artifact_status(&chat_id, &artifact_id, target_status)
+            .await;
 
         let title = rt
             .chat_slots(&chat_id)
@@ -59,6 +62,7 @@ impl RemoteHostService {
         };
 
         rt.submit_prompt(&chat_id, prompt, Vec::new(), Vec::new())
+            .await
             .map_err(chat_err)?;
 
         ok_response()

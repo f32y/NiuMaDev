@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::InitialTranscriptWindow;
@@ -22,7 +23,9 @@ use super::{
     ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS,
     ResumeChatRequest, WriteCommit, new_local_chat_record,
 };
-use crate::active_chat::{ActiveChat, ActiveChatInit, initial_window_from_page};
+use crate::active_chat::{
+    ActiveChat, ActiveChatInit, AttachClientPayload, ProviderSyncPayload, initial_window_from_page,
+};
 use crate::agent_client::{
     ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, OpenSessionMode,
     OpenSessionRequest, ProviderTelemetryHandle, SharedAgentClient, build_workspace_roots,
@@ -726,31 +729,35 @@ impl ChatRuntime {
             let handle = self.resolve_tokio_handle();
             dormant.set_tokio_handle(handle);
 
-            dormant.sync_provider(
-                request.provider.id.clone(),
-                request.provider.ty(),
-                Some(Arc::clone(&self.thought_level_memory)),
-            );
-
-            if used_native_fork {
-                dormant.clear_pending_handoff();
+            let pending_handoff = if used_native_fork {
+                FieldPatch::Clear
             } else if let Some(digest) = imported_handoff_fallback {
-                dormant.set_pending_handoff(Some(digest));
-            }
+                FieldPatch::Set(digest)
+            } else {
+                FieldPatch::Unchanged
+            };
 
-            dormant.set_external_sync_monitoring_enabled(monitoring_enabled);
-            dormant.set_auto_allow_mcp_in_auto_mode(provider_auto_allow_mcp_in_auto_mode(
-                &request.provider,
-            ));
-
-            dormant.attach_client(
-                session_start.external_chat_id,
-                spawned.init_outcome.capabilities,
-                spawned.client,
-                spawned.events_rx,
-            );
-
-            dormant.apply_session_start_slots(session_start.config_options, session_start.commands);
+            dormant
+                .attach_client_with_payload(AttachClientPayload {
+                    external_chat_id: session_start.external_chat_id,
+                    capabilities: spawned.init_outcome.capabilities,
+                    client: spawned.client,
+                    events_rx: spawned.events_rx,
+                    provider_sync: Some(ProviderSyncPayload {
+                        provider_id: request.provider.id.clone(),
+                        provider_kind: request.provider.ty(),
+                        thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+                    }),
+                    pending_handoff,
+                    external_sync_monitoring: Some(monitoring_enabled),
+                    allow_local_watermark_sync: Some(allow_watermark_sync),
+                    auto_allow_mcp_in_auto_mode: Some(provider_auto_allow_mcp_in_auto_mode(
+                        &request.provider,
+                    )),
+                    config_options: session_start.config_options,
+                    commands: session_start.commands,
+                })
+                .await;
 
             dormant
         } else {
@@ -766,21 +773,23 @@ impl ChatRuntime {
                 ..ViewSlots::default()
             };
 
-            self.open_and_register_active_chat(
-                request.chat_id,
-                updated_record,
-                persisted_window,
-                initial_slots,
-                spawned.init_outcome.capabilities,
-                spawned.client,
-                spawned.events_rx,
-                &request.provider,
-                monitoring_enabled,
-            )
-            .await
-        };
+            let opened = self
+                .open_and_register_active_chat(
+                    request.chat_id,
+                    updated_record,
+                    persisted_window,
+                    initial_slots,
+                    spawned.init_outcome.capabilities,
+                    spawned.client,
+                    spawned.events_rx,
+                    &request.provider,
+                    monitoring_enabled,
+                )
+                .await;
+            opened.set_allow_local_external_watermark_sync(allow_watermark_sync);
 
-        active.set_allow_local_external_watermark_sync(allow_watermark_sync);
+            opened
+        };
 
         if external_was_up_to_date {
             active.record_local_external_write_and_followup(true).await;
@@ -818,7 +827,7 @@ impl ChatRuntime {
         page_size: Option<usize>,
     ) -> Result<(ChatSnapshot, broadcast::Receiver<ChatPatch>), ChatError> {
         if let Some(active) = self.get_active_chat(chat_id) {
-            return Ok(active.attach(page_size));
+            return Ok(active.attach(page_size).await);
         }
 
         let chat_id_read = chat_id.clone();
@@ -870,7 +879,7 @@ impl ChatRuntime {
         .await;
 
         let registered = self.register_dormant_if_absent(chat_id, dormant, true);
-        Ok(registered.attach(page_size))
+        Ok(registered.attach(page_size).await)
     }
 
     pub(super) fn chat_lifecycle_lock(&self, chat_id: &ChatId) -> Arc<AsyncMutex<()>> {

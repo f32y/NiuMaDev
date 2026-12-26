@@ -248,7 +248,9 @@ impl AutomationRunDispatcher for ChatRuntimeAutomationDispatcher {
             };
 
             let chat_id = active.chat_id();
-            active.submit_prompt(prompt_text, Vec::new(), Vec::new())?;
+            active
+                .submit_prompt(prompt_text, Vec::new(), Vec::new())
+                .await?;
 
             Ok(chat_id)
         })

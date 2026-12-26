@@ -262,12 +262,12 @@ impl SubagentCoordinator {
         }
     }
 
-    pub fn subscribe_events(&self) -> broadcast::Receiver<SubagentStreamEvent> {
-        self.events_tx.subscribe()
+    pub(crate) fn events_sender(&self) -> broadcast::Sender<SubagentStreamEvent> {
+        self.events_tx.clone()
     }
 
     /// Returns true if waking `subagent_id`'s hot stream should first rehydrate persisted items
-    /// from SQLite outside `ChatCore`'s lock.
+    /// from SQLite before mutating in-memory subagent state.
     pub fn needs_rehydration(&self, subagent_id: &SubagentId) -> bool {
         self.entries
             .get(subagent_id)

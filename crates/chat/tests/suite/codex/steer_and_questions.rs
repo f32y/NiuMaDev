@@ -39,6 +39,7 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
 
     runtime
         .submit_prompt(&chat_id, "async_question_mid_turn".into(), vec![], vec![])
+        .await
         .unwrap();
     let q_id = wait_for_question(&chat).await;
 
@@ -82,6 +83,7 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
     state.delay_steer_ack.store(true, Ordering::Relaxed);
     runtime
         .submit_prompt(&chat_id, "next".into(), vec![], vec![])
+        .await
         .unwrap();
     let (first, second) =
         tokio::join!(biased; answer(Some(json!("Friday"))), answer(Some(json!("Friday"))));
@@ -95,6 +97,7 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
 
     assert!(
         chat.attach(None)
+            .await
             .0
             .slots
             .pending_questions
@@ -124,6 +127,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 
     runtime
         .submit_prompt(&id, "async_question_mid_turn".into(), vec![], vec![])
+        .await
         .unwrap();
     let request = wait_for_question(&chat).await;
     let reopen = || runtime.reopen_async_question(&id, "async-mid-1");
@@ -145,7 +149,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         *state.reject_next_steer_error.lock() = Some("cannot steer".into());
         submit().await.unwrap();
 
-        let queued = chat.attach(None).0.slots.queued_prompts.unwrap();
+        let queued = chat.attach(None).await.0.slots.queued_prompts.unwrap();
         assert_eq!(queued.len(), 1);
         assert_eq!(
             queued[0].async_question_message_id.as_deref(),
@@ -153,7 +157,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         );
 
         assert_eq!(
-            reopen().unwrap_err().code(),
+            reopen().await.unwrap_err().code(),
             DomainErrorCode::AlreadyResolved
         );
         assert_eq!(
@@ -165,26 +169,28 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     };
 
     let item = queue_reply().await;
-    assert!(runtime.remove_queued_prompt(&id, &item.id).unwrap());
+    assert!(runtime.remove_queued_prompt(&id, &item.id).await.unwrap());
 
-    reopen().unwrap();
+    reopen().await.unwrap();
     let item = queue_reply().await;
     runtime
         .update_queued_prompt(&id, &item.id, item.text, vec![], vec![])
+        .await
         .unwrap();
     assert_eq!(
-        reopen().unwrap_err().code(),
+        reopen().await.unwrap_err().code(),
         DomainErrorCode::AlreadyResolved
     );
 
     runtime
         .update_queued_prompt(&id, &item.id, "replacement".into(), vec![], vec![])
+        .await
         .unwrap();
-    reopen().unwrap();
+    reopen().await.unwrap();
     runtime.clear_queue(&id).unwrap();
     queue_reply().await;
     runtime.clear_queue(&id).unwrap();
-    reopen().unwrap();
+    reopen().await.unwrap();
     let item = queue_reply().await;
 
     runtime
@@ -195,7 +201,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
     assert_eq!(
-        reopen().unwrap_err().code(),
+        reopen().await.unwrap_err().code(),
         DomainErrorCode::AlreadyResolved
     );
 
@@ -214,14 +220,14 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         .await
         .unwrap();
 
-    reopen().unwrap();
+    reopen().await.unwrap();
     assert_eq!(wait_for_question(&chat).await, request);
     runtime.shutdown().await;
 }
 
 async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
     wait_for_turn_count(chat, 2).await;
-    let snapshot = chat.attach(None).0;
+    let snapshot = chat.attach(None).await.0;
 
     let position = |predicate: &dyn Fn(&TranscriptItem) -> bool| {
         snapshot
@@ -261,6 +267,7 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
 
         runtime
             .submit_prompt(&id, "steerable_turn".into(), vec![], vec![])
+            .await
             .unwrap();
         wait_until("turn-1 steer waiter", DEFAULT_WAIT, || {
             state.turn_steer_waiters.lock().contains_key("turn-1")
@@ -268,13 +275,15 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
         .await;
         runtime
             .submit_prompt(&id, "next".into(), vec![], vec![])
+            .await
             .unwrap();
 
         if from_queue {
             runtime
                 .submit_prompt(&id, "steer".into(), vec![], vec![])
+                .await
                 .unwrap();
-            let snapshot = chat.attach(None).0;
+            let snapshot = chat.attach(None).await.0;
 
             let item = snapshot
                 .slots
@@ -320,10 +329,11 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit mid-turn async question");
 
     let q_id = wait_for_question(&chat).await;
-    let (snap, _) = chat.attach(None);
+    let (snap, _) = chat.attach(None).await;
 
     assert_eq!(
         snap.slots.phase,
@@ -372,6 +382,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     assert_eq!(
         runtime
             .reopen_async_question(&chat_id, "async-mid-1")
+            .await
             .unwrap_err()
             .code(),
         DomainErrorCode::AlreadyResolved
@@ -395,12 +406,13 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("submit after-turn async question");
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
-    let (after_snap, _) = chat.attach(None);
+    let (after_snap, _) = chat.attach(None).await;
 
     let after_q = after_snap
         .slots
@@ -419,7 +431,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         .await
         .expect("dismiss async question");
 
-    let (dismissed_snap, _) = chat.attach(None);
+    let (dismissed_snap, _) = chat.attach(None).await;
 
     assert!(
         dismissed_snap
@@ -443,6 +455,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     let chat = runtime.get_active_chat(&chat_id).unwrap();
     runtime
         .reopen_async_question(&chat_id, "async-after-1")
+        .await
         .expect("reopen async question");
     let reopened_id = wait_for_question(&chat).await;
     assert_eq!(reopened_id, "async-msg:async-after-1");
@@ -521,6 +534,7 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("start steerable turn");
 
     wait_for_assistant_contains(&chat, "Running steerable work").await;
@@ -558,12 +572,14 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
             Vec::new(),
             Vec::new(),
         )
+        .await
         .expect("start optional question turn");
 
     let opt_id = wait_for_question(&chat).await;
 
     let opt_prompt = chat
         .attach(None)
+        .await
         .0
         .slots
         .pending_questions

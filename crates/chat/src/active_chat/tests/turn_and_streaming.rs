@@ -5,15 +5,17 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmd_base::id::ToolCallId;
-use nmd_protocol::chat::{ToolCallStatus, ToolCallType};
+use nmd_protocol::chat::{
+    NoticeItem, NoticeLevel, NoticeType, ToolCallStatus, ToolCallType, TurnOutcome, TurnStatusItem,
+};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use super::super::*;
 use super::{ActiveChatHarness, immediate_reply_client, recv_phase_patch, user_msg_item};
 use crate::agent_client::{
-    BoxFuture, InlineImageSource, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
-    TurnUsageMetricsScope,
+    BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallUpdateData,
+    TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
 };
 use crate::test_support::{ScriptedAgentClient, TurnScript};
 
@@ -28,16 +30,17 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
         .open()
         .await;
     let active = opened.active;
-    let (_, mut patches) = active.attach(None);
+    let (_, mut patches) = active.attach(None).await;
 
     for turn in 1..=50u32 {
         let prompt = format!("turn-{turn}");
         active
             .submit_prompt(prompt.clone(), Vec::new(), Vec::new())
+            .await
             .expect("submit prompt");
         recv_phase_patch(&mut patches, ChatPhase::Ready).await;
 
-        let (snapshot, _) = active.attach(Some(256));
+        let (snapshot, _) = active.attach(Some(256)).await;
         let expected_len = (turn as usize) * 3;
 
         assert_eq!(
@@ -64,11 +67,13 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
         }
 
         let checkpoint = active
-            .core
-            .lock()
-            .turn_checkpoints
-            .get(&turn)
-            .and_then(|record| record.assistant_message_id.clone());
+            .with_supervisor_for_test(move |sup| {
+                sup.checkpoint
+                    .turn_checkpoints
+                    .get(&turn)
+                    .and_then(|record| record.assistant_message_id.clone())
+            })
+            .await;
 
         assert_eq!(
             checkpoint.as_deref(),
@@ -224,14 +229,15 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     fs::write(harness.dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
     let opened = harness.open().await;
     let active = opened.active;
-    let (_, mut patches) = active.attach(None);
+    let (_, mut patches) = active.attach(None).await;
 
     active
         .submit_prompt("Capture a screenshot".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit prompt");
     recv_phase_patch(&mut patches, ChatPhase::Ready).await;
 
-    let (snapshot, _) = active.attach(Some(32));
+    let (snapshot, _) = active.attach(Some(32)).await;
 
     let tool_item = snapshot
         .items
@@ -313,7 +319,7 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
         .open()
         .await;
     let active = opened.active;
-    let (initial_snap, mut patches) = active.attach(None);
+    let (initial_snap, mut patches) = active.attach(None).await;
 
     assert_eq!(
         initial_snap.slots.last_model_activity_at_ms,
@@ -323,11 +329,12 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
 
     active
         .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit prompt");
     recv_phase_patch(&mut patches, ChatPhase::Error).await;
 
     assert_eq!(
-        active.attach(None).0.slots.last_model_activity_at_ms,
+        active.attach(None).await.0.slots.last_model_activity_at_ms,
         Some(prior_ended_at_ms),
         "an error turn with no model output must not reset last_model_activity_at_ms"
     );
@@ -414,10 +421,11 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
 
     active
         .submit_prompt("Read Cargo.toml".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit");
 
     for _ in 0..80 {
-        let slots = active.attach(None).0.slots;
+        let slots = active.attach(None).await.0.slots;
 
         if slots.phase == ChatPhase::Ready
             && slots.turn_metrics.as_ref().is_some_and(|m| !m.streaming)
@@ -430,6 +438,7 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
 
     let settled = active
         .attach(None)
+        .await
         .0
         .slots
         .turn_metrics
@@ -503,6 +512,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     db_locked_rx.await.expect("db blocker acquired writer");
     active
         .submit_prompt("turn 2 prompt".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit prompt while db writer is busy");
     let turn_latch = timeout(Duration::from_secs(2), handle.next_latch())
         .await
@@ -518,7 +528,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     let mut settled = false;
 
     for _ in 0..50 {
-        if active.attach(None).0.slots.phase == ChatPhase::Ready {
+        if active.attach(None).await.0.slots.phase == ChatPhase::Ready {
             settled = true;
             break;
         }
@@ -556,22 +566,20 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
     let active = opened.active;
     assert!(!active.is_live());
 
-    // Both `is_live` and `set_coalesce_ms` must succeed without acquiring `core.lock()`.
-    {
-        let _guard = active.core.lock();
-        assert!(!active.is_live());
-        active.set_coalesce_ms(33);
-        assert_eq!(active.coalesce_ms.load(Ordering::Relaxed), 33);
-    }
+    active.set_coalesce_ms(33);
+    active.drain_pending_events().await;
+    assert_eq!(active.status_snapshot().coalesce_ms, 33);
 
     let (client, events_rx, handle) = immediate_reply_client();
 
-    active.attach_client(
-        ExternalChatId::from("ext-atomic"),
-        ClientCapabilities::default(),
-        client,
-        events_rx,
-    );
+    active
+        .attach_client(
+            ExternalChatId::from("ext-atomic"),
+            ClientCapabilities::default(),
+            client,
+            events_rx,
+        )
+        .await;
 
     assert!(active.is_live());
 
@@ -587,7 +595,7 @@ async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() 
     .await
     .expect("disconnect should clear is_live");
 
-    assert!(active.core.lock().client.is_none());
+    assert!(active.status_snapshot().client.is_none());
 }
 
 struct SequencePromptInjector {
@@ -667,6 +675,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     // Turn 1: invisible prefix prepended to PromptSubmission while transcript stays clean.
     active
         .submit_prompt("Hello bot".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 1");
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
@@ -679,7 +688,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
         assert_eq!(sent[0].title_prompt.as_deref(), Some("Hello bot"));
     }
 
-    let (snapshot, _) = active.attach(None);
+    let (snapshot, _) = active.attach(None).await;
 
     let user_texts: Vec<&str> = snapshot
         .items
@@ -695,6 +704,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     // Turn 2: None prefix leaves user text unchanged.
     active
         .submit_prompt("Second message".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 2");
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
@@ -708,6 +718,7 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
     // Turn 3: Failed turn reports TurnOutcome::Error to on_turn_finished.
     active
         .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 3");
     timeout(Duration::from_secs(2), settled_notify.notified())
         .await
@@ -737,24 +748,26 @@ async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
             .await;
     let active = opened.active;
 
-    {
-        let _guard = active.core.lock();
+    assert!(active.is_live());
+    assert_eq!(active.phase(), ChatPhase::Idle);
+    assert_eq!(active.provider_id(), ProviderId::from("claude"));
+    assert_eq!(active.provider_kind(), ProviderType::Claude);
+    assert_eq!(
+        active.external_chat_id(),
+        ExternalChatId::from("ext-chat-lockfree-status")
+    );
+    assert!(!active.is_queue_paused_by_error());
+    assert_eq!(active.transcript_item_count(), 0);
+    assert_eq!(active.last_item_id(), None);
+    assert_eq!(active.pending_handoff_text(), None);
+    assert!(active.process_trees().is_empty());
+    assert!(!active.is_likely_local_external_write(now_ms()));
+    assert_eq!(active.slots().phase, ChatPhase::Idle);
+    assert!(active.config_options().is_empty());
+    assert!(!active.capabilities().supports_rewind_conversation);
 
-        assert!(active.is_live());
-        assert_eq!(active.phase(), ChatPhase::Idle);
-        assert_eq!(active.provider_id(), ProviderId::from("claude"));
-        assert_eq!(active.provider_kind(), ProviderType::Claude);
-        assert_eq!(
-            active.external_chat_id(),
-            ExternalChatId::from("ext-chat-lockfree-status")
-        );
-        assert!(!active.is_queue_paused_by_error());
-        assert_eq!(active.transcript_item_count(), 0);
-        assert_eq!(active.last_item_id(), None);
-        assert_eq!(active.pending_handoff_text(), None);
-        assert!(active.process_trees().is_empty());
-        assert!(!active.is_likely_local_external_write(now_ms()));
-    }
+    let _ = active.estimate_memory_bytes();
+    let _sub_rx = active.subscribe_subagent_events();
 
     assert!(!handle.is_event_channel_closed());
     drop(active);
@@ -810,11 +823,12 @@ async fn partial_window_checkpoint_and_failure_preserve_older_rows_and_status_co
     let chat_id = ChatId::from("chat-partial-ckpt");
 
     assert_eq!(active.transcript_item_count(), 10);
-    assert!(active.full_items_if_complete().is_none());
+    assert!(active.full_items_if_complete().await.is_none());
 
-    let (_, mut patches) = active.attach(None);
+    let (_, mut patches) = active.attach(None).await;
     active
         .submit_prompt("turn 6".to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit turn 6");
     recv_phase_patch(&mut patches, ChatPhase::Ready).await;
 
@@ -827,13 +841,12 @@ async fn partial_window_checkpoint_and_failure_preserve_older_rows_and_status_co
         upserts: vec![(10, user_msg_item("u-6-retry", 6, "turn 6", 600))],
     };
 
-    active
-        .core
-        .lock()
-        .publisher
-        .restore_failed_persistence_plan(retry_plan);
-
-    let extracted_plan = active.core.lock().publisher.take_persistence_plan();
+    let extracted_plan = active
+        .with_supervisor_for_test(move |sup| {
+            sup.publisher.restore_failed_persistence_plan(retry_plan);
+            sup.publisher.take_persistence_plan()
+        })
+        .await;
 
     assert!(matches!(
         extracted_plan,
@@ -844,10 +857,11 @@ async fn partial_window_checkpoint_and_failure_preserve_older_rows_and_status_co
     ));
 
     active
-        .core
-        .lock()
-        .publisher
-        .restore_failed_persistence_plan(extracted_plan);
+        .with_supervisor_for_test(move |sup| {
+            sup.publisher
+                .restore_failed_persistence_plan(extracted_plan);
+        })
+        .await;
 
     active.checkpoint_to_storage().await;
 
@@ -935,7 +949,7 @@ async fn partial_window_rewind_handles_within_window_cross_boundary_and_empty_re
         Some("turn 5")
     );
     assert_eq!(active.transcript_item_count(), 8);
-    assert!(active.full_items_if_complete().is_none());
+    assert!(active.full_items_if_complete().await.is_none());
 
     let chat_read_1 = chat_id.clone();
 
@@ -961,7 +975,10 @@ async fn partial_window_rewind_handles_within_window_cross_boundary_and_empty_re
     );
     assert_eq!(active.transcript_item_count(), 2);
     assert_eq!(
-        active.full_items_if_complete().map(|items| items.len()),
+        active
+            .full_items_if_complete()
+            .await
+            .map(|items| items.len()),
         Some(2)
     );
 

@@ -51,11 +51,12 @@ pub async fn assert_driver_lifecycle_conformance(
     assert_eq!(chat.phase(), ChatPhase::Ready);
 
     chat.submit_prompt(first_prompt.clone(), Vec::new(), Vec::new())
+        .await
         .unwrap_or_else(|err| panic!("{driver_label}: submit turn 1 failed: {err}"));
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
-    let (snap1, _) = chat.attach(None);
+    let (snap1, _) = chat.attach(None).await;
 
     assert!(
         snap1.items.iter().any(|item| matches!(
@@ -91,7 +92,7 @@ pub async fn assert_driver_lifecycle_conformance(
     );
     wait_until_phase(&resumed, ChatPhase::Ready).await;
 
-    let (snap_resumed, _) = resumed.attach(None);
+    let (snap_resumed, _) = resumed.attach(None).await;
 
     assert!(
         snap_resumed.items.iter().any(|item| matches!(
@@ -103,11 +104,12 @@ pub async fn assert_driver_lifecycle_conformance(
 
     resumed
         .submit_prompt(second_prompt.clone(), Vec::new(), Vec::new())
+        .await
         .unwrap_or_else(|err| panic!("{driver_label}: submit turn 2 failed: {err}"));
     wait_for_turn_count(&resumed, 2).await;
     wait_until_phase(&resumed, ChatPhase::Ready).await;
 
-    let (snap2, _) = resumed.attach(None);
+    let (snap2, _) = resumed.attach(None).await;
 
     assert!(
         snap2.items.iter().any(|item| matches!(
@@ -214,15 +216,18 @@ pub async fn assert_slow_cancel_pauses_queue(
 
     runtime
         .submit_prompt(&chat_id, slow_prompt.to_string(), Vec::new(), Vec::new())
+        .await
         .expect("submit slow turn");
     wait_for_assistant_contains(chat, stream_needle).await;
 
     runtime
         .submit_prompt(&chat_id, queued_prompt.to_string(), Vec::new(), Vec::new())
+        .await
         .expect("queue follow-up");
 
     assert_eq!(
         chat.attach(None)
+            .await
             .0
             .slots
             .queued_prompts
@@ -235,7 +240,7 @@ pub async fn assert_slow_cancel_pauses_queue(
     wait_for_turn_count(chat, expected_turns).await;
     wait_until_phase(chat, ChatPhase::Ready).await;
 
-    let (snap, _) = chat.attach(None);
+    let (snap, _) = chat.attach(None).await;
     assert_eq!(snap.slots.queued_prompts.as_ref().map(Vec::len), Some(1));
     assert_eq!(
         snap.slots.queue_paused_reason,
