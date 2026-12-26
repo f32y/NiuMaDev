@@ -11,7 +11,7 @@ use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
     OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
-    normalize_chat_title,
+    TranscriptEvent, normalize_chat_title,
 };
 use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
@@ -839,9 +839,9 @@ impl AgentClient for DshClient {
                                 message: output_text,
                             });
                         } else if let Some(output_text) = output_text {
-                            let _ = self
-                                .events_tx
-                                .send(ClientEvent::AssistantTextDelta { delta: output_text });
+                            let _ = self.events_tx.send(ClientEvent::main_transcript(
+                                TranscriptEvent::AssistantTextDelta(output_text),
+                            ));
                         }
 
                         return Ok(PromptOutcome {

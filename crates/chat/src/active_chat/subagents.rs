@@ -13,6 +13,7 @@ use tokio::sync::broadcast;
 use tracing::warn;
 
 use super::background_tasks::upsert_background_task;
+use super::domain_events::SessionDomainEvent;
 use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::{ActiveChat, ChatCore, ReactiveSettleAction};
 use crate::agent_client::{SharedAgentClient, SubagentDelta};
@@ -249,6 +250,11 @@ impl ActiveChat {
 
             let now = now_ms();
             let main_turn = core.publisher.turn_counter();
+            let has_summary_patch = history.summary_patch.is_some();
+            let prev_terminal = core
+                .subagents
+                .get_summary(&subagent_id)
+                .is_some_and(|summary| summary.status.is_terminal());
 
             let ChatCore {
                 publisher,
@@ -268,6 +274,21 @@ impl ActiveChat {
 
             publisher.flush();
             let dirty = subagents.take_dirty_for_persist();
+
+            if has_summary_patch {
+                core.summary_dirty = true;
+
+                if let Some(summary) = snap.as_ref().map(|view| &view.summary)
+                    && !prev_terminal
+                    && summary.status.is_terminal()
+                {
+                    core.push_domain_event(SessionDomainEvent::SubagentSettled {
+                        subagent_id: summary.subagent_id.clone(),
+                        status: summary.status,
+                    });
+                }
+            }
+
             (snap, dirty)
         };
 
@@ -395,21 +416,31 @@ impl ActiveChat {
                 delta.can_stop = Some(false);
                 delta.current_operation = FieldPatch::Clear;
 
-                let ChatCore {
-                    publisher,
-                    subagents,
-                    ..
-                } = core;
+                let summary = {
+                    let ChatCore {
+                        publisher,
+                        subagents,
+                        ..
+                    } = core;
 
-                subagents.upsert(
-                    delta,
-                    main_turn,
-                    now,
-                    publisher,
-                    SubagentRehydration::NotNeeded,
-                );
+                    let summary = subagents.upsert(
+                        delta,
+                        main_turn,
+                        now,
+                        publisher,
+                        SubagentRehydration::NotNeeded,
+                    );
 
-                publisher.flush();
+                    publisher.flush();
+
+                    summary
+                };
+
+                core.summary_dirty = true;
+                core.push_domain_event(SessionDomainEvent::SubagentSettled {
+                    subagent_id: summary.subagent_id,
+                    status: summary.status,
+                });
             },
         )
         .await

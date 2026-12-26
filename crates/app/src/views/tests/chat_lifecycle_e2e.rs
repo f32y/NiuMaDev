@@ -496,9 +496,9 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             })
             .default_turn(|_| {
                 TurnScript::custom(|submission, tx| async move {
-                    let _ = tx.send(ClientEvent::AssistantTextDelta {
-                        delta: format!("ok: {}", submission.text),
-                    });
+                    let _ = tx.send(ClientEvent::main_transcript(
+                        TranscriptEvent::AssistantTextDelta(format!("ok: {}", submission.text)),
+                    ));
                     sleep(Duration::from_millis(15)).await;
 
                     Ok(PromptOutcome {
@@ -843,9 +843,9 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             let events_tx = self.events_tx.clone();
 
             Box::pin(async move {
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: format!("Echo: {}", submission.text),
-                });
+                let _ = events_tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta(format!("Echo: {}", submission.text)),
+                ));
 
                 Ok(PromptOutcome {
                     stop_reason: PromptStopReason::EndTurn,
@@ -1913,11 +1913,11 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "clicking open button must open SubagentSheet"
     );
 
-    tx.send(ClientEvent::SubagentTranscript {
-        subagent_id: SubagentId::from("provisional:t1"),
-        parent_subagent_id: None,
-        event: TranscriptEvent::AssistantTextDelta("Investigating auth module".to_string()),
-    })
+    tx.send(ClientEvent::subagent_transcript(
+        SubagentId::from("provisional:t1"),
+        None,
+        TranscriptEvent::AssistantTextDelta("Investigating auth module".to_string()),
+    ))
     .expect("send child delta");
 
     assert!(
@@ -1954,11 +1954,11 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     })
     .expect("send rebind");
 
-    tx.send(ClientEvent::SubagentTranscript {
-        subagent_id: SubagentId::from("agent-canon-1"),
-        parent_subagent_id: None,
-        event: TranscriptEvent::AssistantTextDelta(" and checking tokens.".to_string()),
-    })
+    tx.send(ClientEvent::subagent_transcript(
+        SubagentId::from("agent-canon-1"),
+        None,
+        TranscriptEvent::AssistantTextDelta(" and checking tokens.".to_string()),
+    ))
     .expect("send post-rebind delta");
 
     assert!(
@@ -2002,11 +2002,11 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     tx.send(ClientEvent::SubagentUpserted(grand_delta))
         .expect("send grandchild subagent");
 
-    tx.send(ClientEvent::SubagentTranscript {
-        subagent_id: SubagentId::from("grand-1"),
-        parent_subagent_id: Some(SubagentId::from("agent-canon-1")),
-        event: TranscriptEvent::AssistantTextDelta("Verified JWT signatures.".to_string()),
-    })
+    tx.send(ClientEvent::subagent_transcript(
+        SubagentId::from("grand-1"),
+        Some(SubagentId::from("agent-canon-1")),
+        TranscriptEvent::AssistantTextDelta("Verified JWT signatures.".to_string()),
+    ))
     .expect("send grandchild text");
 
     assert!(
@@ -2159,8 +2159,10 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     let tall_body: String = (0..60)
         .map(|i| format!("Long streaming status update paragraph #{i}\n\n"))
         .collect();
-    tx.send(ClientEvent::AssistantTextDelta { delta: tall_body })
-        .expect("send tall assistant text");
+    tx.send(ClientEvent::main_transcript(
+        TranscriptEvent::AssistantTextDelta(tall_body),
+    ))
+    .expect("send tall assistant text");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -2307,9 +2309,9 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                 call_log
                     .lock()
                     .push(format!("send_prompt:{}", submission.text));
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "ok".to_string(),
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta("ok".to_string()),
+                ));
 
                 Ok(PromptOutcome {
                     stop_reason: PromptStopReason::EndTurn,
@@ -2725,9 +2727,9 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
                 )
                 .expect("append working turn output");
 
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "Working on task...".to_string(),
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta("Working on task...".to_string()),
+                ));
                 let _ = release_rx.await;
 
                 Ok(PromptOutcome {

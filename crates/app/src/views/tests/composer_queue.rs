@@ -7,7 +7,7 @@ use gpui_tokio::Tokio;
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_chat::agent_client::{
     BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, PromptOutcome,
-    PromptStopReason, PromptSubmission,
+    PromptStopReason, PromptSubmission, TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::test_support::{
@@ -114,9 +114,9 @@ impl TestAgentClient for RecordingPrestartClient {
             call_log
                 .lock()
                 .push(format!("send_prompt:{}", submission.text));
-            let _ = tx.send(ClientEvent::AssistantTextDelta {
-                delta: "Working on request...".to_string(),
-            });
+            let _ = tx.send(ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta("Working on request...".to_string()),
+            ));
 
             if let Some(rx) = release_rx {
                 let _ = rx.await;
@@ -482,9 +482,9 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             ..ClientCapabilities::default()
         })
         .on_next_turn(TurnScript::HoldUntilLatch {
-            on_start: vec![ClientEvent::AssistantTextDelta {
-                delta: "holding...".to_string(),
-            }],
+            on_start: vec![ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta("holding...".to_string()),
+            )],
         })
         .default_turn(|sub| TurnScript::Reply(format!("done:{}", sub.text)))
         .build_factory();

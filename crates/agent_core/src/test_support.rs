@@ -15,7 +15,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest, PromptOutcome,
     PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, SharedAgentClient,
-    SteerOutcome,
+    SteerOutcome, TranscriptEvent,
 };
 use crate::error::ChatError;
 
@@ -933,7 +933,9 @@ impl TestAgentClient for ScriptedAgentClient {
                 })
             }),
             Some(TurnScript::Reply(text)) => {
-                self.emit_event(ClientEvent::AssistantTextDelta { delta: text });
+                self.emit_event(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta(text),
+                ));
 
                 Box::pin(async {
                     Ok(PromptOutcome {

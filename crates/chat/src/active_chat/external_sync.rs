@@ -161,10 +161,6 @@ impl ActiveChat {
         }
     }
 
-    pub(crate) fn claim_host_observer_slot(&self) -> bool {
-        !self.host_observer_attached.swap(true, Ordering::AcqRel)
-    }
-
     pub(super) fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
         SupervisorBoot::ensure_started(&self.supervisor_boot)
     }

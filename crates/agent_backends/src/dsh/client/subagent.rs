@@ -398,24 +398,21 @@ pub(super) fn spawn_child_follow_stream(
                         {
                             stream_tracker.adopt_snapshot_attempt(active_attempt, &updates);
                             let target = TranscriptTarget::Subagent {
-                                subagent_id: &subagent_id,
-                                parent_subagent_id: parent_subagent_id.as_ref(),
+                                subagent_id: subagent_id.clone(),
+                                parent_subagent_id: parent_subagent_id.clone(),
                             };
-                            emit_dsh_stream_updates(&events_tx, target, updates);
+                            emit_dsh_stream_updates(&events_tx, &target, updates);
                         }
                     }
                     Some("assistant-stream") => {
                         if let Some(inner) = frame.get("frame").and_then(Value::as_object)
                             && let Some(event) = stream_tracker.accept_stream_frame(inner)
                         {
-                            emit_transcript_event(
-                                &events_tx,
-                                TranscriptTarget::Subagent {
-                                    subagent_id: &subagent_id,
-                                    parent_subagent_id: parent_subagent_id.as_ref(),
-                                },
-                                event,
-                            );
+                            let target = TranscriptTarget::Subagent {
+                                subagent_id: subagent_id.clone(),
+                                parent_subagent_id: parent_subagent_id.clone(),
+                            };
+                            emit_transcript_event(&events_tx, &target, event);
                         }
                     }
                     Some("event") => {
@@ -525,8 +522,8 @@ pub(super) fn handle_child_session_event(
         }
         "user/message" | "assistant/message" | "tool/call" | "tool/result" => {
             let target = TranscriptTarget::Subagent {
-                subagent_id,
-                parent_subagent_id: parent_subagent_id.as_ref(),
+                subagent_id: subagent_id.clone(),
+                parent_subagent_id: parent_subagent_id.clone(),
             };
             let mut text_parts = Vec::new();
             let mut trigger_discovery = false;
@@ -536,7 +533,7 @@ pub(super) fn handle_child_session_event(
                 Some(stream_tracker),
                 tool_names,
                 true,
-                |ev| emit_transcript_event(events_tx, target, ev),
+                |ev| emit_transcript_event(events_tx, &target, ev),
                 |text| text_parts.push(text.to_string()),
                 |parsed| {
                     trigger_discovery |= is_dsh_subagent_tool_name(&parsed.name);
@@ -1039,12 +1036,8 @@ mod subagent_tests {
         });
 
         let snapshot_updates = vec![
-            ClientEvent::ThoughtTextDelta {
-                delta: "Resumed thought".to_string(),
-            },
-            ClientEvent::AssistantTextDelta {
-                delta: "Resumed answer".to_string(),
-            },
+            TranscriptEvent::ThoughtTextDelta("Resumed thought".to_string()),
+            TranscriptEvent::AssistantTextDelta("Resumed answer".to_string()),
         ];
         tracker.adopt_snapshot_attempt(active_attempt.as_object().unwrap(), &snapshot_updates);
 

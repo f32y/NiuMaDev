@@ -68,7 +68,7 @@ use crate::client_factory::{
 };
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
-use crate::host_events::{HostAttentionEvent, HostEvent, HostEventBus, spawn_chat_event_observer};
+use crate::host_events::{HostAttentionEvent, HostEvent, HostEventBus};
 use crate::mcp::builtin::SharedBuiltinToolProviders;
 use crate::mcp::{
     BotMcpContext, BuiltinMcpServer, BuiltinToolProvider, SharedMcpActorRunner, SharedMcpService,
@@ -459,7 +459,6 @@ impl ChatRuntime {
             *self.tokio_handle.lock() = Some(handle.clone());
             self.for_each_active_chat(|active| {
                 active.set_tokio_handle(Some(handle.clone()));
-                self.ensure_chat_event_observer(active, Some(handle.clone()));
             });
         }
 
@@ -757,24 +756,9 @@ impl ChatRuntime {
             .or_else(|| self.tokio_handle.lock().clone())
     }
 
-    fn ensure_chat_event_observer(
-        &self,
-        active: &Arc<ActiveChat>,
-        runtime_handle: Option<TokioHandle>,
-    ) {
-        let Some(handle) = runtime_handle.or_else(|| self.resolve_tokio_handle()) else {
-            return;
-        };
-
-        if active.claim_host_observer_slot() {
-            spawn_chat_event_observer(Arc::clone(active), self.host_events.clone(), Some(handle));
-        }
-    }
-
     fn register_active_chat(&self, chat_id: ChatId, active: Arc<ActiveChat>) {
         let handle = self.resolve_tokio_handle();
-        active.set_tokio_handle(handle.clone());
-        self.ensure_chat_event_observer(&active, handle);
+        active.set_tokio_handle(handle);
         self.active_chats.lock().insert(chat_id.clone(), active);
         self.emit_chat_summary_changed(&chat_id);
     }
@@ -2585,6 +2569,7 @@ mod tests {
             mcp_approvals: None,
             auto_allow_mcp_in_auto_mode: false,
             prompt_injector: None,
+            host_events: Some(runtime.host_events().clone()),
         };
         let active = ActiveChat::open(init).await;
         runtime.register_active_chat(chat_id.clone(), Arc::clone(&active));

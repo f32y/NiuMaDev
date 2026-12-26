@@ -323,15 +323,15 @@ impl ClaudeSubagentTracker {
         events.push(ClientEvent::SubagentUpserted(delta));
 
         if let Some(follow_up) = follow_up {
-            events.push(ClientEvent::SubagentTranscript {
+            events.push(ClientEvent::subagent_transcript(
                 subagent_id,
-                parent_subagent_id: resolved_parent,
-                event: TranscriptEvent::UserMessage {
+                resolved_parent,
+                TranscriptEvent::UserMessage {
                     text: follow_up,
                     images: Vec::new(),
                     created_at_ms: Some(now),
                 },
-            });
+            ));
         }
 
         events

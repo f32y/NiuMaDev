@@ -21,7 +21,7 @@ mod waterfall;
 use std::collections::HashSet;
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, PromptSubmission, TurnUsageMetricsSample, TurnUsageMetricsScope,
+    PromptSubmission, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block,
 };
 use nmd_agent_core::json_serde::{
@@ -601,7 +601,7 @@ pub fn extract_dsh_session_title(projections: &Value) -> Option<String> {
     primary.or(dto.title)
 }
 
-pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientEvent> {
+pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<TranscriptEvent> {
     let mut updates = Vec::new();
 
     for raw in records {
@@ -614,7 +614,7 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
                 if let Some(texts) = obj.get("texts").and_then(Value::as_array) {
                     let combined: String = texts.iter().filter_map(Value::as_str).collect();
                     if !combined.is_empty() {
-                        updates.push(ClientEvent::AssistantTextDelta { delta: combined });
+                        updates.push(TranscriptEvent::AssistantTextDelta(combined));
                     }
                 }
             }
@@ -622,7 +622,7 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
                 if let Some(texts) = obj.get("texts").and_then(Value::as_array) {
                     let combined: String = texts.iter().filter_map(Value::as_str).collect();
                     if !combined.is_empty() {
-                        updates.push(ClientEvent::ThoughtTextDelta { delta: combined });
+                        updates.push(TranscriptEvent::ThoughtTextDelta(combined));
                     }
                 }
             }
@@ -633,20 +633,16 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
                     let chunk_type = chunk.get("type").and_then(Value::as_str);
 
                     if let Some(image) = extract_inline_image_from_block(Some(chunk_val)) {
-                        updates.push(ClientEvent::AssistantImage(image));
+                        updates.push(TranscriptEvent::AssistantImage(image));
                     } else if let Some(text) = chunk
                         .get("text")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                     {
                         if chunk_type == Some("text-delta") {
-                            updates.push(ClientEvent::AssistantTextDelta {
-                                delta: text.to_string(),
-                            });
+                            updates.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
                         } else if chunk_type == Some("reasoning-delta") {
-                            updates.push(ClientEvent::ThoughtTextDelta {
-                                delta: text.to_string(),
-                            });
+                            updates.push(TranscriptEvent::ThoughtTextDelta(text.to_string()));
                         }
                     }
                 }

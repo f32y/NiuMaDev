@@ -560,7 +560,7 @@ pub(super) fn apply_follow_snapshot(
             .lock()
             .stream_tracker
             .adopt_snapshot_attempt(active_attempt, &updates);
-        emit_dsh_stream_updates(events_tx, TranscriptTarget::Main, updates);
+        emit_dsh_stream_updates(events_tx, &TranscriptTarget::Main, updates);
     }
 
     for job in server.get_session_jobs(session_id) {
@@ -736,15 +736,15 @@ impl DshAssistantStreamTracker {
     pub(super) fn adopt_snapshot_attempt(
         &mut self,
         active_attempt: &Map<String, Value>,
-        updates: &[ClientEvent],
+        updates: &[TranscriptEvent],
     ) {
         let mut coverage = StreamedMessageCoverage::default();
 
         for update in updates {
             match update {
-                ClientEvent::AssistantTextDelta { .. } => coverage.text = true,
-                ClientEvent::ThoughtTextDelta { .. } => coverage.thought = true,
-                ClientEvent::AssistantImage(_) => coverage.images = true,
+                TranscriptEvent::AssistantTextDelta(_) => coverage.text = true,
+                TranscriptEvent::ThoughtTextDelta(_) => coverage.thought = true,
+                TranscriptEvent::AssistantImage(_) => coverage.images = true,
                 _ => {}
             }
         }
@@ -918,7 +918,7 @@ impl DshAssistantStreamTracker {
 
 pub(super) fn extract_snapshot_active_attempt(
     snapshot: &Value,
-) -> Option<(&Map<String, Value>, Vec<ClientEvent>)> {
+) -> Option<(&Map<String, Value>, Vec<TranscriptEvent>)> {
     let active_attempt = snapshot
         .get("assistantStream")
         .and_then(|s| s.get("activeAttempt"))
@@ -932,29 +932,11 @@ pub(super) fn extract_snapshot_active_attempt(
 
 pub(super) fn emit_dsh_stream_updates(
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    target: TranscriptTarget<'_>,
-    updates: Vec<ClientEvent>,
+    target: &TranscriptTarget,
+    updates: Vec<TranscriptEvent>,
 ) {
     for update in updates {
-        let transcript = match update {
-            ClientEvent::AssistantTextDelta { delta } => {
-                Some(TranscriptEvent::AssistantTextDelta(delta))
-            }
-            ClientEvent::ThoughtTextDelta { delta } => {
-                Some(TranscriptEvent::ThoughtTextDelta(delta))
-            }
-            ClientEvent::AssistantImage(image) => Some(TranscriptEvent::AssistantImage(image)),
-            other => {
-                if matches!(target, TranscriptTarget::Main) {
-                    let _ = events_tx.send(other);
-                }
-                None
-            }
-        };
-
-        if let Some(ev) = transcript {
-            emit_transcript_event(events_tx, target, ev);
-        }
+        emit_transcript_event(events_tx, target, update);
     }
 }
 
@@ -1061,7 +1043,7 @@ pub(super) fn handle_assistant_stream_frame(
     let event = state.lock().stream_tracker.accept_stream_frame(frame);
 
     if let Some(event) = event {
-        emit_transcript_event(events_tx, TranscriptTarget::Main, event);
+        emit_transcript_event(events_tx, &TranscriptTarget::Main, event);
         return;
     }
 
@@ -1135,7 +1117,7 @@ pub(super) fn handle_session_event(
             dsh_assistant_message_events(
                 data,
                 already_streamed,
-                |ev| emit_transcript_event(events_tx, TranscriptTarget::Main, ev),
+                |ev| emit_transcript_event(events_tx, &TranscriptTarget::Main, ev),
                 |_| {},
             );
 
@@ -1150,7 +1132,7 @@ pub(super) fn handle_session_event(
 
                 emit_transcript_event(
                     events_tx,
-                    TranscriptTarget::Main,
+                    &TranscriptTarget::Main,
                     dsh_tool_call_started_event(parsed),
                 );
 
@@ -1169,7 +1151,7 @@ pub(super) fn handle_session_event(
                     .get(cid)
                     .map(|tc| tc.name.clone())
             }) {
-                emit_transcript_event(events_tx, TranscriptTarget::Main, ev);
+                emit_transcript_event(events_tx, &TranscriptTarget::Main, ev);
             }
         }
         "todo/write" => {

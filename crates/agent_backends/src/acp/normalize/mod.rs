@@ -16,8 +16,8 @@ mod tests;
 
 use agent_client_protocol::v1::schema as acp;
 use nmd_agent_core::agent_client::{
-    ClientEvent, TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
-    normalize_chat_title,
+    ClientEvent, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
+    extract_inline_image_from_block, normalize_chat_title,
 };
 use nmd_agent_core::drivers::is_elevated_permission_mode;
 use nmd_agent_core::json_serde::{
@@ -55,7 +55,9 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
     match kind {
         "agent_message_chunk" => {
             if let Some(image) = extract_inline_image_from_block(update.get("content")) {
-                return vec![ClientEvent::AssistantImage(image)];
+                return vec![ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantImage(image),
+                )];
             }
 
             let text = extract_content_block_text(update.get("content"));
@@ -63,7 +65,9 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![ClientEvent::AssistantTextDelta { delta: text }]
+                vec![ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta(text),
+                )]
             }
         }
         "agent_thought_chunk" => {
@@ -72,7 +76,9 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![ClientEvent::ThoughtTextDelta { delta: text }]
+                vec![ClientEvent::main_transcript(
+                    TranscriptEvent::ThoughtTextDelta(text),
+                )]
             }
         }
         "tool_call" => normalize_tool_call_started_with_meta(update),

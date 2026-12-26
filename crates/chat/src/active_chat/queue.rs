@@ -43,6 +43,7 @@ fn begin_cancel_for_steer(
     core.pending_steer = Some(item);
     core.publisher
         .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+    core.summary_dirty = true;
 
     if sync_queue {
         core.sync_queue_slots();
@@ -399,6 +400,7 @@ impl ActiveChat {
                 {
                     core.publisher
                         .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                    core.summary_dirty = true;
                 }
 
                 core.sync_queue_slots();

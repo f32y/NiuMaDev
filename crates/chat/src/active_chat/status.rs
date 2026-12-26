@@ -1,18 +1,21 @@
 //! Lock-free status snapshots published via `tokio::sync::watch` and RAII `CoreGuard`
 //! synchronization so every `ChatCore` mutation keeps hot readers lock-free and up to date.
 
+use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nmd_base::id::{ExternalChatId, ProviderId, TranscriptItemId};
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{ChatPhase, QueuePauseReason, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
 use parking_lot::MutexGuard;
 use tokio::sync::watch;
 
 use super::ChatCore;
+use super::domain_events::{SessionDomainEvent, emit_domain_event};
 use crate::agent_client::SharedAgentClient;
+use crate::host_events::HostEventBus;
 
 /// Lock-free status snapshot published by `ActiveChat` over `tokio::sync::watch`.
 /// High-frequency status, lifecycle, and observer reads borrow this without acquiring `core`.
@@ -134,18 +137,30 @@ fn compute_busy_for_external_sync(core: &ChatCore, phase: ChatPhase) -> bool {
 }
 
 /// RAII guard over `MutexGuard<'a, ChatCore>` that refreshes the lock-free `watch` snapshot
-/// automatically whenever `ChatCore` is mutated.
+/// and dispatches queued `SessionDomainEvent`s off-lock whenever `ChatCore` is mutated.
 pub(super) struct CoreGuard<'a> {
-    guard: MutexGuard<'a, ChatCore>,
+    guard: Option<MutexGuard<'a, ChatCore>>,
     status_tx: &'a watch::Sender<SessionStatusSnapshot>,
+    chat_id: &'a ChatId,
+    workspace_id: &'a WorkspaceId,
+    host_events: Option<&'a HostEventBus>,
 }
 
 impl<'a> CoreGuard<'a> {
     pub(super) fn new(
         guard: MutexGuard<'a, ChatCore>,
         status_tx: &'a watch::Sender<SessionStatusSnapshot>,
+        chat_id: &'a ChatId,
+        workspace_id: &'a WorkspaceId,
+        host_events: Option<&'a HostEventBus>,
     ) -> Self {
-        Self { guard, status_tx }
+        Self {
+            guard: Some(guard),
+            status_tx,
+            chat_id,
+            workspace_id,
+            host_events,
+        }
     }
 }
 
@@ -153,20 +168,56 @@ impl Deref for CoreGuard<'_> {
     type Target = ChatCore;
 
     fn deref(&self) -> &Self::Target {
-        &self.guard
+        self.guard.as_ref().expect("CoreGuard lock held until drop")
     }
 }
 
 impl DerefMut for CoreGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.guard
+        self.guard.as_mut().expect("CoreGuard lock held until drop")
     }
 }
 
 impl Drop for CoreGuard<'_> {
     fn drop(&mut self) {
+        let Some(mut guard) = self.guard.take() else {
+            return;
+        };
+
         self.status_tx
-            .send_if_modified(|snap| snap.sync_from(&self.guard));
+            .send_if_modified(|snap| snap.sync_from(&guard));
+
+        let summary_dirty = mem::take(&mut guard.summary_dirty);
+
+        let events = if guard.pending_domain_events.is_empty() {
+            Vec::new()
+        } else {
+            mem::take(&mut guard.pending_domain_events)
+        };
+
+        let title = if !events.is_empty() && self.host_events.is_some() {
+            guard.effective_title().to_string()
+        } else {
+            String::new()
+        };
+
+        drop(guard);
+
+        if let Some(bus) = self.host_events {
+            for event in events {
+                emit_domain_event(Some(bus), self.chat_id, self.workspace_id, &title, event);
+            }
+
+            if summary_dirty {
+                emit_domain_event(
+                    Some(bus),
+                    self.chat_id,
+                    self.workspace_id,
+                    &title,
+                    SessionDomainEvent::SummaryChanged,
+                );
+            }
+        }
     }
 }
 

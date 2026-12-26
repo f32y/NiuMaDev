@@ -1,7 +1,7 @@
 //! ACP tool call normalization, title/input extraction, output truncation, and diff parsing.
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, InlineImageSource, ToolCallUpdateData, TranscriptEvent,
+    ClientEvent, InlineImageSource, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
     extract_inline_image_from_block, extract_inline_images_from_value,
 };
 use nmd_agent_core::json_serde::{
@@ -25,9 +25,7 @@ use super::{
     MAX_TOOL_OUTPUT_CHARS, TRUNCATED_OUTPUT_PREFIX, extract_content_block_text,
     extract_update_steps_input,
 };
-use crate::acp::subagent_dialects::{
-    client_event_to_transcript_event, extract_meta_subagent_delta,
-};
+use crate::acp::subagent_dialects::extract_meta_subagent_delta;
 
 pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallType {
     raw.map(ToolCallType::parse).unwrap_or(ToolCallType::Other)
@@ -126,17 +124,16 @@ pub(super) fn normalize_tool_call_started_with_meta(
         return base_events;
     };
 
-    let subagent_id = delta.subagent_id.clone();
-    let parent_subagent_id = delta.parent_subagent_id.clone();
+    let subagent_target = TranscriptTarget::Subagent {
+        subagent_id: delta.subagent_id.clone(),
+        parent_subagent_id: delta.parent_subagent_id.clone(),
+    };
     let mut out = vec![ClientEvent::SubagentUpserted(delta)];
 
-    for event in base_events {
-        if let Some(transcript_event) = client_event_to_transcript_event(event) {
-            out.push(ClientEvent::SubagentTranscript {
-                subagent_id: subagent_id.clone(),
-                parent_subagent_id: parent_subagent_id.clone(),
-                event: transcript_event,
-            });
+    for mut event in base_events {
+        if let ClientEvent::Transcript { target, .. } = &mut event {
+            *target = subagent_target.clone();
+            out.push(event);
         }
     }
 
@@ -153,7 +150,9 @@ pub(super) fn normalize_tool_call_update_with_meta(
     let meta = update.get("_meta").and_then(Value::as_object);
 
     let Some(delta) = extract_meta_subagent_delta(meta) else {
-        return vec![ClientEvent::ToolCallUpdated(data)];
+        return vec![ClientEvent::main_transcript(
+            TranscriptEvent::ToolCallUpdated(data),
+        )];
     };
 
     let subagent_id = delta.subagent_id.clone();
@@ -161,11 +160,11 @@ pub(super) fn normalize_tool_call_update_with_meta(
 
     vec![
         ClientEvent::SubagentUpserted(delta),
-        ClientEvent::SubagentTranscript {
+        ClientEvent::subagent_transcript(
             subagent_id,
             parent_subagent_id,
-            event: TranscriptEvent::ToolCallUpdated(data),
-        },
+            TranscriptEvent::ToolCallUpdated(data),
+        ),
     ]
 }
 
@@ -203,15 +202,17 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
     let status = normalize_tool_status(dto.status.as_deref());
     let locations = normalize_tool_locations(update.get("locations"));
 
-    let mut events = vec![ClientEvent::ToolCallStarted {
-        tool_call_id: ToolCallId::from(tool_call_id),
-        name: name.clone(),
-        title: title.clone(),
-        tool_kind,
-        status,
-        locations: locations.clone(),
-        input_text: input_text.clone(),
-    }];
+    let mut events = vec![ClientEvent::main_transcript(
+        TranscriptEvent::ToolCallStarted {
+            tool_call_id: ToolCallId::from(tool_call_id),
+            name: name.clone(),
+            title: title.clone(),
+            tool_kind,
+            status,
+            locations: locations.clone(),
+            input_text: input_text.clone(),
+        },
+    )];
 
     let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
     let detected_artifact =
@@ -222,19 +223,21 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
         || !extracted.images.is_empty()
         || extracted.exit_code.is_some()
     {
-        events.push(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-            tool_call_id: ToolCallId::from(tool_call_id),
-            name: Some(name),
-            title: Some(title),
-            tool_type: Some(tool_kind),
-            status: Some(status),
-            locations,
-            diffs: extracted.diffs,
-            images: extracted.images,
-            input_text,
-            output_text: extracted.output_text,
-            exit_code: extracted.exit_code,
-        }));
+        events.push(ClientEvent::main_transcript(
+            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from(tool_call_id),
+                name: Some(name),
+                title: Some(title),
+                tool_type: Some(tool_kind),
+                status: Some(status),
+                locations,
+                diffs: extracted.diffs,
+                images: extracted.images,
+                input_text,
+                output_text: extracted.output_text,
+                exit_code: extracted.exit_code,
+            }),
+        ));
     }
 
     if let Some(artifact) = detected_artifact {

@@ -8,6 +8,7 @@ use nmd_protocol::chat::{
     BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
 
+use super::domain_events::SessionDomainEvent;
 use super::{BackgroundTaskSlot, ChatCore};
 use crate::agent_client::ArtifactUpsertData;
 
@@ -54,6 +55,7 @@ impl ChatCore {
             .collect();
         self.publisher
             .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+        self.summary_dirty = true;
     }
 
     pub(super) fn rebuild_background_task_indices(&mut self) {
@@ -289,8 +291,21 @@ pub(super) fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now
     }
 
     if item.artifact_type == ArtifactType::Plan {
+        if item.request_feedback && item.status == ArtifactStatus::AwaitingReview {
+            if core.last_notified_review_artifact.as_deref() != Some(item.artifact_id.as_str()) {
+                core.last_notified_review_artifact = Some(item.artifact_id.clone());
+                core.push_domain_event(SessionDomainEvent::ArtifactReviewRequested {
+                    artifact_id: item.artifact_id.clone(),
+                    title: item.title.clone(),
+                });
+            }
+        } else {
+            core.last_notified_review_artifact = None;
+        }
+
         core.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(item)));
+        core.summary_dirty = true;
     }
 }
 
@@ -360,7 +375,13 @@ pub(super) fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status
     {
         let mut updated = latest;
         updated.status = target_status;
+
+        if target_status != ArtifactStatus::AwaitingReview {
+            core.last_notified_review_artifact = None;
+        }
+
         core.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
+        core.summary_dirty = true;
     }
 }

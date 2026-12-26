@@ -10,7 +10,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{
     ChatId, ExternalChatId, ProviderId, TerminalProfileId, TranscriptItemId, WorkspaceId,
 };
-use nmd_chat::agent_client::{ClientEvent, PromptOutcome, PromptStopReason};
+use nmd_chat::agent_client::{ClientEvent, PromptOutcome, PromptStopReason, TranscriptEvent};
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
 use nmd_chat_ui::PreparedRow;
 use nmd_protocol::chat::{
@@ -1683,9 +1683,9 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
     let (factory, client_handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::EmitAndFinish(
             vec![
-                ClientEvent::AssistantTextDelta {
-                    delta: "Reply 0".to_string(),
-                },
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "Reply 0".to_string(),
+                )),
                 ClientEvent::SessionInfoUpdated {
                     title: Some("Refactor Auth Middleware".to_string()),
                     updated_at_ms: None,
@@ -1698,9 +1698,9 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
         ))
         .on_next_turn(TurnScript::EmitAndFinish(
             vec![
-                ClientEvent::AssistantTextDelta {
-                    delta: "Reply 1".to_string(),
-                },
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "Reply 1".to_string(),
+                )),
                 ClientEvent::SessionInfoUpdated {
                     title: Some("Harness Late Override".to_string()),
                     updated_at_ms: None,

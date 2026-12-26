@@ -30,6 +30,7 @@ impl ActiveChat {
             if core.publisher.slots().title != effective {
                 core.publisher
                     .replace_slot(ViewSlotPatch::Title(effective.clone()));
+                core.summary_dirty = true;
                 core.publisher.flush();
             }
 

@@ -11,7 +11,7 @@ use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_chat::agent_client::{
     BoxFuture, ChatSessionStart, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-    SharedAgentClient,
+    SharedAgentClient, TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::test_support::{
@@ -3904,18 +3904,21 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
 
                 async move {
                     if submission.text == "hold_turn" {
-                        let _ = tx.send(ClientEvent::AssistantTextDelta {
-                            delta: "holding...".to_string(),
-                        });
+                        let _ = tx.send(ClientEvent::main_transcript(
+                            TranscriptEvent::AssistantTextDelta("holding...".to_string()),
+                        ));
                         let rx = signal.lock().take();
 
                         if let Some(rx) = rx {
                             let _ = rx.await;
                         }
                     } else {
-                        let _ = tx.send(ClientEvent::AssistantTextDelta {
-                            delta: format!("done:{}", submission.text),
-                        });
+                        let _ = tx.send(ClientEvent::main_transcript(
+                            TranscriptEvent::AssistantTextDelta(format!(
+                                "done:{}",
+                                submission.text
+                            )),
+                        ));
                     }
 
                     Ok(PromptOutcome {

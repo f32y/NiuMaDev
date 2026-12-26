@@ -1031,7 +1031,7 @@ mod tests {
 
     #[test]
     fn untyped_notification_handles_elicitation_complete_and_opencode_child_updates() {
-        use nmd_agent_core::agent_client::TranscriptEvent;
+        use nmd_agent_core::agent_client::{TranscriptEvent, TranscriptTarget};
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let shared = Mutex::new(AcpSharedState::default());
@@ -1084,10 +1084,9 @@ mod tests {
 
         assert!(matches!(
             rx.try_recv().expect("opencode subagent transcript"),
-            ClientEvent::SubagentTranscript {
-                subagent_id,
+            ClientEvent::Transcript {
+                target: TranscriptTarget::Subagent { subagent_id, .. },
                 event: TranscriptEvent::AssistantTextDelta(text),
-                ..
             } if subagent_id.as_str() == "oc-child-1" && text == "Checking files"
         ));
     }

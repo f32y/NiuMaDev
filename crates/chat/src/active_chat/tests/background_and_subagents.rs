@@ -37,9 +37,11 @@ impl TestAgentClient for BackgroundTurnClient {
                 is_daemon,
             )));
 
-            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                delta: "Waiting for background task to finish...".to_string(),
-            });
+            let _ = events_tx.send(ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta(
+                    "Waiting for background task to finish...".to_string(),
+                ),
+            ));
 
             Ok(PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -88,9 +90,9 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
     )));
 
     sleep(Duration::from_millis(30)).await;
-    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-        delta: "All tests passed!".to_string(),
-    });
+    let _ = events_tx.send(ClientEvent::main_transcript(
+        TranscriptEvent::AssistantTextDelta("All tests passed!".to_string()),
+    ));
     sleep(Duration::from_millis(50)).await;
 
     assert_eq!(

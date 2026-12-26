@@ -1,4 +1,4 @@
-use nmd_agent_core::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
+use nmd_agent_core::agent_client::{ClientEvent, SubagentDelta, TranscriptTarget};
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
 use nmd_agent_core::utils::extract_str_any;
@@ -233,7 +233,7 @@ pub fn extract_meta_subagent_delta(meta: Option<&Map<String, Value>>) -> Option<
 }
 
 /// Normalizes OpenCode `opencode/session/child_update` and `session/child_update` notifications
-/// into `SubagentUpserted` and `SubagentTranscript` events.
+/// into `SubagentUpserted` and targeted `Transcript` events.
 pub fn normalize_opencode_child_update(
     params: &Value,
     inner_events: Vec<ClientEvent>,
@@ -293,44 +293,17 @@ pub fn normalize_opencode_child_update(
         out.push(ClientEvent::SubagentUpserted(delta));
     }
 
-    for event in inner_events {
-        if let Some(transcript_event) = client_event_to_transcript_event(event) {
-            out.push(ClientEvent::SubagentTranscript {
-                subagent_id: subagent_id.clone(),
-                parent_subagent_id: parent_subagent_id.clone(),
-                event: transcript_event,
-            });
+    let subagent_target = TranscriptTarget::Subagent {
+        subagent_id,
+        parent_subagent_id,
+    };
+
+    for mut event in inner_events {
+        if let ClientEvent::Transcript { target, .. } = &mut event {
+            *target = subagent_target.clone();
+            out.push(event);
         }
     }
 
     out
-}
-
-pub fn client_event_to_transcript_event(event: ClientEvent) -> Option<TranscriptEvent> {
-    match event {
-        ClientEvent::AssistantTextDelta { delta } => {
-            Some(TranscriptEvent::AssistantTextDelta(delta))
-        }
-        ClientEvent::AssistantImage(image) => Some(TranscriptEvent::AssistantImage(image)),
-        ClientEvent::ThoughtTextDelta { delta } => Some(TranscriptEvent::ThoughtTextDelta(delta)),
-        ClientEvent::ToolCallStarted {
-            tool_call_id,
-            name,
-            title,
-            tool_kind,
-            status,
-            locations,
-            input_text,
-        } => Some(TranscriptEvent::ToolCallStarted {
-            tool_call_id,
-            name,
-            title,
-            tool_kind,
-            status,
-            locations,
-            input_text,
-        }),
-        ClientEvent::ToolCallUpdated(data) => Some(TranscriptEvent::ToolCallUpdated(data)),
-        _ => None,
-    }
 }

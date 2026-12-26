@@ -1,12 +1,11 @@
 //! `ClientEvent` dispatch decomposed by domain (transcript, session metadata, subagents/background
 //! tasks, and interactive prompts) and driven inline by `SessionSupervisorActor`.
 
-use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use gpui_tokio::spawn_blocking;
-use nmd_base::id::{ChatId, TranscriptItemId};
+use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, BackgroundTaskStatus, BlobRef, ChatPhase,
     NoticeItem, NoticeLevel, NoticeType, PermissionOptionType, SubagentStatus, TranscriptItem,
@@ -18,14 +17,18 @@ use uuid::Uuid;
 use super::background_tasks::{rebind_background_task, upsert_artifact, upsert_background_task};
 use super::checkpoint::apply_metrics_update;
 use super::config::extract_selected_model_and_thought;
+use super::domain_events::{
+    SessionDomainEvent, extract_latest_turn_assistant_text, question_attention_body,
+};
 use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::interactions::{PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl};
 use super::supervisor::{SupervisorCmd, SupervisorLocal};
 use super::{ActiveChat, ChatCore, REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
 use crate::agent_client::{
-    ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TurnCheckpointType,
-    normalize_chat_title,
+    ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TranscriptTarget,
+    TurnCheckpointType, normalize_chat_title,
 };
+use crate::host_events::HostAttentionType;
 use crate::mcp_approvals::{find_native_mcp_allow_option_id, inject_client_mcp_permission_options};
 use crate::subagent_coordinator::SubagentRehydration;
 use crate::time::now_ms;
@@ -147,6 +150,7 @@ impl ActiveChat {
                     .db
                     .write(move |db| db.update_chat_auto_title(&chat_id, &title, ts))
                     .await;
+                self.emit_summary_changed();
             }
 
             self.maybe_schedule_idle_watermark_followup(local).await;
@@ -155,13 +159,7 @@ impl ActiveChat {
 
     async fn persist_event_images(&self, event: &mut ClientEvent) -> Vec<BlobRef> {
         let raw_images = match event {
-            ClientEvent::AssistantImage(source) => vec![source.clone()],
-            ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
-                mem::take(&mut update.images)
-            }
-            ClientEvent::SubagentTranscript { event: inner, .. } => {
-                take_transcript_event_images(inner)
-            }
+            ClientEvent::Transcript { event: inner, .. } => take_transcript_event_images(inner),
             _ => Vec::new(),
         };
 
@@ -191,7 +189,10 @@ impl ActiveChat {
                 self.rehydrate_subagent_window_if_needed(&delta.subagent_id, true)
                     .await
             }
-            ClientEvent::SubagentTranscript { subagent_id, .. } => {
+            ClientEvent::Transcript {
+                target: TranscriptTarget::Subagent { subagent_id, .. },
+                ..
+            } => {
                 self.rehydrate_subagent_window_if_needed(subagent_id, false)
                     .await
             }
@@ -251,14 +252,37 @@ fn dispatch_client_event(
     effects: &mut EventEffects,
 ) {
     match event {
-        ClientEvent::AssistantTextDelta { .. }
-        | ClientEvent::AssistantImage(_)
-        | ClientEvent::ThoughtTextDelta { .. }
-        | ClientEvent::ToolInputDelta { .. }
-        | ClientEvent::ToolCallStarted { .. }
-        | ClientEvent::ToolCallUpdated(_)
-        | ClientEvent::ContextCompacted { .. } => {
+        ClientEvent::Transcript {
+            target: TranscriptTarget::Main,
+            event,
+        } => {
             apply_transcript_event(core, event, persisted_images, now, effects);
+        }
+        ClientEvent::Transcript {
+            target:
+                TranscriptTarget::Subagent {
+                    subagent_id,
+                    parent_subagent_id,
+                },
+            event,
+        } => {
+            apply_subagent_transcript_event(
+                core,
+                subagent_id,
+                parent_subagent_id,
+                event,
+                persisted_images,
+                subagent_rehydration,
+                now,
+                effects,
+            );
+        }
+        ClientEvent::ToolInputDelta { delta } => {
+            let metrics_update = core.metrics_tracker.record_tool_input_chunk(&delta, now);
+            apply_metrics_update(core, metrics_update, &mut effects.flush_immediately);
+        }
+        ClientEvent::ContextCompacted { message } => {
+            apply_context_compacted(core, message, now, effects);
         }
         ClientEvent::PlanUpdated(_)
         | ClientEvent::ArtifactUpserted(_)
@@ -274,18 +298,10 @@ fn dispatch_client_event(
             apply_session_meta_event(core, chat_id, event, now, effects);
         }
         ClientEvent::SubagentUpserted(_)
-        | ClientEvent::SubagentTranscript { .. }
         | ClientEvent::SubagentRebound { .. }
         | ClientEvent::BackgroundTaskUpserted(_)
         | ClientEvent::BackgroundTaskRebound { .. } => {
-            apply_subagent_and_bg_event(
-                core,
-                event,
-                persisted_images,
-                subagent_rehydration,
-                now,
-                effects,
-            );
+            apply_subagent_and_bg_event(core, event, subagent_rehydration, now, effects);
         }
         ClientEvent::PermissionRequested { .. }
         | ClientEvent::QuestionRequested { .. }
@@ -303,132 +319,138 @@ fn dispatch_client_event(
 
 fn apply_transcript_event(
     core: &mut ChatCore,
-    event: ClientEvent,
+    event: TranscriptEvent,
     persisted_images: Vec<BlobRef>,
     now: u64,
     effects: &mut EventEffects,
 ) {
-    match event {
-        ClientEvent::AssistantTextDelta { delta } => {
+    if matches!(
+        event,
+        TranscriptEvent::UserMessage { .. } | TranscriptEvent::Notice { .. }
+    ) {
+        return;
+    }
+
+    if matches!(event, TranscriptEvent::AssistantImage(_)) && persisted_images.is_empty() {
+        return;
+    }
+
+    let is_tool = matches!(
+        event,
+        TranscriptEvent::ToolCallStarted { .. } | TranscriptEvent::ToolCallUpdated(_)
+    );
+
+    match &event {
+        TranscriptEvent::AssistantTextDelta(delta) => {
             effects.reactive_settle_action =
                 core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
+            let metrics_update = core.metrics_tracker.record_model_text_chunk(delta, now);
             apply_metrics_update(core, metrics_update, &mut effects.flush_immediately);
-
-            let outcome = core.publisher.apply_event(
-                TranscriptEvent::AssistantTextDelta(delta),
-                Vec::new(),
-                now,
-            );
-            effects.merge_reducer_outcome(outcome);
         }
-        ClientEvent::AssistantImage(source) => {
-            if !persisted_images.is_empty() {
-                effects.reactive_settle_action =
-                    core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-
-                let outcome = core.publisher.apply_event(
-                    TranscriptEvent::AssistantImage(source),
-                    persisted_images,
-                    now,
-                );
-                effects.merge_reducer_outcome(outcome);
-            }
-        }
-        ClientEvent::ThoughtTextDelta { delta } => {
+        TranscriptEvent::AssistantImage(_) => {
             effects.reactive_settle_action =
                 core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            let metrics_update = core.metrics_tracker.record_thought_text_chunk(&delta, now);
-            apply_metrics_update(core, metrics_update, &mut effects.flush_immediately);
-
-            let outcome = core.publisher.apply_event(
-                TranscriptEvent::ThoughtTextDelta(delta),
-                Vec::new(),
-                now,
-            );
-            effects.merge_reducer_outcome(outcome);
         }
-        ClientEvent::ToolInputDelta { delta } => {
-            let metrics_update = core.metrics_tracker.record_tool_input_chunk(&delta, now);
+        TranscriptEvent::ThoughtTextDelta(delta) => {
+            effects.reactive_settle_action =
+                core.note_reactive_model_activity(now, &mut effects.flush_immediately);
+            let metrics_update = core.metrics_tracker.record_thought_text_chunk(delta, now);
             apply_metrics_update(core, metrics_update, &mut effects.flush_immediately);
         }
-        ClientEvent::ToolCallStarted {
-            tool_call_id,
-            name,
-            title,
-            tool_kind,
-            status,
-            locations,
-            input_text,
-        } => {
+        TranscriptEvent::ToolCallStarted { .. } => {
             let metrics_update = core.metrics_tracker.record_tool_call_activity(now);
             apply_metrics_update(core, metrics_update, &mut effects.flush_immediately);
-
-            let outcome = core.publisher.apply_event(
-                TranscriptEvent::ToolCallStarted {
-                    tool_call_id,
-                    name,
-                    title,
-                    tool_kind,
-                    status,
-                    locations,
-                    input_text,
-                },
-                Vec::new(),
-                now,
-            );
-
-            core.sync_metrics_external_wait(now);
-            effects.reactive_settle_action =
-                core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            effects.merge_reducer_outcome(outcome);
         }
-        ClientEvent::ToolCallUpdated(update) => {
-            let outcome = core.publisher.apply_event(
-                TranscriptEvent::ToolCallUpdated(update),
-                persisted_images,
-                now,
-            );
-
-            core.sync_metrics_external_wait(now);
-            effects.reactive_settle_action =
-                core.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            effects.merge_reducer_outcome(outcome);
-        }
-        ClientEvent::ContextCompacted { message } => {
-            core.publisher.finish_streaming_blocks();
-            let turn = core.publisher.turn_counter().max(1);
-
-            let already_trailing_compacted = matches!(
-                core.publisher.items().last(),
-                Some(TranscriptItem::Notice(notice))
-                    if notice.notice_type == NoticeType::ContextCompacted && notice.turn == turn
-            );
-
-            if !already_trailing_compacted {
-                let text = message
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                    .unwrap_or("Conversation compacted")
-                    .to_string();
-
-                core.publisher
-                    .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
-                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                        turn,
-                        level: NoticeLevel::Info,
-                        notice_type: NoticeType::ContextCompacted,
-                        message: text,
-                        created_at_ms: now,
-                    })));
-
-                effects.flush_immediately = true;
-                effects.checkpoint_needed = true;
-            }
-        }
-        _ => {}
+        TranscriptEvent::ToolCallUpdated(_)
+        | TranscriptEvent::UserMessage { .. }
+        | TranscriptEvent::Notice { .. } => {}
     }
+
+    let outcome = core.publisher.apply_event(event, persisted_images, now);
+
+    if is_tool {
+        core.sync_metrics_external_wait(now);
+        effects.reactive_settle_action =
+            core.note_reactive_model_activity(now, &mut effects.flush_immediately);
+    }
+
+    effects.merge_reducer_outcome(outcome);
+}
+
+fn apply_context_compacted(
+    core: &mut ChatCore,
+    message: Option<String>,
+    now: u64,
+    effects: &mut EventEffects,
+) {
+    core.publisher.finish_streaming_blocks();
+    let turn = core.publisher.turn_counter().max(1);
+
+    let already_trailing_compacted = matches!(
+        core.publisher.items().last(),
+        Some(TranscriptItem::Notice(notice))
+            if notice.notice_type == NoticeType::ContextCompacted && notice.turn == turn
+    );
+
+    if !already_trailing_compacted {
+        let text = message
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .unwrap_or("Conversation compacted")
+            .to_string();
+
+        core.publisher
+            .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
+                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                turn,
+                level: NoticeLevel::Info,
+                notice_type: NoticeType::ContextCompacted,
+                message: text,
+                created_at_ms: now,
+            })));
+
+        effects.flush_immediately = true;
+        effects.checkpoint_needed = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_subagent_transcript_event(
+    core: &mut ChatCore,
+    subagent_id: SubagentId,
+    parent_subagent_id: Option<SubagentId>,
+    event: TranscriptEvent,
+    persisted_images: Vec<BlobRef>,
+    subagent_rehydration: SubagentRehydration,
+    now: u64,
+    effects: &mut EventEffects,
+) {
+    let main_turn = core.publisher.turn_counter();
+    let is_new_subagent = core.subagents.get_summary(&subagent_id).is_none();
+
+    let ChatCore {
+        publisher,
+        subagents,
+        ..
+    } = core;
+
+    subagents.apply_transcript_event(
+        &subagent_id,
+        parent_subagent_id,
+        event,
+        persisted_images,
+        main_turn,
+        now,
+        publisher,
+        subagent_rehydration,
+    );
+
+    if is_new_subagent {
+        core.summary_dirty = true;
+    }
+
+    effects.schedule_coalesced_flush = true;
 }
 
 fn apply_session_meta_event(
@@ -442,6 +464,7 @@ fn apply_session_meta_event(
         ClientEvent::PlanUpdated(steps) => {
             core.turn_plan_updated = !steps.is_empty();
             core.publisher.replace_slot(ViewSlotPatch::Plan(steps));
+            core.summary_dirty = true;
             effects.flush_immediately = true;
         }
         ClientEvent::ArtifactUpserted(artifact) => {
@@ -496,6 +519,7 @@ fn apply_session_meta_event(
                 if core.custom_title.is_none() && core.publisher.slots().title != normalized {
                     core.publisher
                         .replace_slot(ViewSlotPatch::Title(normalized.clone()));
+                    core.summary_dirty = true;
                     effects.flush_immediately = true;
                 }
 
@@ -556,7 +580,6 @@ fn apply_session_meta_event(
 fn apply_subagent_and_bg_event(
     core: &mut ChatCore,
     event: ClientEvent,
-    persisted_images: Vec<BlobRef>,
     subagent_rehydration: SubagentRehydration,
     now: u64,
     effects: &mut EventEffects,
@@ -564,46 +587,35 @@ fn apply_subagent_and_bg_event(
     match event {
         ClientEvent::SubagentUpserted(delta) => {
             let is_terminal = delta.status.is_some_and(SubagentStatus::is_terminal);
+            let prev_terminal = core
+                .subagents
+                .get_summary(&delta.subagent_id)
+                .is_some_and(|summary| summary.status.is_terminal());
             let main_turn = core.publisher.turn_counter();
 
-            let ChatCore {
-                publisher,
-                subagents,
-                ..
-            } = core;
-            subagents.upsert(delta, main_turn, now, publisher, subagent_rehydration);
+            let summary = {
+                let ChatCore {
+                    publisher,
+                    subagents,
+                    ..
+                } = core;
+                subagents.upsert(delta, main_turn, now, publisher, subagent_rehydration)
+            };
+
+            core.summary_dirty = true;
+
+            if !prev_terminal && summary.status.is_terminal() {
+                core.push_domain_event(SessionDomainEvent::SubagentSettled {
+                    subagent_id: summary.subagent_id,
+                    status: summary.status,
+                });
+            }
 
             core.sync_metrics_external_wait(now);
             effects.reactive_settle_action = core.note_background_work_updated();
             effects.ensure_bg_poller |= core.should_poll_background_work();
             effects.flush_immediately = true;
             effects.checkpoint_needed |= is_terminal;
-        }
-        ClientEvent::SubagentTranscript {
-            subagent_id,
-            parent_subagent_id,
-            event: inner,
-        } => {
-            let main_turn = core.publisher.turn_counter();
-
-            let ChatCore {
-                publisher,
-                subagents,
-                ..
-            } = core;
-
-            subagents.apply_transcript_event(
-                &subagent_id,
-                parent_subagent_id,
-                inner,
-                persisted_images,
-                main_turn,
-                now,
-                publisher,
-                subagent_rehydration,
-            );
-
-            effects.schedule_coalesced_flush = true;
         }
         ClientEvent::SubagentRebound {
             from_subagent_id,
@@ -617,6 +629,8 @@ fn apply_subagent_and_bg_event(
                 } = core;
                 subagents.rebind(&from_subagent_id, &to_subagent_id, now, publisher)
             };
+
+            core.summary_dirty = true;
 
             core.rebind_pending_interaction_subagent(
                 &from_subagent_id,
@@ -711,6 +725,14 @@ fn apply_interaction_event(
 
             core.metrics_tracker.pause_generation(now);
 
+            let attention_ty = if prompt.is_question {
+                HostAttentionType::QuestionAsked
+            } else {
+                HostAttentionType::ApprovalNeeded
+            };
+
+            let attention_body = prompt.title.clone();
+
             core.interactions.permissions.push(PendingPermission {
                 prompt,
                 mcp_native_allow_option_id,
@@ -718,6 +740,13 @@ fn apply_interaction_event(
             });
 
             core.sync_pending_slots();
+
+            core.push_domain_event(SessionDomainEvent::InteractionRequested {
+                ty: attention_ty,
+                title_suffix: "Approval needed",
+                body: attention_body,
+            });
+
             effects.reactive_settle_action = ReactiveSettleAction::Cancel;
             effects.flush_immediately = true;
         }
@@ -735,11 +764,20 @@ fn apply_interaction_event(
                 effects.reactive_settle_action = ReactiveSettleAction::Cancel;
             }
 
+            let attention_body = question_attention_body(&prompt);
+
             core.interactions.questions.push(PendingQuestion {
                 prompt,
                 channel: PendingQuestionChannel::Blocking(responder),
             });
             core.sync_pending_slots();
+
+            core.push_domain_event(SessionDomainEvent::InteractionRequested {
+                ty: HostAttentionType::QuestionAsked,
+                title_suffix: "Question",
+                body: attention_body,
+            });
+
             effects.flush_immediately = true;
         }
         ClientEvent::AsyncQuestionMessage {
@@ -777,6 +815,8 @@ fn apply_interaction_event(
                 .any(|entry| entry.prompt.question_request_id == prompt.question_request_id);
 
             if !already_answered && !already_pending {
+                let attention_body = question_attention_body(&prompt);
+
                 core.interactions.questions.push(PendingQuestion {
                     prompt,
                     channel: PendingQuestionChannel::Async {
@@ -786,6 +826,12 @@ fn apply_interaction_event(
                 });
 
                 core.sync_pending_slots();
+
+                core.push_domain_event(SessionDomainEvent::InteractionRequested {
+                    ty: HostAttentionType::QuestionAsked,
+                    title_suffix: "Question",
+                    body: attention_body,
+                });
             }
 
             effects.flush_immediately = true;
@@ -808,10 +854,19 @@ fn apply_interaction_event(
             );
             core.metrics_tracker.pause_generation(now);
 
+            let attention_body = prompt.message.clone();
+
             core.interactions
                 .urls
                 .push(PendingUrl { prompt, responder });
             core.sync_pending_slots();
+
+            core.push_domain_event(SessionDomainEvent::InteractionRequested {
+                ty: HostAttentionType::QuestionAsked,
+                title_suffix: "Action required",
+                body: attention_body,
+            });
+
             effects.reactive_settle_action = ReactiveSettleAction::Cancel;
             effects.flush_immediately = true;
         }
@@ -840,6 +895,8 @@ fn apply_disconnect_event(
     now: u64,
     effects: &mut EventEffects,
 ) {
+    let prev_phase = core.publisher.slots().phase;
+
     core.reset_active_turn_for_stop(
         BackgroundTaskStatus::Stopped,
         SubagentStatus::Unknown,
@@ -862,12 +919,31 @@ fn apply_disconnect_event(
                 turn: disconnect_turn,
                 level: NoticeLevel::Error,
                 notice_type: NoticeType::General,
-                message: reason,
+                message: reason.clone(),
                 created_at_ms: now_ms(),
             })));
 
         core.publisher
             .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
+        core.summary_dirty = true;
+
+        if matches!(
+            prev_phase,
+            ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
+        ) {
+            let assistant_text = extract_latest_turn_assistant_text(core.publisher.items());
+
+            core.push_domain_event(SessionDomainEvent::TurnSettled {
+                outcome: TurnOutcome::Error,
+                assistant_text,
+                error_message: Some(reason),
+                emit_attention: true,
+            });
+        } else if prev_phase != ChatPhase::Error {
+            core.push_domain_event(SessionDomainEvent::ErrorEntered {
+                message: Some(reason),
+            });
+        }
     }
 
     effects.flush_immediately = true;

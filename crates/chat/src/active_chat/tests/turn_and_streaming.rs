@@ -175,7 +175,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
         .on_next_turn(TurnScript::EmitAndFinish(
             vec![
-                ClientEvent::ToolCallStarted {
+                ClientEvent::main_transcript(TranscriptEvent::ToolCallStarted {
                     tool_call_id: tool_id.clone(),
                     name: "screenshot".to_string(),
                     title: "Take screenshot".to_string(),
@@ -183,29 +183,32 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     status: ToolCallStatus::InProgress,
                     locations: Vec::new(),
                     input_text: None,
-                },
-                ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: tool_id,
-                    name: Some("screenshot".to_string()),
-                    status: Some(ToolCallStatus::Completed),
-                    images: vec![
-                        png_src(),
-                        png_src(),
-                        InlineImageSource::LocalFile {
-                            path: "local_shot.gif".to_string(),
-                        },
-                        InlineImageSource::Base64 {
-                            media_type: Some("image/png".to_string()),
-                            base64_data: BASE64_STANDARD.encode(b"<svg><script>x</script></svg>"),
-                        },
-                    ],
-                    ..ToolCallUpdateData::default()
                 }),
-                ClientEvent::AssistantImage(png_src()),
-                ClientEvent::AssistantTextDelta {
-                    delta: "Here is the rendered screenshot.".to_string(),
-                },
-                ClientEvent::AssistantImage(png_src()),
+                ClientEvent::main_transcript(TranscriptEvent::ToolCallUpdated(
+                    ToolCallUpdateData {
+                        tool_call_id: tool_id,
+                        name: Some("screenshot".to_string()),
+                        status: Some(ToolCallStatus::Completed),
+                        images: vec![
+                            png_src(),
+                            png_src(),
+                            InlineImageSource::LocalFile {
+                                path: "local_shot.gif".to_string(),
+                            },
+                            InlineImageSource::Base64 {
+                                media_type: Some("image/png".to_string()),
+                                base64_data: BASE64_STANDARD
+                                    .encode(b"<svg><script>x</script></svg>"),
+                            },
+                        ],
+                        ..ToolCallUpdateData::default()
+                    },
+                )),
+                ClientEvent::main_transcript(TranscriptEvent::AssistantImage(png_src())),
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "Here is the rendered screenshot.".to_string(),
+                )),
+                ClientEvent::main_transcript(TranscriptEvent::AssistantImage(png_src())),
             ],
             PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -341,37 +344,41 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
             Box::pin(async move {
                 // Step 1: pre-TTFT (~80ms), then decode (~50ms) before tool handoff.
                 sleep(Duration::from_millis(80)).await;
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "Reading Cargo.toml".to_string(),
-                });
+                let _ = events_tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta("Reading Cargo.toml".to_string()),
+                ));
                 sleep(Duration::from_millis(50)).await;
 
-                let _ = events_tx.send(ClientEvent::ToolCallStarted {
-                    tool_call_id: ToolCallId::from("call-1"),
-                    name: "read_file".to_string(),
-                    title: "Read Cargo.toml".to_string(),
-                    tool_kind: ToolCallType::Read,
-                    status: ToolCallStatus::InProgress,
-                    locations: Vec::new(),
-                    input_text: None,
-                });
+                let _ = events_tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from("call-1"),
+                        name: "read_file".to_string(),
+                        title: "Read Cargo.toml".to_string(),
+                        tool_kind: ToolCallType::Read,
+                        status: ToolCallStatus::InProgress,
+                        locations: Vec::new(),
+                        input_text: None,
+                    },
+                ));
 
                 // Tool execution wait (~120ms) must be excluded from decode time.
                 sleep(Duration::from_millis(120)).await;
 
-                let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: ToolCallId::from("call-1"),
-                    status: Some(ToolCallStatus::Completed),
-                    output_text: Some("ok".to_string()),
-                    exit_code: Some(0),
-                    ..ToolCallUpdateData::default()
-                }));
+                let _ = events_tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from("call-1"),
+                        status: Some(ToolCallStatus::Completed),
+                        output_text: Some("ok".to_string()),
+                        exit_code: Some(0),
+                        ..ToolCallUpdateData::default()
+                    }),
+                ));
 
                 // Step 2: pre-first-token (~80ms), then reply decode (~50ms).
                 sleep(Duration::from_millis(80)).await;
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "Done.".to_string(),
-                });
+                let _ = events_tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta("Done.".to_string()),
+                ));
                 sleep(Duration::from_millis(50)).await;
 
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
@@ -503,9 +510,9 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     let _ = release_db_tx.send(());
     db_blocker.await.expect("join db blocker");
 
-    handle.emit(ClientEvent::AssistantTextDelta {
-        delta: "second reply".to_string(),
-    });
+    handle.emit(ClientEvent::main_transcript(
+        TranscriptEvent::AssistantTextDelta("second reply".to_string()),
+    ));
     turn_latch.end_turn();
 
     let mut settled = false;

@@ -631,58 +631,35 @@ pub enum TranscriptEvent {
     },
 }
 
-/// Target transcript stream for `emit_transcript_event`.
-#[derive(Clone, Copy, Debug)]
-pub enum TranscriptTarget<'a> {
+/// Target transcript stream for a [`ClientEvent::Transcript`] event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TranscriptTarget {
     Main,
     Subagent {
-        subagent_id: &'a SubagentId,
-        parent_subagent_id: Option<&'a SubagentId>,
+        subagent_id: SubagentId,
+        parent_subagent_id: Option<SubagentId>,
     },
 }
 
 /// Emits a `TranscriptEvent` to either the main chat event stream or a subagent transcript stream.
 pub fn emit_transcript_event(
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    target: TranscriptTarget<'_>,
+    target: &TranscriptTarget,
     event: TranscriptEvent,
 ) {
-    let client_event = match target {
-        TranscriptTarget::Main => match event {
-            TranscriptEvent::AssistantTextDelta(delta) => ClientEvent::AssistantTextDelta { delta },
-            TranscriptEvent::AssistantImage(image) => ClientEvent::AssistantImage(image),
-            TranscriptEvent::ThoughtTextDelta(delta) => ClientEvent::ThoughtTextDelta { delta },
-            TranscriptEvent::ToolCallStarted {
-                tool_call_id,
-                name,
-                title,
-                tool_kind,
-                status,
-                locations,
-                input_text,
-            } => ClientEvent::ToolCallStarted {
-                tool_call_id,
-                name,
-                title,
-                tool_kind,
-                status,
-                locations,
-                input_text,
-            },
-            TranscriptEvent::ToolCallUpdated(update) => ClientEvent::ToolCallUpdated(update),
-            TranscriptEvent::UserMessage { .. } | TranscriptEvent::Notice { .. } => return,
-        },
-        TranscriptTarget::Subagent {
-            subagent_id,
-            parent_subagent_id,
-        } => ClientEvent::SubagentTranscript {
-            subagent_id: subagent_id.clone(),
-            parent_subagent_id: parent_subagent_id.cloned(),
+    if matches!(target, TranscriptTarget::Main)
+        && matches!(
             event,
-        },
-    };
+            TranscriptEvent::UserMessage { .. } | TranscriptEvent::Notice { .. }
+        )
+    {
+        return;
+    }
 
-    let _ = events_tx.send(client_event);
+    let _ = events_tx.send(ClientEvent::Transcript {
+        target: target.clone(),
+        event,
+    });
 }
 
 /// Historical transcript payload loaded on demand when inspecting a subagent.
@@ -806,26 +783,13 @@ impl OpenSessionRequest {
 
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
-    AssistantTextDelta {
-        delta: String,
-    },
-    AssistantImage(InlineImageSource),
-    ThoughtTextDelta {
-        delta: String,
+    Transcript {
+        target: TranscriptTarget,
+        event: TranscriptEvent,
     },
     ToolInputDelta {
         delta: String,
     },
-    ToolCallStarted {
-        tool_call_id: ToolCallId,
-        name: String,
-        title: String,
-        tool_kind: ToolCallType,
-        status: ToolCallStatus,
-        locations: Vec<ToolLocation>,
-        input_text: Option<String>,
-    },
-    ToolCallUpdated(ToolCallUpdateData),
     PlanUpdated(Vec<PlanStep>),
     ArtifactUpserted(ArtifactUpsertData),
     CommandsUpdated(Vec<SlashCommand>),
@@ -842,11 +806,6 @@ pub enum ClientEvent {
     SessionStatsUpdated(ChatSessionStats),
     TurnUsageMetrics(TurnUsageMetricsSample),
     SubagentUpserted(SubagentDelta),
-    SubagentTranscript {
-        subagent_id: SubagentId,
-        parent_subagent_id: Option<SubagentId>,
-        event: TranscriptEvent,
-    },
     SubagentRebound {
         from_subagent_id: SubagentId,
         to_subagent_id: SubagentId,
@@ -889,6 +848,29 @@ pub enum ClientEvent {
     Disconnected {
         reason: String,
     },
+}
+
+impl ClientEvent {
+    pub fn main_transcript(event: TranscriptEvent) -> Self {
+        Self::Transcript {
+            target: TranscriptTarget::Main,
+            event,
+        }
+    }
+
+    pub fn subagent_transcript(
+        subagent_id: SubagentId,
+        parent_subagent_id: Option<SubagentId>,
+        event: TranscriptEvent,
+    ) -> Self {
+        Self::Transcript {
+            target: TranscriptTarget::Subagent {
+                subagent_id,
+                parent_subagent_id,
+            },
+            event,
+        }
+    }
 }
 
 /// Whether an external OS process tree belongs exclusively to one chat or is shared across a pool.

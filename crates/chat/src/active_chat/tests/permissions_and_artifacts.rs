@@ -11,7 +11,7 @@ use super::super::*;
 use super::{
     ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, user_msg_item, wait_phase,
 };
-use crate::agent_client::{ArtifactUpsertData, BoxFuture, PermissionDecision};
+use crate::agent_client::{ArtifactUpsertData, BoxFuture, PermissionDecision, TranscriptEvent};
 use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
 
 fn allow_decision() -> PermissionDecision {
@@ -348,16 +348,16 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
     let active = opened.active;
 
     for ev in [
-        ClientEvent::AssistantTextDelta {
-            delta: "Before compaction".to_string(),
-        },
+        ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+            "Before compaction".to_string(),
+        )),
         ClientEvent::ContextCompacted { message: None },
         ClientEvent::ContextCompacted {
             message: Some("Duplicate".to_string()),
         },
-        ClientEvent::AssistantTextDelta {
-            delta: "After compaction".to_string(),
-        },
+        ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+            "After compaction".to_string(),
+        )),
         ClientEvent::ContextCompacted { message: None },
     ] {
         let _ = events_tx.send(ev);
@@ -533,9 +533,9 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
                     plan_step("Inspect layout", PlanStepStatus::Completed),
                     plan_step("Render chip", PlanStepStatus::Completed),
                 ]),
-                ClientEvent::AssistantTextDelta {
-                    delta: "Reply 1".to_string(),
-                },
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "Reply 1".to_string(),
+                )),
             ],
             PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -590,9 +590,9 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
                     plan_step("Rename worker", PlanStepStatus::Completed),
                     plan_step("Fix CI token permissions", PlanStepStatus::InProgress),
                 ]),
-                ClientEvent::AssistantTextDelta {
-                    delta: "All done.".to_string(),
-                },
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "All done.".to_string(),
+                )),
             ],
             PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -606,9 +606,9 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
                     plan_step("Step 2", PlanStepStatus::InProgress),
                     plan_step("Step 3", PlanStepStatus::Pending),
                 ]),
-                ClientEvent::AssistantTextDelta {
-                    delta: "Need confirmation before step 3.".to_string(),
-                },
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "Need confirmation before step 3.".to_string(),
+                )),
             ],
             PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,

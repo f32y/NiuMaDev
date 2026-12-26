@@ -8,6 +8,7 @@ pub use self::background_tasks::dismiss_superseded_artifact_reviews;
 mod background_tasks;
 mod checkpoint;
 mod config;
+mod domain_events;
 mod events;
 mod external_sync;
 mod inline_images;
@@ -25,7 +26,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
@@ -64,6 +65,9 @@ use self::config::{
     apply_client_full_access_overlay, config_options_have_native_full_access,
     extract_selected_model_and_thought,
 };
+use self::domain_events::{
+    SessionDomainEvent, emit_domain_event, extract_latest_turn_assistant_text,
+};
 use self::external_sync::ExternalSyncState;
 use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::PendingInteractionStore;
@@ -76,6 +80,7 @@ use crate::agent_client::{
 };
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
+use crate::host_events::HostEventBus;
 use crate::mcp_approvals::McpApprovalStore;
 use crate::metrics_tracker::{MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics};
 use crate::prompt_queue::PromptQueue;
@@ -155,6 +160,9 @@ struct ChatCore {
     reactive_activity_epoch: u64,
     background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot>,
     artifact_indices: HashMap<String, usize>,
+    last_notified_review_artifact: Option<String>,
+    summary_dirty: bool,
+    pending_domain_events: Vec<SessionDomainEvent>,
     interactions: PendingInteractionStore,
     answered_async_questions: HashSet<String>,
     pending_handoff_text: Option<String>,
@@ -178,6 +186,10 @@ struct ChatCore {
 }
 
 impl ChatCore {
+    pub(super) fn push_domain_event(&mut self, event: SessionDomainEvent) {
+        self.pending_domain_events.push(event);
+    }
+
     pub(super) fn session_policy(&self) -> ClientSessionPolicy {
         self.capabilities
             .session_policy
@@ -197,6 +209,7 @@ impl ChatCore {
         if let Cow::Owned(steps) = settled {
             self.publisher
                 .replace_slot(ViewSlotPatch::Plan(steps.clone()));
+            self.summary_dirty = true;
             Some(steps)
         } else {
             Some(self.publisher.slots().plan.clone())
@@ -313,6 +326,8 @@ impl ChatCore {
             self.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
         }
+
+        self.summary_dirty = true;
     }
 
     fn sync_queue_slots(&mut self) {
@@ -408,12 +423,17 @@ impl ChatCore {
         pause_reason: Option<QueuePauseReason>,
         explicit_started_at_ms: Option<u64>,
         ended_at_ms: u64,
+        emit_attention: bool,
     ) -> Option<QueuedPromptItem> {
         let started_at_ms = explicit_started_at_ms
             .unwrap_or_else(|| self.active_turn_started_at_ms.take().unwrap_or(ended_at_ms));
         self.active_turn_started_at_ms = None;
         let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
         let turn = self.publisher.turn_counter();
+        let assistant_text = extract_latest_turn_assistant_text(self.publisher.items());
+        let error_message = (turn_outcome == TurnOutcome::Error)
+            .then(|| self.publisher.slots().last_error.clone())
+            .flatten();
 
         self.publisher
             .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
@@ -444,6 +464,14 @@ impl ChatCore {
             .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
         self.publisher
             .replace_slot(ViewSlotPatch::Phase(next_phase));
+        self.summary_dirty = true;
+
+        self.push_domain_event(SessionDomainEvent::TurnSettled {
+            outcome: turn_outcome,
+            assistant_text,
+            error_message,
+            emit_attention,
+        });
 
         let popped = if let Some(steered) = self.pending_steer.take() {
             if turn_outcome == TurnOutcome::Error {
@@ -555,6 +583,7 @@ impl ChatCore {
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(now)));
             self.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+            self.summary_dirty = true;
             *flush_immediately = true;
         }
 
@@ -601,12 +630,36 @@ impl ChatCore {
             }
         }
 
-        self.subagents.settle_active(
-            subagent_status,
-            only_non_background_subagents,
-            now,
-            &mut self.publisher,
-        );
+        if self.subagents.has_active() {
+            let settled_ids: Vec<SubagentId> = self
+                .subagents
+                .ordered_summaries()
+                .into_iter()
+                .filter(|summary| {
+                    summary.status.is_active()
+                        && (!only_non_background_subagents || !summary.is_background)
+                })
+                .map(|summary| summary.subagent_id)
+                .collect();
+
+            self.subagents.settle_active(
+                subagent_status,
+                only_non_background_subagents,
+                now,
+                &mut self.publisher,
+            );
+
+            if !settled_ids.is_empty() {
+                self.summary_dirty = true;
+
+                for subagent_id in settled_ids {
+                    self.push_domain_event(SessionDomainEvent::SubagentSettled {
+                        subagent_id,
+                        status: subagent_status,
+                    });
+                }
+            }
+        }
     }
 
     fn stamp_subagent_attribution(
@@ -681,6 +734,7 @@ pub struct ActiveChatInit {
     pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
     pub auto_allow_mcp_in_auto_mode: bool,
     pub prompt_injector: Option<Arc<dyn PromptInjector>>,
+    pub host_events: Option<HostEventBus>,
 }
 
 struct TurnActiveGuard {
@@ -713,7 +767,7 @@ pub struct ActiveChat {
     supervisor_flags: Arc<SupervisorActivityFlags>,
     external_sync: Arc<ExternalSyncState>,
     coalesce_ms: AtomicU64,
-    host_observer_attached: AtomicBool,
+    host_events: Option<HostEventBus>,
 }
 
 impl ActiveChat {
@@ -757,6 +811,7 @@ impl ActiveChat {
             mcp_approvals,
             auto_allow_mcp_in_auto_mode,
             prompt_injector,
+            host_events,
         } = init;
         let first_seq = initial_window_first_seq(&initial_window);
         dismiss_superseded_artifact_reviews(initial_window_items_mut(&mut initial_window));
@@ -851,6 +906,12 @@ impl ActiveChat {
 
         let initial_coalesce_ms = publisher_config.coalesce_ms;
 
+        let last_notified_review_artifact = initial_slots
+            .latest_plan_artifact
+            .as_ref()
+            .filter(|art| art.request_feedback && art.status == ArtifactStatus::AwaitingReview)
+            .map(|art| art.artifact_id.clone());
+
         let publisher = TranscriptReducer::from_initial(
             TranscriptStreamKey::Main(record.chat_id.clone()),
             initial_slots,
@@ -875,6 +936,9 @@ impl ActiveChat {
             reactive_activity_epoch: 0,
             background_tasks,
             artifact_indices,
+            last_notified_review_artifact,
+            summary_dirty: false,
+            pending_domain_events: Vec::new(),
             interactions: PendingInteractionStore::default(),
             answered_async_questions,
             pending_handoff_text: record.pending_handoff_text.clone(),
@@ -921,7 +985,7 @@ impl ActiveChat {
             supervisor_flags: Arc::new(SupervisorActivityFlags::default()),
             external_sync: Arc::new(ExternalSyncState::new()),
             coalesce_ms: AtomicU64::new(initial_coalesce_ms),
-            host_observer_attached: AtomicBool::new(false),
+            host_events,
         });
 
         SupervisorBoot::attach_or_spawn(
@@ -938,7 +1002,23 @@ impl ActiveChat {
     }
 
     fn lock_core_mut(&self) -> CoreGuard<'_> {
-        CoreGuard::new(self.core.lock(), &self.status_tx)
+        CoreGuard::new(
+            self.core.lock(),
+            &self.status_tx,
+            &self.chat_id,
+            &self.workspace_id,
+            self.host_events.as_ref(),
+        )
+    }
+
+    pub(super) fn emit_summary_changed(&self) {
+        emit_domain_event(
+            self.host_events.as_ref(),
+            &self.chat_id,
+            &self.workspace_id,
+            "",
+            SessionDomainEvent::SummaryChanged,
+        );
     }
 
     fn send_supervisor(&self, cmd: SupervisorCmd) {
@@ -1094,9 +1174,18 @@ impl ActiveChat {
 
     fn mark_phase_error(&self, phase: ChatPhase, message: String) {
         let mut core = self.lock_core_mut();
+        let prev_phase = core.publisher.slots().phase;
         core.publisher
-            .replace_slot(ViewSlotPatch::LastError(Some(message)));
+            .replace_slot(ViewSlotPatch::LastError(Some(message.clone())));
         core.publisher.replace_slot(ViewSlotPatch::Phase(phase));
+        core.summary_dirty = true;
+
+        if phase == ChatPhase::Error && prev_phase != ChatPhase::Error {
+            core.push_domain_event(SessionDomainEvent::ErrorEntered {
+                message: Some(message),
+            });
+        }
+
         core.publisher.flush();
     }
 
@@ -1276,6 +1365,7 @@ impl ActiveChat {
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
             core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            core.summary_dirty = true;
             core.publisher.flush();
         }
 
@@ -1335,8 +1425,17 @@ impl ActiveChat {
             {
                 let mut updated = latest;
                 updated.status = status;
+
+                if status != ArtifactStatus::AwaitingReview
+                    && core.last_notified_review_artifact.as_deref()
+                        == Some(updated.artifact_id.as_str())
+                {
+                    core.last_notified_review_artifact = None;
+                }
+
                 core.publisher
                     .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
+                core.summary_dirty = true;
                 changed = true;
             }
 
@@ -1469,12 +1568,14 @@ impl ActiveChat {
                     Some(QueuePauseReason::Cancelled),
                     None,
                     ended_at_ms,
+                    false,
                 );
 
                 (client, core.external_chat_id.clone(), true)
             } else {
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+                core.summary_dirty = true;
                 core.publisher.flush();
                 (client, core.external_chat_id.clone(), false)
             }
@@ -1564,6 +1665,7 @@ impl ActiveChat {
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(final_phase));
+            core.summary_dirty = true;
             core.publisher.flush();
 
             core.client.clone()
@@ -1677,6 +1779,7 @@ impl ActiveChat {
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
             core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            core.summary_dirty = true;
 
             if let Some(source) = async_question {
                 core.settle_async_question(source);
@@ -1921,6 +2024,7 @@ impl ActiveChat {
                 None,
                 None,
                 ended_at_ms,
+                true,
             );
 
             (true, popped, clear_handoff)
@@ -1982,6 +2086,7 @@ impl ActiveChat {
                     .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                core.summary_dirty = true;
                 core.publisher.flush();
 
                 (None, false, true, None)
@@ -2078,12 +2183,16 @@ impl ActiveChat {
                     false
                 };
 
+                let emit_attention =
+                    turn_outcome != TurnOutcome::Cancelled && next_phase != ChatPhase::AuthRequired;
+
                 let popped = core.settle_turn_state(
                     turn_outcome,
                     next_phase,
                     pause_reason,
                     Some(started_at_ms),
                     ended_at_ms,
+                    emit_attention,
                 );
 
                 (popped, clear_handoff, false, Some(turn_outcome))

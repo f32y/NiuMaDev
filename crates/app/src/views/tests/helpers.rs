@@ -6,7 +6,7 @@ use std::time::Duration;
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_chat::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-    ToolCallUpdateData,
+    ToolCallUpdateData, TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::AgentClientFactory;
@@ -25,43 +25,47 @@ pub(super) fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
     let (factory, _handle) = ScriptedAgentClient::builder()
         .default_turn(|_sub| {
             TurnScript::custom(|_sub, tx| async move {
-                let _ = tx.send(ClientEvent::ThoughtTextDelta {
-                    delta: "Analyzing repository layout".to_string(),
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ThoughtTextDelta("Analyzing repository layout".to_string()),
+                ));
                 let tool_id = ToolCallId::from("tc-edit-1");
 
-                let _ = tx.send(ClientEvent::ToolCallStarted {
-                    tool_call_id: tool_id.clone(),
-                    name: "edit_file".to_string(),
-                    title: "Edit src/lib.rs".to_string(),
-                    tool_kind: ToolCallType::Edit,
-                    status: ToolCallStatus::InProgress,
-                    locations: vec![ToolLocation {
-                        path: "src/lib.rs".to_string(),
-                        line: Some(1),
-                    }],
-                    input_text: None,
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallStarted {
+                        tool_call_id: tool_id.clone(),
+                        name: "edit_file".to_string(),
+                        title: "Edit src/lib.rs".to_string(),
+                        tool_kind: ToolCallType::Edit,
+                        status: ToolCallStatus::InProgress,
+                        locations: vec![ToolLocation {
+                            path: "src/lib.rs".to_string(),
+                            line: Some(1),
+                        }],
+                        input_text: None,
+                    },
+                ));
 
-                let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: tool_id,
-                    status: Some(ToolCallStatus::Completed),
-                    diffs: vec![ToolDiff {
-                        path: "src/lib.rs".to_string(),
-                        old_text: Some("pub fn old() {}\n".to_string()),
-                        new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
-                        change_type: Some(ToolDiffChangeType::Edited),
-                        truncated: None,
-                        precomputed: None,
-                    }],
-                    output_text: Some("Applied edit".to_string()),
-                    exit_code: Some(0),
-                    ..ToolCallUpdateData::default()
-                }));
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: tool_id,
+                        status: Some(ToolCallStatus::Completed),
+                        diffs: vec![ToolDiff {
+                            path: "src/lib.rs".to_string(),
+                            old_text: Some("pub fn old() {}\n".to_string()),
+                            new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
+                            change_type: Some(ToolDiffChangeType::Edited),
+                            truncated: None,
+                            precomputed: None,
+                        }],
+                        output_text: Some("Applied edit".to_string()),
+                        exit_code: Some(0),
+                        ..ToolCallUpdateData::default()
+                    }),
+                ));
 
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "Done updating `src/lib.rs`.".to_string(),
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta("Done updating `src/lib.rs`.".to_string()),
+                ));
                 sleep(Duration::from_millis(15)).await;
 
                 Ok(PromptOutcome {
@@ -97,7 +101,9 @@ pub(super) fn mock_capture_factory(
                 async move {
                     let reply = format!("Reply to: {}", submission.text);
                     captured.lock().push(submission);
-                    let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
+                    let _ = tx.send(ClientEvent::main_transcript(
+                        TranscriptEvent::AssistantTextDelta(reply),
+                    ));
                     sleep(Duration::from_millis(15)).await;
 
                     Ok(PromptOutcome {

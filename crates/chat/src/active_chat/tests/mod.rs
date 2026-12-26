@@ -1,6 +1,7 @@
 //! Unit and async integration tests for `ActiveChat`.
 
 mod background_and_subagents;
+mod domain_events;
 mod permissions_and_artifacts;
 mod queue_and_questions;
 mod turn_and_streaming;
@@ -20,7 +21,8 @@ use tokio::sync::broadcast;
 use tokio::time::sleep;
 
 use super::*;
-use crate::agent_client::TurnCheckpointType;
+use crate::agent_client::{TranscriptEvent, TurnCheckpointType};
+use crate::host_events::HostEventBus;
 use crate::test_support::{ScriptedAgentClient, ScriptedAgentHandle, TurnScript};
 
 pub(super) fn test_workspace(id: &str, name: &str, root_path: String) -> WorkspaceConfig {
@@ -95,6 +97,7 @@ pub(super) struct ActiveChatHarness {
     pub(super) thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     pub(super) mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
     pub(super) prompt_injector: Option<Arc<dyn PromptInjector>>,
+    pub(super) host_events: Option<HostEventBus>,
     seed_db: bool,
 }
 
@@ -134,6 +137,7 @@ impl ActiveChatHarness {
             thought_level_memory: None,
             mcp_approvals: None,
             prompt_injector: None,
+            host_events: None,
             seed_db: true,
         }
     }
@@ -238,6 +242,11 @@ impl ActiveChatHarness {
         self
     }
 
+    pub(super) fn with_host_events(mut self, host_events: HostEventBus) -> Self {
+        self.host_events = Some(host_events);
+        self
+    }
+
     async fn seed_if_enabled(&self) {
         if !self.seed_db {
             return;
@@ -291,6 +300,7 @@ impl ActiveChatHarness {
             mcp_approvals: self.mcp_approvals,
             auto_allow_mcp_in_auto_mode: false,
             prompt_injector: self.prompt_injector,
+            host_events: self.host_events,
         };
 
         (self.dir, self.db, self.blobs, self.workspace, init)
@@ -503,9 +513,10 @@ pub(super) fn immediate_reply_client() -> (
         .default_turn(|submission| {
             TurnScript::EmitAndFinish(
                 vec![
-                    ClientEvent::AssistantTextDelta {
-                        delta: format!("Reply: {}", submission.text),
-                    },
+                    ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(format!(
+                        "Reply: {}",
+                        submission.text
+                    ))),
                     ClientEvent::TurnCheckpointRecorded {
                         ty: TurnCheckpointType::AssistantMessage,
                         id: format!("ckpt-{}", submission.text),

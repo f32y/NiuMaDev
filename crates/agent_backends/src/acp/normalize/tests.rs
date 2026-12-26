@@ -1,6 +1,8 @@
 //! Unit tests for ACP protocol normalization.
 
-use nmd_agent_core::agent_client::{ClientEvent, InlineImageSource};
+use nmd_agent_core::agent_client::{
+    ClientEvent, InlineImageSource, TranscriptEvent, TranscriptTarget,
+};
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType, PlanStepStatus};
 use serde_json::json;
 
@@ -89,8 +91,10 @@ fn normalizes_update_focus_and_update_steps_tool_calls() {
 
     assert!(matches!(
         focus_events.as_slice(),
-        [ClientEvent::ToolCallStarted { name, title, .. }]
-            if name == "update_focus" && title == "Adding Waiting approval state and runtime APIs"
+        [ClientEvent::Transcript {
+            target: TranscriptTarget::Main,
+            event: TranscriptEvent::ToolCallStarted { name, title, .. },
+        }] if name == "update_focus" && title == "Adding Waiting approval state and runtime APIs"
     ));
 
     let steps_payload = json!({
@@ -136,10 +140,13 @@ fn normalizes_assistant_and_tool_inline_images() {
 
     assert!(matches!(
         msg_events.as_slice(),
-        [ClientEvent::AssistantImage(InlineImageSource::Base64 {
-            media_type: Some(mime),
-            base64_data,
-        })] if mime == "image/png" && base64_data == "iVBORw0KGgo="
+        [ClientEvent::Transcript {
+            target: TranscriptTarget::Main,
+            event: TranscriptEvent::AssistantImage(InlineImageSource::Base64 {
+                media_type: Some(mime),
+                base64_data,
+            }),
+        }] if mime == "image/png" && base64_data == "iVBORw0KGgo="
     ));
 
     let tool_payload = json!({
@@ -166,7 +173,12 @@ fn normalizes_assistant_and_tool_inline_images() {
     let tool_events = normalize_session_update_params(&tool_payload);
 
     match tool_events.as_slice() {
-        [ClientEvent::ToolCallUpdated(update)] => {
+        [
+            ClientEvent::Transcript {
+                target: TranscriptTarget::Main,
+                event: TranscriptEvent::ToolCallUpdated(update),
+            },
+        ] => {
             assert_eq!(update.output_text.as_deref(), Some("Captured viewport"));
             assert_eq!(update.images.len(), 1);
             assert!(matches!(
@@ -223,8 +235,6 @@ fn normalizes_available_commands_update_with_input_hint() {
 fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
     use nmd_protocol::chat::SubagentStatus;
 
-    use nmd_agent_core::agent_client::TranscriptEvent;
-
     let spawned = normalize_session_update_params(&json!({
         "update": {
             "sessionUpdate": "subagent.spawned",
@@ -278,10 +288,9 @@ fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
     assert!(matches!(meta_tool[0], ClientEvent::SubagentUpserted(_)));
     assert!(matches!(
         &meta_tool[1],
-        ClientEvent::SubagentTranscript {
-            subagent_id,
+        ClientEvent::Transcript {
+            target: TranscriptTarget::Subagent { subagent_id, .. },
             event: TranscriptEvent::ToolCallStarted { .. },
-            ..
         } if subagent_id.as_str() == "cog-1"
     ));
 }
@@ -520,10 +529,13 @@ fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
     assert_eq!(events.len(), 1);
     assert!(matches!(
         &events[0],
-        ClientEvent::ToolCallStarted {
-            title,
-            input_text: Some(input),
-            ..
+        ClientEvent::Transcript {
+            target: TranscriptTarget::Main,
+            event: TranscriptEvent::ToolCallStarted {
+                title,
+                input_text: Some(input),
+                ..
+            },
         } if title == "fastsh/run: git status -s && git log -1 --oneline"
             && input == "git status -s && git log -1 --oneline"
     ));
@@ -547,10 +559,13 @@ fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
     assert_eq!(batch_events.len(), 1);
     assert!(matches!(
         &batch_events[0],
-        ClientEvent::ToolCallStarted {
-            title,
-            input_text: Some(input),
-            ..
+        ClientEvent::Transcript {
+            target: TranscriptTarget::Main,
+            event: TranscriptEvent::ToolCallStarted {
+                title,
+                input_text: Some(input),
+                ..
+            },
         } if title == "fastsh/run_batch: rg -n foo crates/ (+1 more)"
             && input == "1. rg -n foo crates/\n2. git status -s"
     ));

@@ -13,7 +13,8 @@ use gpui_tokio::Tokio;
 use nmd_app_core::HIDDEN_PUBLISHER_COALESCE_MS;
 use nmd_base::id::{ChatId, ProviderId, TranscriptItemId};
 use nmd_chat::agent_client::{
-    ClientEvent, PromptOutcome, PromptStopReason, TurnUsageMetricsSample, TurnUsageMetricsScope,
+    ClientEvent, PromptOutcome, PromptStopReason, TranscriptEvent, TurnUsageMetricsSample,
+    TurnUsageMetricsScope,
 };
 use nmd_chat::metrics_tracker::parse_cached_turn_metrics;
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
@@ -1319,13 +1320,16 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
                         let _ = rx.await;
                     }
 
-                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                        delta: "Streaming first token ".to_string(),
-                    });
+                    let _ = events_tx.send(ClientEvent::main_transcript(
+                        TranscriptEvent::AssistantTextDelta("Streaming first token ".to_string()),
+                    ));
                     sleep(Duration::from_millis(60)).await;
-                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                        delta: "and remaining response content.".to_string(),
-                    });
+
+                    let _ = events_tx.send(ClientEvent::main_transcript(
+                        TranscriptEvent::AssistantTextDelta(
+                            "and remaining response content.".to_string(),
+                        ),
+                    ));
 
                     let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
                         scope: TurnUsageMetricsScope::Turn,

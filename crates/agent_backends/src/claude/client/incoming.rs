@@ -305,22 +305,24 @@ pub(super) fn handle_system_message(
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
             {
-                let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: ToolCallId::from(tool_id),
-                    name: None,
-                    title: None,
-                    tool_type: None,
-                    status: Some(ToolCallStatus::Failed),
-                    locations: Vec::new(),
-                    diffs: Vec::new(),
-                    images: Vec::new(),
-                    input_text: None,
-                    output_text: message
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    exit_code: None,
-                }));
+                let _ = events_tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from(tool_id),
+                        name: None,
+                        title: None,
+                        tool_type: None,
+                        status: Some(ToolCallStatus::Failed),
+                        locations: Vec::new(),
+                        diffs: Vec::new(),
+                        images: Vec::new(),
+                        input_text: None,
+                        output_text: message
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        exit_code: None,
+                    }),
+                ));
             }
         }
         "elicitation_complete" => {
@@ -450,7 +452,7 @@ pub(super) fn handle_task_system_event(
     }));
 }
 
-pub(super) fn resolve_claude_target<'a>(route: &'a ParentRoute) -> Option<TranscriptTarget<'a>> {
+pub(super) fn resolve_claude_target(route: &ParentRoute) -> Option<TranscriptTarget> {
     match route {
         ParentRoute::Excluded => None,
         ParentRoute::Main => Some(TranscriptTarget::Main),
@@ -458,15 +460,15 @@ pub(super) fn resolve_claude_target<'a>(route: &'a ParentRoute) -> Option<Transc
             subagent_id,
             parent_subagent_id,
         } => Some(TranscriptTarget::Subagent {
-            subagent_id,
-            parent_subagent_id: parent_subagent_id.as_ref(),
+            subagent_id: subagent_id.clone(),
+            parent_subagent_id: parent_subagent_id.clone(),
         }),
     }
 }
 
 pub(super) fn stream_for_target_mut<'a>(
     guard: &'a mut ClaudeClientCore,
-    target: TranscriptTarget<'_>,
+    target: &TranscriptTarget,
 ) -> &'a mut ChildStreamState {
     match target {
         TranscriptTarget::Main => &mut guard.stream_tracker.stream,
@@ -502,7 +504,7 @@ pub(super) fn handle_stream_event(
                 .and_then(Value::as_str)
                 .map(str::to_string);
 
-            match target {
+            match &target {
                 TranscriptTarget::Main => {
                     let msg_usage = msg_obj.and_then(|obj| obj.get("usage"));
 
@@ -566,20 +568,20 @@ pub(super) fn handle_stream_event(
             match block.block_type.as_deref() {
                 Some("text") => {
                     if let Some(text) = block.text.filter(|val| !val.is_empty()) {
-                        stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
+                        stream_for_target_mut(&mut core.lock(), &target).record_streamed_text();
                         emit_transcript_event(
                             events_tx,
-                            target,
+                            &target,
                             TranscriptEvent::AssistantTextDelta(text),
                         );
                     }
                 }
                 Some("thinking") => {
                     if let Some(thinking) = block.thinking.filter(|val| !val.is_empty()) {
-                        stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
+                        stream_for_target_mut(&mut core.lock(), &target).record_streamed_thinking();
                         emit_transcript_event(
                             events_tx,
-                            target,
+                            &target,
                             TranscriptEvent::ThoughtTextDelta(thinking),
                         );
                     }
@@ -589,7 +591,7 @@ pub(super) fn handle_stream_event(
                     {
                         emit_transcript_event(
                             events_tx,
-                            target,
+                            &target,
                             TranscriptEvent::AssistantImage(image),
                         );
                     }
@@ -601,7 +603,7 @@ pub(super) fn handle_stream_event(
 
                     let tool_name = block.name.as_deref().unwrap_or("tool");
 
-                    let parent_subagent = match target {
+                    let parent_subagent = match &target {
                         TranscriptTarget::Main => None,
                         TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.clone()),
                     };
@@ -609,13 +611,13 @@ pub(super) fn handle_stream_event(
                     {
                         let mut guard = core.lock();
 
-                        if let TranscriptTarget::Subagent { subagent_id, .. } = target {
+                        if let TranscriptTarget::Subagent { subagent_id, .. } = &target {
                             guard
                                 .subagents
                                 .record_child_tool_owner(&tool_id, subagent_id);
                         }
 
-                        stream_for_target_mut(&mut guard, target)
+                        stream_for_target_mut(&mut guard, &target)
                             .tool_names_by_id
                             .insert(tool_id.clone(), tool_name.to_string());
 
@@ -626,14 +628,14 @@ pub(super) fn handle_stream_event(
                             return;
                         }
 
-                        stream_for_target_mut(&mut guard, target)
+                        stream_for_target_mut(&mut guard, &target)
                             .announced_tool_ids
                             .insert(tool_id.clone());
                     }
 
                     emit_transcript_event(
                         events_tx,
-                        target,
+                        &target,
                         TranscriptEvent::ToolCallStarted {
                             tool_call_id: ToolCallId::from(tool_id),
                             name: tool_name.to_string(),
@@ -658,10 +660,10 @@ pub(super) fn handle_stream_event(
                     if let Some(text) = delta.get("text").and_then(Value::as_str)
                         && !text.is_empty()
                     {
-                        stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
+                        stream_for_target_mut(&mut core.lock(), &target).record_streamed_text();
                         emit_transcript_event(
                             events_tx,
-                            target,
+                            &target,
                             TranscriptEvent::AssistantTextDelta(text.to_string()),
                         );
                     }
@@ -670,10 +672,10 @@ pub(super) fn handle_stream_event(
                     if let Some(thinking) = delta.get("thinking").and_then(Value::as_str)
                         && !thinking.is_empty()
                     {
-                        stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
+                        stream_for_target_mut(&mut core.lock(), &target).record_streamed_thinking();
                         emit_transcript_event(
                             events_tx,
-                            target,
+                            &target,
                             TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
                         );
                     }
@@ -791,7 +793,7 @@ pub(super) fn handle_assistant_message(
     let (streamed_text_count, streamed_thinking_count, usage, model_event) = {
         let mut guard = core.lock();
 
-        let (usage, model_ev) = match target {
+        let (usage, model_ev) = match &target {
             TranscriptTarget::Main => (
                 parse_claude_token_usage_breakdown(inner.get("usage")).and_then(|parsed| {
                     guard.stream_tracker.current_context_usage = Some(parsed);
@@ -808,7 +810,7 @@ pub(super) fn handle_assistant_message(
             ),
         };
 
-        let stream = stream_for_target_mut(&mut guard, target);
+        let stream = stream_for_target_mut(&mut guard, &target);
 
         (
             stream
@@ -860,7 +862,7 @@ pub(super) fn handle_assistant_message(
                 {
                     emit_transcript_event(
                         events_tx,
-                        target,
+                        &target,
                         TranscriptEvent::ThoughtTextDelta(thinking),
                     );
                 }
@@ -871,7 +873,7 @@ pub(super) fn handle_assistant_message(
                 {
                     emit_transcript_event(
                         events_tx,
-                        target,
+                        &target,
                         TranscriptEvent::AssistantTextDelta(text),
                     );
                 }
@@ -880,7 +882,7 @@ pub(super) fn handle_assistant_message(
                 if let Some(image) = extract_inline_image_from_block(Some(raw_block)) {
                     emit_transcript_event(
                         events_tx,
-                        target,
+                        &target,
                         TranscriptEvent::AssistantImage(image),
                     );
                 }
@@ -893,7 +895,7 @@ pub(super) fn handle_assistant_message(
                 let tool_name = block.name.as_deref().unwrap_or("tool");
                 let input = raw_block.get("input");
 
-                let parent_subagent = match target {
+                let parent_subagent = match &target {
                     TranscriptTarget::Main => None,
                     TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.clone()),
                 };
@@ -901,7 +903,7 @@ pub(super) fn handle_assistant_message(
                 if is_claude_subagent_tool_name(tool_name) {
                     let sub_events = {
                         let mut guard = core.lock();
-                        stream_for_target_mut(&mut guard, target)
+                        stream_for_target_mut(&mut guard, &target)
                             .tool_names_by_id
                             .insert(tool_id.clone(), tool_name.to_string());
 
@@ -932,13 +934,13 @@ pub(super) fn handle_assistant_message(
                 let already_announced = {
                     let mut guard = core.lock();
 
-                    if let TranscriptTarget::Subagent { subagent_id, .. } = target {
+                    if let TranscriptTarget::Subagent { subagent_id, .. } = &target {
                         guard
                             .subagents
                             .record_child_tool_owner(&tool_id, subagent_id);
                     }
 
-                    let stream = stream_for_target_mut(&mut guard, target);
+                    let stream = stream_for_target_mut(&mut guard, &target);
                     stream
                         .tool_names_by_id
                         .insert(tool_id.clone(), tool_name.to_string());
@@ -968,7 +970,7 @@ pub(super) fn handle_assistant_message(
                     }
                 };
 
-                emit_transcript_event(events_tx, target, event);
+                emit_transcript_event(events_tx, &target, event);
             }
             _ => {}
         }
@@ -1032,7 +1034,7 @@ pub(super) fn handle_user_message(
             continue;
         };
 
-        let tool_name = stream_for_target_mut(&mut core.lock(), target)
+        let tool_name = stream_for_target_mut(&mut core.lock(), &target)
             .tool_names_by_id
             .remove(tool_id)
             .unwrap_or_else(|| "tool".to_string());
@@ -1065,7 +1067,7 @@ pub(super) fn handle_user_message(
 
         emit_transcript_event(
             events_tx,
-            target,
+            &target,
             TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(tool_id),
                 name: Some(tool_name),
@@ -1316,7 +1318,11 @@ mod error_dedup_tests {
         let mut emitted_text = Vec::new();
 
         while let Ok(event) = events_rx.try_recv() {
-            if let ClientEvent::AssistantTextDelta { delta } = event {
+            if let ClientEvent::Transcript {
+                target: TranscriptTarget::Main,
+                event: TranscriptEvent::AssistantTextDelta(delta),
+            } = event
+            {
                 emitted_text.push(delta);
             }
         }
@@ -1531,15 +1537,14 @@ mod error_dedup_tests {
         );
 
         match events_rx.try_recv().expect("child text delta") {
-            ClientEvent::SubagentTranscript {
-                subagent_id,
+            ClientEvent::Transcript {
+                target: TranscriptTarget::Subagent { subagent_id, .. },
                 event: TranscriptEvent::AssistantTextDelta(text),
-                ..
             } => {
                 assert_eq!(subagent_id.as_str(), "agent-real-1");
                 assert_eq!(text, "Scanning files...");
             }
-            _ => panic!("expected SubagentTranscript text delta"),
+            _ => panic!("expected subagent transcript text delta"),
         }
 
         // 4. Async tool_result must NOT settle the background subagent early.

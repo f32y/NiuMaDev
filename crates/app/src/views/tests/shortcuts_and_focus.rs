@@ -1581,13 +1581,11 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
         "SubagentSheet must open"
     );
 
-    tx.send(ClientEvent::SubagentTranscript {
-        subagent_id: SubagentId::from("provisional:find-1"),
-        parent_subagent_id: None,
-        event: TranscriptEvent::AssistantTextDelta(
-            "Subagent searchable token alpha-99".to_string(),
-        ),
-    })
+    tx.send(ClientEvent::subagent_transcript(
+        SubagentId::from("provisional:find-1"),
+        None,
+        TranscriptEvent::AssistantTextDelta("Subagent searchable token alpha-99".to_string()),
+    ))
     .expect("send subagent transcript delta");
 
     assert!(

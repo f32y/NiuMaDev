@@ -197,7 +197,7 @@ pub(super) fn handle_codex_item_notification(
     server: &Arc<CodexSharedServer>,
     state: &Arc<Mutex<CodexClientState>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    target: TranscriptTarget<'_>,
+    target: &TranscriptTarget,
     host_thread_id: Option<&str>,
     method: &str,
     params: &Value,
@@ -531,7 +531,7 @@ pub(super) fn handle_notification(
         server,
         state,
         events_tx,
-        TranscriptTarget::Main,
+        &TranscriptTarget::Main,
         active_thread_id.as_deref(),
         method,
         params,
@@ -787,14 +787,17 @@ pub(super) fn handle_child_thread_notification(
     if let Some((child_id, parent_tid)) = child_parent_to_register {
         server.register_child_thread(child_id, parent_tid);
     }
+
+    let subagent_target = TranscriptTarget::Subagent {
+        subagent_id: subagent_id.clone(),
+        parent_subagent_id: parent_subagent_id.clone(),
+    };
+
     if handle_codex_item_notification(
         server,
         state,
         events_tx,
-        TranscriptTarget::Subagent {
-            subagent_id: &subagent_id,
-            parent_subagent_id: parent_subagent_id.as_ref(),
-        },
+        &subagent_target,
         Some(child_tid),
         method,
         params,

@@ -7,7 +7,8 @@ use gpui::{Modifiers, SharedString, TestAppContext, point, px};
 use nmd_base::id::{ProviderId, ToolCallId};
 use nmd_chat::agent_client::{
     ClientCapabilities, ClientEvent, InitializeOutcome, PermissionDecision, PromptOutcome,
-    PromptStopReason, QuestionDecision, SteerOutcome, ToolCallUpdateData, UrlDecision,
+    PromptStopReason, QuestionDecision, SteerOutcome, ToolCallUpdateData, TranscriptEvent,
+    UrlDecision,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
@@ -72,15 +73,17 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
                     },
                 ]));
 
-                let _ = tx.send(ClientEvent::ToolCallStarted {
-                    tool_call_id: ToolCallId::from("tc-perm-1"),
-                    name: "run_command".to_string(),
-                    title: "ls -la".to_string(),
-                    tool_kind: ToolCallType::Execute,
-                    status: ToolCallStatus::InProgress,
-                    locations: Vec::new(),
-                    input_text: None,
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from("tc-perm-1"),
+                        name: "run_command".to_string(),
+                        title: "ls -la".to_string(),
+                        tool_kind: ToolCallType::Execute,
+                        status: ToolCallStatus::InProgress,
+                        locations: Vec::new(),
+                        input_text: None,
+                    },
+                ));
 
                 // 1. Permission approval roundtrip.
                 let (perm_tx, perm_rx) = oneshot::channel();
@@ -138,13 +141,15 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
                 outcomes.lock().url = Some(url_rx.await.unwrap_or(UrlDecision::Cancelled));
 
-                let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: ToolCallId::from("tc-perm-1"),
-                    status: Some(ToolCallStatus::Completed),
-                    output_text: Some("ok".to_string()),
-                    exit_code: Some(0),
-                    ..ToolCallUpdateData::default()
-                }));
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from("tc-perm-1"),
+                        status: Some(ToolCallStatus::Completed),
+                        output_text: Some("ok".to_string()),
+                        exit_code: Some(0),
+                        ..ToolCallUpdateData::default()
+                    }),
+                ));
 
                 let long_reply: String = (0..50)
                     .map(|idx| {
@@ -153,7 +158,10 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
                         )
                     })
                     .collect();
-                let _ = tx.send(ClientEvent::AssistantTextDelta { delta: long_reply });
+
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta(long_reply),
+                ));
 
                 let finish_rx = finish_signal.lock().take();
 
@@ -340,15 +348,15 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
                 async move {
                     if fail.load(Ordering::SeqCst) {
                         let msg = "401 unauthorized: please run claude auth login";
-                        let _ = tx.send(ClientEvent::AssistantTextDelta {
-                            delta: msg.to_string(),
-                        });
+                        let _ = tx.send(ClientEvent::main_transcript(
+                            TranscriptEvent::AssistantTextDelta(msg.to_string()),
+                        ));
                         return Err(ChatError::auth_required(msg));
                     }
 
-                    let _ = tx.send(ClientEvent::AssistantTextDelta {
-                        delta: format!("Authenticated reply: {text}"),
-                    });
+                    let _ = tx.send(ClientEvent::main_transcript(
+                        TranscriptEvent::AssistantTextDelta(format!("Authenticated reply: {text}")),
+                    ));
 
                     end_turn_ok()
                 }
@@ -699,9 +707,11 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
                         .push(("url-stack-2".into(), r_u2.unwrap_or(UrlDecision::Cancelled)));
                 }
 
-                let _ = tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "Wizard and stacked cards completed.".to_string(),
-                });
+                let _ = tx.send(ClientEvent::main_transcript(
+                    TranscriptEvent::AssistantTextDelta(
+                        "Wizard and stacked cards completed.".to_string(),
+                    ),
+                ));
 
                 end_turn_ok()
             }

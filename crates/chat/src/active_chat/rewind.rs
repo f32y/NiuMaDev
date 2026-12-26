@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use nmd_base::id::{ChatId, ExternalChatId};
 use nmd_chat_core::{PagePrependRequest, PersistencePlan};
 use nmd_protocol::chat::{
-    ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, TurnCheckpointRecord,
-    ViewSlotPatch, derive_last_model_activity_at_ms,
+    ArtifactStatus, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem,
+    TurnCheckpointRecord, ViewSlotPatch, derive_last_model_activity_at_ms,
 };
 use nmd_storage::TranscriptStorageTarget;
 use nmd_storage::mcp::McpServerConfig;
@@ -480,6 +480,11 @@ fn finish_rewind_core_mutation(
     core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
 
     let remaining_plan_artifact = latest_plan_artifact_from_items(core.publisher.items());
+    core.last_notified_review_artifact = remaining_plan_artifact
+        .as_ref()
+        .filter(|art| art.request_feedback && art.status == ArtifactStatus::AwaitingReview)
+        .map(|art| art.artifact_id.clone());
+
     core.publisher
         .replace_slot(ViewSlotPatch::LatestPlanArtifact(remaining_plan_artifact));
     core.publisher.replace_slot(ViewSlotPatch::Usage(None));
@@ -504,6 +509,7 @@ fn finish_rewind_core_mutation(
 
     core.publisher
         .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+    core.summary_dirty = true;
 
     if let Some(new_ext) = client_outcome.new_external_chat_id.clone() {
         core.external_chat_id = new_ext;

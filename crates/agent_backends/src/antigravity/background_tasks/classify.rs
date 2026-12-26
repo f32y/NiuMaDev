@@ -1,6 +1,6 @@
 //! Tool classification and normalized field extraction for Antigravity background tasks.
 
-use nmd_agent_core::agent_client::ClientEvent;
+use nmd_agent_core::agent_client::{ClientEvent, TranscriptEvent};
 use nmd_agent_core::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_protocol::chat::{BackgroundTaskType, ToolCallStatus, ToolCallType};
@@ -148,8 +148,12 @@ pub(super) fn extract_normalized_tool_fields(
     let mut fields = NormalizedToolFields::default();
 
     for event in events {
+        let ClientEvent::Transcript { event, .. } = event else {
+            continue;
+        };
+
         match event {
-            ClientEvent::ToolCallStarted {
+            TranscriptEvent::ToolCallStarted {
                 tool_call_id: id,
                 name: started_name,
                 tool_kind,
@@ -160,7 +164,9 @@ pub(super) fn extract_normalized_tool_fields(
                 fields.ty = Some(*tool_kind);
                 fields.status = Some(*started_status);
             }
-            ClientEvent::ToolCallUpdated(data) if data.tool_call_id.as_str() == tool_call_id => {
+            TranscriptEvent::ToolCallUpdated(data)
+                if data.tool_call_id.as_str() == tool_call_id =>
+            {
                 if data.name.is_some() {
                     fields.name.clone_from(&data.name);
                 }

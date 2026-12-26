@@ -295,6 +295,7 @@ impl ChatRuntime {
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode,
             prompt_injector: self.prompt_injector.read().clone(),
+            host_events: Some(self.host_events.clone()),
         }
     }
 
@@ -305,7 +306,7 @@ impl ChatRuntime {
         emit_summary_event: bool,
     ) -> Arc<ActiveChat> {
         let handle = self.resolve_tokio_handle();
-        dormant.set_tokio_handle(handle.clone());
+        dormant.set_tokio_handle(handle);
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
         let (registered, was_inserted) = {
@@ -319,12 +320,8 @@ impl ChatRuntime {
             }
         };
 
-        if was_inserted {
-            self.ensure_chat_event_observer(&registered, handle);
-
-            if emit_summary_event {
-                self.emit_chat_summary_changed(chat_id);
-            }
+        if was_inserted && emit_summary_event {
+            self.emit_chat_summary_changed(chat_id);
         }
 
         registered
@@ -727,8 +724,7 @@ impl ChatRuntime {
 
         let active = if let Some(dormant) = self.get_active_chat(&request.chat_id) {
             let handle = self.resolve_tokio_handle();
-            dormant.set_tokio_handle(handle.clone());
-            self.ensure_chat_event_observer(&dormant, handle);
+            dormant.set_tokio_handle(handle);
 
             dormant.sync_provider(
                 request.provider.id.clone(),
