@@ -29,6 +29,7 @@ pub(crate) struct PendingTrustApproval {
     pub workspace_id: WorkspaceId,
     pub provider: ProviderConfig,
     pub payload: PromptPayload,
+    pub followups: Vec<PromptPayload>,
     pub optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
     pub bundle_hash: String,
     pub previously_approved: bool,

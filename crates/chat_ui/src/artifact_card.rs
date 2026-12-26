@@ -5,14 +5,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    OperatingSystem, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, px,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
 use nmd_ui::{
-    ActiveTheme, Badge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone, h_between,
-    h_between_gap, h_stack, text_el, trunc_text, v_stack,
+    ActiveTheme, Badge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone,
+    format_shortcut_for_os, h_between, h_between_gap, h_stack, text_el, trunc_text, v_stack,
 };
 
 use crate::utils::{card_shell, icon_badge_box, stop_prop_button};
@@ -257,11 +256,8 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         }
 
         if can_proceed && let Some(on_proceed) = card.on_proceed {
-            let shortcut = if cx.platform_info().os == OperatingSystem::Mac {
-                "⌘↩"
-            } else {
-                "Ctrl+Enter"
-            };
+            let shortcut = format_shortcut_for_os("secondary-enter", cx.platform_info().os)
+                .unwrap_or_else(|| "Ctrl+Enter".to_string());
 
             actions = actions.child(
                 h_stack(6.0).child(Kbd::new(shortcut)).child(

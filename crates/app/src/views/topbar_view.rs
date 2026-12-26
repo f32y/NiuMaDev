@@ -6,7 +6,7 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    Anchor, AnimationExt, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, Focusable,
+    Anchor, AnimationExt, App, AppContext, ClipboardItem, Context, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Render, SharedString, SpringAnimation, SpringPlayback,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea, div,
@@ -14,27 +14,29 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
-use nmd_app_core::ToastMessage;
 use nmd_base::id::{ChatId, TerminalId};
 use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 use nmd_i18n::tr;
 use nmd_platform::path::resolve_home_dir;
-use nmd_terminal_ui::terminal_profile_icon;
+use nmd_terminal_ui::{render_terminal_status_badges, terminal_profile_icon};
+#[cfg(test)]
+use nmd_ui::TextInputView;
 use nmd_ui::{
-    ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
-    IconName, PopoverMenu, PromptCaretIndicator, RenderCounter, ResizableSplit, StyledExt,
-    TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, h_between_gap, h_stack, tooltip_text,
+    ActiveTheme, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton, IconName,
+    PopoverMenu, RenderCounter, ResizableSplit, StyledExt, ToastTone, UiSize, h_between_gap,
+    h_stack, tooltip_text,
 };
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
 
-use super::app_actions::{AppActions, emit_err_toast};
+use super::app_actions::{
+    AppActions, InlineRenameController, apply_chat_rename, apply_terminal_rename,
+};
 use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
+use super::terminal_panes::build_terminal_header_status;
 use super::{INSET_MARGIN, ShellOverlayState, WorkspaceView};
 use crate::app_runtime::{AppRuntime, now_ms};
-use crate::app_state::{
-    ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
-};
+use crate::app_state::{ActiveSurface, AppState, TopbarSlice, display_chat_title};
 #[cfg(target_os = "windows")]
 use crate::app_state::{PlatformFontDefaults, WINDOWS_CAPTION_FONT_CANDIDATES};
 use crate::shortcuts::{
@@ -127,12 +129,12 @@ enum InlineRenameTarget {
 pub(crate) struct TopbarView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    workspace: Option<WeakEntity<WorkspaceView>>,
     last_slice: TopbarSlice,
     last_data_revision: u64,
     last_sidebar_width_revision: u64,
     last_right_panel_revision: u64,
-    rename_target: Option<InlineRenameTarget>,
-    rename_input: Entity<TextInputView>,
+    inline_rename: InlineRenameController<InlineRenameTarget>,
     animate_left_inset: bool,
     animate_right_inset: bool,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -166,12 +168,13 @@ impl TopbarView {
             )
         };
 
-        let rename_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .inline()
-                .placeholder(tr!(cx, "chat.title_placeholder"))
-        });
-        let rename_focus = rename_input.read(cx).focus_handle(cx);
+        let (inline_rename, [rename_sub, rename_blur_sub]) = InlineRenameController::new(
+            tr!(cx, "chat.title_placeholder"),
+            window,
+            cx,
+            Self::commit_inline_rename,
+            Self::cancel_inline_rename,
+        );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
@@ -224,17 +227,12 @@ impl TopbarView {
                     this.animate_right_inset = true;
                 }
 
-                match &this.rename_target {
-                    Some(InlineRenameTarget::Chat(id)) if next.chat_id.as_ref() != Some(id) => {
-                        this.rename_target = None;
+                this.inline_rename.clear_if(|target| match target {
+                    InlineRenameTarget::Chat(id) => next.chat_id.as_ref() != Some(id),
+                    InlineRenameTarget::Terminal(id) => {
+                        next.active_terminal.as_ref().map(|t| &t.id) != Some(id)
                     }
-                    Some(InlineRenameTarget::Terminal(id))
-                        if next.active_terminal.as_ref().map(|t| &t.id) != Some(id) =>
-                    {
-                        this.rename_target = None;
-                    }
-                    _ => {}
-                }
+                });
 
                 this.last_slice = next;
                 cx.notify();
@@ -242,25 +240,6 @@ impl TopbarView {
         });
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
-
-        let rename_sub = cx.subscribe_in(
-            &rename_input,
-            window,
-            |this, input, event, window, cx| match event {
-                TextInputEvent::Submit(_) => {
-                    let value = input.read(cx).text().to_string();
-                    this.commit_inline_rename(value, window, cx);
-                }
-                TextInputEvent::Escape => {
-                    this.cancel_inline_rename(window, cx);
-                }
-                TextInputEvent::Changed(_) => {}
-            },
-        );
-
-        let rename_blur_sub = cx.on_blur(&rename_focus, window, |this, window, cx| {
-            this.cancel_inline_rename(window, cx);
-        });
 
         #[cfg_attr(
             not(any(target_os = "windows", target_os = "macos")),
@@ -298,12 +277,12 @@ impl TopbarView {
         Self {
             store,
             overlays,
+            workspace: None,
             last_slice,
             last_data_revision,
             last_sidebar_width_revision,
             last_right_panel_revision,
-            rename_target: None,
-            rename_input,
+            inline_rename,
             animate_left_inset: false,
             animate_right_inset: false,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -313,6 +292,10 @@ impl TopbarView {
         }
     }
 
+    pub(crate) fn set_workspace(&mut self, workspace: WeakEntity<WorkspaceView>) {
+        self.workspace = Some(workspace);
+    }
+
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
@@ -320,11 +303,11 @@ impl TopbarView {
 
     #[cfg(test)]
     pub(crate) fn rename_input(&self) -> &Entity<TextInputView> {
-        &self.rename_input
+        self.inline_rename.input()
     }
 
     pub(crate) fn is_renaming(&self) -> bool {
-        self.rename_target.is_some()
+        self.inline_rename.is_editing()
     }
 
     fn begin_inline_rename(
@@ -334,66 +317,48 @@ impl TopbarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.rename_target = Some(target);
-        let title = current_title.to_string();
+        let placeholder = match &target {
+            InlineRenameTarget::Chat(_) => tr!(cx, "chat.title_placeholder"),
+            InlineRenameTarget::Terminal(_) => tr!(cx, "terminal.title_placeholder"),
+        };
 
-        self.rename_input.update(cx, |input, cx| {
-            input.set_text(title, window, cx);
-            input.select_all_text(window, cx);
-            let handle = input.focus_handle(cx);
-            window.focus(&handle, cx);
-        });
-
+        self.inline_rename
+            .begin(target, current_title, Some(placeholder), window, cx);
         cx.notify();
     }
 
-    fn release_rename_focus_if_focused(&self, window: &Window, cx: &mut Context<Self>) {
-        if self
-            .rename_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-        {
-            cx.emit(TopbarEvent::InlineRenameEnded);
-        }
-    }
-
     fn commit_inline_rename(&mut self, value: String, window: &Window, cx: &mut Context<Self>) {
-        let Some(target) = self.rename_target.take() else {
+        let Some((target, was_focused)) = self.inline_rename.take_target(window, cx) else {
             return;
         };
 
-        self.release_rename_focus_if_focused(window, cx);
+        if was_focused {
+            cx.emit(TopbarEvent::InlineRenameEnded);
+        }
 
-        // Submitting an empty custom title clears the override and restores harness auto titles.
-        let trimmed = value.trim();
-        let custom = (!trimmed.is_empty()).then_some(trimmed);
-
-        let result = match target {
-            InlineRenameTarget::Terminal(terminal_id) => self.store.update(cx, |store, cx| {
-                store.rename_terminal(&terminal_id, custom, cx)
-            }),
-            InlineRenameTarget::Chat(chat_id) => self
-                .store
-                .update(cx, |store, cx| store.rename_chat(&chat_id, custom, cx)),
-        };
-
-        if let Err(err) = result {
-            emit_err_toast(&self.overlays, ToastMessage::RenameFailed, err, cx);
+        match target {
+            InlineRenameTarget::Terminal(terminal_id) => {
+                apply_terminal_rename(&self.store, &self.overlays, &terminal_id, &value, cx);
+            }
+            InlineRenameTarget::Chat(chat_id) => {
+                apply_chat_rename(&self.store, &self.overlays, &chat_id, &value, cx);
+            }
         }
 
         cx.notify();
     }
 
     fn cancel_inline_rename(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.rename_target.take().is_some() {
-            self.release_rename_focus_if_focused(window, cx);
+        if let Some(was_focused) = self.inline_rename.cancel(window, cx) {
+            if was_focused {
+                cx.emit(TopbarEvent::InlineRenameEnded);
+            }
             cx.notify();
         }
     }
 
     fn render_inline_rename_input(&self, id: &'static str, cx: &Context<Self>) -> impl IntoElement {
-        let input = self.rename_input.clone();
+        let input = self.inline_rename.input().clone();
 
         // Occlude the parent Drag hitbox so clicking, dragging, or double-clicking
         // inside the inline title input never falls through to window drag/maximize.
@@ -641,8 +606,12 @@ impl Render for TopbarView {
             {
                 let clear_id = term.id.clone();
                 let restart_id = term.id.clone();
+                let store_clear = self.store.clone();
                 let overlays_clear = self.overlays.clone();
+                let workspace_clear = self.workspace.clone();
+                let store_restart = self.store.clone();
                 let overlays_restart = self.overlays.clone();
+                let workspace_restart = self.workspace.clone();
                 let hover_bg = theme.bg_control;
                 let fg = theme.fg_muted;
                 let fg_hover = theme.fg_primary;
@@ -665,9 +634,13 @@ impl Render for TopbarView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_ev, _window, cx| {
                                 cx.stop_propagation();
-                                overlays_clear.update(cx, |overlays, cx| {
-                                    overlays.request_terminal_clear(clear_id.clone(), cx);
-                                });
+
+                                AppActions::with_optional_weak_workspace(
+                                    &store_clear,
+                                    &overlays_clear,
+                                    workspace_clear.as_ref(),
+                                )
+                                .clear_terminal(clear_id.clone(), cx);
                             })
                             .child(Icon::new(IconName::Trash).size(px(14.0)).color(fg)),
                     )
@@ -686,9 +659,13 @@ impl Render for TopbarView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_ev, _window, cx| {
                                 cx.stop_propagation();
-                                overlays_restart.update(cx, |overlays, cx| {
-                                    overlays.request_terminal_restart(restart_id.clone(), cx);
-                                });
+
+                                AppActions::with_optional_weak_workspace(
+                                    &store_restart,
+                                    &overlays_restart,
+                                    workspace_restart.as_ref(),
+                                )
+                                .restart_terminal(restart_id.clone(), cx);
                             })
                             .child(Icon::new(IconName::RotateCcw).size(px(14.0)).color(fg)),
                     );
@@ -896,7 +873,9 @@ impl TopbarView {
             container =
                 container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
-            if matches!(&self.rename_target, Some(InlineRenameTarget::Terminal(id)) if id == &term.id)
+            if self
+                .inline_rename
+                .is_editing_target(&InlineRenameTarget::Terminal(term.id.clone()))
             {
                 return container
                     .child(self.render_inline_rename_input("breadcrumb-terminal-rename", cx));
@@ -942,30 +921,21 @@ impl TopbarView {
                 .child(Icon::new(icon_name).size(px(13.5)).color(theme.fg_muted))
                 .child(div().min_w_0().truncate().child(term_title));
 
-            if term.hibernated {
-                title_chip = title_chip
-                    .child(Badge::new(tr!(cx, "terminal.hibernated_badge")).tone(UiTone::Neutral));
-            } else if term.state == TerminalRuntimeState::Running {
-                title_chip = title_chip.child(
-                    Badge::new(format!("{}×{}", term.cols, term.rows)).tone(UiTone::Neutral),
-                );
-                if term.uses_conpty {
-                    title_chip = title_chip.child(Badge::new("ConPTY").tone(UiTone::Neutral));
-                }
-            } else if term.state == TerminalRuntimeState::Spawning {
-                title_chip = title_chip.child(
-                    PromptCaretIndicator::new("topbar-term-spawning")
-                        .size(px(13.0))
-                        .color(theme.accent),
-                );
-            } else if let TerminalRuntimeState::Exited(code) = term.state {
-                let label = match code {
-                    Some(c) => tr!(cx, "terminal.exited_badge", code = c),
-                    None => tr!(cx, "terminal.exited_unknown"),
-                };
+            let term_status = build_terminal_header_status(
+                term.hibernated,
+                &term.state,
+                term.cols,
+                term.rows,
+                term.uses_conpty,
+                true,
+                cx,
+            );
 
-                title_chip = title_chip.child(Badge::new(label).tone(UiTone::Warn));
-            }
+            title_chip = title_chip.children(render_terminal_status_badges(
+                &term_status,
+                "topbar-term-spawning",
+                theme,
+            ));
 
             return container.child(title_chip);
         }
@@ -978,7 +948,10 @@ impl TopbarView {
         let chat_title = display_chat_title(raw_chat_title, cx);
         container = container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
-        if matches!(&self.rename_target, Some(InlineRenameTarget::Chat(id)) if id == &chat_id) {
+        if self
+            .inline_rename
+            .is_editing_target(&InlineRenameTarget::Chat(chat_id.clone()))
+        {
             return container.child(self.render_inline_rename_input("breadcrumb-chat-rename", cx));
         }
 

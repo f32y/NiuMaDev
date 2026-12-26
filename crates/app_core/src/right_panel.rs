@@ -1,7 +1,7 @@
 //! Pure per-chat auxiliary right sidebar state and tab lifecycle helpers.
 
 use nmd_base::id::{BotId, ChatId, ProviderId, TranscriptItemId, WorkspaceId};
-use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::chat::{ChatPhase, effective_chat_title};
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::records::ChatRecord;
 
@@ -90,11 +90,7 @@ impl SideChatEntry {
     }
 
     pub fn effective_title(&self) -> &str {
-        self.custom_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(self.title.as_str())
+        effective_chat_title(self.custom_title.as_deref(), &self.title).unwrap_or("")
     }
 }
 
@@ -170,9 +166,38 @@ impl ChatRightPanelState {
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::{BotId, ChatId};
+    use nmd_base::id::{BotId, ChatId, ProviderId, WorkspaceId};
+    use nmd_protocol::chat::ChatPhase;
+    use nmd_protocol::provider::ProviderType;
 
-    use super::{AuxTab, AuxTabId, ChatRightPanelState};
+    use super::{AuxTab, AuxTabId, ChatRightPanelState, SideChatEntry};
+
+    #[test]
+    fn side_chat_effective_title_trims_and_falls_back_via_protocol_helper() {
+        let mut entry = SideChatEntry {
+            chat_id: ChatId::from("s1"),
+            parent_chat_id: ChatId::from("c1"),
+            workspace_id: WorkspaceId::from("ws-1"),
+            provider_id: ProviderId::from("claude"),
+            provider_type: ProviderType::Claude,
+            cwd: "/tmp".to_string(),
+            title: "  Auto Title  ".to_string(),
+            custom_title: Some("   ".to_string()),
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            phase: ChatPhase::Idle,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        assert_eq!(entry.effective_title(), "Auto Title");
+
+        entry.custom_title = Some("  Custom Title  ".to_string());
+        assert_eq!(entry.effective_title(), "Custom Title");
+
+        entry.custom_title = None;
+        entry.title = "   ".to_string();
+        assert_eq!(entry.effective_title(), "");
+    }
 
     #[test]
     fn remove_open_tab_advances_active_tab_and_collapses_when_empty() {

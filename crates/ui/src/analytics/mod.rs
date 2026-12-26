@@ -110,6 +110,34 @@ pub fn proportion_track(ratio: f32, height: Pixels, color: Hsla, theme: &Theme) 
         .child(div().h_full().w(relative(clamped)).rounded_full().bg(color))
 }
 
+/// Renders a multi-segment horizontal stacked proportion bar scaled by the sum of `segments`.
+pub fn stacked_proportion_track(segments: &[(u64, Hsla)], height: Pixels, theme: &Theme) -> Div {
+    let total: u64 = segments
+        .iter()
+        .map(|&(value, _)| value)
+        .fold(0, u64::saturating_add);
+
+    let mut track = div()
+        .flex()
+        .h(height)
+        .w_full()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.bg_control);
+
+    if total > 0 {
+        let total_f = total as f32;
+
+        for &(value, color) in segments {
+            if value > 0 {
+                track = track.child(div().h_full().w(relative(value as f32 / total_f)).bg(color));
+            }
+        }
+    }
+
+    track
+}
+
 /// Renders a compact monospace metadata pill badge used in analytics card headers.
 pub fn mono_pill(text: impl Into<SharedString>, text_color: Hsla, theme: &Theme) -> Div {
     div()

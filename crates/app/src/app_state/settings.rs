@@ -5,7 +5,7 @@ use std::slice;
 
 use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
-use nmd_base::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmd_base::id::{McpServerId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
 use nmd_chat::ChatRuntime;
 use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
@@ -16,6 +16,11 @@ use nmd_chat::workspace::{
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::state::{CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT};
+use nmd_protocol::terminal::{
+    TerminalColorScheme, TerminalProfile, delete_terminal_color_scheme, delete_terminal_profile,
+    duplicate_terminal_profile, import_terminal_color_schemes, reset_detected_terminal_profile,
+    upsert_terminal_color_scheme, upsert_terminal_profile,
+};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_storage::mcp::{McpServerConfig, normalize_mcp_server};
 #[cfg(test)]
@@ -26,7 +31,7 @@ use nmd_storage::preferences::{
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
-use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID};
+use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID, builtin_themes};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 
 use super::theme_locale::contrast_from_preference;
@@ -47,20 +52,11 @@ impl AppState {
     /// and notifies only when the effective preferences value changed.
     pub fn patch_preferences(
         &mut self,
-        mut patch: AppPreferencesPatch,
+        patch: AppPreferencesPatch,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(code_theme) = patch.code_theme.as_mut() {
-            let trimmed = code_theme.trim();
-            *code_theme = if trimmed.is_empty() {
-                "follow-theme".to_string()
-            } else {
-                trimmed.to_string()
-            };
-        }
-
         let prev = self.cfg.prefs.clone();
-        self.cfg.prefs.apply_patch(patch.clone());
+        patch.clone().apply_to(&mut self.cfg.prefs);
 
         if self.cfg.prefs == prev {
             return false;
@@ -240,6 +236,96 @@ impl AppState {
         )
     }
 
+    /// Resolves the currently active built-in or custom theme file for the resolved appearance.
+    pub fn active_theme_file(&self) -> &CustomThemeFile {
+        let theme_id = match self.resolved_appearance() {
+            ThemeAppearance::Light => self.cfg.prefs.light_theme_id.as_str(),
+            ThemeAppearance::Dark => self.cfg.prefs.dark_theme_id.as_str(),
+        };
+
+        let builtins = builtin_themes();
+
+        self.cfg
+            .custom_themes
+            .iter()
+            .chain(builtins)
+            .find(|t| t.id.as_str() == theme_id)
+            .unwrap_or(&builtins[0])
+    }
+
+    pub fn upsert_terminal_profile(
+        &mut self,
+        profile: TerminalProfile,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let patch = upsert_terminal_profile(&self.cfg.prefs.terminal, profile);
+        self.update_prefs(|p| p.terminal = Some(patch), cx)
+    }
+
+    pub fn delete_terminal_profile(
+        &mut self,
+        profile_id: &TerminalProfileId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(patch) = delete_terminal_profile(&self.cfg.prefs.terminal, profile_id) else {
+            return false;
+        };
+        self.update_prefs(|p| p.terminal = Some(patch), cx)
+    }
+
+    pub fn duplicate_terminal_profile(
+        &mut self,
+        source: &TerminalProfile,
+        new_id: TerminalProfileId,
+        cx: &mut Context<Self>,
+    ) -> TerminalProfile {
+        let (cloned, patch) = duplicate_terminal_profile(&self.cfg.prefs.terminal, source, new_id);
+        self.update_prefs(|p| p.terminal = Some(patch), cx);
+        cloned
+    }
+
+    pub fn reset_detected_terminal_profile(
+        &mut self,
+        profile_id: &TerminalProfileId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(patch) = reset_detected_terminal_profile(&self.cfg.prefs.terminal, profile_id)
+        else {
+            return false;
+        };
+        self.update_prefs(|p| p.terminal = Some(patch), cx)
+    }
+
+    pub fn upsert_terminal_color_scheme(
+        &mut self,
+        scheme: TerminalColorScheme,
+        activate_if_new: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let patch = upsert_terminal_color_scheme(&self.cfg.prefs.terminal, scheme, activate_if_new);
+        self.update_prefs(|p| p.terminal = Some(patch), cx)
+    }
+
+    pub fn import_terminal_color_schemes(
+        &mut self,
+        imported: Vec<TerminalColorScheme>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let patch = import_terminal_color_schemes(&self.cfg.prefs.terminal, imported);
+        self.update_prefs(|p| p.terminal = Some(patch), cx)
+    }
+
+    pub fn delete_terminal_color_scheme(
+        &mut self,
+        scheme_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(patch) = delete_terminal_color_scheme(&self.cfg.prefs.terminal, scheme_id) else {
+            return false;
+        };
+        self.update_prefs(|p| p.terminal = Some(patch), cx)
+    }
+
     pub fn set_custom_themes(&mut self, themes: Vec<CustomThemeFile>, cx: &mut Context<Self>) {
         self.cfg.custom_themes = themes;
         self.apply_theme(cx);
@@ -266,21 +352,17 @@ impl AppState {
         let fallback = ThemeId::from(DEFAULT_THEME_ID);
 
         if &self.cfg.prefs.light_theme_id == theme_id {
-            self.cfg.prefs.light_theme_id = fallback.clone();
             patch.light_theme_id = Some(fallback.clone());
         }
 
         if &self.cfg.prefs.dark_theme_id == theme_id {
-            self.cfg.prefs.dark_theme_id = fallback.clone();
             patch.dark_theme_id = Some(fallback);
         }
 
-        if patch.light_theme_id.is_some() || patch.dark_theme_id.is_some() {
-            self.persist_preferences(patch);
+        if !self.patch_preferences(patch, cx) {
+            self.apply_theme(cx);
+            self.notify_changed(StateChange::SETTINGS, cx);
         }
-
-        self.apply_theme(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
 
         outcome.deleted
     }
@@ -376,15 +458,6 @@ impl AppState {
         Ok(revoked)
     }
 
-    fn commit_keybindings(&mut self, cx: &mut Context<Self>) {
-        self.persist_preferences(AppPreferencesPatch {
-            keybindings: Some(self.cfg.prefs.keybindings.clone()),
-            ..AppPreferencesPatch::default()
-        });
-        apply_keybindings(&self.cfg.prefs.keybindings, cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
-    }
-
     pub fn set_keybinding(
         &mut self,
         action_id: &str,
@@ -395,23 +468,22 @@ impl AppState {
             .as_deref()
             .map(normalize_shortcut_spec)
             .filter(|v| !v.is_empty());
-        self.cfg
-            .prefs
-            .keybindings
-            .insert(action_id.to_string(), normalized);
-        self.commit_keybindings(cx);
+        let mut next = self.cfg.prefs.keybindings.clone();
+        next.insert(action_id.to_string(), normalized);
+        self.update_prefs(|p| p.keybindings = Some(next), cx);
     }
 
     pub fn reset_keybinding(&mut self, action_id: &str, cx: &mut Context<Self>) {
-        if self.cfg.prefs.keybindings.remove(action_id).is_some() {
-            self.commit_keybindings(cx);
+        if self.cfg.prefs.keybindings.contains_key(action_id) {
+            let mut next = self.cfg.prefs.keybindings.clone();
+            next.remove(action_id);
+            self.update_prefs(|p| p.keybindings = Some(next), cx);
         }
     }
 
     pub fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
         if !self.cfg.prefs.keybindings.is_empty() {
-            self.cfg.prefs.keybindings.clear();
-            self.commit_keybindings(cx);
+            self.update_prefs(|p| p.keybindings = Some(Default::default()), cx);
         }
     }
 
@@ -513,7 +585,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         bump(&mut self.revs.providers);
-        self.ensure_valid_default_provider();
+        self.ensure_valid_default_provider(cx);
         self.stores.quota.update(cx, |store, cx| {
             store.on_providers_changed(clear_quota, true, cx)
         });
@@ -525,17 +597,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         ChatRuntime::validate_default_provider_id(&self.cfg.providers, &provider_id)?;
-
-        if self.cfg.prefs.default_provider_id == provider_id {
-            return Ok(());
-        }
-
-        self.cfg.prefs.default_provider_id = provider_id.clone();
-        self.persist_preferences(AppPreferencesPatch {
-            default_provider_id: Some(provider_id),
-            ..AppPreferencesPatch::default()
-        });
-        self.notify_changed(StateChange::SETTINGS, cx);
+        self.update_prefs(|p| p.default_provider_id = Some(provider_id), cx);
 
         Ok(())
     }
@@ -629,13 +691,8 @@ impl AppState {
 
                 if let Some(default_id) = default_provider_id
                     && this.provider_by_id(&default_id).is_some_and(|p| p.enabled)
-                    && this.cfg.prefs.default_provider_id != default_id
                 {
-                    this.cfg.prefs.default_provider_id = default_id.clone();
-                    this.persist_preferences(AppPreferencesPatch {
-                        default_provider_id: Some(default_id),
-                        ..AppPreferencesPatch::default()
-                    });
+                    this.update_prefs(|p| p.default_provider_id = Some(default_id), cx);
                 }
 
                 this.bump_providers_and_sync_quota(None, cx);
@@ -824,16 +881,12 @@ impl AppState {
         }
     }
 
-    pub(super) fn ensure_valid_default_provider(&mut self) {
+    pub(super) fn ensure_valid_default_provider(&mut self, cx: &mut Context<Self>) {
         if let Some(replacement) = ChatRuntime::resolve_fallback_default_provider_id(
             &self.cfg.providers,
             &self.cfg.prefs.default_provider_id,
         ) {
-            self.cfg.prefs.default_provider_id = replacement.clone();
-            self.persist_preferences(AppPreferencesPatch {
-                default_provider_id: Some(replacement),
-                ..AppPreferencesPatch::default()
-            });
+            self.update_prefs(|p| p.default_provider_id = Some(replacement), cx);
         }
     }
 

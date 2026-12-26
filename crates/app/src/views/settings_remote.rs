@@ -1,6 +1,7 @@
 //! Settings › Remote Access panel: host config, LAN/Bonjour, Cloudflare Relay, vector QR pairing,
 //! and paired mobile devices management.
 
+use std::num::NonZeroU16;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -287,11 +288,14 @@ impl RemoteSettingsPanel {
 
     fn save_lan_port(&mut self, cx: &mut Context<Self>) {
         let raw = self.lan_port_input.read(cx).text().trim().to_string();
-        let Ok(port) = raw.parse::<u16>() else {
-            self.overlays.toast_err("Invalid port (1–65535)", None, cx);
+
+        let Ok(port) = raw.parse::<NonZeroU16>() else {
+            let msg = tr!(cx, "settings.remote_lan_port_invalid");
+            self.overlays.toast_err(msg, None, cx);
             return;
         };
-        self.patch_remote(|p| p.lan_port = Some(port), cx);
+
+        self.patch_remote(|p| p.lan_port = Some(port.get()), cx);
     }
 
     fn save_lan_wss_urls(&mut self, cx: &mut Context<Self>) {
@@ -1011,5 +1015,26 @@ mod tests {
             .get_or_encode("https://example.com/pair?token=xyz")
             .expect("recomputed after clear");
         assert!(!Rc::ptr_eq(&third, &fourth));
+    }
+
+    #[gpui::test]
+    async fn save_lan_port_rejects_zero_and_out_of_range_values(cx: &mut TestAppContext) {
+        let h = AppTestHarness::new(cx);
+        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
+        let panel = dialog.update(h.visual_cx, |d, cx| d.remote_panel_for_test(cx));
+
+        panel.update(h.visual_cx, |panel, cx| {
+            panel
+                .lan_port_input
+                .update(cx, |input, cx| input.set_value("0", cx));
+            panel.save_lan_port(cx);
+            assert!(!panel.busy, "port 0 must be rejected without patching");
+
+            panel
+                .lan_port_input
+                .update(cx, |input, cx| input.set_value("70000", cx));
+            panel.save_lan_port(cx);
+            assert!(!panel.busy, "port > 65535 must be rejected");
+        });
     }
 }

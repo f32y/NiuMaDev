@@ -6,9 +6,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, AppContext, Context, Entity, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
-    Window, div, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div,
+    px,
 };
 use nmd_app_core::quick_search::{QuickSearchState, QuickSearchTarget, QuickSearchWorkspaceFilter};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
@@ -20,14 +20,14 @@ use nmd_storage::records::{
     WorkspaceSearchHit,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Checkbox, ContextMenuItem, Icon, IconName, ModalDialog, PickerList,
-    PickerSectionLabel, PopoverMenu, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
-    center_box, h_between_gap, h_flex, h_stack, text_el, tooltip_text, trunc_text, v_flex, v_stack,
+    ActiveTheme, Button, Checkbox, ContextMenuItem, Icon, IconName, PickerSectionLabel,
+    PopoverMenu, SearchablePickerBody, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
+    center_box, h_between_gap, h_flex, h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use super::ShellOverlayState;
 use super::settings_helpers::{
-    picker_empty_state, provider_leading_icon, reopen_chat_and_dismiss,
+    picker_empty_state, picker_modal_dialog, provider_leading_icon, reopen_chat_and_dismiss,
     reset_and_focus_search_input, resolve_chat_provider_meta,
 };
 use crate::app_runtime::now_ms;
@@ -1002,15 +1002,6 @@ impl Render for QuickSearchDialog {
         let scope_menu = self.render_scope_menu(cx);
         let filter_menu = self.render_filter_menu(cx);
 
-        let header = h_stack(8.0)
-            .w_full()
-            .pad_xy(12.0, 9.0)
-            .border_b_1()
-            .border_color(border_subtle)
-            .child(scope_menu)
-            .child(div().flex_min_w_0().child(self.search_input.clone()))
-            .child(filter_menu);
-
         let footer_left: AnyElement = if self.state.response.indexing_in_progress {
             h_stack(5.0)
                 .text_size(px(11.0))
@@ -1041,50 +1032,47 @@ impl Render for QuickSearchDialog {
                     .child(format!("Tab {}", tr!(cx, "search.hint_scope"))),
             );
 
-        let body = v_flex()
-            .w_full()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                match event.keystroke.key.as_str() {
-                    "down" => {
-                        cx.stop_propagation();
-                        this.move_selection(1, cx);
-                    }
-                    "up" => {
-                        cx.stop_propagation();
-                        this.move_selection(-1, cx);
-                    }
-                    "tab" => {
-                        cx.stop_propagation();
-                        this.cycle_scope(cx);
-                    }
-                    "escape" => {
-                        cx.stop_propagation();
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.dismiss_dialogs(cx);
-                        });
-                    }
-                    _ => {}
-                }
-            }))
-            .child(header)
-            .child(PickerList::new(
-                "quick-search-scroll",
-                self.scroll_handle.clone(),
-                px(380.0),
-                list,
-            ))
-            .child(footer);
+        let entity_move = cx.entity().downgrade();
+        let entity_tab = cx.entity().downgrade();
+        let overlays_escape = self.overlays.clone();
+
+        let body = SearchablePickerBody::new(
+            self.search_input.clone(),
+            "quick-search-scroll",
+            self.scroll_handle.clone(),
+            px(380.0),
+            list,
+        )
+        .gap(px(0.0))
+        .header_leading(scope_menu)
+        .header_trailing(filter_menu)
+        .footer(footer)
+        .on_move_selection(move |delta, _window, cx| {
+            let _ = entity_move.update(cx, |this, cx| {
+                this.move_selection(delta, cx);
+            });
+        })
+        .on_tab(move |_window, cx| {
+            let _ = entity_tab.update(cx, |this, cx| {
+                this.cycle_scope(cx);
+            });
+        })
+        .on_escape(move |_window, cx| {
+            overlays_escape.update(cx, |overlays, cx| {
+                overlays.dismiss_dialogs(cx);
+            });
+        });
 
         let is_open = self.overlays.read(cx).is_quick_search_open();
 
-        ModalDialog::new("quick-search-modal")
-            .width(px(640.0))
-            .open(is_open)
-            .show_close_button(false)
-            .bleed_body()
-            .body(body)
-            .on_close(move |_window, cx| {
-                overlays_close.update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
-            })
+        picker_modal_dialog(
+            "quick-search-modal",
+            px(640.0),
+            is_open,
+            None,
+            None,
+            body,
+            overlays_close,
+        )
     }
 }

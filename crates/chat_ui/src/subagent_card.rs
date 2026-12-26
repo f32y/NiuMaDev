@@ -48,14 +48,12 @@ pub struct SubagentCardRenderContext<'a> {
     pub workspace_root: Option<&'a str>,
     pub attention_subagents: &'a HashSet<SubagentId>,
     pub disclosures: &'a AnimatedDisclosureSet,
-    pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub table_col_widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
     pub on_toggle_disclosure: Option<DisclosureToggleHandler>,
     pub on_open_subagent: Option<SubagentActionHandler>,
     pub on_stop_subagent: Option<SubagentActionHandler>,
     pub on_copy_code: Option<SubagentTextHandler>,
-    pub on_toggle_code_expand: Option<SubagentToggleHandler>,
     pub on_toggle_markdown_view: Option<SubagentToggleHandler>,
     pub on_resize_table_columns: Option<TableColResizeHandler>,
     pub on_open_url: Option<SubagentTextHandler>,
@@ -635,32 +633,18 @@ fn render_subagent_preview_body(
     {
         has_detail = true;
 
-        let md_ctx = MarkdownRenderContext {
-            row_key: card_key.as_ref(),
-            workspace_root: ctx.workspace_root,
-            local_media_epoch: 0,
-            allow_local_file_images: true,
-            auto_load_external_images: false,
-            message_image_gallery: None,
-            resolved_markdown_images: None,
-            expanded_code_blocks: ctx.expanded_code_blocks,
-            markdown_view_toggles: ctx.markdown_view_toggles,
-            table_col_widths: ctx.table_col_widths,
-            selection: None,
-            stream_fade: None,
-            stable_block_count: blocks.len(),
-            on_copy_code: ctx.on_copy_code.as_ref().map(Rc::clone),
-            on_toggle_code_expand: ctx.on_toggle_code_expand.as_ref().map(Rc::clone),
-            on_toggle_markdown_view: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
-            on_resize_table_columns: ctx.on_resize_table_columns.as_ref().map(Rc::clone),
-            on_open_image: None,
-            on_image_context_menu: None,
-            on_open_mermaid: None,
-            on_open_url: ctx.on_open_url.as_ref().map(Rc::clone),
-            on_open_file: None,
-            html_preview_owner: None,
-            on_html_preview_action: None,
-        };
+        let md_ctx = MarkdownRenderContext::new(card_key.as_ref(), blocks.len())
+            .workspace_root(ctx.workspace_root)
+            .view_toggles(
+                ctx.markdown_view_toggles,
+                ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
+            )
+            .table_columns(
+                ctx.table_col_widths,
+                ctx.on_resize_table_columns.as_ref().map(Rc::clone),
+            )
+            .on_copy_code(ctx.on_copy_code.as_ref().map(Rc::clone))
+            .on_open_url(ctx.on_open_url.as_ref().map(Rc::clone));
 
         body = body.child(
             ScrollArea::keyed(SharedString::from(format!("{card_key}-preview-scroll")))

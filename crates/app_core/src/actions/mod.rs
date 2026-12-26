@@ -24,6 +24,8 @@ pub mod lifecycle;
 pub mod prompt_submission;
 pub mod tab_close;
 
+use nmd_protocol::chat::RewindCapabilities;
+
 /// Visual emphasis for a confirmation modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmToneSpec {
@@ -83,8 +85,14 @@ pub enum ToastMessage {
     ChatQuotedToInput,
     SideChatQuotedToInput,
     WorkspaceActivated,
+    WorkspaceAdded,
+    WorkspaceInvalid,
     WorkspacePathCopied,
+    BotCreated,
+    BotUpdated,
     BotDeleted,
+    BotSaveFailed,
+    BotProviderRequired,
     AuthReconnected,
     AuthReconnectFailed,
     CommandCopied,
@@ -192,6 +200,42 @@ pub enum ConfirmKind {
         title: String,
         is_busy: bool,
     },
+    DeleteChat {
+        title: String,
+        is_busy: bool,
+        has_busy_drawer: bool,
+    },
+    DeleteWorkspace {
+        name: String,
+    },
+    DeleteBot {
+        name: String,
+    },
+    ForkTurn {
+        turn: u32,
+        preview: Option<String>,
+        is_latest_turn: bool,
+    },
+    RewindTurn {
+        turn: u32,
+        preview: Option<String>,
+        capabilities: RewindCapabilities,
+    },
+    CacheExpiredSend {
+        elapsed_ms: u64,
+        ttl_minutes: u32,
+    },
+}
+
+impl ConfirmKind {
+    /// Returns `true` when opening this confirmation modal should dismiss active settings or
+    /// lightbox overlays underneath.
+    pub const fn closes_settings_and_lightbox(&self) -> bool {
+        matches!(
+            self,
+            Self::ForkTurn { .. } | Self::RewindTurn { .. } | Self::CacheExpiredSend { .. }
+        )
+    }
 }
 
 /// Confirmation specification paired with the exact effect to run if confirmed.

@@ -4,7 +4,8 @@ pub use crate::analytics::{
     RankedBreakdownCard, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
     StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView, TableColumn,
     analytics_card_header, compute_heatmap_intensity, compute_stacked_bar_heights,
-    heatmap_intensity_colors, mono_pill, mono_table_cell, proportion_track, table_expand_toggle,
+    heatmap_intensity_colors, mono_pill, mono_table_cell, proportion_track,
+    stacked_proportion_track, table_expand_toggle,
 };
 pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
@@ -28,7 +29,9 @@ pub use crate::context_menu::{
 pub use crate::drag_preview::{DragGrip, DragPreviewPill};
 pub use crate::file_icon::{FileIcon, FileIconId, SvgIconId, clear_file_icon_cache};
 pub use crate::find_bar::FindBar;
-pub use crate::floating_scroll_pill::FloatingScrollPill;
+pub use crate::floating_scroll_pill::{
+    FloatingScrollPill, should_show_scroll_to_bottom, should_show_scroll_to_bottom_with_padding,
+};
 pub use crate::font_select::{
     FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SystemFontCatalogStore,
     ensure_system_fonts_loaded, set_system_font_catalog, system_font_catalog_snapshot,
@@ -46,9 +49,15 @@ pub use crate::labels::UiLabels;
 pub use crate::master_detail::{MasterDetailLayout, RailItem, RailSectionLabel};
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog, ModalFooter};
 pub use crate::overlay_host::{
-    OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
+    ActiveTransientOverlay, MenuNavAction, OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU,
+    OVERLAY_PRIORITY_DIALOG, OVERLAY_PRIORITY_DIALOG_SELECT, OVERLAY_PRIORITY_FLOATING_BANNER,
     OVERLAY_PRIORITY_LIGHTBOX, OVERLAY_PRIORITY_POPOVER, OVERLAY_PRIORITY_SELECT,
-    OVERLAY_PRIORITY_TOAST, OverlayHost, OverlayLayer,
+    OVERLAY_PRIORITY_SHEET, OVERLAY_PRIORITY_SUBMODAL, OVERLAY_PRIORITY_SUBMODAL_SELECT,
+    OVERLAY_PRIORITY_TOAST, OverlayAction, OverlayHost, OverlayLayer, OverlayPlacement,
+    TransientOverlayKind, active_transient_overlay_kind, anchored_overlay,
+    dismiss_active_transient_overlay, dismiss_other_transient_overlays, edge_selectable_index,
+    parse_menu_nav_key, popover_surface, register_entity_overlay, step_selectable_index,
+    transient_popover_surface, unregister_transient_overlay,
 };
 pub use crate::overlay_transition::{
     AnimatedPresence, OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,

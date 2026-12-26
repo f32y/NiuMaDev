@@ -6,12 +6,14 @@ use nmd_i18n::tr;
 use nmd_ui::ConfirmTone;
 
 use super::super::ShellOverlayState;
+use super::super::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 
 pub(crate) struct ConfirmDialogCopy {
     pub(crate) id: &'static str,
     pub(crate) title: SharedString,
     pub(crate) message: SharedString,
     pub(crate) confirm_label: SharedString,
+    pub(crate) detail: Option<SharedString>,
 }
 
 pub(crate) fn map_confirm_tone(tone: ConfirmToneSpec) -> ConfirmTone {
@@ -39,6 +41,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.close_chat_message", title = title)
             },
             confirm_label: tr!(cx, "confirm.close_tab_confirm"),
+            detail: None,
         },
         ConfirmKind::CloseTerminal { title, is_busy } => ConfirmDialogCopy {
             id: "confirm-close-terminal",
@@ -49,6 +52,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.close_terminal_message", title = title)
             },
             confirm_label: tr!(cx, "confirm.close_tab_confirm"),
+            detail: None,
         },
         ConfirmKind::CloseChatDrawer { title, is_busy } => ConfirmDialogCopy {
             id: "confirm-close-drawer",
@@ -59,6 +63,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.close_drawer_message", title = title)
             },
             confirm_label: tr!(cx, "confirm.close_drawer_confirm"),
+            detail: None,
         },
         ConfirmKind::CloseWorkspaceTabs {
             name,
@@ -79,6 +84,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.close_all_message", count = *tab_count)
             },
             confirm_label: tr!(cx, "confirm.close_all_confirm"),
+            detail: None,
         },
         ConfirmKind::CloseOtherTabs {
             name,
@@ -99,6 +105,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.close_others_message", count = *tab_count)
             },
             confirm_label: tr!(cx, "confirm.close_others_confirm"),
+            detail: None,
         },
         ConfirmKind::CloseWindow {
             busy_count,
@@ -133,6 +140,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 title,
                 message,
                 confirm_label,
+                detail: None,
             }
         }
         ConfirmKind::HibernateChat {
@@ -151,12 +159,14 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.hibernate_chat_message", title = title)
             },
             confirm_label: tr!(cx, "confirm.hibernate_confirm"),
+            detail: None,
         },
         ConfirmKind::HibernateTerminal { title } => ConfirmDialogCopy {
             id: "confirm-hibernate-terminal",
             title: tr!(cx, "confirm.hibernate_terminal_title"),
             message: tr!(cx, "confirm.hibernate_terminal_message", title = title),
             confirm_label: tr!(cx, "confirm.hibernate_confirm"),
+            detail: None,
         },
         ConfirmKind::HibernateWorkspaceChats {
             name, busy_count, ..
@@ -169,6 +179,7 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 count = *busy_count
             ),
             confirm_label: tr!(cx, "confirm.hibernate_confirm"),
+            detail: None,
         },
         ConfirmKind::ArchiveChat {
             title,
@@ -186,6 +197,38 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.archive_chat_message", title = title)
             },
             confirm_label: tr!(cx, "confirm.archive_confirm"),
+            detail: None,
+        },
+        ConfirmKind::DeleteChat {
+            title,
+            is_busy,
+            has_busy_drawer,
+        } => ConfirmDialogCopy {
+            id: "confirm-delete-chat",
+            title: tr!(cx, "confirm.delete_chat_title"),
+            message: tr!(cx, "confirm.delete_chat_message", title = title),
+            confirm_label: tr!(cx, "common.delete"),
+            detail: if *has_busy_drawer {
+                Some(tr!(cx, "confirm.close_drawer_busy_message", title = title))
+            } else if *is_busy {
+                Some(tr!(cx, "confirm.hibernate_chat_message", title = title))
+            } else {
+                None
+            },
+        },
+        ConfirmKind::DeleteWorkspace { name } => ConfirmDialogCopy {
+            id: "confirm-delete-workspace",
+            title: tr!(cx, "confirm.delete_workspace_title", name = name),
+            message: tr!(cx, "confirm.delete_workspace_message"),
+            confirm_label: tr!(cx, "confirm.delete_workspace_with_data"),
+            detail: None,
+        },
+        ConfirmKind::DeleteBot { name } => ConfirmDialogCopy {
+            id: "confirm-delete-bot",
+            title: tr!(cx, "bot.delete_title"),
+            message: tr!(cx, "bot.delete_message", name = name),
+            confirm_label: tr!(cx, "bot.delete_confirm"),
+            detail: None,
         },
         ConfirmKind::DeleteSideChat { title, is_busy } => ConfirmDialogCopy {
             id: "confirm-delete-side-chat",
@@ -196,7 +239,54 @@ pub(crate) fn confirm_kind_copy(kind: &ConfirmKind, cx: &App) -> ConfirmDialogCo
                 tr!(cx, "confirm.delete_side_chat_message", title = title)
             },
             confirm_label: tr!(cx, "common.delete"),
+            detail: None,
         },
+        ConfirmKind::ForkTurn {
+            turn,
+            preview,
+            is_latest_turn,
+        } => ConfirmDialogCopy {
+            id: "confirm-fork-turn",
+            title: tr!(cx, "confirm.fork_turn_title", turn = *turn),
+            message: if *is_latest_turn {
+                tr!(cx, "confirm.fork_turn_latest_message", turn = *turn)
+            } else {
+                tr!(cx, "confirm.fork_turn_truncated_message", turn = *turn)
+            },
+            confirm_label: tr!(cx, "confirm.fork_confirm"),
+            detail: preview.as_ref().map(|p| SharedString::from(p.clone())),
+        },
+        ConfirmKind::RewindTurn { turn, preview, .. } => ConfirmDialogCopy {
+            id: "confirm-rewind-turn",
+            title: tr!(cx, "confirm.rewind_turn_title", turn = *turn),
+            message: tr!(
+                cx,
+                "confirm.rewind_turn_conversation_only_message",
+                turn = *turn
+            ),
+            confirm_label: tr!(cx, "confirm.rewind_confirm"),
+            detail: preview.as_ref().map(|p| SharedString::from(p.clone())),
+        },
+        ConfirmKind::CacheExpiredSend {
+            elapsed_ms,
+            ttl_minutes,
+        } => {
+            let elapsed = format_elapsed_cache_duration(*elapsed_ms, cx);
+            let ttl = format_cache_minutes_label(*ttl_minutes, cx);
+
+            ConfirmDialogCopy {
+                id: "confirm-cache-expired-send",
+                title: tr!(cx, "composer.cache_expired_confirm_title"),
+                message: tr!(cx, "composer.cache_expired_confirm_message"),
+                confirm_label: tr!(cx, "composer.cache_expired_confirm_send"),
+                detail: Some(tr!(
+                    cx,
+                    "composer.cache_expired_confirm_detail",
+                    elapsed = elapsed,
+                    ttl = ttl
+                )),
+            }
+        }
     }
 }
 

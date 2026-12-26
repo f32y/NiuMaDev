@@ -20,9 +20,10 @@ use super::super::cache_expiry::{
     CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
     format_elapsed_cache_duration, next_cache_timer_delay_ms,
 };
-use super::layout::{dropdown_state, resolve_provider_logo};
+use super::layout::dropdown_state;
 use super::{ActiveDropdown, ComposerEvent, ComposerView};
 use crate::app_runtime::now_ms;
+use crate::utils::resolve_provider_config_logo;
 
 fn composer_top_banner(debug_selector: &'static str, bg: Hsla, border: Hsla, py_px: f32) -> Div {
     div()
@@ -64,10 +65,7 @@ impl ComposerView {
     }
 
     pub(super) fn evaluate_cache_expiry_at(&self, clock_ms: u64) -> Option<CacheExpiryEvaluation> {
-        if self.session.phase == ChatPhase::Closed
-            || self.is_running()
-            || self.session.phase == ChatPhase::Cancelling
-        {
+        if self.session.phase == ChatPhase::Closed || self.session.phase.is_working() {
             return None;
         }
 
@@ -332,7 +330,7 @@ impl ComposerView {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(cx.theme().fg_secondary)
-                    .child(ProviderIcon::new(resolve_provider_logo(current)).size(px(14.0)))
+                    .child(ProviderIcon::new(resolve_provider_config_logo(current)).size(px(14.0)))
                     .child(current.name.clone())
                     .into_any_element(),
             );
@@ -342,7 +340,7 @@ impl ComposerView {
             .iter()
             .map(|p| {
                 SelectOption::new(p.name.clone()).leading_svg_path(
-                    ProviderLogo::asset_path_or_fallback(resolve_provider_logo(p)),
+                    ProviderLogo::asset_path_or_fallback(resolve_provider_config_logo(p)),
                 )
             })
             .collect();

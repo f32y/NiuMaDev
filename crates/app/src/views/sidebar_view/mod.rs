@@ -19,25 +19,27 @@ use std::rc::Rc;
 #[cfg(test)]
 use gpui::App;
 use gpui::{
-    AppContext, Bounds, Context, Entity, EventEmitter, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    WindowControlArea, canvas, div, hsla, px, svg,
+    AppContext, Bounds, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowControlArea,
+    canvas, div, hsla, px, svg,
 };
 use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
+#[cfg(test)]
+use nmd_ui::TextInputView;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
-    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, StyledExt,
-    TextInputEvent, TextInputView, Theme, UiTone, blend_hsla, h_between, h_stack, hex_hsla,
-    tooltip_text, v_flex, v_stack,
+    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, StyledExt, Theme,
+    UiTone, blend_hsla, h_between, h_stack, hex_hsla, tooltip_text, v_flex, v_stack,
 };
 
 use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use self::token_usage_button::SidebarTokenUsageButton;
+use super::app_actions::InlineRenameController;
 use super::settings_helpers::observe_theme_locale;
 use super::{ShellOverlayState, WorkspaceView};
 use crate::app_runtime::now_ms;
@@ -212,8 +214,7 @@ pub(crate) struct SidebarView {
     root_top: Rc<Cell<f32>>,
     last_scrollbar_sync: Rc<Cell<(u32, u32, u32, u32)>>,
     disclosures: AnimatedDisclosureSet,
-    editing_target: Option<SidebarInlineEdit>,
-    rename_input: Entity<TextInputView>,
+    inline_rename: InlineRenameController<SidebarInlineEdit>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
     bots_section: Entity<SidebarBotsSection>,
     workspaces_header: Entity<WorkspacesSectionHeader>,
@@ -238,12 +239,13 @@ impl SidebarView {
             (s.sidebar_slice(), s.data_revision())
         };
 
-        let rename_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .inline()
-                .placeholder(tr!(cx, "chat.title_placeholder"))
-        });
-        let rename_focus = rename_input.read(cx).focus_handle(cx);
+        let (inline_rename, [rename_sub, rename_blur_sub]) = InlineRenameController::new(
+            tr!(cx, "chat.title_placeholder"),
+            window,
+            cx,
+            Self::commit_inline_rename,
+            Self::cancel_rename,
+        );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
@@ -260,27 +262,18 @@ impl SidebarView {
             if !sidebar_slices_visually_equal(&this.last_slice, &next, current_ms) {
                 this.sync_workspace_disclosures(&next, cx);
 
-                match &this.editing_target {
-                    Some(SidebarInlineEdit::Chat(chat_id))
-                        if !next.chats.iter().any(|chat| &chat.chat_id == chat_id) =>
-                    {
-                        this.editing_target = None;
+                this.inline_rename.clear_if(|target| match target {
+                    SidebarInlineEdit::Chat(chat_id) => {
+                        !next.chats.iter().any(|chat| &chat.chat_id == chat_id)
                     }
-                    Some(SidebarInlineEdit::Terminal(terminal_id))
-                        if !next
-                            .terminals
-                            .iter()
-                            .any(|term| &term.id == terminal_id && term.is_workspace_tab()) =>
-                    {
-                        this.editing_target = None;
+                    SidebarInlineEdit::Terminal(terminal_id) => !next
+                        .terminals
+                        .iter()
+                        .any(|term| &term.id == terminal_id && term.is_workspace_tab()),
+                    SidebarInlineEdit::Workspace(ws_id) => {
+                        !next.workspaces.iter().any(|ws| &ws.id == ws_id)
                     }
-                    Some(SidebarInlineEdit::Workspace(ws_id))
-                        if !next.workspaces.iter().any(|ws| &ws.id == ws_id) =>
-                    {
-                        this.editing_target = None;
-                    }
-                    _ => {}
-                }
+                });
 
                 this.last_slice = next;
                 this.rebuild_workspace_indices();
@@ -293,25 +286,6 @@ impl SidebarView {
         });
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
-
-        let rename_sub = cx.subscribe_in(
-            &rename_input,
-            window,
-            |this, input, event, window, cx| match event {
-                TextInputEvent::Submit(_) => {
-                    let value = input.read(cx).text().to_string();
-                    this.commit_inline_rename(value, window, cx);
-                }
-                TextInputEvent::Escape => {
-                    this.cancel_rename(window, cx);
-                }
-                TextInputEvent::Changed(_) => {}
-            },
-        );
-
-        let rename_blur_sub = cx.on_blur(&rename_focus, window, |this, window, cx| {
-            this.cancel_rename(window, cx);
-        });
 
         let window_visible = store.read(cx).is_window_visible();
         let mut disclosures = AnimatedDisclosureSet::default_open();
@@ -345,7 +319,7 @@ impl SidebarView {
                         hdr.set_section_open(now_open, cx);
                     });
 
-                    if !now_open && this.editing_target.is_some() {
+                    if !now_open && this.inline_rename.is_editing() {
                         this.cancel_rename(window, cx);
                     }
 
@@ -394,8 +368,7 @@ impl SidebarView {
             root_top: Rc::new(Cell::new(0.0)),
             last_scrollbar_sync: Rc::new(Cell::new((u32::MAX, u32::MAX, u32::MAX, u32::MAX))),
             disclosures,
-            editing_target: None,
-            rename_input,
+            inline_rename,
             context_menu: AnimatedPresence::closed(),
             bots_section,
             workspaces_header,
@@ -453,21 +426,17 @@ impl SidebarView {
 
                 // Cancel inline rename for rows hidden inside a collapsing workspace so focus
                 // cannot stay trapped inside a clipped or unmounted subtree.
-                let editing_child_in_collapsed_ws = match &self.editing_target {
-                    Some(SidebarInlineEdit::Chat(chat_id)) => next
+                self.inline_rename.clear_if(|target| match target {
+                    SidebarInlineEdit::Chat(chat_id) => next
                         .chats
                         .iter()
                         .any(|chat| &chat.chat_id == chat_id && &chat.workspace_id == ws_id),
-                    Some(SidebarInlineEdit::Terminal(terminal_id)) => next
+                    SidebarInlineEdit::Terminal(terminal_id) => next
                         .terminals
                         .iter()
                         .any(|term| &term.id == terminal_id && &term.workspace_id == ws_id),
-                    Some(SidebarInlineEdit::Workspace(_)) | None => false,
-                };
-
-                if editing_child_in_collapsed_ws {
-                    self.editing_target = None;
-                }
+                    SidebarInlineEdit::Workspace(_) => false,
+                });
             }
         }
 
@@ -548,16 +517,19 @@ impl SidebarView {
 
     #[cfg(test)]
     pub(crate) fn rename_input(&self) -> &Entity<TextInputView> {
-        &self.rename_input
+        self.inline_rename.input()
     }
 
     pub(crate) fn is_renaming(&self) -> bool {
-        self.editing_target.is_some()
+        self.inline_rename.is_editing()
     }
 
     #[cfg(test)]
     pub(crate) fn is_renaming_workspace(&self) -> bool {
-        matches!(self.editing_target, Some(SidebarInlineEdit::Workspace(_)))
+        matches!(
+            self.inline_rename.target(),
+            Some(SidebarInlineEdit::Workspace(_))
+        )
     }
 
     pub(crate) fn is_workspaces_section_collapsed(&self) -> bool {

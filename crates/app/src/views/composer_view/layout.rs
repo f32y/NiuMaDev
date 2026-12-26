@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use gpui::{App, Pixels, SharedString, px};
 use nmd_chat::drivers::resolve_auth_guidance;
 use nmd_chat_ui::{
-    AuthRequiredCardModel, ProviderLogo, VISIBLE_QUEUE_ROWS, estimate_auth_required_card_height,
+    AuthRequiredCardModel, VISIBLE_QUEUE_ROWS, estimate_auth_required_card_height,
     estimate_prompt_stack_height, is_queued_item_expandable,
 };
 use nmd_i18n::{ActiveLocale, tr};
@@ -17,7 +17,6 @@ use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
 use super::{ActiveDropdown, ComposerSessionState};
 use crate::shortcuts::send_shortcut_label;
-use crate::utils;
 
 pub(crate) fn map_submit_shortcut(shortcut: SendShortcut) -> SubmitShortcut {
     match shortcut {
@@ -50,11 +49,6 @@ pub(super) struct PartitionedConfigOptions<'a> {
     pub(super) mode: Option<&'a ChatConfigOption>,
     pub(super) model: Option<&'a ChatConfigOption>,
     pub(super) extras: Vec<&'a ChatConfigOption>,
-}
-
-pub(super) fn resolve_provider_logo(provider: &ProviderConfig) -> Option<ProviderLogo> {
-    utils::resolve_provider_logo(Some(provider.ty()), Some(&provider.icon))
-        .or_else(|| utils::resolve_provider_logo(Some(provider.ty()), Some(&provider.name)))
 }
 
 pub(super) fn build_auth_required_card_model(

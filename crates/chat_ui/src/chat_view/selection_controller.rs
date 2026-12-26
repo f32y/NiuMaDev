@@ -59,7 +59,7 @@ impl ChatView {
         extract_selected_text(
             self.transcript.grouper.rows(),
             selection,
-            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.markdown_view_toggles,
             &self.disclosures.animated,
         )
     }
@@ -88,7 +88,7 @@ impl ChatView {
         extract_selected_text_prefix(
             self.transcript.grouper.rows(),
             selection,
-            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.markdown_view_toggles,
             &self.disclosures.animated,
             max_chars,
         )
@@ -128,7 +128,7 @@ impl ChatView {
         let Some(job) = SelectionExtractionJob::prepare(
             self.transcript.grouper.rows(),
             &selection,
-            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.markdown_view_toggles,
             &self.disclosures.animated,
         ) else {
             return false;
@@ -686,7 +686,7 @@ impl ChatView {
         let has_text = has_non_whitespace_selection(
             rows,
             selection,
-            &self.disclosures.expanded_code_blocks,
+            &self.disclosures.markdown_view_toggles,
             &self.disclosures.animated,
         );
 
@@ -695,7 +695,7 @@ impl ChatView {
                 extract_selected_text_prefix(
                     rows,
                     selection,
-                    &self.disclosures.expanded_code_blocks,
+                    &self.disclosures.markdown_view_toggles,
                     &self.disclosures.animated,
                     MAX_SELECTION_TARGET_SCAN_CHARS,
                 )

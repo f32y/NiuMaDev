@@ -10,17 +10,19 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, point, px,
 };
+use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{BotId, ChatId};
 use nmd_i18n::tr;
-use nmd_protocol::bot::{BotCatalogSnapshot, BotRecordPatch, BotSummary};
+use nmd_protocol::bot::{BotCatalogSnapshot, BotSummary};
 use nmd_ui::{
     ActiveTheme, Badge, CollapsibleReveal, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
-    IconName, PopoverMenu, StyledExt, ToastTone, UiSize, UiTone, center_box, h_stack,
-    render_rotating_chevron, text_el, tooltip_text, v_flex, v_stack,
+    IconName, PopoverMenu, StyledExt, UiSize, UiTone, center_box, h_stack, render_rotating_chevron,
+    text_el, tooltip_text, v_flex, v_stack,
 };
 
 use super::super::ShellOverlayState;
-use super::super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
+use super::super::app_actions::{AppActions, open_bot_home_dir};
+use super::super::settings_helpers::observe_active_theme_locale;
 use crate::app_state::{ActiveSurface, AppState, display_chat_title};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,104 +211,12 @@ impl SidebarBotsSection {
         open_panel: bool,
         cx: &mut Context<Self>,
     ) {
-        let bot = summary.bot.clone();
-
-        if !force_new {
-            let existing_chat_id = {
-                let s = self.store.read(cx);
-
-                bot.home_chat_id
-                    .as_ref()
-                    .filter(|id| s.has_open_chat(id))
-                    .cloned()
-                    .or_else(|| {
-                        s.bot_chats(&bot.id)
-                            .first()
-                            .map(|chat| chat.chat_id.clone())
-                    })
-            };
-
-            if let Some(chat_id) = existing_chat_id {
-                self.store.update(cx, |store, cx| {
-                    store.select_chat(&chat_id, cx);
-                    if open_panel {
-                        store.open_bot_panel_tab(&chat_id, bot.id.clone(), cx);
-                    }
-                });
-
-                return;
-            }
-        }
-
-        let (runtime, provider) = {
-            let s = self.store.read(cx);
-            let provider = s
-                .provider_by_id(&bot.provider_id)
-                .or_else(|| s.default_provider())
-                .cloned();
-            (s.runtime().clone(), provider)
-        };
-
-        let Some(provider) = provider else {
-            let msg = tr!(cx, "bot.provider_required");
-            self.overlays.toast_err(msg, None, cx);
-            return;
-        };
-
-        let set_home = bot.home_chat_id.is_none();
-
-        let title = if force_new {
-            None
-        } else {
-            Some(bot.name.clone())
-        };
-
-        let create_fut = runtime.create_bot_chat(bot, provider, title, set_home, cx);
-        let store = self.store.downgrade();
-        let overlays = self.overlays.downgrade();
-
-        cx.spawn(async move |_this, cx| match create_fut.await {
-            Ok(record) => {
-                let _ = store.update(cx, |store, cx| {
-                    store.upsert_bot_chat_summary(record, true, open_panel, cx);
-                });
-            }
-            Err(err) => {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "bot.save_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        AppActions::new(&self.store, &self.overlays)
+            .open_or_create_bot_chat(summary, force_new, open_panel, cx);
     }
 
     fn toggle_bot_paused(&self, bot_id: BotId, paused: bool, cx: &mut Context<Self>) {
-        let runtime = self.store.read(cx).runtime().clone();
-        let patch = BotRecordPatch {
-            paused: Some(paused),
-            ..BotRecordPatch::default()
-        };
-        let fut = runtime.update_bot(bot_id, patch, cx);
-        let overlays = self.overlays.downgrade();
-
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = fut.await {
-                let _ = overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "bot.save_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        AppActions::new(&self.store, &self.overlays).toggle_bot_paused(bot_id, paused, cx);
     }
 
     fn render_bot_row(&self, summary: &BotSummary, cx: &mut Context<Self>) -> Div {
@@ -342,6 +252,7 @@ impl SidebarBotsSection {
         let is_paused = bot.paused;
 
         let overlays_edit = self.overlays.clone();
+        let store_delete = self.store.clone();
         let overlays_delete = self.overlays.clone();
         let store_reveal = self.store.clone();
         let this_new = cx.entity().clone();
@@ -455,30 +366,28 @@ impl SidebarBotsSection {
 
                 items.push(
                     ContextMenuItem::action(tr!(cx, "bot.reveal_home"), move |_window, cx| {
-                        if let Some(dir) = store_reveal_inner
-                            .read(cx)
-                            .bot_home_dir(&bot_id_reveal_inner)
-                        {
-                            cx.open_with_system(&dir);
-                        }
+                        open_bot_home_dir(&store_reveal_inner, &bot_id_reveal_inner, cx);
                     })
                     .with_icon(IconName::FolderOpen),
                 );
 
                 items.push(ContextMenuItem::Separator);
+                let store_delete_inner = store_delete.clone();
                 let overlays_delete_inner = overlays_delete.clone();
                 let bot_id_delete_inner = bot_id_delete.clone();
                 let bot_name_delete_inner = bot_name_delete.clone();
 
                 items.push(
                     ContextMenuItem::action(tr!(cx, "bot.delete"), move |_window, cx| {
-                        overlays_delete_inner.update(cx, |overlays, cx| {
-                            overlays.confirm_delete_bot(
-                                bot_id_delete_inner.clone(),
-                                bot_name_delete_inner.clone(),
+                        AppActions::new(&store_delete_inner, &overlays_delete_inner)
+                            .request_lifecycle(
+                                LifecycleRequest::DeleteBot {
+                                    bot_id: bot_id_delete_inner.clone(),
+                                    name: bot_name_delete_inner.clone(),
+                                },
+                                None,
                                 cx,
                             );
-                        });
                     })
                     .with_icon(IconName::Trash)
                     .danger(),

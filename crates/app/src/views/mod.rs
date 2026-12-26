@@ -24,6 +24,7 @@ mod settings_about;
 mod settings_appearance;
 mod settings_chat_recap;
 mod settings_dialog;
+mod settings_general;
 mod settings_helpers;
 mod settings_mcp;
 mod settings_memory_panel;

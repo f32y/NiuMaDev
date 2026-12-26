@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, px,
 };
+use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionDecision,
@@ -18,7 +19,7 @@ use nmd_ui::{
 use super::{
     MAX_PREVIEW_CHARS, PermissionRespondFn, PromptSubagentContext, debug_wrap, prompt_card_box,
     prompt_code_box, prompt_footer_row, render_callout_line, render_dismissible_prompt_header,
-    render_subagent_pill, truncate_preview,
+    render_subagent_pill,
 };
 
 /// Renders an individual permission approval card (supports stacking multiple pending requests).
@@ -127,7 +128,7 @@ pub fn render_permission_card(
                     text_el(
                         11.5,
                         theme.fg_secondary,
-                        truncate_preview(preview, MAX_PREVIEW_CHARS),
+                        truncate_chars_ascii_ellipsis(preview, MAX_PREVIEW_CHARS),
                     )
                     .w_full()
                     .min_w_0()

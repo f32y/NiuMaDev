@@ -7,13 +7,12 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, Spinner, StyledExt, UiSize,
-    h_stack, text_el,
+    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_FLOATING_BANNER, Spinner, StyledExt,
+    UiSize, h_stack, text_el,
 };
 
 use super::update_presenter::{
-    UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView,
-    render_download_progress, render_update_button,
+    UpdateSnapshotView, UpdateSurface, render_download_progress, render_update_button,
 };
 use crate::app_state::AppState;
 use crate::update::{AppUpdateStatus, UpdaterController};
@@ -154,7 +153,7 @@ pub(crate) fn render_update_notification_card(
 
     Some(
         deferred(positioned)
-            .with_priority(OVERLAY_PRIORITY_TOAST.saturating_sub(1))
+            .with_priority(OVERLAY_PRIORITY_FLOATING_BANNER)
             .into_any_element(),
     )
 }
@@ -164,127 +163,11 @@ fn render_card_actions(
     snapshot: &UpdateSnapshotView,
     cx: &App,
 ) -> Option<AnyElement> {
-    let url = snapshot.release_page_url.clone();
+    let specs = snapshot.action_specs(UpdateSurface::FloatingCard, cx);
 
-    let specs: Vec<UpdateButtonSpec> = match snapshot.state.status {
-        AppUpdateStatus::Available => vec![
-            UpdateButtonSpec {
-                id: "update-card-notes-btn",
-                label: tr!(cx, "updates.view_release_page"),
-                selector: None,
-                icon: Some(IconName::ExternalLink),
-                style: UpdateButtonStyle::Ghost,
-                action: UpdateAction::OpenUrl(url),
-            },
-            UpdateButtonSpec {
-                id: "update-card-download-btn",
-                label: tr!(cx, "updates.download_short"),
-                selector: Some("update-card-download"),
-                icon: None,
-                style: UpdateButtonStyle::Primary,
-                action: UpdateAction::Download,
-            },
-        ],
-        AppUpdateStatus::Downloading => vec![UpdateButtonSpec {
-            id: "update-card-cancel-btn",
-            label: tr!(cx, "updates.cancel"),
-            selector: Some("update-card-cancel"),
-            icon: None,
-            style: UpdateButtonStyle::Secondary,
-            action: UpdateAction::CancelDownload,
-        }],
-        AppUpdateStatus::Downloaded if snapshot.waiting_for_idle => vec![
-            UpdateButtonSpec {
-                id: "update-card-cancel-wait-btn",
-                label: tr!(cx, "updates.cancel"),
-                selector: Some("update-card-cancel-wait"),
-                icon: None,
-                style: UpdateButtonStyle::Ghost,
-                action: UpdateAction::CancelWait,
-            },
-            UpdateButtonSpec {
-                id: "update-card-restart-now-btn",
-                label: tr!(cx, "updates.restart_now"),
-                selector: Some("update-card-restart-now"),
-                icon: None,
-                style: UpdateButtonStyle::Secondary,
-                action: UpdateAction::InstallAndRestart,
-            },
-        ],
-        AppUpdateStatus::Downloaded if snapshot.busy_count > 0 => vec![
-            UpdateButtonSpec {
-                id: "update-card-restart-now-btn",
-                label: tr!(cx, "updates.restart_now"),
-                selector: Some("update-card-restart-now"),
-                icon: None,
-                style: UpdateButtonStyle::Secondary,
-                action: UpdateAction::InstallAndRestart,
-            },
-            UpdateButtonSpec {
-                id: "update-card-restart-after-turn-btn",
-                label: tr!(cx, "updates.restart_after_turn"),
-                selector: Some("update-card-restart-after-turn"),
-                icon: None,
-                style: UpdateButtonStyle::Primary,
-                action: UpdateAction::ScheduleWhenIdle,
-            },
-        ],
-        AppUpdateStatus::Downloaded => vec![
-            UpdateButtonSpec {
-                id: "update-card-later-btn",
-                label: tr!(cx, "updates.later"),
-                selector: None,
-                icon: None,
-                style: UpdateButtonStyle::Ghost,
-                action: UpdateAction::DismissCard,
-            },
-            UpdateButtonSpec {
-                id: "update-card-restart-btn",
-                label: tr!(cx, "updates.restart_to_update"),
-                selector: Some("update-card-restart"),
-                icon: None,
-                style: UpdateButtonStyle::Primary,
-                action: UpdateAction::InstallAndRestart,
-            },
-        ],
-        AppUpdateStatus::Error if snapshot.is_not_writable => vec![
-            UpdateButtonSpec {
-                id: "update-card-not-writable-later-btn",
-                label: tr!(cx, "updates.later"),
-                selector: None,
-                icon: None,
-                style: UpdateButtonStyle::Ghost,
-                action: UpdateAction::DismissCard,
-            },
-            UpdateButtonSpec {
-                id: "update-card-download-manually-btn",
-                label: tr!(cx, "updates.download_manually"),
-                selector: Some("update-card-download-manually"),
-                icon: Some(IconName::ExternalLink),
-                style: UpdateButtonStyle::Primary,
-                action: UpdateAction::OpenUrl(url),
-            },
-        ],
-        AppUpdateStatus::Error => vec![
-            UpdateButtonSpec {
-                id: "update-card-error-manual-btn",
-                label: tr!(cx, "updates.download_manually"),
-                selector: Some("update-card-download-manually"),
-                icon: Some(IconName::ExternalLink),
-                style: UpdateButtonStyle::Ghost,
-                action: UpdateAction::OpenUrl(url),
-            },
-            UpdateButtonSpec {
-                id: "update-card-retry-btn",
-                label: tr!(cx, "updates.retry"),
-                selector: Some("update-card-retry"),
-                icon: None,
-                style: UpdateButtonStyle::Primary,
-                action: UpdateAction::CheckNow,
-            },
-        ],
-        _ => return None,
-    };
+    if specs.is_empty() {
+        return None;
+    }
 
     let row = h_stack(8.0).justify_end().children(
         specs

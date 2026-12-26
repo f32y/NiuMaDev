@@ -20,8 +20,9 @@ use nmd_protocol::token_usage::{
 };
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, Memoized,
-    OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    Spinner, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
+    OVERLAY_PRIORITY_DIALOG_SELECT, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, Spinner, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el,
+    v_flex, v_stack,
 };
 
 use self::breakdown_sessions::{
@@ -227,7 +228,7 @@ impl Render for TokenStatsSettingsPanel {
         )
         .align(SelectAlign::Right)
         .min_width(px(148.0))
-        .priority(OVERLAY_PRIORITY_DIALOG + 5)
+        .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
             if let Some(value) = agent_values_for_select.get(idx)
                 && this.selected_agent != *value

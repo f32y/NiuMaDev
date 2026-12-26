@@ -410,8 +410,10 @@ impl WorkspaceView {
         let display_title = display_chat_title(&chat.title, cx);
         let title_for_close = display_title.to_string();
 
-        let (store_resume, store_close, overlays_close, ws_close) = (
+        let (store_resume, overlays_resume, ws_resume, store_close, overlays_close, ws_close) = (
             self.store.clone(),
+            self.overlays.clone(),
+            cx.entity(),
             self.store.clone(),
             self.overlays.clone(),
             cx.entity(),
@@ -439,7 +441,16 @@ impl WorkspaceView {
                 close_debug: Some("hibernated-close-btn"),
                 close_label: tr!(cx, "chat.close_tab"),
             },
-            move |_, _, cx| store_resume.update(cx, |s, cx| s.resume_chat(&chat_id_resume, cx)),
+            move |_, _, cx| {
+                AppActions::with_workspace(&store_resume, &overlays_resume, &ws_resume)
+                    .request_lifecycle(
+                        LifecycleRequest::ResumeChat {
+                            chat_id: chat_id_resume.clone(),
+                        },
+                        None,
+                        cx,
+                    );
+            },
             move |_, _, cx| {
                 AppActions::with_workspace(&store_close, &overlays_close, &ws_close)
                     .request_tab_close(

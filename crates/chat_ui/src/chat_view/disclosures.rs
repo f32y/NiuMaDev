@@ -293,7 +293,7 @@ impl ChatView {
             })
             .unwrap_or(0);
 
-        let visible_limit = if self.disclosures.expanded_diff_file_lists.contains(&key) {
+        let visible_limit = if self.disclosures.markdown_view_toggles.contains(&key) {
             file_count
         } else {
             file_count.min(INITIAL_VISIBLE_DIFF_FILES)
@@ -317,11 +317,7 @@ impl ChatView {
     pub fn show_all_diff_files(&mut self, key: SharedString, cx: &mut Context<Self>) {
         self.pause_tail_if_active();
 
-        if self
-            .disclosures
-            .expanded_diff_file_lists
-            .insert(key.clone())
-        {
+        if self.disclosures.markdown_view_toggles.insert(key.clone()) {
             self.remeasure_row_by_key(&key);
             cx.notify();
         }
@@ -331,14 +327,6 @@ impl ChatView {
 
     pub fn toggle_diff_body(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
         self.toggle_markdown_view(diff_body_toggle_key(card_key.as_ref()), cx);
-    }
-
-    pub(super) fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_key_set(
-            block_key,
-            |this| &mut this.disclosures.expanded_code_blocks,
-            cx,
-        );
     }
 
     pub(super) fn toggle_markdown_view(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
@@ -486,6 +474,7 @@ impl ChatView {
     pub(super) fn remeasure_row_by_prefix(&self, derived_key: &str) {
         let fast_base = derived_key
             .strip_suffix("-user-expand")
+            .or_else(|| derived_key.rsplit_once("-code-").map(|(base, _)| base))
             .or_else(|| derived_key.rsplit_once("-table-").map(|(base, _)| base))
             .or_else(|| {
                 derived_key

@@ -5,13 +5,13 @@ use std::rc::Rc;
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Div, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
     ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_POPOVER, OverlayMotion, StyledExt, Theme, UiSize, h_between_gap, h_stack,
-    overlay_surface_transition, primary_shortcut_label, text_el, v_stack,
+    OVERLAY_PRIORITY_POPOVER, OverlayPlacement, StyledExt, Theme, UiSize, anchored_overlay,
+    h_between_gap, h_stack, primary_shortcut_label, text_el, v_stack,
 };
 
 use crate::image_cache::ImageLightboxRequest;
@@ -93,28 +93,17 @@ fn popover_surface(
 
 fn render_floating_popover(
     motion_id: &'static str,
-    origin: Point<f32>,
-    anim_offset_y: Pixels,
-    position: Point<Pixels>,
-    anchor_corner: Anchor,
+    placement: OverlayPlacement,
     content: impl IntoElement,
 ) -> AnyElement {
-    let animated = overlay_surface_transition(
+    anchored_overlay(
         ElementId::Name(SharedString::new_static(motion_id)),
+        placement,
         true,
-        OverlayMotion::popover(origin, anim_offset_y),
+        OVERLAY_PRIORITY_POPOVER,
+        px(8.0),
         content,
-    );
-
-    deferred(
-        anchored()
-            .position(position)
-            .anchor(anchor_corner)
-            .snap_to_window_with_margin(px(8.0))
-            .child(animated),
     )
-    .with_priority(OVERLAY_PRIORITY_POPOVER)
-    .into_any_element()
 }
 
 fn attach_menu_click(el: Stateful<Div>, on_click: SelectionMenuAction) -> Stateful<Div> {
@@ -144,13 +133,10 @@ pub fn render_selection_menu(
     let above_top =
         f32::from(anchor_bounds.top()) - SELECTION_MENU_EST_HEIGHT_PX - SELECTION_MENU_GAP_PX;
 
-    let (menu_top, anim_offset_y) = if above_top >= f32::from(viewport_bounds.top()) + 8.0 {
-        (above_top, px(4.0))
+    let menu_top = if above_top >= f32::from(viewport_bounds.top()) + 8.0 {
+        above_top
     } else {
-        (
-            f32::from(anchor_bounds.bottom()) + SELECTION_MENU_GAP_PX,
-            px(-4.0),
-        )
+        f32::from(anchor_bounds.bottom()) + SELECTION_MENU_GAP_PX
     };
 
     let has_ask_in_side = callbacks.on_ask_in_side.is_some();
@@ -208,10 +194,7 @@ pub fn render_selection_menu(
 
     render_floating_popover(
         "transcript-selection-menu-motion",
-        point(0.5, 1.0),
-        anim_offset_y,
-        point(px(left_x), px(menu_top)),
-        Anchor::TopLeft,
+        OverlayPlacement::Point(point(px(left_x), px(menu_top))),
         toolbar,
     )
 }
@@ -558,34 +541,23 @@ pub fn render_link_menu(
     let space_above =
         f32::from(state.anchor_bounds.top()) - 6.0 - f32::from(viewport_bounds.top()) - 8.0;
 
-    let (anchor_pos, anchor_corner, anim_offset_y) = if !fits_below && space_above >= 120.0 {
-        (
-            point(
-                state.anchor_bounds.left(),
-                state.anchor_bounds.top() - px(6.0),
-            ),
-            Anchor::BottomLeft,
-            px(4.0),
-        )
+    let placement = if !fits_below && space_above >= 120.0 {
+        OverlayPlacement::Attached {
+            target: state.anchor_bounds,
+            corner: Anchor::TopLeft,
+            anchor: Anchor::BottomLeft,
+            offset: point(px(0.0), px(-6.0)),
+        }
     } else {
-        (
-            point(
-                state.anchor_bounds.left(),
-                state.anchor_bounds.bottom() + px(6.0),
-            ),
-            Anchor::TopLeft,
-            px(-4.0),
-        )
+        OverlayPlacement::Attached {
+            target: state.anchor_bounds,
+            corner: Anchor::BottomLeft,
+            anchor: Anchor::TopLeft,
+            offset: point(px(0.0), px(6.0)),
+        }
     };
 
-    render_floating_popover(
-        "transcript-link-menu-motion",
-        point(0.0, 0.0),
-        anim_offset_y,
-        anchor_pos,
-        anchor_corner,
-        menu,
-    )
+    render_floating_popover("transcript-link-menu-motion", placement, menu)
 }
 
 fn link_menu_item(

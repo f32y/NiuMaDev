@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mcp::McpSharedIdleShutdown;
 use crate::provider::DEFAULT_PROVIDER_ID;
-use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
+use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference, is_safe_css_color};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LocalePreference {
@@ -150,6 +150,37 @@ pub fn clamp_transcript_font_size(value: f64) -> f32 {
     (snapped as f32).clamp(TRANSCRIPT_FONT_SIZE_MIN, TRANSCRIPT_FONT_SIZE_MAX)
 }
 
+pub fn normalize_code_theme_preference(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        "follow-theme".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn normalize_accent_color_preference(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if is_safe_css_color(trimmed) {
+        return Some(trimmed.to_string());
+    }
+
+    if !trimmed.starts_with('#') {
+        let prefixed = format!("#{trimmed}");
+        if is_safe_css_color(&prefixed) {
+            return Some(prefixed);
+        }
+    }
+
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
@@ -268,8 +299,12 @@ define_patch! {
         pub theme_contrast: opt ThemeContrastPreference,
         pub light_theme_id: opt ThemeId,
         pub dark_theme_id: opt ThemeId,
-        pub accent_color: field String,
-        pub code_theme: opt String,
+        pub accent_color: field String => |value: String| {
+            normalize_accent_color_preference(&value)
+        },
+        pub code_theme: opt String => |value: String| {
+            normalize_code_theme_preference(&value)
+        },
         pub diff_palette: opt DiffPalettePreference,
         pub default_provider_id: opt ProviderId,
         pub send_shortcut: opt SendShortcut,
@@ -315,9 +350,20 @@ define_patch! {
     }
 }
 
+impl AppPreferencesPatch {
+    pub fn apply_to(self, target: &mut AppPreferences) {
+        target.apply_patch(self);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AppPreferences, AppPreferencesPatch};
+    use nmd_base::FieldPatch;
+
+    use super::{
+        AppPreferences, AppPreferencesPatch, normalize_accent_color_preference,
+        normalize_code_theme_preference,
+    };
 
     #[test]
     fn merge_provider_skills_preference_defaults_false_patches_and_reads_legacy_alias() {
@@ -506,5 +552,50 @@ mod tests {
             legacy.mcp_shared_idle_shutdown,
             McpSharedIdleShutdown::FiveMinutes
         );
+    }
+
+    #[test]
+    fn preferences_patch_normalizes_code_theme_and_accent_color() {
+        assert_eq!(normalize_code_theme_preference("   "), "follow-theme");
+        assert_eq!(
+            normalize_code_theme_preference("  github-dark  "),
+            "github-dark"
+        );
+        assert_eq!(
+            normalize_accent_color_preference(" 2563eb ").as_deref(),
+            Some("#2563eb")
+        );
+        assert_eq!(
+            normalize_accent_color_preference("#3b82f6").as_deref(),
+            Some("#3b82f6")
+        );
+        assert_eq!(
+            normalize_accent_color_preference("rgb(37, 99, 235)").as_deref(),
+            Some("rgb(37, 99, 235)")
+        );
+        assert_eq!(normalize_accent_color_preference("not-a-color"), None);
+        assert_eq!(normalize_accent_color_preference("   "), None);
+
+        let mut prefs = AppPreferences::default();
+
+        AppPreferencesPatch {
+            code_theme: Some("  one-dark  ".to_string()),
+            accent_color: FieldPatch::Set("0ea5e9".to_string()),
+            ..AppPreferencesPatch::default()
+        }
+        .apply_to(&mut prefs);
+
+        assert_eq!(prefs.code_theme, "one-dark");
+        assert_eq!(prefs.accent_color.as_deref(), Some("#0ea5e9"));
+
+        AppPreferencesPatch {
+            code_theme: Some("   ".to_string()),
+            accent_color: FieldPatch::Set("invalid".to_string()),
+            ..AppPreferencesPatch::default()
+        }
+        .apply_to(&mut prefs);
+
+        assert_eq!(prefs.code_theme, "follow-theme");
+        assert_eq!(prefs.accent_color, None);
     }
 }

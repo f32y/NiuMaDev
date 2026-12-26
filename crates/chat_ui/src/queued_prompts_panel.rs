@@ -12,8 +12,8 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{QueuePauseReason, QueuedPromptItem};
 use nmd_ui::{
     ActiveTheme, Badge, Disableable, DragGrip, DragPreviewPill, Icon, IconButton, IconName,
-    ScrollArea, StyledExt, Theme, UiSize, UiTone, h_between_gap, h_stack, shrink0_text, text_el,
-    tooltip_text, v_stack,
+    ScrollArea, StyledExt, Theme, UiSize, UiTone, format_shortcut_for_os, h_between_gap, h_stack,
+    shrink0_text, text_el, tooltip_text, v_stack,
 };
 
 pub const VISIBLE_QUEUE_ROWS: usize = 4;
@@ -673,12 +673,10 @@ fn render_count_pill(icon: IconName, count: usize, theme: &Theme) -> impl IntoEl
         .child(count.to_string())
 }
 
-fn alternate_submit_chord_label(os: OperatingSystem) -> &'static str {
-    if os == OperatingSystem::Mac {
-        "⇧⌘↩"
-    } else {
-        "Ctrl+Shift+Enter"
-    }
+fn alternate_submit_chord_label(os: OperatingSystem) -> SharedString {
+    format_shortcut_for_os("secondary-shift-enter", os)
+        .map(SharedString::from)
+        .unwrap_or_else(|| SharedString::new_static("Ctrl+Shift+Enter"))
 }
 
 #[cfg(test)]

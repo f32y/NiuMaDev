@@ -24,12 +24,13 @@ use nmd_storage::provider::{
     thought_level_sort_rank,
 };
 use nmd_ui::{
-    Banner, Button, Disableable, Icon, IconName, PathInputField, Select, SelectAlign, SelectOption,
-    TextInputView, Theme, ToastTone, UiSize, UiTone, h_between_gap, text_el, v_stack,
+    Banner, Button, Disableable, Icon, IconName, OVERLAY_PRIORITY_SUBMODAL_SELECT, PathInputField,
+    Select, SelectAlign, SelectOption, TextInputView, Theme, ToastTone, UiSize, UiTone,
+    h_between_gap, text_el, v_stack,
 };
 
+use super::PROVIDERS_SELECT_PRIORITY;
 use super::models_section::ResolvedModelRow;
-use super::{PROVIDERS_SELECT_PRIORITY, PROVIDERS_SUBMODAL_PRIORITY};
 use crate::views::ShellOverlayState;
 use crate::views::settings_helpers::rounded_text_input;
 
@@ -198,7 +199,7 @@ pub(super) fn build_provider_runtime_fields(
             None,
             SelectAlign::Left,
             px(220.0),
-            PROVIDERS_SUBMODAL_PRIORITY + 2,
+            OVERLAY_PRIORITY_SUBMODAL_SELECT,
         ),
     };
 

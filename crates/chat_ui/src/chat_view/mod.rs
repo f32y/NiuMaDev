@@ -35,7 +35,8 @@ use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, ListScrollbarView,
     PaneSlot, RenderCounter, SCROLLBAR_TRACK_WIDTH, STREAM_FADE_SETTLE_GRACE_MS, Scrollbar,
-    Spinner, StreamFadeItemState, StreamFadeStateStore, StyledExt, Theme, h_stack, text_el, v_flex,
+    Spinner, StreamFadeItemState, StreamFadeStateStore, StyledExt, Theme, h_stack,
+    should_show_scroll_to_bottom_with_padding, text_el, v_flex,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -316,14 +317,7 @@ impl TranscriptStore {
     pub(super) fn is_turn_active(&self) -> bool {
         self.pending_status_label.is_some()
             || !self.pending_user_messages.is_empty()
-            || matches!(
-                self.window.slots().phase,
-                ChatPhase::Prompting
-                    | ChatPhase::AwaitingPermission
-                    | ChatPhase::Cancelling
-                    | ChatPhase::Starting
-                    | ChatPhase::Replaying
-            )
+            || self.window.slots().phase.is_working()
     }
 
     pub(super) fn rebuild_attention_subagents(&mut self) {
@@ -505,8 +499,6 @@ impl RowIndexCache {
 pub(super) struct DisclosureStore {
     pub(super) animated: AnimatedDisclosureSet,
     pub(super) bg_task_outputs: HashMap<BackgroundTaskId, BackgroundTaskOutputState>,
-    pub(super) expanded_diff_file_lists: HashSet<SharedString>,
-    pub(super) expanded_code_blocks: HashSet<SharedString>,
     pub(super) markdown_view_toggles: HashSet<SharedString>,
     pub(super) table_col_widths: FxHashMap<SharedString, TableColWidths>,
 }
@@ -2355,22 +2347,11 @@ pub(super) fn latest_message_action_index(rows: &[Rc<PreparedRow>]) -> Option<us
 }
 
 fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
-    if list_handle.item_count() == 0
-        || list_handle.is_following_tail()
-        || list_handle.is_scrolled_to_end().unwrap_or(true)
-    {
-        return false;
-    }
-
-    let max_scroll_px = f32::from(list_handle.max_offset_for_scrollbar().y);
-
-    // Avoid showing a jump-to-bottom button when all message rows already fit in the viewport.
-    if max_scroll_px <= 0.5 {
-        return false;
-    }
-
-    let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
-    max_scroll_px + LIST_VERTICAL_PADDING_PX - scroll_top_px > SCROLL_TO_BOTTOM_THRESHOLD_PX
+    should_show_scroll_to_bottom_with_padding(
+        list_handle,
+        LIST_VERTICAL_PADDING_PX,
+        SCROLL_TO_BOTTOM_THRESHOLD_PX,
+    )
 }
 
 pub(super) fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {

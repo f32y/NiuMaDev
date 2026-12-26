@@ -6,12 +6,15 @@ use std::sync::Arc;
 use anyhow::Result;
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Styled, Subscription, div, px,
+    IntoElement, ParentElement, SharedString, Styled, Subscription, div,
 };
-use nmd_app_core::{TabCloseScope, ToastMessage, WorkspaceTabRef};
+use nmd_app_core::{LifecycleRequest, TabCloseScope, ToastMessage, WorkspaceTabRef};
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_i18n::tr;
-use nmd_protocol::terminal::TerminalPreferencesPatch;
+use nmd_protocol::terminal::{
+    TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
+    TerminalPreferencesPatch,
+};
 use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::{
     LinkTarget, PtySize, SessionConfig, TerminalEventReceiver, TerminalSession,
@@ -19,13 +22,12 @@ use nmd_terminal::{
 };
 use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalPaneEvent, TerminalTheme,
-    WakeReceiver, WakeSignal, create_wake_hook, terminal_profile_icon,
+    WakeReceiver, WakeSignal, create_wake_hook, render_terminal_spawning_placeholder,
+    terminal_profile_icon,
 };
-use nmd_ui::{
-    ActiveTheme, Button, IconName, PaneSlot, PromptCaretIndicator, StatusPlaceholderCard, UiTone,
-    h_stack,
-};
+use nmd_ui::{ActiveTheme, Button, IconName, PaneSlot, StatusPlaceholderCard, UiTone};
 
+use super::super::TerminalControlCommand;
 use super::super::app_actions::{AppActions, emit_err_toast, open_target};
 use super::super::settings_helpers::OverlayToastExt;
 use super::super::terminal_panes::{
@@ -103,7 +105,7 @@ impl WorkspaceView {
         let prev = self.hosted_terminals.len();
         let is_awake = |id: &TerminalId| terminals.iter().any(|t| &t.id == id && !t.hibernated);
         self.hosted_terminals.retain(|id, _| is_awake(id));
-        self.terminal_pending.retain(|id, _| is_awake(id));
+        self.pending_terminal_pastes.retain(|id, _| is_awake(id));
 
         self.hosted_terminals.len() != prev
     }
@@ -141,10 +143,6 @@ impl WorkspaceView {
         if let Some(term) = &visible_term
             && !self.hosted_terminals.contains_key(&term.id)
             && term.state == TerminalRuntimeState::Dormant
-            && !self
-                .terminal_pending
-                .get(&term.id)
-                .is_some_and(|p| p.spawn_error.is_some())
         {
             self.spawn_terminal(term.clone(), cx);
         }
@@ -173,10 +171,7 @@ impl WorkspaceView {
                 .get(&drawer.id)
                 .map(|e| e.pane.clone());
 
-            let spawn_error = self
-                .terminal_pending
-                .get(&drawer.id)
-                .and_then(|p| p.spawn_error.clone());
+            let spawn_error = drawer.spawn_error().map(str::to_string);
             let header = build_terminal_header_state(drawer, title, icon, cx);
             let labels = build_terminal_drawer_labels(cx);
             self.terminal_drawer_pane.update(cx, |p, cx| {
@@ -230,7 +225,6 @@ impl WorkspaceView {
             return;
         }
 
-        self.update_terminal_pending(&summary.id, |p| p.spawn_error = None);
         self.set_terminal_state(&summary.id, TerminalRuntimeState::Spawning, cx);
 
         let (workspace_root, config, term_theme, labels) =
@@ -316,8 +310,13 @@ impl WorkspaceView {
                     Ok(None) => {}
                     Err(err) => {
                         let msg = err.to_string();
-                        this.terminal_pending_mut(&term_id).spawn_error = Some(msg.clone());
-                        this.set_terminal_state(&term_id, TerminalRuntimeState::Exited(None), cx);
+
+                        this.set_terminal_state(
+                            &term_id,
+                            TerminalRuntimeState::SpawnFailed(msg.clone()),
+                            cx,
+                        );
+
                         let msg_title = tr!(cx, "terminal.spawn_failed");
                         this.overlays
                             .toast_err(msg_title, Some(SharedString::from(msg)), cx);
@@ -372,11 +371,7 @@ impl WorkspaceView {
             },
         );
 
-        let pending_cmd = self.terminal_pending.get_mut(&terminal_id).and_then(|p| {
-            p.spawn_error = None;
-            p.pending_paste.take()
-        });
-        self.prune_terminal_pending_if_empty(&terminal_id);
+        let pending_cmd = self.pending_terminal_pastes.remove(&terminal_id);
 
         self.store.update(cx, |s, cx| {
             s.set_terminal_runtime_state(
@@ -407,19 +402,29 @@ impl WorkspaceView {
         pane
     }
 
-    pub(super) fn clear_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
+    pub(crate) fn execute_terminal_control(
+        &mut self,
+        command: TerminalControlCommand,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            TerminalControlCommand::Clear(id) => self.clear_terminal(&id, cx),
+            TerminalControlCommand::Restart(id) => self.restart_terminal(&id, cx),
+        }
+    }
+
+    pub(crate) fn clear_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
         if let Some(hosted) = self.hosted_terminals.get(terminal_id) {
             hosted.pane.update(cx, |p, cx| p.clear_terminal(cx));
         }
     }
 
-    pub(super) fn restart_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
+    pub(crate) fn restart_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
         if let Some(registry) = self.store.read(cx).runtime().terminal_registry() {
             registry.remove_and_shutdown(terminal_id);
         }
 
         self.hosted_terminals.remove(terminal_id);
-        self.update_terminal_pending(terminal_id, |p| p.spawn_error = None);
         self.set_terminal_state(terminal_id, TerminalRuntimeState::Dormant, cx);
 
         if let Some(summary) = self.store.read(cx).terminal_by_id(terminal_id).cloned()
@@ -620,7 +625,8 @@ impl WorkspaceView {
                 open_target(url, false, None, None, cx);
             }
             TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile { path, .. }) => {
-                cx.open_with_system(path);
+                let raw = path.to_string_lossy();
+                open_target(raw.as_ref(), false, None, None, cx);
             }
             TerminalPaneEvent::CustomBlockAction {
                 action_id,
@@ -656,9 +662,9 @@ impl WorkspaceView {
                 let cur = self.store.read(cx).preferences().terminal.font_size;
 
                 let next = match event {
-                    TerminalPaneEvent::ZoomIn => cur.saturating_add(1).min(24),
-                    TerminalPaneEvent::ZoomOut => cur.saturating_sub(1).max(10),
-                    _ => 13,
+                    TerminalPaneEvent::ZoomIn => cur.saturating_add(1).min(TERMINAL_FONT_SIZE_MAX),
+                    TerminalPaneEvent::ZoomOut => cur.saturating_sub(1).max(TERMINAL_FONT_SIZE_MIN),
+                    _ => TERMINAL_FONT_SIZE_DEFAULT,
                 };
 
                 self.store.update(cx, |s, cx| {
@@ -687,8 +693,6 @@ impl WorkspaceView {
         term: &TerminalSummary,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-
         if let Some(hosted) = self.hosted_terminals.get(&term.id) {
             let id = term.id.clone();
 
@@ -700,43 +704,38 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if let Some(err) = self
-            .terminal_pending
-            .get(&term.id)
-            .and_then(|p| p.spawn_error.as_ref())
-        {
-            let (term_id, overlays) = (term.id.clone(), self.overlays.clone());
+        if let Some(err) = term.spawn_error() {
+            let (term_id, store, overlays, workspace) = (
+                term.id.clone(),
+                self.store.clone(),
+                self.overlays.clone(),
+                cx.entity(),
+            );
 
             return StatusPlaceholderCard::new(
                 IconName::CircleAlert,
                 tr!(cx, "terminal.spawn_failed"),
             )
             .icon_tone(UiTone::Danger)
-            .subtitle(err.clone())
+            .subtitle(err.to_string())
             .action(
                 Button::new("terminal-retry-spawn", tr!(cx, "terminal.restart"))
                     .primary()
                     .icon(IconName::RotateCcw)
                     .on_click(move |_, _, cx| {
-                        overlays
-                            .update(cx, |o, cx| o.request_terminal_restart(term_id.clone(), cx));
+                        AppActions::with_workspace(&store, &overlays, &workspace)
+                            .restart_terminal(term_id.clone(), cx);
                     }),
             )
             .into_any_element();
         }
 
-        h_stack(8.0)
-            .justify_center()
-            .size_full()
-            .text_size(px(13.0))
-            .text_color(theme.fg_muted)
-            .child(
-                PromptCaretIndicator::new("terminal-spawning-caret")
-                    .size(px(16.0))
-                    .color(theme.fg_muted),
-            )
-            .child(tr!(cx, "terminal.spawning"))
-            .into_any_element()
+        render_terminal_spawning_placeholder(
+            "terminal-spawning-caret",
+            tr!(cx, "terminal.spawning"),
+            cx.theme(),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_hibernated_terminal(
@@ -756,8 +755,10 @@ impl WorkspaceView {
             .as_ref()
             .map_or(IconName::Terminal, |(_, i)| *i);
 
-        let (store_resume, store_close, overlays_close, ws_close) = (
+        let (store_resume, overlays_resume, ws_resume, store_close, overlays_close, ws_close) = (
             self.store.clone(),
+            self.overlays.clone(),
+            cx.entity(),
             self.store.clone(),
             self.overlays.clone(),
             cx.entity(),
@@ -779,7 +780,16 @@ impl WorkspaceView {
                 close_debug: None,
                 close_label: tr!(cx, "terminal.close_tab"),
             },
-            move |_, _, cx| store_resume.update(cx, |s, cx| s.resume_terminal(&term_id_resume, cx)),
+            move |_, _, cx| {
+                AppActions::with_workspace(&store_resume, &overlays_resume, &ws_resume)
+                    .request_lifecycle(
+                        LifecycleRequest::ResumeTerminal {
+                            terminal_id: term_id_resume.clone(),
+                        },
+                        None,
+                        cx,
+                    );
+            },
             move |_, _, cx| {
                 AppActions::with_workspace(&store_close, &overlays_close, &ws_close)
                     .request_tab_close(

@@ -2,10 +2,12 @@
 
 use gpui::{App, AsyncApp, ClipboardItem, Entity};
 use nmd_app_core::{
-    InteractionSurface, OpenTargetPlan, ToastMessage, ToastSpec, plan_invalid_url, plan_open_target,
+    ArtifactProceedPlan, InteractionSurface, OpenTargetPlan, ToastMessage, ToastSpec,
+    plan_artifact_proceed, plan_invalid_url, plan_open_target,
 };
-use nmd_base::id::ChatId;
+use nmd_base::id::{BotId, ChatId};
 use nmd_chat_ui::ChatViewEvent;
+use nmd_protocol::chat::ArtifactStatus;
 
 use super::super::ShellOverlayState;
 use super::super::settings_helpers::OverlayToastExt;
@@ -172,4 +174,41 @@ pub(crate) fn dispatch_prompt_response(
         }
         on_done(result, async_cx);
     });
+}
+
+/// Approves an artifact in the runtime and invokes `on_submit` with the follow-up prompt text.
+pub(crate) fn execute_artifact_proceed(
+    store: &Entity<AppState>,
+    surface: InteractionSurface,
+    chat_id: ChatId,
+    artifact_id: &str,
+    title: &str,
+    cx: &mut App,
+    on_submit: impl FnOnce(ChatId, String, &mut App),
+) {
+    if let ArtifactProceedPlan::ApproveAndSubmit {
+        chat_id,
+        artifact_id,
+        prompt_text,
+        ..
+    } = plan_artifact_proceed(surface, chat_id, Some(artifact_id.to_string()), Some(title))
+    {
+        store.read(cx).runtime().set_artifact_status(
+            &chat_id,
+            &artifact_id,
+            ArtifactStatus::Approved,
+            cx,
+        );
+
+        on_submit(chat_id, prompt_text, cx);
+    }
+}
+
+/// Opens a bot's home directory in the system file manager via `open_target`.
+pub(crate) fn open_bot_home_dir(store: &Entity<AppState>, bot_id: &BotId, cx: &mut App) {
+    let Some(dir) = store.read(cx).bot_home_dir(bot_id) else {
+        return;
+    };
+    let raw = dir.to_string_lossy();
+    open_target(raw.as_ref(), false, None, None, cx);
 }

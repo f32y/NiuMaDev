@@ -30,7 +30,7 @@ use crate::app_state::{
     WorkspaceTabRef, display_chat_title, format_relative_time, is_chat_busy,
     terminal_display_title,
 };
-use crate::utils::resolve_provider_logo;
+use crate::utils::resolve_chat_provider_logo;
 
 impl SidebarView {
     fn render_inline_rename_row(
@@ -72,9 +72,13 @@ impl SidebarView {
                         .flex_shrink_0()
                         .text_color(color),
                 )
-                .child(div().flex_min_w_0().child(self.rename_input.clone()));
+                .child(
+                    div()
+                        .flex_min_w_0()
+                        .child(self.inline_rename.input().clone()),
+                );
         } else {
-            row = row.child(self.rename_input.clone());
+            row = row.child(self.inline_rename.input().clone());
         }
 
         row.into_any_element()
@@ -106,8 +110,9 @@ impl SidebarView {
         let is_new_tab_open = self.open_new_tab_menu_id() == Some(&workspace.id);
         let is_ws_menu_open = is_ws_more_open || is_new_tab_open;
 
-        let is_editing_ws = self.editing_target.as_ref()
-            == Some(&SidebarInlineEdit::Workspace(workspace.id.clone()));
+        let is_editing_ws = self
+            .inline_rename
+            .is_editing_target(&SidebarInlineEdit::Workspace(workspace.id.clone()));
         let hover_surface = palette.hover_surface;
         let action_hover_bg = palette.action_hover_bg;
         let drop_bg = theme.accent_soft;
@@ -690,8 +695,9 @@ impl SidebarView {
         let theme = cx.theme();
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
-        let is_editing =
-            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
+        let is_editing = self
+            .inline_rename
+            .is_editing_target(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
         let is_menu_open = self.open_chat_menu_id() == Some(&chat.chat_id);
         let row_group = SharedString::from(format!("chat-row-{}", chat.chat_id.as_str()));
 
@@ -699,10 +705,7 @@ impl SidebarView {
         let hover_title_fg = theme.fg_primary;
 
         let provider_meta = self.provider_meta(&chat.provider_id);
-        let provider_logo = resolve_provider_logo(
-            Some(chat.provider_type),
-            provider_meta.map(|meta| meta.icon.as_str()),
-        );
+        let provider_logo = resolve_chat_provider_logo(chat, self.store.read(cx).providers());
         let provider_accent = provider_meta.and_then(|meta| meta.accent_color.clone());
 
         let display_title = display_chat_title(&chat.title, cx);
@@ -889,8 +892,9 @@ impl SidebarView {
         let theme = cx.theme();
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_terminal_id.as_ref() == Some(&term.id);
-        let is_editing =
-            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Terminal(term.id.clone()));
+        let is_editing = self
+            .inline_rename
+            .is_editing_target(&SidebarInlineEdit::Terminal(term.id.clone()));
         let is_menu_open = self.open_terminal_menu_id() == Some(&term.id);
         let row_group = SharedString::from(format!("terminal-row-{}", term.id.as_str()));
 
@@ -1204,8 +1208,17 @@ fn render_terminal_trailing_status(
 ) -> Option<AnyElement> {
     let theme = cx.theme();
 
-    // Status priority: Exited > Spawning/Busy > Hibernated; idle terminals omit timestamps.
-    if let TerminalRuntimeState::Exited(code) = term.state {
+    // Status priority: SpawnFailed/Exited > Spawning/Busy > Hibernated; idle terminals omit timestamps.
+    if matches!(&term.state, TerminalRuntimeState::SpawnFailed(_)) {
+        return Some(
+            div()
+                .size(px(6.0))
+                .rounded_full()
+                .bg(theme.danger)
+                .into_any_element(),
+        );
+    }
+    if let TerminalRuntimeState::Exited(code) = &term.state {
         let label = match code {
             Some(c) => format!("{c}"),
             None => "×".to_string(),
@@ -1229,7 +1242,7 @@ fn render_terminal_trailing_status(
             .into_any_element(),
         );
     }
-    if term.hibernated {
+    if term.is_hibernated() {
         return Some(
             Icon::new(IconName::Moon)
                 .size(px(13.0))

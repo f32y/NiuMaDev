@@ -27,7 +27,7 @@ use nmd_ui::{
 
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
-use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
+use crate::utils::{resolve_provider_config_logo, schedule_relative_time_refresh};
 use crate::views::ShellOverlayState;
 use crate::views::quota_helpers::{
     build_quota_progress_bar, format_extra_usage_compact, format_plan_label,
@@ -175,7 +175,7 @@ impl SidebarQuotaButton {
             let entries = signed_in_quota_entries(state.providers(), quota.quotas())
                 .into_iter()
                 .map(|(provider, snapshot)| {
-                    let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
+                    let logo = resolve_provider_config_logo(provider);
                     let plan_label = format_plan_label(snapshot.plan_type.as_deref());
                     let extra_text = snapshot
                         .extra_usage

@@ -13,8 +13,8 @@ use nmd_base::FieldPatch;
 use nmd_base::id::TerminalProfileId;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::terminal::{
-    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalProfile,
-    TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
+    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
+    TerminalProfileValidationError, TerminalPromptPosition, validate_terminal_profile_fields,
 };
 use nmd_terminal::{
     detect_terminal_profiles, format_args, parse_args, resolve_effective_default_profile,
@@ -138,7 +138,7 @@ impl ProfileDraft {
         });
     }
 
-    fn materialize(&self, cx: &App) -> Result<TerminalProfile, ProfileValidationError> {
+    fn materialize(&self, cx: &App) -> Result<TerminalProfile, TerminalProfileValidationError> {
         let env_pairs = self.env_rows.iter().map(|row| {
             (
                 row.key_input.read(cx).text(),
@@ -151,7 +151,7 @@ impl ProfileDraft {
             self.source,
             self.name_input.read(cx).text(),
             self.command_input.read(cx).text(),
-            self.args_input.read(cx).text(),
+            parse_args(self.args_input.read(cx).text()),
             self.cwd_input.read(cx).text(),
             self.icon,
             self.color_scheme_id.clone(),
@@ -327,12 +327,9 @@ impl TerminalSettingsPanel {
         .detach();
     }
 
-    fn append_and_select_profile(&mut self, profile: TerminalProfile, cx: &mut Context<Self>) {
-        let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-        profiles.push(profile.clone());
-        patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
+    fn select_created_profile(&mut self, profile: &TerminalProfile, cx: &mut Context<Self>) {
         self.selected_profile_id = Some(profile.id.clone());
-        self.draft = Some(ProfileDraft::from_profile(&profile, cx));
+        self.draft = Some(ProfileDraft::from_profile(profile, cx));
         dismiss_active_select(cx);
         cx.notify();
     }
@@ -363,14 +360,18 @@ impl TerminalSettingsPanel {
             source: TerminalProfileSource::Custom,
             color_scheme_id: None,
         };
-        self.append_and_select_profile(new_profile, cx);
+
+        self.store.update(cx, |store, cx| {
+            store.upsert_terminal_profile(new_profile.clone(), cx);
+        });
+        self.select_created_profile(&new_profile, cx);
     }
 
     fn duplicate_selected_profile(&mut self, cx: &mut Context<Self>) {
         let Some(selected_id) = &self.selected_profile_id else {
             return;
         };
-        let Some(mut cloned) = self
+        let Some(source) = self
             .store
             .read(cx)
             .merged_terminal_profiles()
@@ -380,10 +381,11 @@ impl TerminalSettingsPanel {
             return;
         };
 
-        cloned.id = TerminalProfileId::from(format!("custom-{}", Uuid::new_v4()));
-        cloned.source = TerminalProfileSource::Custom;
-        cloned.name = truncate_profile_name(&format!("{} (Copy)", cloned.name));
-        self.append_and_select_profile(cloned, cx);
+        let new_id = TerminalProfileId::from(format!("custom-{}", Uuid::new_v4()));
+        let cloned = self.store.update(cx, |store, cx| {
+            store.duplicate_terminal_profile(&source, new_id, cx)
+        });
+        self.select_created_profile(&cloned, cx);
     }
 
     fn set_selected_as_default(&mut self, cx: &mut Context<Self>) {
@@ -412,9 +414,9 @@ impl TerminalSettingsPanel {
             return;
         };
 
-        let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-        profiles.retain(|p| p.id != profile_id);
-        patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
+        self.store.update(cx, |store, cx| {
+            store.reset_detected_terminal_profile(&profile_id, cx);
+        });
         self.draft = Some(ProfileDraft::from_profile(&detected, cx));
 
         let toast = tr!(
@@ -431,36 +433,25 @@ impl TerminalSettingsPanel {
             return;
         };
 
-        let (mut profiles, current_default, deleted_name) = {
-            let store_ref = self.store.read(cx);
-            let prefs = &store_ref.preferences().terminal;
+        let deleted_name = self
+            .store
+            .read(cx)
+            .preferences()
+            .terminal
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| profile_id.as_str().to_string());
 
-            let name = prefs
-                .profiles
-                .iter()
-                .find(|p| p.id == profile_id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| profile_id.as_str().to_string());
+        let deleted = self.store.update(cx, |store, cx| {
+            store.delete_terminal_profile(&profile_id, cx)
+        });
 
-            (
-                prefs.profiles.clone(),
-                prefs.default_profile_id.clone(),
-                name,
-            )
-        };
-
-        let before = profiles.len();
-        profiles.retain(|p| p.id != profile_id);
-
-        if profiles.len() == before {
+        if !deleted {
             return;
         }
 
-        let next_default = FieldPatch::clear_if(current_default.as_ref() == Some(&profile_id));
-        patch_terminal_prefs(&self.store, cx, |p| {
-            p.profiles = Some(profiles);
-            p.default_profile_id = next_default;
-        });
         let store = self.store.clone();
         self.selected_profile_id = None;
         self.reconcile_selection(&store, cx);
@@ -483,10 +474,10 @@ impl TerminalSettingsPanel {
             Ok(profile) => profile,
             Err(err) => {
                 draft.validation_error = Some(match err {
-                    ProfileValidationError::EmptyName => {
+                    TerminalProfileValidationError::EmptyName => {
                         tr!(cx, "terminal_settings.error_empty_name")
                     }
-                    ProfileValidationError::EmptyCommand => {
+                    TerminalProfileValidationError::EmptyCommand => {
                         tr!(cx, "terminal_settings.error_empty_command")
                     }
                 });
@@ -499,15 +490,9 @@ impl TerminalSettingsPanel {
 
         draft.validation_error = None;
         let saved_name = updated.name.clone();
-        let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-
-        if let Some(slot) = profiles.iter_mut().find(|p| p.id == updated.id) {
-            *slot = updated;
-        } else {
-            profiles.push(updated);
-        }
-
-        patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
+        self.store.update(cx, |store, cx| {
+            store.upsert_terminal_profile(updated, cx);
+        });
 
         let toast = tr!(
             cx,
@@ -1006,61 +991,6 @@ impl Render for TerminalSettingsPanel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProfileValidationError {
-    EmptyName,
-    EmptyCommand,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn validate_terminal_profile_fields<'a>(
-    id: &TerminalProfileId,
-    source: TerminalProfileSource,
-    name: &str,
-    command: &str,
-    args: &str,
-    cwd: &str,
-    icon: TerminalProfileIcon,
-    color_scheme_id: Option<String>,
-    hidden: bool,
-    env_pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<TerminalProfile, ProfileValidationError> {
-    let raw_name = name.trim();
-
-    if raw_name.is_empty() {
-        return Err(ProfileValidationError::EmptyName);
-    }
-
-    let raw_command = command.trim();
-
-    if raw_command.is_empty() {
-        return Err(ProfileValidationError::EmptyCommand);
-    }
-
-    let raw_cwd = cwd.trim();
-    let mut env = BTreeMap::new();
-
-    for (key, value) in env_pairs {
-        let key = key.trim();
-        if !key.is_empty() {
-            env.insert(key.to_string(), value.to_string());
-        }
-    }
-
-    Ok(TerminalProfile {
-        id: id.clone(),
-        name: truncate_profile_name(raw_name),
-        command: raw_command.to_string(),
-        args: parse_args(args),
-        starting_directory: (!raw_cwd.is_empty()).then(|| raw_cwd.to_string()),
-        env,
-        icon,
-        hidden,
-        source,
-        color_scheme_id,
-    })
-}
-
 fn inline_form_row(
     label: SharedString,
     description: Option<SharedString>,
@@ -1078,13 +1008,6 @@ fn inline_form_row(
         .child(title)
         .child(control)
         .into_any_element()
-}
-
-fn truncate_profile_name(raw: &str) -> String {
-    raw.trim()
-        .chars()
-        .take(TERMINAL_PROFILE_NAME_MAX_LEN)
-        .collect()
 }
 
 #[cfg(test)]
@@ -1132,6 +1055,8 @@ mod tests {
 
     #[test]
     fn terminal_profile_draft_validation_and_env_filtering() {
+        use nmd_protocol::terminal::TERMINAL_PROFILE_NAME_MAX_LEN;
+
         let id = TerminalProfileId::from("custom-test");
 
         assert_eq!(
@@ -1140,14 +1065,14 @@ mod tests {
                 TerminalProfileSource::Custom,
                 "   ",
                 "/bin/zsh",
-                "",
+                Vec::new(),
                 "",
                 TerminalProfileIcon::Zsh,
                 None,
                 false,
                 [],
             ),
-            Err(ProfileValidationError::EmptyName)
+            Err(TerminalProfileValidationError::EmptyName)
         );
 
         assert_eq!(
@@ -1156,14 +1081,14 @@ mod tests {
                 TerminalProfileSource::Custom,
                 "My Shell",
                 "   ",
-                "",
+                Vec::new(),
                 "",
                 TerminalProfileIcon::Zsh,
                 None,
                 false,
                 [],
             ),
-            Err(ProfileValidationError::EmptyCommand)
+            Err(TerminalProfileValidationError::EmptyCommand)
         );
 
         let long_name = "a".repeat(TERMINAL_PROFILE_NAME_MAX_LEN + 10);
@@ -1173,7 +1098,7 @@ mod tests {
             TerminalProfileSource::Custom,
             &format!("  {long_name}  "),
             " /usr/bin/fish ",
-            "-l -c \"echo hi\"",
+            parse_args("-l -c \"echo hi\""),
             "   ",
             TerminalProfileIcon::Fish,
             Some("nord".into()),

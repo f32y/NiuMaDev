@@ -10,7 +10,7 @@ use nmd_i18n::{open_in_file_manager_label, tr};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
-use super::super::app_actions::{copy_text_with_toast, emit_err_toast, open_target};
+use super::super::app_actions::{AppActions, copy_text_with_toast, emit_err_toast, open_target};
 use super::{SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarView};
 use crate::app_state::{ChatSummary, SidebarProviderSummary};
 
@@ -293,9 +293,14 @@ impl SidebarView {
                             let title = display_title.clone();
 
                             move |this, _window, cx| {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.confirm_delete_chat(id.clone(), title.clone(), cx);
-                                });
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::DeleteChat {
+                                        chat_id: id.clone(),
+                                        title: title.clone(),
+                                    },
+                                    None,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -361,10 +366,14 @@ impl SidebarView {
                         "sidebar-terminal-menu-restart",
                         {
                             let id = terminal_id.clone();
+
                             move |this, _window, cx| {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.request_terminal_restart(id.clone(), cx);
-                                });
+                                AppActions::with_weak_workspace(
+                                    &this.store,
+                                    &this.overlays,
+                                    &this.workspace,
+                                )
+                                .restart_terminal(id.clone(), cx);
                             }
                         },
                         cx,
@@ -451,21 +460,7 @@ impl SidebarView {
                 anchor,
             } => {
                 let closable_count = self.last_slice.closable_tab_count(workspace_id);
-
-                let non_hibernated_count = self
-                    .last_slice
-                    .chats
-                    .iter()
-                    .filter(|c| &c.workspace_id == workspace_id && !c.hibernated)
-                    .count()
-                    + self
-                        .last_slice
-                        .terminals
-                        .iter()
-                        .filter(|t| {
-                            &t.workspace_id == workspace_id && t.is_workspace_tab() && !t.hibernated
-                        })
-                        .count();
+                let non_hibernated_count = self.last_slice.hibernatable_tab_count(workspace_id);
 
                 let ws_meta = self
                     .last_slice
@@ -701,13 +696,14 @@ impl SidebarView {
                             let ws_name = name.clone();
 
                             move |this, _window, cx| {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.confirm_delete_workspace(
-                                        id.clone(),
-                                        ws_name.clone(),
-                                        cx,
-                                    );
-                                });
+                                this.dispatch_lifecycle(
+                                    LifecycleRequest::DeleteWorkspace {
+                                        workspace_id: id.clone(),
+                                        name: ws_name.clone(),
+                                    },
+                                    None,
+                                    cx,
+                                );
                             }
                         },
                         cx,
@@ -749,15 +745,14 @@ impl SidebarView {
                         self.last_slice
                             .terminal_profiles
                             .iter()
-                            .find(|profile| &profile.id == id)
+                            .find(|profile| &profile.id == id && !profile.hidden)
                     })
                     .or_else(|| {
                         self.last_slice
                             .terminal_profiles
                             .iter()
                             .find(|profile| !profile.hidden)
-                    })
-                    .or_else(|| self.last_slice.terminal_profiles.first());
+                    });
 
                 if let Some(profile) = default_profile {
                     let ws_id_term = workspace_id.clone();

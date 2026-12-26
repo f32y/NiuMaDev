@@ -34,7 +34,6 @@ use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, PlanStep, QuestionFieldType, QuestionPrompt, UrlDecision,
@@ -312,8 +311,4 @@ pub fn estimate_prompt_stack_height(
     }
 
     extra
-}
-
-pub(super) fn truncate_preview(raw: &str, max_chars: usize) -> String {
-    truncate_chars_ascii_ellipsis(raw, max_chars)
 }

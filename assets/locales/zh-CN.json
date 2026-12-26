@@ -638,6 +638,7 @@
     "remote_lan_enable": "启用局域网监听",
     "remote_lan_enable_desc": "允许局域网内直接建立加密连接（TCP WebSocket + UDP WebTransport）。",
     "remote_lan_port": "监听端口",
+    "remote_lan_port_invalid": "无效端口（1-65535）",
     "remote_lan_announce": "通过 Bonjour / mDNS 广播",
     "remote_lan_announce_desc": "支持在局域网内自动发现本机。",
     "remote_lan_addresses": "可用局域网地址",

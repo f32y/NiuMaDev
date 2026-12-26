@@ -2,20 +2,27 @@
 //! to `AppState`, `ShellOverlayState`, and `WorkspaceView`.
 
 pub(crate) use self::confirm_bridge::{confirm_kind_copy, map_confirm_tone};
+pub(crate) use self::inline_rename::{
+    InlineRenameController, apply_chat_rename, apply_terminal_rename, apply_workspace_rename,
+};
 pub(crate) use self::interactions::{
-    cancel_turn, copy_text_with_toast, dispatch_prompt_response, handle_common_chat_view_event,
-    handle_invalid_url, open_target, reopen_async_question,
+    cancel_turn, copy_text_with_toast, dispatch_prompt_response, execute_artifact_proceed,
+    handle_common_chat_view_event, handle_invalid_url, open_bot_home_dir, open_target,
+    reopen_async_question,
 };
 pub(crate) use self::prompt_submit::{
-    PromptPayload, rollback_optimistic_and_plan_failure, spawn_workspace_trust_prep,
+    PendingTrustCheck, PreparedPromptSubmit, PromptPayload, iter_prompt_batch,
+    prepare_prompt_submit, push_optimistic_user_message, spawn_workspace_trust_prep,
+    submit_prompt_to_runtime,
 };
 pub(crate) use self::tab_lifecycle::{LifecycleDispatch, TabCloseDispatch};
 pub(crate) use self::toast_bridge::{
     emit_err_toast, emit_err_toast_async, emit_ok_toast, emit_toast, emit_toast_async,
-    resolve_toast_title, runtime_err_toast_handler,
+    runtime_err_toast_handler,
 };
 
 mod confirm_bridge;
+mod inline_rename;
 mod interactions;
 mod prompt_submit;
 mod tab_lifecycle;
@@ -67,6 +74,18 @@ impl<'a> AppActions<'a> {
             store,
             overlays,
             workspace: workspace.upgrade(),
+        }
+    }
+
+    pub(crate) fn with_optional_weak_workspace(
+        store: &'a Entity<AppState>,
+        overlays: &'a Entity<ShellOverlayState>,
+        workspace: Option<&WeakEntity<WorkspaceView>>,
+    ) -> Self {
+        Self {
+            store,
+            overlays,
+            workspace: workspace.and_then(WeakEntity::upgrade),
         }
     }
 }

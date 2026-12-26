@@ -11,7 +11,7 @@ use nmd_chat_ui::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatViewEvent,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{BackgroundTask, SubagentStopOutcome, TranscriptItem};
+use nmd_protocol::chat::{BackgroundTask, SubagentStopOutcome};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::ToastTone;
 
@@ -20,9 +20,9 @@ use super::super::settings_helpers::OverlayToastExt;
 use super::super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::WorkspaceView;
 use super::chat_session_host::{
-    PromptResponsePayload, clear_panel_prompt_submitting, focus_handle_deferred,
+    PromptResponsePayload, clear_panel_prompt_submitting, find_background_task_in_chat_view,
+    focus_handle_deferred, load_background_task_output_for_view,
 };
-use crate::utils::fetch_background_task_output_into_pane;
 
 impl WorkspaceView {
     pub(super) fn open_subagent_sheet(
@@ -45,10 +45,10 @@ impl WorkspaceView {
         }
 
         let (all_subagents, pending_permissions, pending_questions, pending_url_elicitations) =
-            self.cached_views.get(&chat_id).map_or_else(
+            self.chat_view_for_chat(&chat_id, cx).map_or_else(
                 || (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-                |entry| {
-                    let slots = entry.pane.read(cx).slots();
+                |pane| {
+                    let slots = pane.read(cx).slots();
 
                     (
                         slots.subagents.clone().unwrap_or_default(),
@@ -58,6 +58,25 @@ impl WorkspaceView {
                     )
                 },
             );
+
+        let chat_cwd = {
+            let store = self.store.read(cx);
+
+            store
+                .chats()
+                .iter()
+                .find(|c| c.chat_id == chat_id)
+                .map(|c| c.cwd.clone())
+                .or_else(|| {
+                    self.active_chat_id.as_ref().and_then(|parent_id| {
+                        store
+                            .side_chats_for_parent(parent_id)
+                            .iter()
+                            .find(|sc| sc.chat_id == chat_id)
+                            .map(|sc| sc.cwd.clone())
+                    })
+                })
+        };
 
         let active_ws = self.last_slice.active_workspace.as_ref();
         let workspace_name = active_ws.map_or_else(
@@ -71,6 +90,8 @@ impl WorkspaceView {
             (s.runtime().clone(), s.window_runtime().clone())
         };
 
+        let overlays = self.overlays.clone();
+        let window_handle = self.window_handle;
         let image_loader = Some(bridge.image_byte_loader(cx));
         let html_loader = Some(bridge.html_document_loader());
         let (chat_width, auto_load_external_images) = (
@@ -83,14 +104,17 @@ impl WorkspaceView {
             SubagentSheet::new(
                 SubagentSheetInit {
                     bridge,
+                    overlays,
                     chat_id: sheet_chat_id,
                     subagent_id,
+                    chat_cwd,
                     workspace_name,
                     workspace_root,
                     image_loader,
                     html_loader,
                     chat_width,
                     auto_load_external_images,
+                    window_handle,
                     window_runtime,
                     all_subagents,
                     pending_permissions,
@@ -140,7 +164,7 @@ impl WorkspaceView {
         if self
             .background_task_sheet
             .as_ref()
-            .is_some_and(|(id, _, _)| id != chat_id)
+            .is_some_and(|(id, _, _)| !self.sheet_belongs_to_active_chat(id, chat_id, cx))
         {
             self.background_task_sheet = None;
         }
@@ -148,7 +172,7 @@ impl WorkspaceView {
         if self
             .subagent_sheet
             .as_ref()
-            .is_some_and(|(id, _, _)| id != chat_id)
+            .is_some_and(|(id, _, _)| !self.sheet_belongs_to_active_chat(id, chat_id, cx))
         {
             self.subagent_sheet = None;
         }
@@ -297,27 +321,16 @@ impl WorkspaceView {
         task_id: &BackgroundTaskId,
         cx: &App,
     ) -> Option<BackgroundTask> {
-        if let Some(entry) = self.cached_views.get(chat_id) {
-            let pane = entry.pane.read(cx);
-
-            if let Some(task) = pane
-                .slots()
-                .background_tasks
-                .as_deref()
-                .and_then(|list| list.iter().find(|t| t.task_id == *task_id).cloned())
-                .or_else(|| find_background_task_in_items(pane.items(), task_id))
-            {
-                return Some(task);
-            }
+        if let Some(pane) = self.chat_view_for_chat(chat_id, cx)
+            && let Some(task) = find_background_task_in_chat_view(pane.read(cx), task_id)
+        {
+            return Some(task);
         }
 
         if let Some((sheet_chat_id, sheet, _)) = &self.subagent_sheet
             && sheet_chat_id == chat_id
         {
-            return find_background_task_in_items(
-                sheet.read(cx).chat_view().read(cx).items(),
-                task_id,
-            );
+            return find_background_task_in_chat_view(sheet.read(cx).chat_view().read(cx), task_id);
         }
 
         None
@@ -329,16 +342,11 @@ impl WorkspaceView {
         task_id: BackgroundTaskId,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane_weak) = self.cached_pane_weak(&chat_id) else {
+        let Some(pane) = self.chat_view_for_chat(&chat_id, cx) else {
             return;
         };
-        let Some(task) = self.resolve_background_task_for_chat(&chat_id, &task_id, cx) else {
-            let _ = pane_weak.update(cx, |p, cx| p.set_background_task_output(task_id, None, cx));
-            return;
-        };
-
         let bridge = self.store.read(cx).runtime().clone();
-        fetch_background_task_output_into_pane(&bridge, chat_id, task, pane_weak, task_id, cx);
+        load_background_task_output_for_view(&bridge, chat_id, &pane, task_id, cx);
     }
 
     pub(super) fn open_background_task_sheet(
@@ -485,16 +493,4 @@ impl WorkspaceView {
                 .toast_err(failed, Some(SharedString::from(err)), cx),
         }
     }
-}
-
-fn find_background_task_in_items(
-    items: &[TranscriptItem],
-    task_id: &BackgroundTaskId,
-) -> Option<BackgroundTask> {
-    items.iter().rev().find_map(|item| match item {
-        TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
-            Some(bt.to_background_task())
-        }
-        _ => None,
-    })
 }

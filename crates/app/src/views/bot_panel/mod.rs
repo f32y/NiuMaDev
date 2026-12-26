@@ -16,7 +16,7 @@ use gpui::{
 };
 use nmd_base::id::{BotId, ChatId};
 use nmd_i18n::tr;
-use nmd_protocol::bot::{BotRecordPatch, BotSummary};
+use nmd_protocol::bot::BotSummary;
 use nmd_ui::{
     ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, SegmentOption,
     SegmentedControl, StyledExt, TextInputView, ToastTone, UiSize, UiTone, center_box,
@@ -27,6 +27,7 @@ use self::automations_tab::BotAutomationsTab;
 use self::items_tab::BotItemsTab;
 use self::memory_tab::BotMemoryTab;
 use super::ShellOverlayState;
+use super::app_actions::{AppActions, open_bot_home_dir};
 use super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
 use crate::app_state::AppState;
 
@@ -345,14 +346,12 @@ impl BotPanelView {
         };
 
         let next_paused = !summary.bot.paused;
-        let runtime = self.store.read(cx).runtime().clone();
-        let patch = BotRecordPatch {
-            paused: Some(next_paused),
-            ..BotRecordPatch::default()
-        };
-        let fut = runtime.update_bot(self.bot_id.clone(), patch, cx);
 
-        spawn_bot_mutation(&self.overlays, fut, None, |_this, _res, _cx| {}, cx);
+        AppActions::new(&self.store, &self.overlays).toggle_bot_paused(
+            self.bot_id.clone(),
+            next_paused,
+            cx,
+        );
     }
 
     fn render_header(&self, summary: &BotSummary, cx: &mut Context<Self>) -> Div {
@@ -460,11 +459,7 @@ impl BotPanelView {
                             .ghost()
                             .tooltip(tooltip_text(tr!(cx, "bot.open_home_folder")))
                             .on_click(move |_ev, _window, cx| {
-                                if let Some(dir) =
-                                    store_reveal.read(cx).bot_home_dir(&bot_id_reveal)
-                                {
-                                    cx.open_with_system(&dir);
-                                }
+                                open_bot_home_dir(&store_reveal, &bot_id_reveal, cx);
                             }),
                     ),
             )

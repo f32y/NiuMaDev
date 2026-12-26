@@ -12,11 +12,11 @@ use gpui::{
 use nmd_base::format::resolve_active_or_settled_elapsed_ms;
 use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
-use nmd_protocol::chat::BackgroundTaskStatus;
+use nmd_protocol::chat::{BackgroundTask, BackgroundTaskStatus};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator,
-    StyledExt, Theme, UiSize, h_between_gap, h_stack, render_rotating_chevron, shrink0_text,
-    text_el, tooltip_text, v_flex, v_stack,
+    StyledExt, Theme, UiSize, UiTone, h_between_gap, h_stack, render_rotating_chevron,
+    shrink0_text, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};
@@ -127,6 +127,37 @@ pub fn background_task_status_icon(
     Icon::new(icon).size(size).color(color).into_any_element()
 }
 
+/// Returns the semantic badge tone for a background task status.
+pub const fn background_task_status_tone(status: BackgroundTaskStatus) -> UiTone {
+    match status {
+        BackgroundTaskStatus::Pending
+        | BackgroundTaskStatus::Running
+        | BackgroundTaskStatus::Stopping => UiTone::Accent,
+        BackgroundTaskStatus::Completed => UiTone::Ok,
+        BackgroundTaskStatus::Failed => UiTone::Danger,
+        BackgroundTaskStatus::Stopped | BackgroundTaskStatus::Unknown => UiTone::Neutral,
+    }
+}
+
+/// Resolves a non-empty display title for a background task from its label, command, or fallback.
+pub fn background_task_display_title(task: &BackgroundTask, cx: &App) -> SharedString {
+    resolve_background_task_title(&task.label, task.command.as_deref(), cx)
+}
+
+fn resolve_background_task_title(label: &str, command: Option<&str>, cx: &App) -> SharedString {
+    let trimmed_label = label.trim();
+
+    if !trimmed_label.is_empty() {
+        return SharedString::from(trimmed_label.to_string());
+    }
+
+    if let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty()) {
+        return SharedString::from(cmd.to_string());
+    }
+
+    tr!(cx, "background_task.section_title")
+}
+
 /// Returns the localized status label for a background task status.
 pub fn background_task_status_label(status: BackgroundTaskStatus, cx: &App) -> SharedString {
     match status {
@@ -195,19 +226,7 @@ fn render_inline_background_task_row(
         .disclosures
         .kind_state(DisclosureKind::BackgroundTask, entry_key.as_ref());
 
-    let command_text = entry
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let label: SharedString = if !entry.label.trim().is_empty() {
-        entry.label.clone()
-    } else if let Some(cmd) = command_text {
-        SharedString::from(cmd.to_string())
-    } else {
-        tr!(cx, "background_task.section_title")
-    };
+    let label = resolve_background_task_title(entry.label.as_ref(), entry.command.as_deref(), cx);
 
     let elapsed = format_background_task_elapsed(
         entry.started_at_ms,

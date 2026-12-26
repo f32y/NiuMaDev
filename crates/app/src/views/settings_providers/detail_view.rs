@@ -21,12 +21,10 @@ use super::helpers::{
     ProviderRuntimeFieldsSpec, RuntimeFieldsMode, build_provider_runtime_fields,
     driver_display_label, render_verify_banner, section_block, verify_action_button,
 };
-use super::{
-    ACP_ICON_OPTIONS, ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
-};
+use super::{ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
-use crate::utils::resolve_provider_logo;
+use crate::utils::resolve_provider_config_logo;
 use crate::views::settings_helpers::{
     OverlayToastExt, icon_choice_chip, toggle_setting_row, value_select,
 };
@@ -140,7 +138,7 @@ impl ProvidersSettingsPanel {
                 },
             };
 
-            let logo = resolve_provider_logo(Some(provider.ty()), Some(provider.icon.as_str()));
+            let logo = resolve_provider_config_logo(provider);
             let provider_id_select = provider.id.clone();
             let provider_id_toggle = provider.id.clone();
             let row_debug_id = provider.id.clone();
@@ -237,7 +235,7 @@ impl ProvidersSettingsPanel {
             typed_name.to_string()
         };
 
-        let logo = resolve_provider_logo(Some(draft.base.ty()), Some(draft.base.icon.as_str()));
+        let logo = resolve_provider_config_logo(&draft.base);
         let driver_label = driver_display_label(draft.base.ty());
         let mut actions = h_stack(6.0);
 
@@ -371,7 +369,8 @@ impl ProvidersSettingsPanel {
         if matches!(draft.base.options, ProviderOptions::Acp(_)) {
             let mut icon_row = h_wrap(6.0).w_full();
 
-            for (index, &(key, logo)) in ACP_ICON_OPTIONS.iter().enumerate() {
+            for (index, &logo) in ProviderLogo::ALL.iter().enumerate() {
+                let key = logo.icon_key();
                 let selected = ProviderLogo::from_icon_key(&draft.base.icon) == Some(logo);
 
                 icon_row = icon_row.child(icon_choice_chip(

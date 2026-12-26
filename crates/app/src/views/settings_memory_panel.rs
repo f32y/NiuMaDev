@@ -1,27 +1,32 @@
 //! Per-tab memory breakdown panel mounted inside `SettingsDialog -> Diagnostics`.
 
 use std::collections::HashSet;
+use std::fmt::Display;
+use std::future::Future;
+use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
     Window, div, px,
 };
 use nmd_app_core::{LifecycleRequest, TabCloseScope, WorkspaceTabRef};
 use nmd_base::format::format_iec_bytes;
 use nmd_i18n::tr;
+use nmd_platform::memory::MemorySnapshot;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, StyledExt, UiSize, UiTone, h_between_gap, h_stack,
-    h_wrap, text_el, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Icon, IconName, SettingGroup, SettingRow, StyledExt, UiSize,
+    UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
-use super::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch};
-use super::settings_helpers::observe_active_theme_locale;
+use super::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch, open_target};
+use super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
 use super::workspace_view::WorkspaceView;
+use crate::app_runtime::StorageDiagnosticsSnapshot;
 use crate::app_state::AppState;
-use crate::memory::format_mib;
+use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::memory_diagnostics::{
     SharedProcessPoolMemory, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus, TabMemoryType,
     capture_main_thread_inputs,
@@ -66,6 +71,9 @@ pub(crate) struct MemoryDiagnosticsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     workspace: WeakEntity<WorkspaceView>,
+    cold_start_duration: Duration,
+    memory_snapshot: Option<MemorySnapshot>,
+    storage_snapshot: Option<StorageDiagnosticsSnapshot>,
     snapshot: Option<TabMemorySnapshot>,
     filter: TabMemoryFilter,
     sort: TabMemorySort,
@@ -82,6 +90,7 @@ impl MemoryDiagnosticsPanel {
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         workspace: WeakEntity<WorkspaceView>,
+        cold_start_duration: Duration,
         cx: &mut Context<Self>,
     ) -> Self {
         let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
@@ -90,6 +99,9 @@ impl MemoryDiagnosticsPanel {
             store,
             overlays,
             workspace,
+            cold_start_duration,
+            memory_snapshot: None,
+            storage_snapshot: None,
             snapshot: None,
             filter: TabMemoryFilter::All,
             sort: TabMemorySort::Total,
@@ -104,6 +116,7 @@ impl MemoryDiagnosticsPanel {
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.active = true;
+        self.refresh_diagnostics(cx);
         self.ensure_poll_task(cx);
     }
 
@@ -111,6 +124,95 @@ impl MemoryDiagnosticsPanel {
         self.active = false;
         self.poll_task = None;
         self.sample_task = None;
+    }
+
+    pub(crate) fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        let bridge = self.store.read(cx).runtime().clone();
+
+        cx.spawn(async move |this, cx| {
+            let snapshot = bridge
+                .storage_diagnostics_snapshot(cx.background_executor())
+                .await
+                .ok();
+
+            let _ = this.update(cx, |this, cx| {
+                this.memory_snapshot = snapshot.as_ref().and_then(|s| s.memory);
+                this.storage_snapshot = snapshot;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
+        reclaim_unused_memory();
+        self.refresh_diagnostics(cx);
+    }
+
+    fn spawn_maintenance<T: 'static, E: Display + 'static>(
+        &mut self,
+        work: impl Future<Output = Result<T, E>> + 'static,
+        ok_title: impl FnOnce(T, &App) -> SharedString + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(value) => {
+                    this.refresh_diagnostics(cx);
+                    let title = ok_title(value, cx);
+                    this.overlays.toast_ok(title, None, cx);
+                }
+                Err(err) => {
+                    this.overlays.toast_err(
+                        tr!(cx, "settings.diagnostics_action_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).runtime().clone();
+        self.spawn_maintenance(
+            async move { bridge.clear_transcript_cache().await },
+            |cleared, cx| tr!(cx, "settings.cleared_transcript_cache", count = cleared),
+            cx,
+        );
+    }
+
+    fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).runtime().clone();
+        self.spawn_maintenance(
+            async move { bridge.clear_deleted_tombstones().await },
+            |cleared, cx| tr!(cx, "settings.cleared_tombstones", count = cleared),
+            cx,
+        );
+    }
+
+    fn prune_orphan_blobs(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).runtime().clone();
+        let bg = cx.background_executor().clone();
+
+        self.spawn_maintenance(
+            async move { bridge.prune_orphan_blobs_on(&bg).await },
+            |result, cx| {
+                let freed = format_iec_bytes(result.freed_bytes);
+
+                tr!(
+                    cx,
+                    "settings.pruned_blobs",
+                    count = result.pruned_count,
+                    size = freed.as_str()
+                )
+            },
+            cx,
+        );
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -859,10 +961,190 @@ impl MemoryDiagnosticsPanel {
             )
             .into_any_element()
     }
-}
 
-impl Render for MemoryDiagnosticsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_runtime_and_storage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
+        let memory_text = self.memory_snapshot.map_or_else(
+            || "N/A".to_string(),
+            |sample| format_mib(sample.resident_bytes),
+        );
+
+        let data_dir_path = store.runtime().data_dir().map(Path::to_path_buf);
+        let data_dir_text = data_dir_path.as_ref().map_or_else(
+            || tr!(cx, "settings.in_memory").to_string(),
+            |path| path.display().to_string(),
+        );
+        let mut data_dir_row =
+            SettingRow::new(tr!(cx, "settings.data_dir")).description(data_dir_text);
+
+        if let Some(path) = data_dir_path {
+            let path_str = path.to_string_lossy().into_owned();
+
+            data_dir_row = data_dir_row.control(
+                Button::new("settings-open-data-dir", tr!(cx, "settings.open_data_dir"))
+                    .size(UiSize::Xs)
+                    .secondary()
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_event, _window, cx| {
+                        open_target(&path_str, false, None, None, cx);
+                    }),
+            );
+        }
+
+        let badge_row = |label: SharedString, value: String, tone: UiTone| {
+            SettingRow::new(label).control(Badge::new(value).tone(tone))
+        };
+
+        let mut storage_group = SettingGroup::new()
+            .title(tr!(cx, "settings.diagnostics_storage"))
+            .row(data_dir_row);
+
+        if let Some(snapshot) = &self.storage_snapshot {
+            let db_size = snapshot.db.db_size_bytes.map_or_else(
+                || tr!(cx, "settings.in_memory").to_string(),
+                format_iec_bytes,
+            );
+            let chats_summary = format!(
+                "{} / {}",
+                snapshot.db.open_chat_count, snapshot.db.archived_chat_count
+            );
+
+            let blobs_summary = format!(
+                "{} ({})",
+                snapshot.blobs.count,
+                format_iec_bytes(snapshot.blobs.total_bytes)
+            );
+
+            storage_group = storage_group
+                .row(badge_row(
+                    tr!(cx, "settings.storage_db_size"),
+                    db_size,
+                    UiTone::Neutral,
+                ))
+                .row(
+                    SettingRow::new(tr!(cx, "settings.storage_workspaces_chats")).control(
+                        h_stack(6.0)
+                            .child(
+                                Badge::new(format!("{}", snapshot.db.workspace_count))
+                                    .tone(UiTone::Neutral),
+                            )
+                            .child(Badge::new(chats_summary).tone(UiTone::Accent)),
+                    ),
+                )
+                .row(badge_row(
+                    tr!(cx, "settings.storage_transcript_rows"),
+                    snapshot.db.transcript_item_count.to_string(),
+                    UiTone::Neutral,
+                ))
+                .row(badge_row(
+                    tr!(cx, "settings.storage_tombstones"),
+                    snapshot.db.deleted_tombstone_count.to_string(),
+                    UiTone::Neutral,
+                ))
+                .row(badge_row(
+                    tr!(cx, "settings.storage_blobs"),
+                    blobs_summary,
+                    UiTone::Neutral,
+                ));
+        }
+
+        let maintenance_bar = h_stack(8.0)
+            .justify_end()
+            .flex_wrap()
+            .pad_xy(16.0, 10.0)
+            .child(
+                Button::new(
+                    "settings-clear-transcript-cache",
+                    tr!(cx, "settings.clear_transcript_cache"),
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.clear_transcript_cache(cx);
+                })),
+            )
+            .child(
+                Button::new(
+                    "settings-clear-tombstones",
+                    tr!(cx, "settings.clear_tombstones"),
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.clear_deleted_tombstones(cx);
+                })),
+            )
+            .child(
+                Button::new("settings-prune-blobs", tr!(cx, "settings.prune_blobs"))
+                    .size(UiSize::Xs)
+                    .secondary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.prune_orphan_blobs(cx);
+                    })),
+            );
+        storage_group = storage_group.row(maintenance_bar);
+
+        let mut runtime_group = SettingGroup::new()
+            .title(tr!(cx, "settings.diagnostics_runtime"))
+            .row(badge_row(
+                tr!(cx, "settings.window_bootstrap"),
+                cold_start_ms,
+                UiTone::Neutral,
+            ))
+            .row(badge_row(
+                tr!(cx, "settings.live_rss"),
+                memory_text,
+                UiTone::Accent,
+            ));
+
+        if let Some(snapshot) = &self.storage_snapshot {
+            runtime_group = runtime_group
+                .row(badge_row(
+                    tr!(cx, "settings.diagnostics_terminal_ptys"),
+                    snapshot.active_terminal_ptys.to_string(),
+                    UiTone::Neutral,
+                ))
+                .row(badge_row(
+                    tr!(cx, "settings.diagnostics_terminal_blocks"),
+                    format_iec_bytes(snapshot.terminal_blocks_bytes as u64),
+                    UiTone::Neutral,
+                ));
+        }
+
+        v_stack(16.0)
+            .child(runtime_group)
+            .child(storage_group)
+            .child(
+                h_stack(8.0)
+                    .justify_end()
+                    .child(
+                        Button::new("settings-refresh-rss", tr!(cx, "settings.refresh_rss"))
+                            .size(UiSize::Md)
+                            .secondary()
+                            .icon(IconName::RefreshCw)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.refresh_diagnostics(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            "settings-reclaim-memory",
+                            tr!(cx, "settings.reclaim_memory"),
+                        )
+                        .size(UiSize::Md)
+                        .primary()
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.reclaim_and_refresh(cx);
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_memory_section(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
 
         let header = v_stack(3.0)
@@ -895,7 +1177,12 @@ impl Render for MemoryDiagnosticsPanel {
                     .child(tr!(cx, "settings.memory_sampling")),
             );
 
-            return v_stack(10.0).w_full().min_w_0().child(header).child(card);
+            return v_stack(10.0)
+                .w_full()
+                .min_w_0()
+                .child(header)
+                .child(card)
+                .into_any_element();
         };
 
         card = card
@@ -944,6 +1231,19 @@ impl Render for MemoryDiagnosticsPanel {
 
         card = card.child(self.render_shared_ui_caches(snapshot, cx));
 
-        v_stack(10.0).w_full().min_w_0().child(header).child(card)
+        v_stack(10.0)
+            .w_full()
+            .min_w_0()
+            .child(header)
+            .child(card)
+            .into_any_element()
+    }
+}
+
+impl Render for MemoryDiagnosticsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_stack(16.0)
+            .child(self.render_memory_section(cx))
+            .child(self.render_runtime_and_storage(cx))
     }
 }

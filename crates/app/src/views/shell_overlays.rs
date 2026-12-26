@@ -4,12 +4,10 @@
 use std::cell::Cell;
 
 use gpui::{AppContext, Context, Entity, SharedString};
-#[cfg(test)]
-use nmd_app_core::{ConfirmKind, ConfirmToneSpec};
-use nmd_app_core::{ConfirmSpec, LifecycleEffect, TabCloseEffect};
+use nmd_app_core::{ConfirmKind, ConfirmSpec, ConfirmToneSpec, LifecycleEffect, TabCloseEffect};
 use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest};
-use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
+use nmd_protocol::chat::RewindScope;
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
 
 use super::onboarding_dialog::OnboardingMode;
@@ -19,39 +17,6 @@ use super::settings_dialog::SettingsSection;
 pub(super) enum ConfirmTarget {
     TabClose(ConfirmSpec<TabCloseEffect>),
     Lifecycle(ConfirmSpec<LifecycleEffect>),
-    DeleteChat {
-        chat_id: ChatId,
-        title: String,
-    },
-    DeleteWorkspace {
-        workspace_id: WorkspaceId,
-        name: String,
-    },
-    DeleteBot {
-        bot_id: BotId,
-        name: String,
-    },
-    ForkTurn {
-        chat_id: ChatId,
-        turn: u32,
-        preview: Option<SharedString>,
-        is_latest_turn: bool,
-    },
-    RewindTurn {
-        chat_id: ChatId,
-        turn: u32,
-        preview: Option<SharedString>,
-        capabilities: RewindCapabilities,
-    },
-    CacheExpiredSend {
-        chat_id: ChatId,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
-        steer: bool,
-        elapsed_ms: u64,
-        ttl_minutes: u32,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +80,6 @@ pub(crate) struct ShellOverlayState {
     pub(super) active_dialog: AnimatedPresence<ActiveDialog>,
     active_settings_section: Cell<SettingsSection>,
     settings_request: Option<(u64, SettingsTarget)>,
-    terminal_command_request: Option<(u64, TerminalControlCommand)>,
     settings_request_seq: u64,
     pub(super) confirm_delete: AnimatedPresence<ConfirmTarget>,
     confirm_dont_ask_again: bool,
@@ -131,7 +95,6 @@ impl ShellOverlayState {
             active_dialog: AnimatedPresence::closed(),
             active_settings_section: Cell::new(SettingsSection::General),
             settings_request: None,
-            terminal_command_request: None,
             settings_request_seq: 0,
             confirm_delete: AnimatedPresence::closed(),
             confirm_dont_ask_again: false,
@@ -234,12 +197,6 @@ impl ShellOverlayState {
         self.settings_request.as_ref()
     }
 
-    pub fn terminal_command_request(&self) -> Option<(u64, &TerminalControlCommand)> {
-        self.terminal_command_request
-            .as_ref()
-            .map(|(seq, cmd)| (*seq, cmd))
-    }
-
     fn next_request_seq(&mut self) -> u64 {
         self.settings_request_seq = self.settings_request_seq.wrapping_add(1);
         self.settings_request_seq
@@ -284,20 +241,6 @@ impl ShellOverlayState {
 
     pub fn open_token_stats_settings(&mut self, cx: &mut Context<Self>) {
         self.open_settings_section(SettingsSection::TokenStats, cx);
-    }
-
-    fn request_terminal_command(&mut self, cmd: TerminalControlCommand, cx: &mut Context<Self>) {
-        let seq = self.next_request_seq();
-        self.terminal_command_request = Some((seq, cmd));
-        cx.notify();
-    }
-
-    pub fn request_terminal_clear(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
-        self.request_terminal_command(TerminalControlCommand::Clear(terminal_id), cx);
-    }
-
-    pub fn request_terminal_restart(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
-        self.request_terminal_command(TerminalControlCommand::Restart(terminal_id), cx);
     }
 
     #[cfg(test)]
@@ -478,11 +421,35 @@ impl ShellOverlayState {
         spec: ConfirmSpec<LifecycleEffect>,
         cx: &mut Context<Self>,
     ) {
-        self.open_confirm(ConfirmTarget::Lifecycle(spec), false, cx);
+        if let ConfirmKind::RewindTurn { capabilities, .. } = &spec.kind {
+            self.rewind_scope = capabilities
+                .default_scope()
+                .unwrap_or(RewindScope::ConversationOnly);
+        }
+
+        let close_settings_and_lightbox = spec.kind.closes_settings_and_lightbox();
+
+        self.open_confirm(
+            ConfirmTarget::Lifecycle(spec),
+            close_settings_and_lightbox,
+            cx,
+        );
     }
 
     pub fn confirm_delete_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
-        self.open_confirm(ConfirmTarget::DeleteChat { chat_id, title }, false, cx);
+        self.confirm_lifecycle_spec(
+            ConfirmSpec {
+                kind: ConfirmKind::DeleteChat {
+                    title,
+                    is_busy: false,
+                    has_busy_drawer: false,
+                },
+                tone: ConfirmToneSpec::Danger,
+                allow_dont_ask_again: false,
+                effect: LifecycleEffect::DeleteChat { chat_id },
+            },
+            cx,
+        );
     }
 
     pub fn confirm_delete_workspace(
@@ -491,15 +458,18 @@ impl ShellOverlayState {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.open_confirm(
-            ConfirmTarget::DeleteWorkspace { workspace_id, name },
-            false,
+        self.confirm_lifecycle_spec(
+            ConfirmSpec {
+                kind: ConfirmKind::DeleteWorkspace { name },
+                tone: ConfirmToneSpec::Danger,
+                allow_dont_ask_again: false,
+                effect: LifecycleEffect::DeleteWorkspace {
+                    workspace_id,
+                    delete_data: true,
+                },
+            },
             cx,
         );
-    }
-
-    pub fn confirm_delete_bot(&mut self, bot_id: BotId, name: String, cx: &mut Context<Self>) {
-        self.open_confirm(ConfirmTarget::DeleteBot { bot_id, name }, false, cx);
     }
 
     #[cfg(test)]
@@ -529,77 +499,6 @@ impl ShellOverlayState {
         );
     }
 
-    pub fn confirm_fork_turn(
-        &mut self,
-        chat_id: ChatId,
-        turn: u32,
-        preview: Option<SharedString>,
-        is_latest_turn: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::ForkTurn {
-                chat_id,
-                turn,
-                preview,
-                is_latest_turn,
-            },
-            true,
-            cx,
-        );
-    }
-
-    pub fn confirm_rewind_turn(
-        &mut self,
-        chat_id: ChatId,
-        turn: u32,
-        preview: Option<SharedString>,
-        capabilities: RewindCapabilities,
-        cx: &mut Context<Self>,
-    ) {
-        self.rewind_scope = capabilities
-            .default_scope()
-            .unwrap_or(RewindScope::ConversationOnly);
-
-        self.open_confirm(
-            ConfirmTarget::RewindTurn {
-                chat_id,
-                turn,
-                preview,
-                capabilities,
-            },
-            true,
-            cx,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn confirm_cache_expired_send(
-        &mut self,
-        chat_id: ChatId,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
-        steer: bool,
-        elapsed_ms: u64,
-        ttl_minutes: u32,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_confirm(
-            ConfirmTarget::CacheExpiredSend {
-                chat_id,
-                text,
-                attachments,
-                references,
-                steer,
-                elapsed_ms,
-                ttl_minutes,
-            },
-            true,
-            cx,
-        );
-    }
-
     pub fn dismiss_cache_expired_confirm_if_chat_mismatch(
         &mut self,
         active_chat_id: Option<&ChatId>,
@@ -607,8 +506,13 @@ impl ShellOverlayState {
     ) {
         let should_dismiss = matches!(
             self.confirm_delete.current(),
-            Some((ConfirmTarget::CacheExpiredSend { chat_id, .. }, _))
-                if active_chat_id != Some(chat_id)
+            Some((
+                ConfirmTarget::Lifecycle(ConfirmSpec {
+                    effect: LifecycleEffect::SubmitCacheExpiredPrompt { chat_id, .. },
+                    ..
+                }),
+                _,
+            )) if active_chat_id != Some(chat_id)
         );
 
         if should_dismiss {

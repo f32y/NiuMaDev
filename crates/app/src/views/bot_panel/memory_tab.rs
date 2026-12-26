@@ -17,6 +17,7 @@ use super::{bot_card, push_bot_mutation_toast, spawn_bot_mutation};
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, format_relative_time};
 use crate::views::ShellOverlayState;
+use crate::views::app_actions::open_bot_home_dir;
 use crate::views::settings_helpers::observe_active_theme_locale;
 
 pub(super) struct BotMemoryTab {
@@ -290,9 +291,7 @@ impl Render for BotMemoryTab {
                         .secondary()
                         .icon(IconName::FolderOpen)
                         .on_click(move |_ev, _window, cx| {
-                            if let Some(dir) = store_home.read(cx).bot_home_dir(&bot_id_home) {
-                                cx.open_with_system(&dir);
-                            }
+                            open_bot_home_dir(&store_home, &bot_id_home, cx);
                         }),
                 )
                 .child(

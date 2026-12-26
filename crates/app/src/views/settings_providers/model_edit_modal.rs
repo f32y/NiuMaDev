@@ -12,13 +12,13 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
-    Select, SelectAlign, SelectOption, StyledExt, TextInputEvent, TextInputView, UiSize,
-    h_between_gap, h_stack, text_el, v_flex, v_stack,
+    OVERLAY_PRIORITY_SUBMODAL_SELECT, Select, SelectAlign, SelectOption, StyledExt, TextInputEvent,
+    TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
 use super::helpers::{extract_discovered_thought_levels, note_box, replace_slug_in_vec};
 use super::models_section::ResolvedModelRow;
-use super::{PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal};
+use super::{ProvidersSettingsPanel, ProvidersSubmodal};
 use crate::views::settings_helpers::{enum_segmented_control, rounded_text_input};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -709,7 +709,7 @@ impl ProvidersSettingsPanel {
                 )
                 .align(SelectAlign::Left)
                 .min_width(px(220.0))
-                .priority(PROVIDERS_SUBMODAL_PRIORITY + 5),
+                .priority(OVERLAY_PRIORITY_SUBMODAL_SELECT),
             ));
         }
 

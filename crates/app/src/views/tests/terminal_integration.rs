@@ -362,7 +362,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
             (
                 term.hibernated,
-                term.state,
+                term.state.clone(),
                 main_view
                     .workspace_view()
                     .read(cx)
@@ -381,7 +381,8 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
     h.park();
 
     let resumed_state = store.read_with(h.visual_cx, |s, _| {
-        s.terminal_by_id(&term_id).map(|t| (t.hibernated, t.state))
+        s.terminal_by_id(&term_id)
+            .map(|t| (t.hibernated, t.state.clone()))
     });
     assert_eq!(resumed_state, Some((false, TerminalRuntimeState::Dormant)));
 }

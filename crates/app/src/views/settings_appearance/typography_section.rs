@@ -1,7 +1,7 @@
 //! Typography and chat width settings section (font pickers, font sizes, antialiasing, width).
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div, px,
 };
@@ -356,10 +356,6 @@ impl TypographySection {
         if had_preview {
             cx.notify();
         }
-    }
-
-    pub(super) fn has_active_submodal(&self, cx: &App) -> bool {
-        self.fonts.iter().any(|font| font.select.read(cx).is_open())
     }
 
     pub(super) fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {

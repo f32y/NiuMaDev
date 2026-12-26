@@ -3,10 +3,14 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, relative,
+    Styled, Window, deferred, div, point, px, relative,
 };
 
 use crate::card::SurfaceRim;
+use crate::overlay_host::OverlayLayer;
+use crate::overlay_transition::{
+    OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
+};
 use crate::theme::ActiveTheme;
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -26,6 +30,8 @@ pub struct BottomSheet {
     backdrop_px: Pixels,
     backdrop_pt: Option<Pixels>,
     specular_top: bool,
+    open: bool,
+    priority: usize,
     focus_handle: Option<FocusHandle>,
     panel_debug_selector: Option<DebugSelectorFn>,
     backdrop_debug_selector: Option<DebugSelectorFn>,
@@ -43,6 +49,8 @@ impl BottomSheet {
             backdrop_px: px(16.0),
             backdrop_pt: None,
             specular_top: true,
+            open: true,
+            priority: OverlayLayer::Sheet.priority(),
             focus_handle: None,
             panel_debug_selector: None,
             backdrop_debug_selector: None,
@@ -51,6 +59,16 @@ impl BottomSheet {
             on_panel_click: None,
             children: Vec::new(),
         }
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
     }
 
     pub fn min_height(mut self, min_height: Pixels) -> Self {
@@ -166,15 +184,26 @@ impl RenderOnce for BottomSheet {
             panel = panel.child(child);
         }
 
+        let sheet_motion = OverlayMotion {
+            scale_enter: 0.985,
+            scale_exit: 0.99,
+            offset_enter: point(px(0.0), px(18.0)),
+            offset_exit: point(px(0.0), px(12.0)),
+            pivot: point(0.5, 1.0),
+            ..OverlayMotion::dialog()
+        };
+
+        let animated_panel =
+            overlay_surface_transition((self.id.clone(), 100usize), self.open, sheet_motion, panel);
+
         let mut backdrop = div()
-            .id((self.id, 0usize))
+            .id((self.id.clone(), 0usize))
             .absolute()
             .inset_0()
             .flex()
             .flex_col()
             .justify_end()
-            .px(self.backdrop_px)
-            .bg(theme.backdrop_dialog);
+            .px(self.backdrop_px);
 
         if let Some(selector) = self.backdrop_debug_selector {
             backdrop = backdrop.debug_selector(selector);
@@ -186,25 +215,35 @@ impl RenderOnce for BottomSheet {
             backdrop = backdrop.track_focus(&handle);
         }
 
-        if let Some(handler) = on_key_down {
-            backdrop = backdrop.on_key_down(move |event, window, cx| {
-                handler(event, window, cx);
-            });
-        } else if let Some(close) = on_close_key {
-            backdrop = backdrop.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
+        if self.open {
+            backdrop = backdrop.occlude();
+
+            if let Some(handler) = on_key_down {
+                backdrop = backdrop.on_key_down(move |event, window, cx| {
+                    handler(event, window, cx);
+                });
+            } else if let Some(close) = on_close_key {
+                backdrop = backdrop.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        close(window, cx);
+                    }
+                });
+            }
+
+            if let Some(close) = on_close_backdrop {
+                backdrop = backdrop.on_click(move |_event, window, cx| {
                     close(window, cx);
-                }
-            });
+                });
+            }
         }
 
-        if let Some(close) = on_close_backdrop {
-            backdrop = backdrop.on_click(move |_event, window, cx| {
-                close(window, cx);
-            });
-        }
-
-        backdrop.child(panel)
+        deferred(overlay_backdrop_transition(
+            (self.id, 101usize),
+            self.open,
+            theme.backdrop_dialog,
+            backdrop.child(animated_panel),
+        ))
+        .with_priority(self.priority)
     }
 }

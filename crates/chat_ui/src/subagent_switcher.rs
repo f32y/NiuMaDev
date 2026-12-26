@@ -11,8 +11,8 @@ use gpui::{
 use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
-    PermissionDecision, PermissionOptionType, PermissionPrompt, QuestionPrompt, SubagentStatus,
-    SubagentSummary, UrlPrompt, collect_attention_subagent_ids, is_client_mcp_approval_option_id,
+    PermissionDecision, PermissionPrompt, QuestionPrompt, SubagentStatus, SubagentSummary,
+    UrlPrompt, collect_attention_subagent_ids,
 };
 use nmd_ui::{
     ActiveTheme, Disableable, Divider, Icon, IconName, ScrollArea, StyledExt, Theme, UiSize,
@@ -299,27 +299,8 @@ fn render_inline_permission_card(
     theme: &Theme,
     cx: &App,
 ) -> AnyElement {
-    let find_opt = |pred: fn(PermissionOptionType) -> bool, exclude_mcp: bool| {
-        perm.options
-            .iter()
-            .find(|o| {
-                pred(o.option_type)
-                    && (!exclude_mcp || !is_client_mcp_approval_option_id(&o.option_id))
-            })
-            .map(|o| o.option_id.clone())
-    };
-    let approve_option = find_opt(|t| t == PermissionOptionType::AllowOnce, true)
-        .or_else(|| find_opt(|t| t == PermissionOptionType::AllowAlways, true));
-
-    let deny_option = find_opt(
-        |t| {
-            matches!(
-                t,
-                PermissionOptionType::RejectOnce | PermissionOptionType::RejectAlways
-            )
-        },
-        false,
-    );
+    let approve_option = perm.quick_approve_option_id().map(str::to_string);
+    let deny_decision = perm.quick_deny_decision();
 
     let mut actions = h_stack(6.0);
 
@@ -359,15 +340,7 @@ fn render_inline_permission_card(
             SharedString::from(format!("tree-deny-{}", perm.permission_request_id)),
             tr!(cx, "subagent.tree_deny"),
             move |w, cx| {
-                let decision = deny_option
-                    .as_ref()
-                    .map_or(PermissionDecision::Cancelled, |id| {
-                        PermissionDecision::Selected {
-                            option_id: id.clone(),
-                        }
-                    });
-
-                on_deny(req_id_deny.clone(), decision, w, cx);
+                on_deny(req_id_deny.clone(), deny_decision.clone(), w, cx);
             },
         )
         .debug_selector(move || format!("subagent-tree-deny:{}", deny_sub_id.as_str()))

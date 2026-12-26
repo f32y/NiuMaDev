@@ -649,31 +649,18 @@ impl QuestionCardCtx<'_> {
         let panel = cx.weak_entity();
         let panel_url = panel.clone();
 
-        let md_ctx = MarkdownRenderContext {
-            row_key: &row_key,
-            workspace_root: None,
-            local_media_epoch: 0,
+        let md_ctx = MarkdownRenderContext::new(&row_key, blocks.len())
             // Question Markdown has no workspace context for reading or displaying local files.
-            allow_local_file_images: false,
-            auto_load_external_images: false,
-            message_image_gallery: None,
-            resolved_markdown_images: None,
-            expanded_code_blocks: &Default::default(),
-            markdown_view_toggles: Some(&self.draft.markdown_view_toggles),
-            table_col_widths: None,
-            selection: None,
-            stream_fade: None,
-            stable_block_count: blocks.len(),
-            on_copy_code: Some(Rc::clone(&self.handlers.on_copy_code)),
-            on_toggle_code_expand: None,
-            on_toggle_markdown_view: Some(Rc::new(move |key, _, cx| {
-                let _ = panel.update(cx, |p, cx| p.toggle_question_markdown(&request_id, key, cx));
-            })),
-            on_resize_table_columns: None,
-            on_open_image: None,
-            on_image_context_menu: None,
-            on_open_mermaid: None,
-            on_open_url: Some(Rc::new(move |url, _, cx| {
+            .allow_local_file_images(false)
+            .view_toggles(
+                Some(&self.draft.markdown_view_toggles),
+                Some(Rc::new(move |key, _, cx| {
+                    let _ =
+                        panel.update(cx, |p, cx| p.toggle_question_markdown(&request_id, key, cx));
+                })),
+            )
+            .on_copy_code(Some(Rc::clone(&self.handlers.on_copy_code)))
+            .on_open_url(Some(Rc::new(move |url, _, cx| {
                 if let Some(safe_url) = sanitize_external_http_url(url.as_ref()) {
                     cx.open_url(&safe_url);
                 } else {
@@ -684,11 +671,7 @@ impl QuestionCardCtx<'_> {
                         });
                     });
                 }
-            })),
-            on_open_file: None,
-            html_preview_owner: None,
-            on_html_preview_action: None,
-        };
+            })));
         let body = render_markdown_blocks(blocks, &md_ctx, &mut pending, cx);
 
         if !pending_queues.is_empty() {

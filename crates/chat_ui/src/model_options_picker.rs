@@ -3,19 +3,23 @@
 //! Isolates search typing, keyboard highlight navigation, and hover redraws inside this entity so
 //! interacting with the model picker never redraws the host composer toolbar or text area.
 
+use std::rc::Rc;
+
 use gpui::{
     Anchor, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, point, px,
+    Subscription, Window, div, point, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion,
-    ScrollArea, SegmentOption, SegmentedControl, Spinner, StyledExt, TextInputEvent, TextInputView,
-    Theme, ToggleSwitch, h_between, h_between_gap, h_stack, overlay_surface_transition, text_el,
-    tooltip_text, trunc_text, v_flex, v_stack,
+    ActiveTheme, AnimatedPresence, Icon, IconName, MenuNavAction, OVERLAY_PRIORITY_SELECT,
+    OverlayMotion, OverlayPlacement, ScrollArea, SegmentOption, SegmentedControl, Spinner,
+    StyledExt, TextInputEvent, TextInputView, Theme, ToggleSwitch, TransientOverlayKind,
+    anchored_overlay, edge_selectable_index, h_between, h_between_gap, h_stack, parse_menu_nav_key,
+    register_entity_overlay, step_selectable_index, text_el, tooltip_text,
+    transient_popover_surface, trunc_text, unregister_transient_overlay, v_flex, v_stack,
 };
 
 pub const MODEL_SEARCH_THRESHOLD: usize = 5;
@@ -224,6 +228,17 @@ impl ModelOptionsPicker {
     fn set_open(&mut self, open: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if open {
             self.dropdown.open((), cx);
+            let entity = cx.entity();
+
+            register_entity_overlay(
+                TransientOverlayKind::Dropdown,
+                SharedString::new_static("composer-model-picker"),
+                &entity,
+                Self::is_open,
+                |this, cx| this.close(None, cx),
+                cx,
+            );
+
             self.clear_search(cx);
             let model_opt = self.model.as_ref().filter(|opt| !opt.options.is_empty());
             self.highlight_index = model_opt
@@ -241,6 +256,7 @@ impl ModelOptionsPicker {
             cx.emit(ModelOptionsPickerEvent::Opened);
         } else if self.dropdown.current().is_some() {
             let restore_focus = window.is_some();
+            unregister_transient_overlay(cx.entity().entity_id(), cx);
 
             self.dropdown.close(
                 OverlayMotion::POPOVER_EXIT_DURATION,
@@ -264,16 +280,13 @@ impl ModelOptionsPicker {
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.filtered_indices.len();
 
-        if count == 0 {
+        let Some(next) = step_selectable_index(count, Some(self.highlight_index), delta, |_| true)
+        else {
             self.highlight_index = 0;
             return;
-        }
+        };
 
-        let current = self.highlight_index.min(count - 1);
-        self.set_highlight(
-            (current as isize + delta).rem_euclid(count as isize) as usize,
-            cx,
-        );
+        self.set_highlight(next, cx);
     }
 
     fn select_model_option(
@@ -320,30 +333,34 @@ impl ModelOptionsPicker {
     ) {
         let search_focused = self.search_input.focus_handle(cx).is_focused(window);
 
-        match event.keystroke.key.as_str() {
-            "down" => {
+        match parse_menu_nav_key(event) {
+            Some(MenuNavAction::Move(delta)) => {
                 cx.stop_propagation();
-                self.move_highlight(1, cx);
+                self.move_highlight(delta, cx);
             }
-            "up" => {
+            Some(MenuNavAction::First) if !search_focused => {
                 cx.stop_propagation();
-                self.move_highlight(-1, cx);
+
+                if let Some(first) =
+                    edge_selectable_index(self.filtered_indices.len(), false, |_| true)
+                {
+                    self.set_highlight(first, cx);
+                }
             }
-            "home" if !search_focused => {
+            Some(MenuNavAction::Last) if !search_focused => {
                 cx.stop_propagation();
-                self.set_highlight(0, cx);
-            }
-            "end" if !search_focused => {
-                cx.stop_propagation();
-                if let Some(last) = self.filtered_indices.len().checked_sub(1) {
+
+                if let Some(last) =
+                    edge_selectable_index(self.filtered_indices.len(), true, |_| true)
+                {
                     self.set_highlight(last, cx);
                 }
             }
-            "enter" if !search_focused => {
+            Some(MenuNavAction::Confirm) if !search_focused => {
                 cx.stop_propagation();
                 self.confirm_highlighted_model(Some(window), cx);
             }
-            "escape" if !search_focused => {
+            Some(MenuNavAction::Dismiss) if !search_focused => {
                 cx.stop_propagation();
                 self.set_open(false, Some(window), cx);
             }
@@ -495,26 +512,25 @@ impl Render for ModelOptionsPicker {
             return root.into_any_element();
         }
 
-        let mut menu = v_flex()
+        let on_dismiss = open.then(|| {
+            let entity = cx.entity().clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| this.set_open(false, None, cx));
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+
+        let mut menu = transient_popover_surface(theme, open, false, on_dismiss)
+            .flex()
+            .flex_col()
             .debug_selector(|| "composer-model-popover".to_string())
             .track_focus(&self.popover_focus)
             .w(px(344.0))
-            .surface(12.0, theme.border_strong, theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
             .overflow_hidden();
 
         if open {
-            let entity = cx.entity().clone();
-
-            menu = menu
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(move |_, _, cx| {
-                    entity.update(cx, |this, cx| this.set_open(false, None, cx));
-                })
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    this.handle_key_down(event, window, cx);
-                }));
+            menu = menu.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_key_down(event, window, cx);
+            }));
         }
 
         if let Some(model) = model_opt {
@@ -823,25 +839,17 @@ impl Render for ModelOptionsPicker {
             menu = menu.child(footer);
         }
 
-        let animated = overlay_surface_transition(
+        root = root.child(anchored_overlay(
             ElementId::from("composer-model-sheet"),
+            OverlayPlacement::Relative {
+                anchor: Anchor::BottomRight,
+                offset: point(px(0.0), px(-34.0)),
+            },
             open,
-            OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
+            OVERLAY_PRIORITY_SELECT,
+            px(8.0),
             menu,
-        );
-
-        root = root.child(
-            div().relative().size_0().child(
-                deferred(
-                    anchored()
-                        .anchor(Anchor::BottomRight)
-                        .offset(point(px(0.0), px(-34.0)))
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(animated),
-                )
-                .with_priority(OVERLAY_PRIORITY_SELECT),
-            ),
-        );
+        ));
 
         root.into_any_element()
     }

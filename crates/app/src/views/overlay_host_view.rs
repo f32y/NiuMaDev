@@ -17,6 +17,7 @@ use nmd_i18n::tr;
 use nmd_ui::{OverlayHost, OverlayLayer, ToastViewport};
 
 use super::add_workspace_dialog::AddWorkspaceDialog;
+use super::app_actions::open_target;
 use super::bot_create_dialog::BotFormDialog;
 use super::onboarding_dialog::OnboardingDialog;
 use super::quick_search_dialog::QuickSearchDialog;
@@ -356,8 +357,12 @@ impl ShellOverlayHostView {
                     this.overlays
                         .toast_image_action(&ImageActionNotice::SaveFailed(err.clone()), cx);
                 }
-                ImageLightboxEvent::OpenFile(path) => cx.open_with_system(path),
-                ImageLightboxEvent::RevealFile(path) => cx.reveal_path(path),
+                ImageLightboxEvent::OpenFile(path) => {
+                    open_target(&path.to_string_lossy(), false, None, None, cx);
+                }
+                ImageLightboxEvent::RevealFile(path) => {
+                    open_target(&path.to_string_lossy(), true, None, None, cx);
+                }
             }));
 
         self.image_lightbox = Some(lightbox.clone());

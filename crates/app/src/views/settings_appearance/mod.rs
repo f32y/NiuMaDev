@@ -14,16 +14,18 @@ use gpui::{
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::ThemeId;
-use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
+use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES, DiffPalette, DiffThemeColors};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_storage::preferences::{LocalePreference, ThemeContrastPreference, ThemePreference};
+use nmd_storage::preferences::{
+    LocalePreference, ThemeContrastPreference, ThemePreference, normalize_accent_color_preference,
+};
 use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes};
 #[cfg(test)]
 use nmd_ui::FontSelect;
 use nmd_ui::{
     ActiveTheme, Button, IconName, Select, SelectAlign, SelectOption, SettingRow, TextInputEvent,
-    TextInputView, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_stack,
+    TextInputView, ThemeMode, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_stack,
     parse_css_color, v_flex,
 };
 
@@ -52,6 +54,7 @@ const ACCENT_PRESETS: &[(&str, &str)] = &[
 
 #[derive(Clone, Copy, PartialEq)]
 struct AppearanceSwatchThemeKey {
+    appearance: ThemeMode,
     bg_canvas: Hsla,
     bg_panel: Hsla,
     bg_code: Hsla,
@@ -227,13 +230,6 @@ impl AppearanceSettingsPanel {
         }
     }
 
-    pub fn has_active_submodal(&self, cx: &Context<Self>) -> bool {
-        self.custom_accent_open
-            || self.typography.read(cx).has_active_submodal(cx)
-            || self.custom_themes.read(cx).has_active_submodal()
-            || self.terminal_appearance.read(cx).has_active_submodal(cx)
-    }
-
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self
             .typography
@@ -271,18 +267,14 @@ impl AppearanceSettingsPanel {
             return;
         }
 
-        let normalized = if raw.starts_with('#') {
-            raw
-        } else {
-            format!("#{raw}")
-        };
-
-        if parse_css_color(&normalized).is_none() {
+        let Some(normalized) = normalize_accent_color_preference(&raw)
+            .filter(|color| parse_css_color(color).is_some())
+        else {
             let title = tr!(cx, "settings.accent_invalid_title");
             self.overlays
-                .toast_warn(title, Some(SharedString::from(normalized)), cx);
+                .toast_warn(title, Some(SharedString::from(raw)), cx);
             return;
-        }
+        };
 
         self.custom_accent_open = false;
         self.store.update(cx, |store, cx| {
@@ -298,6 +290,7 @@ impl AppearanceSettingsPanel {
         let diff_theme = cx.diff_theme();
 
         let theme_key = AppearanceSwatchThemeKey {
+            appearance: theme.appearance,
             bg_canvas: theme.bg_canvas,
             bg_panel: theme.bg_panel,
             bg_code: theme.bg_code,
@@ -384,38 +377,27 @@ impl AppearanceSettingsPanel {
             .iter()
             .position(|id| id.eq_ignore_ascii_case(&prefs.code_theme))
             .unwrap_or(0);
-        let static_diff = static_diff_palette_swatches();
+        let github_classic =
+            DiffThemeColors::resolve(None, DiffPalette::GithubClassic, theme.appearance);
+        let high_contrast =
+            DiffThemeColors::resolve(None, DiffPalette::HighContrast, theme.appearance);
+        let colorblind_safe =
+            DiffThemeColors::resolve(None, DiffPalette::ColorblindSafe, theme.appearance);
 
         let diff_palette_options = vec![
             SelectOption::new(tr!(cx, "settings.follow_theme"))
                 .leading_split_color(diff_theme.add_fg, diff_theme.del_fg),
-            SelectOption::new(tr!(cx, "settings.diff_github_classic")).leading_split_color(
-                static_diff[0].0.unwrap_or(theme.ok),
-                static_diff[0].1.unwrap_or(theme.danger),
-            ),
-            SelectOption::new(tr!(cx, "settings.diff_high_contrast")).leading_split_color(
-                static_diff[1].0.unwrap_or(theme.ok),
-                static_diff[1].1.unwrap_or(theme.danger),
-            ),
-            SelectOption::new(tr!(cx, "settings.diff_colorblind_safe")).leading_split_color(
-                static_diff[2].0.unwrap_or(theme.accent),
-                static_diff[2].1.unwrap_or(theme.warn),
-            ),
+            SelectOption::new(tr!(cx, "settings.diff_github_classic"))
+                .leading_split_color(github_classic.add_fg, github_classic.del_fg),
+            SelectOption::new(tr!(cx, "settings.diff_high_contrast"))
+                .leading_split_color(high_contrast.add_fg, high_contrast.del_fg),
+            SelectOption::new(tr!(cx, "settings.diff_colorblind_safe"))
+                .leading_split_color(colorblind_safe.add_fg, colorblind_safe.del_fg),
         ];
 
         let active_accent = prefs.accent_color.as_deref();
         let resolved_appearance = store.resolved_appearance();
-
-        let active_theme_id = match resolved_appearance {
-            ThemeAppearance::Light => prefs.light_theme_id.as_str(),
-            ThemeAppearance::Dark => prefs.dark_theme_id.as_str(),
-        };
-
-        let active_theme_file = custom_themes
-            .iter()
-            .find(|t| t.id.as_str() == active_theme_id)
-            .or_else(|| builtins.iter().find(|t| t.id.as_str() == active_theme_id))
-            .unwrap_or(&builtins[0]);
+        let active_theme_file = store.active_theme_file();
 
         let active_variant = match resolved_appearance {
             ThemeAppearance::Light => active_theme_file
@@ -554,15 +536,10 @@ impl AppearanceSettingsPanel {
             .child(SettingRow::new(tr!(cx, "settings.accent")).control(accent_select));
 
         if self.custom_accent_open {
-            let live_raw = self.accent_hex_input.read(cx).text().trim().to_string();
-
-            let live_normalized = if live_raw.starts_with('#') {
-                live_raw
-            } else {
-                format!("#{live_raw}")
-            };
-
-            let preview_color = parse_css_color(&live_normalized).unwrap_or(theme.accent);
+            let live_raw = self.accent_hex_input.read(cx).text();
+            let preview_color = normalize_accent_color_preference(live_raw)
+                .and_then(|color| parse_css_color(&color))
+                .unwrap_or(theme.accent);
 
             let custom_hex_drawer = h_stack(8.0)
                 .justify_end()
@@ -710,18 +687,6 @@ fn curated_code_theme_swatches() -> &'static [Option<(Hsla, Hsla)>] {
                 Some(order_light_dark(l, r))
             })
             .collect()
-    })
-}
-
-fn static_diff_palette_swatches() -> &'static [(Option<Hsla>, Option<Hsla>); 3] {
-    static SWATCHES: OnceLock<[(Option<Hsla>, Option<Hsla>); 3]> = OnceLock::new();
-
-    SWATCHES.get_or_init(|| {
-        [
-            (parse_css_color("#16a34a"), parse_css_color("#dc2626")),
-            (parse_css_color("#22c55e"), parse_css_color("#f43f5e")),
-            (parse_css_color("#2563eb"), parse_css_color("#ea580c")),
-        ]
     })
 }
 

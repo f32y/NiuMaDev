@@ -520,13 +520,19 @@ impl AppState {
         if term.state != state {
             term.state = state;
 
-            if matches!(
-                state,
+            match &term.state {
+                TerminalRuntimeState::Hibernated => {
+                    term.hibernated = true;
+                    term.busy = false;
+                }
+                TerminalRuntimeState::Spawning | TerminalRuntimeState::Running => {
+                    term.hibernated = false;
+                }
                 TerminalRuntimeState::Exited(_)
-                    | TerminalRuntimeState::Hibernated
-                    | TerminalRuntimeState::Dormant
-            ) {
-                term.busy = false;
+                | TerminalRuntimeState::SpawnFailed(_)
+                | TerminalRuntimeState::Dormant => {
+                    term.busy = false;
+                }
             }
 
             changed = true;

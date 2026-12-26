@@ -12,15 +12,15 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnimationExt, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringPlayback,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, canvas, div,
-    point, px,
+    Anchor, AnimationExt, AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringPlayback,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea,
+    canvas, div, point, px,
 };
-use nmd_app_core::{LifecycleEffect, LifecycleRequest, ToastMessage};
+use nmd_app_core::{LifecycleRequest, ToastMessage};
 use nmd_base::id::{BotId, ChatId, TranscriptItemId};
-use nmd_chat_ui::ChatViewEvent;
+use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::tr;
 use nmd_protocol::chat::RewoundPromptDraft;
 use nmd_storage::provider::ProviderConfig;
@@ -32,10 +32,11 @@ use nmd_ui::{
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
-use super::app_actions::{AppActions, emit_err_toast};
+use super::app_actions::{AppActions, PromptPayload, emit_err_toast};
 use super::bot_panel::BotPanelView;
 use super::settings_helpers::observe_theme_locale;
 use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
+use super::workspace_view::WorkspaceView;
 use super::workspace_view::trust_modal_host::PendingTrustApproval;
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
@@ -56,6 +57,10 @@ pub(crate) struct ParentChatContext {
 pub(crate) enum RightSidebarEvent {
     ChatViewEvent(Box<ChatViewEvent>),
     TrustApprovalNeeded(Box<PendingTrustApproval>),
+    DeleteSideChat {
+        parent_chat_id: ChatId,
+        side_chat_id: ChatId,
+    },
 }
 
 struct HostedSideChat {
@@ -67,6 +72,7 @@ struct HostedSideChat {
 pub(crate) struct RightSidebarPane {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    workspace: WeakEntity<WorkspaceView>,
     parent_chat: Option<ParentChatContext>,
     panel_state: ChatRightPanelState,
     last_right_panel_revision: u64,
@@ -96,6 +102,7 @@ impl RightSidebarPane {
     pub(crate) fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
+        workspace: WeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -173,6 +180,7 @@ impl RightSidebarPane {
         Self {
             store,
             overlays,
+            workspace,
             parent_chat: None,
             panel_state: ChatRightPanelState::default(),
             last_right_panel_revision,
@@ -246,7 +254,7 @@ impl RightSidebarPane {
         }
     }
 
-    pub(crate) fn flush_pending_drafts(&mut self, cx: &mut gpui::App) {
+    pub(crate) fn flush_pending_drafts(&mut self, cx: &mut App) {
         for hosted in self.side_panes.values() {
             hosted.pane.update(cx, |pane, cx| {
                 pane.flush_pending_draft(cx);
@@ -323,7 +331,7 @@ impl RightSidebarPane {
         true
     }
 
-    pub(crate) fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(crate) fn contains_focused(&self, window: &Window, cx: &App) -> bool {
         self.panel_state
             .active_side_chat_id()
             .and_then(|id| self.side_panes.get(id))
@@ -579,13 +587,46 @@ impl RightSidebarPane {
         self.panel_state.active_side_chat_id()
     }
 
-    pub(crate) fn active_side_chat_working(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn active_side_chat_working(&self, cx: &App) -> bool {
         let Some(active_id) = self.panel_state.active_side_chat_id() else {
             return false;
         };
         self.side_panes
             .get(active_id)
             .is_some_and(|hosted| hosted.pane.read(cx).is_working())
+    }
+
+    pub(crate) fn active_side_chat_can_cancel(&self, cx: &App) -> bool {
+        let Some(active_id) = self.panel_state.active_side_chat_id() else {
+            return false;
+        };
+        self.side_panes
+            .get(active_id)
+            .is_some_and(|hosted| hosted.pane.read(cx).can_cancel())
+    }
+
+    pub(crate) fn side_chat_view(
+        &self,
+        side_chat_id: &ChatId,
+        cx: &App,
+    ) -> Option<Entity<ChatView>> {
+        self.side_panes
+            .get(side_chat_id)
+            .map(|hosted| hosted.pane.read(cx).chat_view().clone())
+    }
+
+    pub(crate) fn is_side_chat_of_parent(
+        &self,
+        side_chat_id: &ChatId,
+        parent_chat_id: &ChatId,
+    ) -> bool {
+        self.side_panes
+            .get(side_chat_id)
+            .is_some_and(|hosted| &hosted.parent_chat_id == parent_chat_id)
+    }
+
+    pub(crate) fn has_live_side_chat(&self, side_chat_id: &ChatId) -> bool {
+        self.side_panes.contains_key(side_chat_id)
     }
 
     pub(crate) fn stop_side_chat(&self, side_chat_id: &ChatId, cx: &mut Context<Self>) -> bool {
@@ -618,13 +659,14 @@ impl RightSidebarPane {
         &mut self,
         side_chat_id: &ChatId,
         provider: ProviderConfig,
-        text: String,
-        optimistic_id: Option<TranscriptItemId>,
+        primary: PromptPayload,
+        optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
+        followups: Vec<PromptPayload>,
         cx: &mut Context<Self>,
     ) {
         if let Some(hosted) = self.side_panes.get(side_chat_id) {
             hosted.pane.update(cx, |pane, cx| {
-                pane.complete_trust_prompt(provider, text, optimistic_id, cx);
+                pane.complete_trust_prompt(provider, primary, optimistic_entry, followups, cx);
             });
         }
     }
@@ -632,13 +674,13 @@ impl RightSidebarPane {
     pub(crate) fn cancel_trust_prompt(
         &mut self,
         side_chat_id: &ChatId,
-        optimistic_id: Option<TranscriptItemId>,
+        optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
         cx: &mut Context<Self>,
     ) {
         if let Some(hosted) = self.side_panes.get(side_chat_id) {
-            hosted
-                .pane
-                .update(cx, |pane, cx| pane.cancel_trust_prompt(optimistic_id, cx));
+            hosted.pane.update(cx, |pane, cx| {
+                pane.cancel_trust_prompt(optimistic_entry, cx)
+            });
         }
     }
 
@@ -662,27 +704,24 @@ impl RightSidebarPane {
             return;
         };
 
-        let task = self
-            .store
-            .update(cx, |store, cx| store.create_side_chat(&parent_id, None, cx));
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let workspace = self.workspace.clone();
+        let this_weak = cx.weak_entity();
         let window_handle = window.window_handle();
 
-        cx.spawn(async move |this, cx| match task.await {
-            Ok(entry) => {
-                let _ = window_handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.ensure_pane_mounted(&entry, cx);
-                        this.focus_active_side_input(window, cx);
-                    });
+        AppActions::with_weak_workspace(&store, &overlays, &workspace).spawn_create_side_chat(
+            parent_id,
+            window_handle,
+            move |entry, window, cx| {
+                let _ = this_weak.update(cx, |this, cx| {
+                    this.ensure_pane_mounted(&entry, cx);
+                    this.focus_active_side_input(window, cx);
                 });
-            }
-            Err(err) => {
-                let _ = this.update(cx, |this, cx| {
-                    emit_err_toast(&this.overlays, ToastMessage::SideChatCreateFailed, err, cx);
-                });
-            }
-        })
-        .detach();
+            },
+            |_| {},
+            cx,
+        );
     }
 
     fn handle_side_pane_event(&mut self, event: &SideChatPaneEvent, cx: &mut Context<Self>) {
@@ -746,16 +785,10 @@ impl RightSidebarPane {
             return;
         };
 
-        self.cleanup_deleted_side_chat(&side_chat_id, cx);
-
-        AppActions::new(&self.store, &self.overlays).execute_lifecycle(
-            LifecycleEffect::DeleteSideChat {
-                parent_chat_id,
-                side_chat_id,
-            },
-            None,
-            cx,
-        );
+        cx.emit(RightSidebarEvent::DeleteSideChat {
+            parent_chat_id,
+            side_chat_id,
+        });
     }
 
     fn reconcile_hosted_panes(&mut self, cx: &mut Context<Self>) {
@@ -1513,7 +1546,12 @@ impl RightSidebarPane {
                                 move |this, _ev, _window, cx| {
                                     cx.stop_propagation();
 
-                                    AppActions::new(&this.store, &this.overlays).request_lifecycle(
+                                    AppActions::with_weak_workspace(
+                                        &this.store,
+                                        &this.overlays,
+                                        &this.workspace,
+                                    )
+                                    .request_lifecycle(
                                         LifecycleRequest::DeleteSideChat {
                                             parent_chat_id: pid_del.clone(),
                                             side_chat_id: side_id_del.clone(),

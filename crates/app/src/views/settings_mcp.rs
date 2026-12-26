@@ -254,10 +254,6 @@ impl McpSettingsPanel {
         self.refresh_discovered(cx);
     }
 
-    pub fn has_active_submodal(&self) -> bool {
-        self.editor_open || self.import_open
-    }
-
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.editor_open {
             self.editor_open = false;

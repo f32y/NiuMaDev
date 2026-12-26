@@ -1,31 +1,24 @@
-//! Confirmation dialogs (14 destructive/workflow confirmation flows) and specialized
-//! workspace-removal and `RewindScope` modals rendered inside `ShellOverlayHostView`.
-
-use std::fmt::Display;
+//! Thin confirmation dialog renderer for `ShellOverlayHostView` delegating all business
+//! execution to `AppActions`.
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     OperatingSystem, ParentElement, SharedString, Styled, Window, div, px,
 };
-use nmd_app_core::{ToastMessage, ToastSpec};
-use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_app_core::{ConfirmKind, LifecycleEffect};
+use nmd_base::id::WorkspaceId;
 use nmd_i18n::tr;
-use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
-use nmd_storage::provider::ProviderConfig;
+use nmd_protocol::chat::RewindScope;
 use nmd_ui::{
     ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, ToastTone, h_stack, text_el, v_stack,
+    OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, h_stack, text_el, v_stack,
 };
 
-use super::app_actions::{
-    AppActions, confirm_kind_copy, emit_err_toast, emit_err_toast_async, emit_toast,
-    emit_toast_async, map_confirm_tone, resolve_toast_title,
-};
-use super::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
+use super::app_actions::{AppActions, confirm_kind_copy, map_confirm_tone};
 use super::overlay_host_view::ShellOverlayHostView;
 use super::shell_overlays::{ConfirmTarget, ShellOverlayState};
-use crate::app_runtime::AppRuntime;
-use crate::app_state::{AppState, WorkspaceRemovalMode};
+use super::workspace_view::WorkspaceView;
+use crate::app_state::AppState;
 
 type ConfirmCallback = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -148,7 +141,6 @@ impl ShellOverlayHostView {
     ) -> AnyElement {
         let store = self.store.clone();
         let overlays = self.overlays.clone();
-
         let workspace_view = self.workspace_view.clone();
 
         let spec = match target {
@@ -180,342 +172,149 @@ impl ShellOverlayHostView {
                         }
                     },
                 )
+                .detail(copy.detail)
                 .dont_ask_again(allow_skip, cx)
             }
-            ConfirmTarget::Lifecycle(plan) => {
-                let copy = confirm_kind_copy(&plan.kind, cx);
-                let tone = map_confirm_tone(plan.tone);
-                let effect = plan.effect;
-
-                ConfirmSpec::new(
-                    copy.id,
-                    copy.title,
-                    copy.message,
-                    copy.confirm_label,
-                    tone,
-                    move |window, cx| {
-                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-                        AppActions::with_workspace(&store, &overlays, &workspace_view)
-                            .execute_lifecycle(effect.clone(), Some(window), cx);
-                    },
-                )
-            }
-            ConfirmTarget::DeleteWorkspace { workspace_id, name } => {
-                return render_delete_workspace_modal(
-                    is_open,
-                    workspace_id,
-                    name,
-                    Some(self.confirm_focus_handle.clone()),
-                    store,
-                    overlays,
-                    cx,
-                )
-                .into_any_element();
-            }
-            ConfirmTarget::DeleteChat { chat_id, title } => ConfirmSpec::new(
-                "confirm-delete-chat",
-                tr!(cx, "confirm.delete_chat_title"),
-                tr!(cx, "confirm.delete_chat_message", title = title),
-                tr!(cx, "common.delete"),
-                ConfirmTone::Danger,
-                move |_window, cx| {
-                    let res = store.update(cx, |s, cx| s.delete_chat(&chat_id, cx));
-                    finish_confirm_result(&overlays, res, ToastMessage::DeleteFailed, cx);
-                },
-            ),
-            ConfirmTarget::DeleteBot { bot_id, name } => ConfirmSpec::new(
-                "confirm-delete-bot",
-                tr!(cx, "bot.delete_title"),
-                tr!(cx, "bot.delete_message", name = name),
-                tr!(cx, "bot.delete_confirm"),
-                ConfirmTone::Danger,
-                move |_window, cx| {
-                    let remove_home_dir = overlays.read(cx).confirm_dont_ask_again();
-                    let runtime = store.read(cx).runtime().clone();
-                    let target_bot_id = bot_id.clone();
-                    let delete_fut = runtime.delete_bot(target_bot_id.clone(), remove_home_dir, cx);
-                    let store_weak = store.downgrade();
-                    let overlays_weak = overlays.downgrade();
-                    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-
-                    cx.spawn(async move |cx| match delete_fut.await {
-                        Ok(deleted_chat_ids) => {
-                            let _ = store_weak.update(cx, |store, cx| {
-                                store.remove_deleted_bot_state(
-                                    &target_bot_id,
-                                    &deleted_chat_ids,
-                                    cx,
-                                );
-                            });
-
-                            emit_toast_async(
-                                &overlays_weak,
-                                ToastSpec::ok(ToastMessage::BotDeleted),
-                                cx,
-                            );
-                        }
-                        Err(err) => {
-                            emit_err_toast_async(
-                                &overlays_weak,
-                                ToastMessage::DeleteFailed,
-                                err,
-                                cx,
-                            );
-                        }
-                    })
-                    .detach();
-                },
-            )
-            .checkbox(tr!(cx, "bot.delete_remove_home_checkbox")),
-            ConfirmTarget::ForkTurn {
-                chat_id,
-                turn,
-                preview,
-                is_latest_turn,
-            } => ConfirmSpec::new(
-                "confirm-fork-turn",
-                tr!(cx, "confirm.fork_turn_title", turn = turn),
-                if is_latest_turn {
-                    tr!(cx, "confirm.fork_turn_latest_message", turn = turn)
-                } else {
-                    tr!(cx, "confirm.fork_turn_truncated_message", turn = turn)
-                },
-                tr!(cx, "confirm.fork_confirm"),
-                ConfirmTone::Neutral,
-                move |window, cx| {
-                    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-
-                    AppActions::with_workspace(&store, &overlays, &workspace_view).fork_chat_async(
-                        chat_id.clone(),
-                        Some(turn),
-                        false,
-                        true,
-                        Some(window.window_handle()),
-                        cx,
-                    );
-                },
-            )
-            .detail(preview),
-            ConfirmTarget::RewindTurn {
-                chat_id,
-                turn,
-                preview,
-                capabilities,
-            } => {
-                let selected_scope = self.overlays.read(cx).rewind_scope();
-                let workspace_focus = self.workspace_view.clone();
-                let overlays_cancel = self.overlays.clone();
-
-                let run_rewind = move |scope: RewindScope, window: &mut Window, cx: &mut App| {
-                    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-
-                    let Some((bridge, workspace_id, provider, is_side_chat)) =
-                        resolve_rewind_context(&store, &chat_id, cx)
-                    else {
-                        let detail = resolve_toast_title(&ToastMessage::RewindProviderNotFound, cx);
-
-                        emit_toast(
-                            &overlays,
-                            ToastSpec::err(ToastMessage::RewindFailed, Some(detail.to_string())),
-                            cx,
-                        );
-
-                        return;
-                    };
-
-                    let window_handle = window.window_handle();
-                    let overlays_done = overlays.clone();
-                    let workspace_done = workspace_focus.clone();
-                    let target_chat = chat_id.clone();
-
-                    bridge.rewind_chat(
-                        chat_id.clone(),
-                        workspace_id,
-                        provider,
-                        turn,
-                        scope,
-                        cx,
-                        move |result, cx| match result {
-                            Ok(outcome) => {
-                                if let Some(draft) = outcome.restored_prompt.clone() {
-                                    let _ = cx.update_window(window_handle, |_, window, cx| {
-                                        workspace_done.update(cx, |workspace, cx| {
-                                            workspace.load_rewound_draft_for_chat(
-                                                &target_chat,
-                                                is_side_chat,
-                                                &draft,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    });
-                                }
-
-                                overlays_done.update(cx, |o, cx| {
-                                    let msg = format_rewind_success_toast(&outcome, cx);
-                                    o.push_toast(ToastTone::Success, msg, None, cx);
-                                });
-                            }
-                            Err(err) => {
-                                cx.update(|cx| {
-                                    emit_err_toast(
-                                        &overlays_done,
-                                        ToastMessage::RewindFailed,
-                                        err,
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                    );
-                };
-
-                if capabilities.conversation && capabilities.files {
-                    return render_rewind_scope_modal(
+            ConfirmTarget::Lifecycle(plan) => match (&plan.kind, &plan.effect) {
+                (
+                    ConfirmKind::DeleteWorkspace { name },
+                    LifecycleEffect::DeleteWorkspace { workspace_id, .. },
+                ) => {
+                    return render_delete_workspace_modal(
                         is_open,
+                        workspace_id.clone(),
+                        name.clone(),
+                        Some(self.confirm_focus_handle.clone()),
+                        store,
+                        overlays,
+                        workspace_view,
+                        cx,
+                    )
+                    .into_any_element();
+                }
+                (
+                    ConfirmKind::RewindTurn {
                         turn,
                         preview,
+                        capabilities,
+                    },
+                    LifecycleEffect::RewindTurn { chat_id, .. },
+                ) if capabilities.conversation && capabilities.files => {
+                    let selected_scope = self.overlays.read(cx).rewind_scope();
+                    let overlays_cancel = self.overlays.clone();
+                    let chat_id = chat_id.clone();
+                    let target_turn = *turn;
+
+                    return render_rewind_scope_modal(
+                        is_open,
+                        target_turn,
+                        preview.as_ref().map(|p| SharedString::from(p.clone())),
                         selected_scope,
                         self.overlays.clone(),
-                        run_rewind,
+                        move |scope, window, cx| {
+                            overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+
+                            AppActions::with_workspace(&store, &overlays, &workspace_view)
+                                .execute_lifecycle(
+                                    LifecycleEffect::RewindTurn {
+                                        chat_id: chat_id.clone(),
+                                        turn: target_turn,
+                                        scope,
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                        },
                         overlays_cancel,
                         cx,
                     )
                     .into_any_element();
                 }
+                (ConfirmKind::DeleteBot { .. }, LifecycleEffect::DeleteBot { bot_id, .. }) => {
+                    let copy = confirm_kind_copy(&plan.kind, cx);
+                    let tone = map_confirm_tone(plan.tone);
+                    let bot_id = bot_id.clone();
 
-                let scope = capabilities
-                    .default_scope()
-                    .unwrap_or(RewindScope::ConversationOnly);
+                    ConfirmSpec::new(
+                        copy.id,
+                        copy.title,
+                        copy.message,
+                        copy.confirm_label,
+                        tone,
+                        move |window, cx| {
+                            let remove_home_dir = overlays.read(cx).confirm_dont_ask_again();
+                            overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                ConfirmSpec::new(
-                    "confirm-rewind-turn",
-                    tr!(cx, "confirm.rewind_turn_title", turn = turn),
-                    tr!(
-                        cx,
-                        "confirm.rewind_turn_conversation_only_message",
-                        turn = turn
-                    ),
-                    tr!(cx, "confirm.rewind_confirm"),
-                    ConfirmTone::Danger,
-                    move |window, cx| run_rewind(scope, window, cx),
-                )
-                .detail(preview)
-            }
-            ConfirmTarget::CacheExpiredSend {
-                chat_id,
-                text,
-                attachments,
-                references,
-                steer,
-                elapsed_ms,
-                ttl_minutes,
-            } => {
-                let workspace_send = self.workspace_view.clone();
-                let workspace_cancel = self.workspace_view.clone();
-                let overlays_cancel = self.overlays.clone();
-                let elapsed = format_elapsed_cache_duration(elapsed_ms, cx);
-                let ttl = format_cache_minutes_label(ttl_minutes, cx);
+                            AppActions::with_workspace(&store, &overlays, &workspace_view)
+                                .execute_lifecycle(
+                                    LifecycleEffect::DeleteBot {
+                                        bot_id: bot_id.clone(),
+                                        remove_home_dir,
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                        },
+                    )
+                    .detail(copy.detail)
+                    .checkbox(tr!(cx, "bot.delete_remove_home_checkbox"))
+                }
+                (ConfirmKind::CacheExpiredSend { .. }, _) => {
+                    let copy = confirm_kind_copy(&plan.kind, cx);
+                    let tone = map_confirm_tone(plan.tone);
+                    let effect = plan.effect;
+                    let store_cancel = self.store.clone();
+                    let overlays_cancel = self.overlays.clone();
+                    let workspace_cancel = self.workspace_view.clone();
 
-                ConfirmSpec::new(
-                    "confirm-cache-expired-send",
-                    tr!(cx, "composer.cache_expired_confirm_title"),
-                    tr!(cx, "composer.cache_expired_confirm_message"),
-                    tr!(cx, "composer.cache_expired_confirm_send"),
-                    ConfirmTone::Warning,
-                    move |window, cx| {
-                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+                    ConfirmSpec::new(
+                        copy.id,
+                        copy.title,
+                        copy.message,
+                        copy.confirm_label,
+                        tone,
+                        move |window, cx| {
+                            overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+                            AppActions::with_workspace(&store, &overlays, &workspace_view)
+                                .execute_lifecycle(effect.clone(), Some(window), cx);
+                        },
+                    )
+                    .detail(copy.detail)
+                    .without_focus()
+                    .on_cancel(move |window, cx| {
+                        overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                        workspace_send.update(cx, |workspace, cx| {
-                            workspace.submit_prompt_for_active_chat(
-                                Some(&chat_id),
-                                text.clone(),
-                                attachments.clone(),
-                                references.clone(),
-                                steer,
-                                Some(window),
-                                cx,
-                            );
-                        });
-                    },
-                )
-                .detail(Some(tr!(
-                    cx,
-                    "composer.cache_expired_confirm_detail",
-                    elapsed = elapsed,
-                    ttl = ttl
-                )))
-                .without_focus()
-                .on_cancel(move |window, cx| {
-                    overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
-                    let handle = workspace_cancel.read(cx).composer_focus_handle(cx);
-                    window.focus(&handle, cx);
-                })
-            }
+                        AppActions::with_workspace(
+                            &store_cancel,
+                            &overlays_cancel,
+                            &workspace_cancel,
+                        )
+                        .focus_composer(Some(window), cx);
+                    })
+                }
+                _ => {
+                    let copy = confirm_kind_copy(&plan.kind, cx);
+                    let tone = map_confirm_tone(plan.tone);
+                    let effect = plan.effect;
+
+                    ConfirmSpec::new(
+                        copy.id,
+                        copy.title,
+                        copy.message,
+                        copy.confirm_label,
+                        tone,
+                        move |window, cx| {
+                            overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+                            AppActions::with_workspace(&store, &overlays, &workspace_view)
+                                .execute_lifecycle(effect.clone(), Some(window), cx);
+                        },
+                    )
+                    .detail(copy.detail)
+                }
+            },
         };
 
         self.render_confirm_spec(spec, is_open, cx)
-    }
-}
-
-fn finish_confirm_result<T, E: Display>(
-    overlays: &Entity<ShellOverlayState>,
-    result: Result<T, E>,
-    err_message: ToastMessage,
-    cx: &mut App,
-) {
-    overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-
-    if let Err(err) = result {
-        emit_err_toast(overlays, err_message, err, cx);
-    }
-}
-
-fn resolve_rewind_context(
-    store: &Entity<AppState>,
-    chat_id: &ChatId,
-    cx: &App,
-) -> Option<(AppRuntime, WorkspaceId, ProviderConfig, bool)> {
-    let state = store.read(cx);
-    let (workspace_id, provider_id, is_side_chat) = state.chat_workspace_and_provider(chat_id)?;
-    let provider = state.provider_by_id(&provider_id)?.clone();
-
-    Some((
-        state.runtime().clone(),
-        workspace_id,
-        provider,
-        is_side_chat,
-    ))
-}
-
-fn format_rewind_success_toast(outcome: &RewindChatOutcome, cx: &App) -> SharedString {
-    let turn = outcome.target_turn;
-    let file_count = outcome.files_changed.as_ref().map(Vec::len);
-
-    match outcome.scope {
-        RewindScope::ConversationOnly => tr!(cx, "chat.rewound_conversation_toast", turn = turn),
-        RewindScope::FilesOnly => match file_count {
-            Some(count) if count > 0 => {
-                tr!(
-                    cx,
-                    "chat.rewound_files_count_toast",
-                    count = count,
-                    turn = turn
-                )
-            }
-            _ => tr!(cx, "chat.rewound_files_toast", turn = turn),
-        },
-        RewindScope::ConversationAndFiles => match file_count {
-            Some(count) if count > 0 => {
-                tr!(
-                    cx,
-                    "chat.rewound_both_files_toast",
-                    turn = turn,
-                    count = count
-                )
-            }
-            _ => tr!(cx, "chat.rewound_both_toast", turn = turn),
-        },
     }
 }
 
@@ -527,6 +326,7 @@ fn render_delete_workspace_modal(
     focus_handle: Option<FocusHandle>,
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    workspace_view: Entity<WorkspaceView>,
     cx: &App,
 ) -> ModalDialog {
     let theme = cx.theme();
@@ -534,6 +334,7 @@ fn render_delete_workspace_modal(
 
     let store_with_data = store.clone();
     let overlays_with_data = overlays.clone();
+    let workspace_with_data = workspace_view.clone();
     let ws_with_data = workspace_id.clone();
 
     let delete_with_data_slot = div()
@@ -545,14 +346,19 @@ fn render_delete_workspace_modal(
             )
             .danger()
             .on_click(move |_event, _window, cx| {
-                let res = store_with_data.update(cx, |s, cx| {
-                    s.remove_workspace(&ws_with_data, WorkspaceRemovalMode::DeleteWithData, cx)
-                });
+                overlays_with_data.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                finish_confirm_result(
+                AppActions::with_workspace(
+                    &store_with_data,
                     &overlays_with_data,
-                    res,
-                    ToastMessage::RemoveWorkspaceFailed,
+                    &workspace_with_data,
+                )
+                .execute_lifecycle(
+                    LifecycleEffect::DeleteWorkspace {
+                        workspace_id: ws_with_data.clone(),
+                        delete_data: true,
+                    },
+                    None,
                     cx,
                 );
             }),
@@ -569,16 +375,17 @@ fn render_delete_workspace_modal(
             )
             .warning()
             .on_click(move |_event, _window, cx| {
-                let res = store.update(cx, |s, cx| {
-                    s.remove_workspace(&workspace_id, WorkspaceRemovalMode::RemoveOnly, cx)
-                });
+                overlays_keep_data.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                finish_confirm_result(
-                    &overlays_keep_data,
-                    res,
-                    ToastMessage::RemoveWorkspaceFailed,
-                    cx,
-                );
+                AppActions::with_workspace(&store, &overlays_keep_data, &workspace_view)
+                    .execute_lifecycle(
+                        LifecycleEffect::DeleteWorkspace {
+                            workspace_id: workspace_id.clone(),
+                            delete_data: false,
+                        },
+                        None,
+                        cx,
+                    );
             }),
         );
 

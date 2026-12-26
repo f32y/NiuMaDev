@@ -2,11 +2,14 @@
 //! workspaces, side chats, and forks.
 
 use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
 
 use super::tab_close::{bound_drawer_is_busy_or_spawning, close_confirm_tone, summarize_busy_tabs};
 use super::{ConfirmKind, ConfirmSpec, ConfirmToneSpec};
 use crate::right_panel::SideChatEntry;
-use crate::shell_models::{ChatSummary, TerminalSummary, is_chat_busy};
+use crate::shell_models::{
+    ChatSummary, TerminalSummary, count_hibernatable_workspace_tabs, is_chat_busy,
+};
 
 /// Keyboard focus synchronization decision after toggling the auxiliary right sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,12 +39,33 @@ pub enum LifecycleRequest {
         chat_id: ChatId,
         title: String,
     },
+    ResumeChat {
+        chat_id: ChatId,
+    },
     HibernateOrResumeTerminal {
         terminal_id: TerminalId,
         title: String,
     },
+    ResumeTerminal {
+        terminal_id: TerminalId,
+    },
+    ResetChat {
+        chat_id: ChatId,
+    },
     HibernateWorkspaceTabs {
         workspace_id: WorkspaceId,
+        name: String,
+    },
+    DeleteChat {
+        chat_id: ChatId,
+        title: String,
+    },
+    DeleteWorkspace {
+        workspace_id: WorkspaceId,
+        name: String,
+    },
+    DeleteBot {
+        bot_id: BotId,
         name: String,
     },
     DeleteSideChat {
@@ -67,6 +91,27 @@ pub enum LifecycleRequest {
     ForkChat {
         chat_id: ChatId,
         up_to_turn: Option<u32>,
+    },
+    ForkTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<String>,
+        is_latest_turn: bool,
+    },
+    RewindTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<String>,
+        capabilities: RewindCapabilities,
+    },
+    CacheExpiredSend {
+        chat_id: ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        elapsed_ms: u64,
+        ttl_minutes: u32,
     },
 }
 
@@ -97,8 +142,22 @@ pub enum LifecycleEffect {
     ResumeTerminal {
         terminal_id: TerminalId,
     },
+    ResetChat {
+        chat_id: ChatId,
+    },
     HibernateWorkspaceTabs {
         workspace_id: WorkspaceId,
+    },
+    DeleteChat {
+        chat_id: ChatId,
+    },
+    DeleteWorkspace {
+        workspace_id: WorkspaceId,
+        delete_data: bool,
+    },
+    DeleteBot {
+        bot_id: BotId,
+        remove_home_dir: bool,
     },
     DeleteSideChat {
         parent_chat_id: ChatId,
@@ -121,6 +180,18 @@ pub enum LifecycleEffect {
         chat_id: ChatId,
         up_to_turn: Option<u32>,
         focus_composer: bool,
+    },
+    RewindTurn {
+        chat_id: ChatId,
+        turn: u32,
+        scope: RewindScope,
+    },
+    SubmitCacheExpiredPrompt {
+        chat_id: ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
     },
 }
 
@@ -227,11 +298,18 @@ pub fn plan_lifecycle(
                 LifecycleEffect::HibernateChat { chat_id },
             )
         }
+        LifecycleRequest::ResumeChat { chat_id } => {
+            if chats.iter().any(|e| e.chat_id == chat_id && e.hibernated) {
+                LifecyclePlan::Execute(LifecycleEffect::ResumeChat { chat_id })
+            } else {
+                LifecyclePlan::NoOp
+            }
+        }
         LifecycleRequest::HibernateOrResumeTerminal { terminal_id, title } => {
             let Some(term) = terminals.iter().find(|e| e.id == terminal_id) else {
                 return LifecyclePlan::NoOp;
             };
-            if term.hibernated {
+            if term.is_hibernated() {
                 return LifecyclePlan::Execute(LifecycleEffect::ResumeTerminal { terminal_id });
             }
 
@@ -244,17 +322,25 @@ pub fn plan_lifecycle(
                 LifecycleEffect::HibernateTerminal { terminal_id },
             )
         }
-        LifecycleRequest::HibernateWorkspaceTabs { workspace_id, name } => {
-            let non_hibernated = chats
+        LifecycleRequest::ResumeTerminal { terminal_id } => {
+            if terminals
                 .iter()
-                .filter(|c| c.workspace_id == workspace_id && !c.hibernated)
-                .count()
-                + terminals
-                    .iter()
-                    .filter(|t| {
-                        t.workspace_id == workspace_id && t.is_workspace_tab() && !t.hibernated
-                    })
-                    .count();
+                .any(|e| e.id == terminal_id && e.is_hibernated())
+            {
+                LifecyclePlan::Execute(LifecycleEffect::ResumeTerminal { terminal_id })
+            } else {
+                LifecyclePlan::NoOp
+            }
+        }
+        LifecycleRequest::ResetChat { chat_id } => {
+            if chats.iter().any(|e| e.chat_id == chat_id) {
+                LifecyclePlan::Execute(LifecycleEffect::ResetChat { chat_id })
+            } else {
+                LifecyclePlan::NoOp
+            }
+        }
+        LifecycleRequest::HibernateWorkspaceTabs { workspace_id, name } => {
+            let non_hibernated = count_hibernatable_workspace_tabs(&workspace_id, chats, terminals);
 
             if non_hibernated == 0 {
                 return LifecyclePlan::NoOp;
@@ -273,6 +359,46 @@ pub fn plan_lifecycle(
                 LifecycleEffect::HibernateWorkspaceTabs { workspace_id },
             )
         }
+        LifecycleRequest::DeleteChat { chat_id, title } => {
+            let has_busy_drawer = bound_drawer_is_busy_or_spawning(&chat_id, terminals);
+
+            let is_busy = chats
+                .iter()
+                .find(|e| e.chat_id == chat_id)
+                .is_some_and(is_chat_busy)
+                || has_busy_drawer;
+
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::DeleteChat {
+                    title,
+                    is_busy,
+                    has_busy_drawer,
+                },
+                tone: ConfirmToneSpec::Danger,
+                allow_dont_ask_again: false,
+                effect: LifecycleEffect::DeleteChat { chat_id },
+            })
+        }
+        LifecycleRequest::DeleteWorkspace { workspace_id, name } => {
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::DeleteWorkspace { name },
+                tone: ConfirmToneSpec::Danger,
+                allow_dont_ask_again: false,
+                effect: LifecycleEffect::DeleteWorkspace {
+                    workspace_id,
+                    delete_data: false,
+                },
+            })
+        }
+        LifecycleRequest::DeleteBot { bot_id, name } => LifecyclePlan::Confirm(ConfirmSpec {
+            kind: ConfirmKind::DeleteBot { name },
+            tone: ConfirmToneSpec::Danger,
+            allow_dont_ask_again: false,
+            effect: LifecycleEffect::DeleteBot {
+                bot_id,
+                remove_home_dir: false,
+            },
+        }),
         LifecycleRequest::DeleteSideChat {
             parent_chat_id,
             side_chat_id,
@@ -354,6 +480,73 @@ pub fn plan_lifecycle(
             chat_id,
             up_to_turn,
             focus_composer: true,
+        }),
+        LifecycleRequest::ForkTurn {
+            chat_id,
+            turn,
+            preview,
+            is_latest_turn,
+        } => LifecyclePlan::Confirm(ConfirmSpec {
+            kind: ConfirmKind::ForkTurn {
+                turn,
+                preview,
+                is_latest_turn,
+            },
+            tone: ConfirmToneSpec::Neutral,
+            allow_dont_ask_again: false,
+            effect: LifecycleEffect::ForkChat {
+                chat_id,
+                up_to_turn: Some(turn),
+                focus_composer: true,
+            },
+        }),
+        LifecycleRequest::RewindTurn {
+            chat_id,
+            turn,
+            preview,
+            capabilities,
+        } => {
+            let scope = capabilities
+                .default_scope()
+                .unwrap_or(RewindScope::ConversationOnly);
+
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::RewindTurn {
+                    turn,
+                    preview,
+                    capabilities,
+                },
+                tone: ConfirmToneSpec::Danger,
+                allow_dont_ask_again: false,
+                effect: LifecycleEffect::RewindTurn {
+                    chat_id,
+                    turn,
+                    scope,
+                },
+            })
+        }
+        LifecycleRequest::CacheExpiredSend {
+            chat_id,
+            text,
+            attachments,
+            references,
+            steer,
+            elapsed_ms,
+            ttl_minutes,
+        } => LifecyclePlan::Confirm(ConfirmSpec {
+            kind: ConfirmKind::CacheExpiredSend {
+                elapsed_ms,
+                ttl_minutes,
+            },
+            tone: ConfirmToneSpec::Warning,
+            allow_dont_ask_again: false,
+            effect: LifecycleEffect::SubmitCacheExpiredPrompt {
+                chat_id,
+                text,
+                attachments,
+                references,
+                steer,
+            },
         }),
     }
 }
@@ -726,5 +919,229 @@ mod tests {
             ),
             LifecyclePlan::OpenAddWorkspace
         );
+    }
+
+    #[test]
+    fn delete_chat_detects_busy_chat_busy_drawer_and_allows_history_records() {
+        let chats = vec![
+            make_chat("c-busy", "ws-1", ChatPhase::Prompting, false, true),
+            make_chat("c-drawer", "ws-1", ChatPhase::Ready, false, true),
+        ];
+
+        let terminals = vec![make_terminal(
+            "d1",
+            "ws-1",
+            TerminalPlacement::ChatDrawer {
+                chat_id: ChatId::from("c-drawer"),
+                open: true,
+            },
+            true,
+            TerminalRuntimeState::Running,
+            false,
+        )];
+
+        let busy_chat = plan_lifecycle(
+            LifecycleRequest::DeleteChat {
+                chat_id: ChatId::from("c-busy"),
+                title: "Busy".to_string(),
+            },
+            &chats,
+            &terminals,
+            &[],
+            true,
+        );
+
+        assert!(matches!(
+            busy_chat,
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::DeleteChat {
+                    is_busy: true,
+                    has_busy_drawer: false,
+                    ..
+                },
+                tone: ConfirmToneSpec::Danger,
+                effect: LifecycleEffect::DeleteChat { .. },
+                ..
+            })
+        ));
+
+        let busy_drawer = plan_lifecycle(
+            LifecycleRequest::DeleteChat {
+                chat_id: ChatId::from("c-drawer"),
+                title: "Drawer".to_string(),
+            },
+            &chats,
+            &terminals,
+            &[],
+            true,
+        );
+
+        assert!(matches!(
+            busy_drawer,
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::DeleteChat {
+                    is_busy: true,
+                    has_busy_drawer: true,
+                    ..
+                },
+                tone: ConfirmToneSpec::Danger,
+                ..
+            })
+        ));
+
+        let archived = plan_lifecycle(
+            LifecycleRequest::DeleteChat {
+                chat_id: ChatId::from("c-archived"),
+                title: "Archived".to_string(),
+            },
+            &chats,
+            &terminals,
+            &[],
+            true,
+        );
+
+        assert!(matches!(
+            archived,
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::DeleteChat {
+                    is_busy: false,
+                    has_busy_drawer: false,
+                    ..
+                },
+                tone: ConfirmToneSpec::Danger,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn destructive_and_turn_requests_plan_expected_confirmations_and_effects() {
+        let chats = vec![
+            make_chat("c-hib", "ws-1", ChatPhase::Idle, true, true),
+            make_chat("c-open", "ws-1", ChatPhase::Ready, false, true),
+        ];
+
+        let terminals = vec![make_terminal(
+            "t-hib",
+            "ws-1",
+            TerminalPlacement::WorkspaceTab,
+            false,
+            TerminalRuntimeState::Hibernated,
+            true,
+        )];
+
+        assert_eq!(
+            plan_lifecycle(
+                LifecycleRequest::ResumeChat {
+                    chat_id: ChatId::from("c-hib"),
+                },
+                &chats,
+                &terminals,
+                &[],
+                true,
+            ),
+            LifecyclePlan::Execute(LifecycleEffect::ResumeChat {
+                chat_id: ChatId::from("c-hib"),
+            })
+        );
+        assert_eq!(
+            plan_lifecycle(
+                LifecycleRequest::ResumeChat {
+                    chat_id: ChatId::from("c-open"),
+                },
+                &chats,
+                &terminals,
+                &[],
+                true,
+            ),
+            LifecyclePlan::NoOp
+        );
+        assert_eq!(
+            plan_lifecycle(
+                LifecycleRequest::ResumeTerminal {
+                    terminal_id: TerminalId::from("t-hib"),
+                },
+                &chats,
+                &terminals,
+                &[],
+                true,
+            ),
+            LifecyclePlan::Execute(LifecycleEffect::ResumeTerminal {
+                terminal_id: TerminalId::from("t-hib"),
+            })
+        );
+        assert_eq!(
+            plan_lifecycle(
+                LifecycleRequest::ResetChat {
+                    chat_id: ChatId::from("c-open"),
+                },
+                &chats,
+                &terminals,
+                &[],
+                true,
+            ),
+            LifecyclePlan::Execute(LifecycleEffect::ResetChat {
+                chat_id: ChatId::from("c-open"),
+            })
+        );
+
+        let rewind = plan_lifecycle(
+            LifecycleRequest::RewindTurn {
+                chat_id: ChatId::from("c-open"),
+                turn: 3,
+                preview: Some("hello".to_string()),
+                capabilities: RewindCapabilities {
+                    conversation: true,
+                    files: true,
+                },
+            },
+            &chats,
+            &terminals,
+            &[],
+            true,
+        );
+
+        assert!(matches!(
+            rewind,
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::RewindTurn { turn: 3, .. },
+                tone: ConfirmToneSpec::Danger,
+                effect: LifecycleEffect::RewindTurn {
+                    turn: 3,
+                    scope: RewindScope::ConversationAndFiles,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        let cache_send = plan_lifecycle(
+            LifecycleRequest::CacheExpiredSend {
+                chat_id: ChatId::from("c-open"),
+                text: "retry".to_string(),
+                attachments: Vec::new(),
+                references: Vec::new(),
+                steer: false,
+                elapsed_ms: 90_000,
+                ttl_minutes: 5,
+            },
+            &chats,
+            &terminals,
+            &[],
+            true,
+        );
+
+        assert!(matches!(
+            cache_send,
+            LifecyclePlan::Confirm(ConfirmSpec {
+                kind: ConfirmKind::CacheExpiredSend {
+                    elapsed_ms: 90_000,
+                    ttl_minutes: 5,
+                },
+                tone: ConfirmToneSpec::Warning,
+                effect: LifecycleEffect::SubmitCacheExpiredPrompt { .. },
+                ..
+            })
+        ));
     }
 }

@@ -26,8 +26,8 @@ use crate::subagent_card::format_operation_text;
 use crate::subagent_header::display_subagent_label;
 use crate::utils::{card_shell, hover_stop_action_btn, section_count_header, stop_prop_button};
 use crate::{
-    background_task_status_icon, format_background_task_elapsed, format_subagent_elapsed,
-    is_background_task_active, subagent_status_icon_for,
+    background_task_display_title, background_task_status_icon, format_background_task_elapsed,
+    format_subagent_elapsed, is_background_task_active, subagent_status_icon_for,
 };
 
 pub type TrayToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -113,7 +113,7 @@ pub fn render_running_items_tray(
 
         text
     } else if let Some(task) = data.active_tasks.last() {
-        task_row_label(task).to_string()
+        background_task_display_title(task, cx).to_string()
     } else {
         String::new()
     };
@@ -316,17 +316,6 @@ struct RunningItemSpec {
     stop: Option<(SharedString, BoxedWindowAction)>,
 }
 
-fn task_row_label(task: &BackgroundTask) -> SharedString {
-    SharedString::from(
-        task.command
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(task.label.as_str())
-            .to_string(),
-    )
-}
-
 fn build_subagent_spec(
     sub: &SubagentSummary,
     expanded: bool,
@@ -389,7 +378,7 @@ fn build_task_spec(
             px(13.0),
             cx.theme(),
         ),
-        label: task_row_label(task),
+        label: background_task_display_title(task, cx),
         mono_label: true,
         elapsed: format_background_task_elapsed(
             task.started_at_ms,

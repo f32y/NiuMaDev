@@ -2,15 +2,15 @@
 
 use gpui::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, Subscription, Window, px,
+    Subscription, Window, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_ui::{
     Button, FormField, IconName, ModalDialog, ModalFooter, PathInputField, TextInputEvent,
-    TextInputView, Theme, ToastTone, UiSize, v_stack,
+    TextInputView, Theme, UiSize, v_stack,
 };
 
-use super::settings_helpers::OverlayToastExt;
+use super::app_actions::AppActions;
 use super::shell_overlays::ShellOverlayState;
 use crate::app_state::AppState;
 
@@ -131,33 +131,19 @@ impl AddWorkspaceDialog {
         let path = self.path_input.read(cx).text().trim().to_string();
         let name = self.name_input.read(cx).text().trim().to_string();
         let name_opt = (!name.is_empty()).then_some(name);
-        let result = self
-            .store
-            .update(cx, |store, cx| store.add_workspace(path, name_opt, cx));
 
-        match result {
-            Ok(workspace) => {
-                self.path_input
-                    .update(cx, |input, cx| input.clear(window, cx));
-                self.name_input
-                    .update(cx, |input, cx| input.clear(window, cx));
+        if AppActions::new(&self.store, &self.overlays)
+            .add_workspace(path, name_opt, true, cx)
+            .is_ok()
+        {
+            self.path_input
+                .update(cx, |input, cx| input.clear(window, cx));
+            self.name_input
+                .update(cx, |input, cx| input.clear(window, cx));
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
-
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "workspace.added_toast"),
-                        Some(SharedString::from(workspace.name)),
-                        cx,
-                    );
-                });
-            }
-            Err(err) => {
-                let title = tr!(cx, "workspace.invalid_toast");
-                self.overlays
-                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-            }
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.dismiss_dialogs(cx);
+            });
         }
     }
 }

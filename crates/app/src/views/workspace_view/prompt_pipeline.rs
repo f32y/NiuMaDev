@@ -1,12 +1,9 @@
 //! Prompt submission pipeline, workspace trust checks, auth reconnection, and git branch polling.
 
-use std::iter;
 use std::path::PathBuf;
 
 use gpui::{App, AppContext, Context, SharedString, Task, WeakEntity, Window};
-use nmd_app_core::{
-    PromptSubmitInput, PromptSubmitPlan, PromptSurface, ToastMessage, plan_prompt_submit,
-};
+use nmd_app_core::{PromptSubmitPlan, PromptSurface, ToastMessage};
 use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::ChatView;
 use nmd_protocol::chat::{BlobRef, ChatPhase, FileReference};
@@ -17,8 +14,9 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 
 use super::super::app_actions::{
-    PromptPayload, emit_err_toast, emit_ok_toast, emit_toast_async,
-    rollback_optimistic_and_plan_failure, spawn_workspace_trust_prep,
+    PendingTrustCheck, PreparedPromptSubmit, PromptPayload, emit_err_toast, emit_ok_toast,
+    iter_prompt_batch, prepare_prompt_submit, push_optimistic_user_message,
+    submit_prompt_to_runtime,
 };
 use super::super::composer_view::ComposerSessionState;
 use super::WorkspaceView;
@@ -33,13 +31,6 @@ use crate::app_state::ChatSummary;
 pub(super) struct AuthRequiredOverride {
     pub(super) error_message: String,
     pub(super) retry_prompt: Option<PromptPayload>,
-}
-
-pub(super) struct PendingTrustCheck {
-    pub(super) generation: u64,
-    pub(super) optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
-    pub(super) followups: Vec<PromptPayload>,
-    pub(super) _task: Task<()>,
 }
 
 impl WorkspaceView {
@@ -82,17 +73,12 @@ impl WorkspaceView {
     ) -> Option<(WeakEntity<ChatView>, TranscriptItemId)> {
         let pane = self.cached_views.get(chat_id)?.pane.clone();
 
-        let id = pane.update(cx, |pane, cx| {
-            pane.push_optimistic_user_message_with_extras(
-                payload.text.clone(),
-                payload.attachments.clone(),
-                payload.references.clone(),
-                status_label,
-                cx,
-            )
-        });
-
-        Some((pane.downgrade(), id))
+        Some(push_optimistic_user_message(
+            &pane,
+            payload,
+            status_label,
+            cx,
+        ))
     }
 
     pub(super) fn set_auth_required(
@@ -168,18 +154,22 @@ impl WorkspaceView {
             .chat_states
             .get(&chat.chat_id)
             .is_some_and(|s| s.pending_trust_check.is_some());
-        let is_live = bridge.is_chat_live(&chat.chat_id);
-        let trust_task = (!is_live)
-            .then(|| spawn_workspace_trust_prep(&self.store, &chat.workspace_id, &provider, cx))
-            .flatten();
 
-        let plan = plan_prompt_submit(PromptSubmitInput {
-            surface: PromptSurface::MainChat,
+        let PreparedPromptSubmit {
             is_live,
-            effective_phase: self.active_chat_effective_phase(&chat, cx),
-            has_pending_trust_check: has_pending_trust,
-            should_prepare_workspace_trust: trust_task.is_some(),
-        });
+            plan,
+            trust_task,
+        } = prepare_prompt_submit(
+            &self.store,
+            &bridge,
+            PromptSurface::MainChat,
+            &chat.chat_id,
+            &chat.workspace_id,
+            &provider,
+            self.active_chat_effective_phase(&chat, cx),
+            has_pending_trust,
+            cx,
+        );
 
         let (start_phase, push_optimistic, show_starting_label, run_workspace_trust_check) =
             match plan {
@@ -332,6 +322,7 @@ impl WorkspaceView {
                                 workspace_id,
                                 provider,
                                 payload,
+                                followups,
                                 optimistic_entry,
                                 bundle_hash,
                                 previously_approved,
@@ -344,9 +335,7 @@ impl WorkspaceView {
                     return;
                 }
 
-                for (next_payload, opt) in iter::once((payload, optimistic_entry))
-                    .chain(followups.into_iter().map(|p| (p, None)))
-                {
+                for (next_payload, opt) in iter_prompt_batch(payload, optimistic_entry, followups) {
                     this.dispatch_prompt_submission(
                         task_chat_id.clone(),
                         workspace_id.clone(),
@@ -481,14 +470,7 @@ impl WorkspaceView {
         optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
         cx: &mut Context<Self>,
     ) {
-        let bridge = self.store.read(cx).runtime().clone();
-
-        let (overlays, store_weak, this_weak) = (
-            self.overlays.downgrade(),
-            self.store.downgrade(),
-            cx.weak_entity(),
-        );
-
+        let (store_weak, this_weak) = (self.store.downgrade(), cx.weak_entity());
         let chat_id_for_err = chat_id.clone();
         let retry_candidate = payload.clone();
         let had_content = self.store.read(cx).can_archive_chat_id(&chat_id);
@@ -499,31 +481,18 @@ impl WorkspaceView {
             s.sync_chat_updated_at(&chat_id, now_ms(), cx);
         });
 
-        bridge.submit_prompt(
+        submit_prompt_to_runtime(
+            &self.store,
+            &self.overlays,
+            PromptSurface::MainChat,
             chat_id,
             workspace_id,
             provider,
-            payload.text,
-            payload.attachments,
-            payload.references,
-            payload.steer,
+            payload,
+            optimistic_entry,
+            had_content,
             cx,
-            move |result, async_cx| {
-                let Err(err) = result else {
-                    return;
-                };
-
-                let err_message = err.message.clone();
-
-                let rollback = rollback_optimistic_and_plan_failure(
-                    optimistic_entry,
-                    PromptSurface::MainChat,
-                    had_content,
-                    err.is_auth_required,
-                    err.message,
-                    async_cx,
-                );
-
+            move |rollback, err_message, async_cx| {
                 if rollback.next_phase == ChatPhase::AuthRequired {
                     let _ = this_weak.update(async_cx, |this, cx| {
                         this.set_auth_required(
@@ -536,16 +505,15 @@ impl WorkspaceView {
                         );
                     });
                 } else {
+                    let clear_last_activity = rollback.clear_last_activity;
+                    let next_phase = rollback.next_phase;
+
                     let _ = store_weak.update(async_cx, |s, cx| {
-                        if rollback.clear_last_activity {
+                        if clear_last_activity {
                             s.clear_chat_last_activity(&chat_id_for_err, cx);
                         }
-                        s.update_chat_phase(&chat_id_for_err, rollback.next_phase, cx);
+                        s.update_chat_phase(&chat_id_for_err, next_phase, cx);
                     });
-                }
-
-                if let Some(toast) = rollback.toast {
-                    emit_toast_async(&overlays, toast, async_cx);
                 }
             },
         );
@@ -553,14 +521,13 @@ impl WorkspaceView {
 
     fn dispatch_pending_trust(&mut self, pending: PendingTrustApproval, cx: &mut Context<Self>) {
         if pending.surface == PromptSurface::SideChat {
-            let opt_id = pending.optimistic_entry.map(|(_, id)| id);
-
             self.right_sidebar.update(cx, |p, cx| {
                 p.complete_trust_prompt(
                     &pending.chat_id,
                     pending.provider,
-                    pending.payload.text,
-                    opt_id,
+                    pending.payload,
+                    pending.optimistic_entry,
+                    pending.followups,
                     cx,
                 );
             });
@@ -568,14 +535,18 @@ impl WorkspaceView {
             return;
         }
 
-        self.dispatch_prompt_submission(
-            pending.chat_id,
-            pending.workspace_id,
-            pending.provider,
-            pending.payload,
-            pending.optimistic_entry,
-            cx,
-        );
+        for (next_payload, opt) in
+            iter_prompt_batch(pending.payload, pending.optimistic_entry, pending.followups)
+        {
+            self.dispatch_prompt_submission(
+                pending.chat_id.clone(),
+                pending.workspace_id.clone(),
+                pending.provider.clone(),
+                next_payload,
+                opt,
+                cx,
+            );
+        }
     }
 
     pub(super) fn resolve_workspace_trust(
@@ -587,9 +558,8 @@ impl WorkspaceView {
     ) {
         if !continue_prompt {
             if pending.surface == PromptSurface::SideChat {
-                let opt_id = pending.optimistic_entry.map(|(_, id)| id);
                 self.right_sidebar.update(cx, |p, cx| {
-                    p.cancel_trust_prompt(&pending.chat_id, opt_id, cx)
+                    p.cancel_trust_prompt(&pending.chat_id, pending.optimistic_entry, cx)
                 });
                 return;
             }

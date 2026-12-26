@@ -10,20 +10,19 @@ use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use gpui::{
-    Anchor, App, Bounds, Context, Corners, Element, ElementId, EventEmitter, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    ScrollDelta, ScrollEvent, SharedString, Size, SpringConfig, SpringState,
-    StatefulInteractiveElement, Style, Styled, Subscription, Window, anchored, deferred, div, fill,
-    point, px,
+    App, Bounds, Context, Corners, Element, ElementId, EventEmitter, FontWeight, GlobalElementId,
+    Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta,
+    ScrollEvent, SharedString, Size, SpringConfig, SpringState, StatefulInteractiveElement, Style,
+    Styled, Subscription, Window, div, fill, point, px,
 };
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_user_message_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::OutlineEntry;
 use nmd_ui::{
-    ActiveTheme, OVERLAY_PRIORITY_POPOVER, RenderCounter, Spinner, StyledExt, Theme, blend_hsla,
-    h_between_gap, h_flex, h_stack, text_el, v_stack,
+    ActiveTheme, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, RenderCounter, Spinner, StyledExt,
+    Theme, anchored_overlay, blend_hsla, h_between_gap, h_flex, h_stack, text_el, v_stack,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -1018,16 +1017,14 @@ impl MinimapView {
             );
         }
 
-        Some(
-            deferred(
-                anchored()
-                    .position(point(px(card_window_x), px(card_window_y)))
-                    .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(12.0))
-                    .child(card),
-            )
-            .with_priority(OVERLAY_PRIORITY_POPOVER),
-        )
+        Some(anchored_overlay(
+            "transcript-minimap-preview-motion",
+            OverlayPlacement::Point(point(px(card_window_x), px(card_window_y))),
+            true,
+            OVERLAY_PRIORITY_POPOVER,
+            px(12.0),
+            card,
+        ))
     }
 }
 

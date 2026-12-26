@@ -35,7 +35,7 @@ use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{PrefsBinder, observe_section_revisions};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
-use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
+use crate::utils::{resolve_provider_config_logo, schedule_relative_time_refresh};
 
 const COUNTDOWN_TICK_MS: u64 = 60_000;
 
@@ -208,7 +208,7 @@ impl UsageSettingsPanel {
                     latest_checked_ms = latest_checked_ms.max(snap.checked_at_ms);
                 }
 
-                let logo = resolve_provider_logo(Some(provider.ty()), Some(&provider.icon));
+                let logo = resolve_provider_config_logo(provider);
                 let driver_name = driver_for_kind(provider.ty()).metadata().display_name;
                 let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
                 let is_fetching =

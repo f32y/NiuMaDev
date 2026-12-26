@@ -19,7 +19,8 @@ use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
 use super::models::{
     ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, FallbackActiveTarget,
-    WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key, resolve_fallback_active_target,
+    WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key,
+    count_hibernatable_workspace_tabs, resolve_fallback_active_target,
 };
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
@@ -689,29 +690,26 @@ impl AppState {
             .map(|c| c.chat_id.clone())
             .collect();
 
-        let target_terms: Vec<(TerminalId, bool)> = self
+        let target_term_ids: Vec<TerminalId> = self
             .terminals
             .iter()
-            .filter(|t| &t.workspace_id == workspace_id && !t.hibernated)
-            .map(|t| (t.id.clone(), t.is_workspace_tab()))
+            .filter(|t| &t.workspace_id == workspace_id && !t.is_hibernated())
+            .map(|t| t.id.clone())
             .collect();
 
-        if target_ids.is_empty() && target_terms.is_empty() {
+        if target_ids.is_empty() && target_term_ids.is_empty() {
             return 0;
         }
+
+        let hibernated =
+            count_hibernatable_workspace_tabs(workspace_id, &self.chats, &self.terminals);
 
         for chat_id in &target_ids {
             self.hibernate_chat_inner(chat_id, cx);
         }
 
-        let mut hibernated = target_ids.len();
-
-        for (term_id, is_tab) in &target_terms {
+        for term_id in &target_term_ids {
             self.hibernate_terminal_inner(term_id);
-
-            if *is_tab {
-                hibernated += 1;
-            }
         }
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);

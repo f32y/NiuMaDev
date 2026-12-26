@@ -12,7 +12,7 @@ use gpui::{
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_app_core::{ArtifactProceedPlan, InteractionSurface, plan_artifact_proceed};
-use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
@@ -43,6 +43,7 @@ struct PendingDoneEntry {
 struct CachedFeedModel {
     workspace_names: HashMap<WorkspaceId, String>,
     workspace_roots: HashMap<WorkspaceId, String>,
+    provider_icons: HashMap<ProviderId, String>,
     chats: Vec<ChatSummary>,
     needs_you: Vec<usize>,
     working: Vec<usize>,
@@ -56,6 +57,7 @@ impl Default for CachedFeedModel {
         Self {
             workspace_names: HashMap::new(),
             workspace_roots: HashMap::new(),
+            provider_icons: HashMap::new(),
             chats: Vec::new(),
             needs_you: Vec::new(),
             working: Vec::new(),
@@ -86,18 +88,23 @@ impl FeedView {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut last_feed_revision = store.read(cx).feed_revision();
+        let (mut last_feed_revision, mut last_providers_revision) = {
+            let store_ref = store.read(cx);
+            (store_ref.feed_revision(), store_ref.providers_revision())
+        };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
-            // Re-surface a previously marked-done chat if it becomes busy or needs attention again.
+            // Re-show a previously marked-done chat if it becomes busy or needs attention again.
             let store_ref = store.read(cx);
             let feed_rev = store_ref.feed_revision();
+            let providers_rev = store_ref.providers_revision();
 
-            if feed_rev == last_feed_revision {
+            if feed_rev == last_feed_revision && providers_rev == last_providers_revision {
                 return;
             }
 
             last_feed_revision = feed_rev;
+            last_providers_revision = providers_rev;
             this.cached_model.dirty = true;
 
             if !this.dismissed_chats.is_empty() {
@@ -296,7 +303,12 @@ impl FeedView {
     ) -> FeedCardData {
         let status = classify_feed_status(chat);
 
-        let provider_logo = resolve_provider_logo(Some(chat.provider_type), None);
+        let provider_icon = self
+            .cached_model
+            .provider_icons
+            .get(&chat.provider_id)
+            .map(String::as_str);
+        let provider_logo = resolve_provider_logo(Some(chat.provider_type), provider_icon);
 
         let working = if status == FeedCardStatus::Working {
             let current_step = chat
@@ -511,10 +523,11 @@ impl FeedView {
             .pending_permission_request_id
             .clone()
             .map(|req_id| {
-                let decision = match chat.activity.pending_deny_option_id.clone() {
-                    Some(option_id) => PermissionDecision::Selected { option_id },
-                    None => PermissionDecision::Cancelled,
-                };
+                let decision = chat
+                    .activity
+                    .pending_deny_decision
+                    .clone()
+                    .unwrap_or(PermissionDecision::Cancelled);
 
                 self.permission_action(&chat.chat_id, req_id, decision, cx)
             });
@@ -582,6 +595,7 @@ impl FeedView {
         let store_ref = self.store.read(cx);
         self.cached_model.workspace_names.clear();
         self.cached_model.workspace_roots.clear();
+        self.cached_model.provider_icons.clear();
 
         for ws in store_ref.workspaces() {
             self.cached_model
@@ -590,6 +604,12 @@ impl FeedView {
             self.cached_model
                 .workspace_roots
                 .insert(ws.id.clone(), ws.root_path.clone());
+        }
+
+        for provider in store_ref.providers() {
+            self.cached_model
+                .provider_icons
+                .insert(provider.id.clone(), provider.icon.clone());
         }
 
         self.cached_model.chats.clear();

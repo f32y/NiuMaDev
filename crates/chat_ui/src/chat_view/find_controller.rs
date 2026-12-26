@@ -747,7 +747,7 @@ impl ChatView {
         if let Some(code_key) = &target.expand_code_block
             && self
                 .disclosures
-                .expanded_code_blocks
+                .markdown_view_toggles
                 .insert(code_key.clone())
         {
             self.pause_tail_if_active();

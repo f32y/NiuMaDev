@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     Styled, px,
 };
+use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_i18n::tr;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconName, StyledExt, UiSize, UiTone, blend_hsla,
@@ -14,7 +15,7 @@ use nmd_ui::{
 
 use super::{
     CopyCommandFn, WindowActionFn, debug_wrap, prompt_card_box, prompt_code_box, prompt_footer_row,
-    render_callout_line, truncate_preview,
+    render_callout_line,
 };
 
 /// Pure presentation model for the `AuthRequired` recovery card (decoupled from provider configs).
@@ -115,7 +116,7 @@ pub fn render_auth_required_card(
             render_callout_line(
                 IconName::CircleAlert,
                 theme.danger,
-                truncate_preview(detail, 280),
+                truncate_chars_ascii_ellipsis(detail, 280),
             )
             .debug_selector(|| "auth-required-error-detail".to_string())
             .pad_xy(10.0, 6.0)

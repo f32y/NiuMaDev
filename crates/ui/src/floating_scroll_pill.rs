@@ -1,13 +1,43 @@
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ListState,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
 use crate::card::SurfaceRim;
 use crate::icon::Icon;
 use crate::theme::{ActiveTheme, blend_hsla};
+
+/// Returns whether a tail-following virtualized `ListState` is scrolled far enough above the
+/// bottom edge (by more than `threshold_px`) to display a `FloatingScrollPill`.
+pub fn should_show_scroll_to_bottom(list_state: &ListState, threshold_px: f32) -> bool {
+    should_show_scroll_to_bottom_with_padding(list_state, 0.0, threshold_px)
+}
+
+/// Variant of [`should_show_scroll_to_bottom`] accounting for top+bottom padding applied to the
+/// GPUI `list(...)` element.
+pub fn should_show_scroll_to_bottom_with_padding(
+    list_state: &ListState,
+    vertical_padding_px: f32,
+    threshold_px: f32,
+) -> bool {
+    if list_state.item_count() == 0
+        || list_state.is_following_tail()
+        || list_state.is_scrolled_to_end().unwrap_or(true)
+    {
+        return false;
+    }
+
+    let max_scroll_px = f32::from(list_state.max_offset_for_scrollbar().y);
+
+    if max_scroll_px <= 0.5 {
+        return false;
+    }
+
+    let scroll_top_px = -f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+    max_scroll_px + vertical_padding_px - scroll_top_px > threshold_px
+}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 

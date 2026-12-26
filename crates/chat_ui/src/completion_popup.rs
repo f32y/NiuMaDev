@@ -5,15 +5,16 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, point, px,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    point, px,
 };
 use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceType, SlashCommand, SlashCommandType};
 use nmd_ui::{
-    ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, Scrollbar, StyledExt, Theme, h_between_gap,
-    h_stack, shrink0_text, text_el, v_flex, v_stack,
+    ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, Scrollbar, StyledExt, Theme,
+    anchored_overlay, h_between_gap, h_stack, shrink0_text, text_el, transient_popover_surface,
+    v_stack,
 };
 
 use crate::client_commands::MergedSlashCommand;
@@ -450,14 +451,12 @@ pub fn render_completion_popup(
         }
     }
 
-    let sheet = v_flex()
+    let sheet = transient_popover_surface(theme, true, false, Some(on_dismiss))
+        .flex()
+        .flex_col()
         .debug_selector(|| "composer-completion-popup".to_string())
         .w(px(440.0))
-        .surface(14.0, theme.border_strong, theme.bg_popover)
-        .shadow(theme.shadow_popover.clone())
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
+        .rounded(px(14.0))
         .child(header)
         .child(
             div()
@@ -467,20 +466,17 @@ pub fn render_completion_popup(
                 .child(Scrollbar::vertical(scroll_handle.clone())),
         );
 
-    div()
-        .relative()
-        .size_0()
-        .child(
-            deferred(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .offset(point(px(0.0), px(-8.0)))
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(sheet),
-            )
-            .with_priority(OVERLAY_PRIORITY_POPOVER),
-        )
-        .into_any_element()
+    anchored_overlay(
+        "composer-completion-popup-motion",
+        OverlayPlacement::Relative {
+            anchor: Anchor::BottomLeft,
+            offset: point(px(0.0), px(-8.0)),
+        },
+        true,
+        OVERLAY_PRIORITY_POPOVER,
+        px(8.0),
+        sheet,
+    )
 }
 
 fn render_file_row(file_ref: &FileReference, theme: &Theme) -> AnyElement {

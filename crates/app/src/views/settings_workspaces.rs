@@ -109,10 +109,6 @@ impl WorkspacesSettingsPanel {
         self.dismiss_active_submodal(cx);
     }
 
-    pub fn has_active_submodal(&self) -> bool {
-        self.renaming
-    }
-
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.renaming {
             self.renaming = false;

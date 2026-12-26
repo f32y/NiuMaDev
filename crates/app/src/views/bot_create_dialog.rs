@@ -1,9 +1,10 @@
 //! Independent GPUI modal dialog entity for creating or editing a persistent Bot.
 
 use gpui::{
-    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, px,
+    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div, px,
 };
+use nmd_app_core::{ToastMessage, ToastSpec};
 use nmd_base::FieldPatch;
 use nmd_base::id::{BotId, ProviderId};
 use nmd_bot::CreateBotInput;
@@ -11,12 +12,14 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::BotRecordPatch;
 use nmd_ui::{
     Button, Disableable, FormField, IconName, ModalDialog, ModalFooter, Select, SelectAlign,
-    SelectOption, StyledExt, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone,
+    SelectOption, StyledExt, TextAreaView, TextInputEvent, TextInputView, Theme,
     dismiss_active_select, h_stack, v_stack,
 };
 
+use super::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
 use super::settings_helpers::OverlayToastExt;
 use super::shell_overlays::ShellOverlayState;
+use super::workspace_view::chat_session_host::resolve_chat_provider;
 use crate::app_state::AppState;
 
 pub(crate) struct BotFormDialog {
@@ -211,8 +214,11 @@ impl BotFormDialog {
             .or_else(|| providers.first().map(|(pid, _)| pid.clone()));
 
         let Some(provider_id) = provider_id else {
-            let msg = tr!(cx, "bot.provider_required");
-            self.overlays.toast_err(msg, None, cx);
+            emit_toast(
+                &self.overlays,
+                ToastSpec::err(ToastMessage::BotProviderRequired, None),
+                cx,
+            );
             return;
         };
 
@@ -225,8 +231,7 @@ impl BotFormDialog {
         let specialty_raw = self.specialty_input.read(cx).text().trim().to_string();
         let specialty = (!specialty_raw.is_empty()).then_some(specialty_raw);
 
-        let runtime = self.store.read(cx).runtime().clone();
-        let provider_cfg = self.store.read(cx).provider_by_id(&provider_id).cloned();
+        let (runtime, provider_cfg) = resolve_chat_provider(&self.store, &provider_id, cx);
         self.submitting = true;
         dismiss_active_select(cx);
         cx.notify();
@@ -253,24 +258,13 @@ impl BotFormDialog {
                     Ok(summary) => {
                         let _ = overlays.update(cx, |overlays, cx| {
                             overlays.dismiss_dialogs(cx);
-
-                            overlays.push_toast(
-                                ToastTone::Success,
-                                tr!(cx, "bot.updated_toast"),
-                                Some(SharedString::from(summary.bot.name)),
-                                cx,
-                            );
                         });
+                        let mut spec = ToastSpec::ok(ToastMessage::BotUpdated);
+                        spec.detail = Some(summary.bot.name);
+                        emit_toast_async(&overlays, spec, cx);
                     }
                     Err(err) => {
-                        let _ = overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "bot.save_failed"),
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
+                        emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
                     }
                 }
             })
@@ -325,24 +319,13 @@ impl BotFormDialog {
 
                         let _ = overlays.update(cx, |overlays, cx| {
                             overlays.dismiss_dialogs(cx);
-
-                            overlays.push_toast(
-                                ToastTone::Success,
-                                tr!(cx, "bot.created_toast"),
-                                Some(SharedString::from(bot_name)),
-                                cx,
-                            );
                         });
+                        let mut spec = ToastSpec::ok(ToastMessage::BotCreated);
+                        spec.detail = Some(bot_name);
+                        emit_toast_async(&overlays, spec, cx);
                     }
                     Err(err) => {
-                        let _ = overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "bot.save_failed"),
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
+                        emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
                     }
                 }
             })

@@ -10,7 +10,7 @@ use chrono::{Local, NaiveDate};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px, relative,
+    div, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::token_usage::{
@@ -20,8 +20,8 @@ use nmd_protocol::token_usage::{
 use nmd_ui::{
     ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
     Spinner, StyledExt, Theme, h_between_gap, h_flex, h_stack, hover_popover_frame,
-    popover_empty_state, popover_loading_row, shrink0_text, text_el, tooltip_text, v_flex, v_stack,
-    wrap_hover_popover,
+    popover_empty_state, popover_loading_row, shrink0_text, stacked_proportion_track, text_el,
+    tooltip_text, v_flex, v_stack, wrap_hover_popover,
 };
 
 use crate::app_state::AppState;
@@ -219,7 +219,6 @@ impl SidebarTokenUsageButton {
         if let Some(today) = &cache.today {
             let cache_tokens = today.cache_tokens;
             let other_tokens = today.other_tokens;
-            let total_f = today.total_tokens as f32;
 
             body = body.child(
                 div()
@@ -266,49 +265,16 @@ impl SidebarTokenUsageButton {
             );
 
             // Mix bar + 3-column compact legend.
-            let mut mix_bar = div()
-                .flex()
-                .h(px(7.0))
-                .w_full()
-                .rounded_full()
-                .overflow_hidden()
-                .bg(theme.bg_control);
-
-            if today.input_tokens > 0 {
-                mix_bar = mix_bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(today.input_tokens as f32 / total_f))
-                        .bg(theme.accent),
-                );
-            }
-
-            if today.output_tokens > 0 {
-                mix_bar = mix_bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(today.output_tokens as f32 / total_f))
-                        .bg(theme.ok),
-                );
-            }
-
-            if cache_tokens > 0 {
-                mix_bar = mix_bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(cache_tokens as f32 / total_f))
-                        .bg(theme.fg_muted.opacity(0.45)),
-                );
-            }
-
-            if other_tokens > 0 {
-                mix_bar = mix_bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(other_tokens as f32 / total_f))
-                        .bg(theme.warn.opacity(0.70)),
-                );
-            }
+            let mix_bar = stacked_proportion_track(
+                &[
+                    (today.input_tokens, theme.accent),
+                    (today.output_tokens, theme.ok),
+                    (cache_tokens, theme.fg_muted.opacity(0.45)),
+                    (other_tokens, theme.warn.opacity(0.70)),
+                ],
+                px(7.0),
+                theme,
+            );
 
             let legend = h_between_gap(6.0)
                 .child(render_popover_mix_legend_item(

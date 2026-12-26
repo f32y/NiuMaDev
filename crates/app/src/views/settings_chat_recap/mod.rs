@@ -24,9 +24,9 @@ use nmd_protocol::chat_recap::{
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, OVERLAY_PRIORITY_DIALOG, ProviderLogo, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, Spinner, StyledExt, Theme, UiSize, UiTone, h_between, h_between_gap,
-    h_stack, h_wrap, text_el, v_stack,
+    Memoized, OVERLAY_PRIORITY_DIALOG_SELECT, ProviderLogo, SegmentOption, SegmentedControl,
+    Select, SelectAlign, SelectOption, Spinner, StyledExt, UiSize, UiTone, h_between,
+    h_between_gap, h_stack, h_wrap, text_el, v_stack,
 };
 
 use self::breakdowns::{
@@ -42,7 +42,7 @@ use self::helpers::{
 };
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::settings_helpers::{OverlayToastExt, observe_active_theme_locale_with};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CachedRecapDerivedKey {
@@ -87,17 +87,8 @@ impl ChatRecapSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            if this.active {
-                this.reload(cx);
-            }
-        });
+        let [theme_sub, locale_sub] =
+            observe_active_theme_locale_with(cx, |this| this.active, Self::reload);
 
         Self {
             store,
@@ -499,7 +490,7 @@ impl Render for ChatRecapSettingsPanel {
         )
         .align(SelectAlign::Left)
         .min_width(px(142.0))
-        .priority(OVERLAY_PRIORITY_DIALOG + 5)
+        .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
         .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
             if let Some(next) = harness_keys.get(idx).cloned()
                 && this.harness_filter != next
@@ -530,7 +521,7 @@ impl Render for ChatRecapSettingsPanel {
         let ws_select = Select::auto("chat-recap-workspace-select", ws_options, selected_ws_idx)
             .align(SelectAlign::Left)
             .min_width(px(142.0))
-            .priority(OVERLAY_PRIORITY_DIALOG + 5)
+            .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
             .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
                 if let Some(next) = ws_keys.get(idx).cloned()
                     && this.workspace_filter != next

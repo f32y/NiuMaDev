@@ -20,10 +20,10 @@ use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use nmd_storage::preferences::{AppPreferences, AppPreferencesPatch, SendShortcut};
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, StyledExt, TextInputView,
-    Theme, ToastTone, ToggleSwitch, UiSize, ValueStepper, center_box, h_between_gap, h_stack,
-    text_el,
+    Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG_SELECT,
+    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, StyledExt,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, ValueStepper, center_box, h_between_gap,
+    h_stack, text_el,
 };
 use tokio::sync::watch;
 
@@ -31,9 +31,9 @@ use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use crate::app_state::{AppState, ProviderModelNotice};
 use crate::shortcuts::send_shortcut_label;
-use crate::utils::resolve_provider_logo;
+use crate::utils::{resolve_provider_config_logo, resolve_provider_logo};
 
-pub(super) const SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
+pub(super) const SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG_SELECT;
 
 /// Ergonomic toast helpers on `Entity<ShellOverlayState>`.
 pub(super) trait OverlayToastExt {
@@ -812,6 +812,14 @@ pub(crate) fn observe_active_theme_locale<V: 'static>(
     cx: &mut Context<V>,
     is_active: fn(&V) -> bool,
 ) -> [Subscription; 2] {
+    observe_active_theme_locale_with(cx, is_active, |_this, cx| cx.notify())
+}
+
+pub(crate) fn observe_active_theme_locale_with<V: 'static>(
+    cx: &mut Context<V>,
+    is_active: fn(&V) -> bool,
+    on_locale: fn(&mut V, &mut Context<V>),
+) -> [Subscription; 2] {
     let theme_sub = cx.observe_global::<Theme>(move |this, cx| {
         if is_active(this) {
             cx.notify();
@@ -820,7 +828,7 @@ pub(crate) fn observe_active_theme_locale<V: 'static>(
 
     let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
         if is_active(this) {
-            cx.notify();
+            on_locale(this, cx);
         }
     });
 
@@ -1314,10 +1322,7 @@ pub(super) fn resolve_chat_provider_meta(
         .unwrap_or_else(|| provider_kind.as_str().to_string());
 
     let logo = provider
-        .and_then(|p| {
-            resolve_provider_logo(Some(p.ty()), Some(&p.icon))
-                .or_else(|| resolve_provider_logo(Some(p.ty()), Some(&p.name)))
-        })
+        .and_then(resolve_provider_config_logo)
         .or_else(|| resolve_provider_logo(Some(provider_kind), None));
 
     let accent = provider.and_then(|p| p.accent_color.clone());
@@ -1365,11 +1370,13 @@ pub(super) fn picker_empty_state(
 }
 
 /// Builds a standard picker `ModalDialog` wired to dismiss dialogs via `ShellOverlayState`.
+///
+/// Passing `None` for `title` builds a headerless command-palette modal with bleed body styling.
 pub(super) fn picker_modal_dialog(
     id: &'static str,
     width: Pixels,
     open: bool,
-    title: SharedString,
+    title: impl Into<Option<SharedString>>,
     subtitle: Option<SharedString>,
     body: impl IntoElement,
     overlays: Entity<ShellOverlayState>,
@@ -1377,14 +1384,18 @@ pub(super) fn picker_modal_dialog(
     let mut dialog = ModalDialog::new(id)
         .width(width)
         .open(open)
-        .title(title)
         .body(body)
         .on_close(move |_window, cx| {
             overlays.update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
         });
 
-    if let Some(sub) = subtitle {
-        dialog = dialog.subtitle(sub);
+    if let Some(title) = title.into() {
+        dialog = dialog.title(title);
+        if let Some(sub) = subtitle {
+            dialog = dialog.subtitle(sub);
+        }
+    } else {
+        dialog = dialog.show_close_button(false).bleed_body();
     }
 
     dialog

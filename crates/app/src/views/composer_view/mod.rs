@@ -50,7 +50,8 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
     RenderCounter, StyledExt, SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot,
-    TextAreaView, TextInputEvent, Theme, h_between_gap, h_flex, h_stack, tooltip_text, v_flex,
+    TextAreaView, TextInputEvent, Theme, TransientOverlayKind, h_between_gap, h_flex, h_stack,
+    register_entity_overlay, tooltip_text, unregister_transient_overlay, v_flex,
 };
 
 use self::completion::CompletionState;
@@ -1417,8 +1418,7 @@ impl ComposerView {
 
         let check_now = now_ms();
 
-        if !self.is_running()
-            && self.session.phase != ChatPhase::Cancelling
+        if !self.session.phase.is_working()
             && let Some(live_check) = self.evaluate_cache_expiry_at(check_now)
             && live_check.expired
         {
@@ -1539,13 +1539,7 @@ impl ComposerView {
     }
 
     fn is_running(&self) -> bool {
-        matches!(
-            self.session.phase,
-            ChatPhase::Prompting
-                | ChatPhase::AwaitingPermission
-                | ChatPhase::Starting
-                | ChatPhase::Replaying
-        )
+        self.session.phase.can_cancel()
     }
 
     fn is_mode_locked(&self) -> bool {
@@ -1553,6 +1547,7 @@ impl ComposerView {
     }
 
     fn close_dropdown_presence(&mut self, cx: &mut Context<Self>) {
+        unregister_transient_overlay(cx.entity().entity_id(), cx);
         self.dropdown.close(
             OverlayMotion::POPOVER_EXIT_DURATION,
             |this| &mut this.dropdown,
@@ -1573,6 +1568,22 @@ impl ComposerView {
 
         if open {
             self.model_picker.update(cx, |p, cx| p.close(None, cx));
+            let entity = cx.entity();
+
+            let overlay_id = match target {
+                ActiveDropdown::Provider => SharedString::new_static("composer-provider-dropdown"),
+                ActiveDropdown::Mode => SharedString::new_static("composer-mode-dropdown"),
+            };
+
+            register_entity_overlay(
+                TransientOverlayKind::Dropdown,
+                overlay_id,
+                &entity,
+                |this: &Self| this.dropdown.is_open(),
+                |this: &mut Self, cx| this.close_dropdown(None, cx),
+                cx,
+            );
+
             self.dropdown.open(target, cx);
         } else if self
             .dropdown

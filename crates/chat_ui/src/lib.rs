@@ -1,15 +1,18 @@
 pub use nmd_ui::{ProviderAssets, ProviderIcon, ProviderLogo};
 
 pub use crate::agent_status::{
-    AgentStatusIcon, AgentVisualStatus, ContextUsageRing, resolve_agent_visual_status,
+    AgentStatusIcon, AgentVisualStatus, CONTEXT_USAGE_DANGER_THRESHOLD,
+    CONTEXT_USAGE_WARN_THRESHOLD, ContextUsageRing, context_usage_tone,
+    resolve_agent_visual_status,
 };
 pub use crate::artifact_card::{ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData};
 pub use crate::attachment_strip::{
     AttachmentIndexFn, AttachmentStripHandlers, AttachmentThumbnailRef, render_attachment_strip,
 };
 pub use crate::background_task_card::{
-    PreformattedInlineOutput, background_task_status_icon, background_task_status_label,
-    format_background_task_elapsed, is_background_task_active,
+    PreformattedInlineOutput, background_task_display_title, background_task_status_icon,
+    background_task_status_label, background_task_status_tone, format_background_task_elapsed,
+    is_background_task_active,
 };
 pub use crate::background_task_sheet::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent,

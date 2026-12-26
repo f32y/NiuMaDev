@@ -638,6 +638,7 @@
     "remote_lan_enable": "Listen on local network",
     "remote_lan_enable_desc": "Allow direct encrypted connections on your local network (WebSocket TCP + WebTransport UDP).",
     "remote_lan_port": "LAN port",
+    "remote_lan_port_invalid": "Invalid port (1-65535)",
     "remote_lan_announce": "Advertise via Bonjour / mDNS",
     "remote_lan_announce_desc": "Make this computer automatically discoverable on your local network.",
     "remote_lan_addresses": "Reachable LAN addresses",

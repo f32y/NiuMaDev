@@ -175,10 +175,6 @@ impl ShortcutsSettingsPanel {
         self.stop_recording(cx);
     }
 
-    pub fn has_active_submodal(&self) -> bool {
-        self.recording_action.is_some()
-    }
-
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         self.stop_recording(cx)
     }

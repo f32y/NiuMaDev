@@ -34,14 +34,6 @@ const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
     "read_media",
 ];
 
-fn is_active_tool_status(status: ToolCallStatus) -> bool {
-    matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress)
-}
-
-fn is_failed_or_cancelled(status: ToolCallStatus) -> bool {
-    matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_or_reuse_work_group(
     slice: &[TranscriptItem],
@@ -134,7 +126,7 @@ pub(super) fn build_or_reuse_work_group(
 
         let has_streaming_item = slice.iter().any(|item| match item {
             TranscriptItem::Thought(thought) => thought.streaming,
-            TranscriptItem::ToolCall(tool) => is_active_tool_status(tool.status),
+            TranscriptItem::ToolCall(tool) => tool.status.is_active(),
             _ => false,
         });
         let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
@@ -189,7 +181,7 @@ fn derive_focus_label(
                     continue;
                 }
 
-                if latest_active_tool.is_none() && is_active_tool_status(tool.status) {
+                if latest_active_tool.is_none() && tool.status.is_active() {
                     latest_active_tool = Some(tool);
                 }
             }
@@ -471,7 +463,7 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
     for group in groups {
         for step in &group.steps {
             match step {
-                WorkStep::Command { images, status, .. } if !is_failed_or_cancelled(*status) => {
+                WorkStep::Command { images, status, .. } if !status.is_failed() => {
                     push_blob_viewed_images(&mut out, &mut seen_blobs, images);
                 }
                 WorkStep::Read {
@@ -479,13 +471,13 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
                     display_name,
                     status,
                     ..
-                } if !is_failed_or_cancelled(*status) => {
+                } if !status.is_failed() => {
                     push_local_viewed_image(
                         &mut out,
                         &mut path_index,
                         path,
                         display_name.clone(),
-                        is_active_tool_status(*status),
+                        status.is_active(),
                     );
                 }
                 WorkStep::GenericTool {
@@ -493,9 +485,9 @@ fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGro
                     local_image_paths,
                     status,
                     ..
-                } if !is_failed_or_cancelled(*status) => {
+                } if !status.is_failed() => {
                     push_blob_viewed_images(&mut out, &mut seen_blobs, images);
-                    let pending = is_active_tool_status(*status);
+                    let pending = status.is_active();
 
                     for path in local_image_paths {
                         push_local_viewed_image(
@@ -522,7 +514,7 @@ fn collect_work_group_html_renders(slice: &[TranscriptItem]) -> Vec<HtmlRenderRe
         let TranscriptItem::ToolCall(tool) = item else {
             continue;
         };
-        if is_failed_or_cancelled(tool.status) {
+        if tool.status.is_failed() {
             continue;
         }
 

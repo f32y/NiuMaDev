@@ -1,17 +1,31 @@
-//! Unified tab-close and lifecycle action dispatch shared across all desktop shell surfaces.
+//! Unified tab-close, lifecycle, terminal control, bot, workspace, and side-chat action dispatch
+//! shared across all desktop shell surfaces.
 
-use gpui::{AnyWindowHandle, App, Entity, Window};
+use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, SharedString, Window};
 use nmd_app_core::{
     LifecycleEffect, LifecyclePlan, LifecycleRequest, TabCloseEffect, TabClosePlan, TabClosePrefs,
     TabCloseScope, ToastMessage, ToastSpec, WorkspaceTabRef, plan_lifecycle, plan_tab_close,
 };
-use nmd_base::id::ChatId;
+use nmd_base::id::{BotId, ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
+use nmd_protocol::bot::{BotRecordPatch, BotSummary};
+use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::WorkspaceConfig;
+use nmd_ui::ToastTone;
 
+use super::super::TerminalControlCommand;
+use super::super::workspace_view::chat_session_host::resolve_chat_provider;
 use super::AppActions;
 use super::confirm_bridge::{open_lifecycle_confirm, open_tab_close_confirm};
-use super::toast_bridge::{emit_err_toast, emit_err_toast_async, emit_ok_toast, emit_toast_async};
-use crate::app_state::{display_chat_title, terminal_display_title};
+use super::toast_bridge::{
+    emit_err_toast, emit_err_toast_async, emit_ok_toast, emit_toast, emit_toast_async,
+    resolve_toast_title,
+};
+use crate::app_runtime::AppRuntime;
+use crate::app_state::{
+    AppState, SideChatEntry, WorkspaceRemovalMode, display_chat_title, terminal_display_title,
+};
 
 /// Result of planning and dispatching a tab, drawer, or window close request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,6 +307,20 @@ impl AppActions<'_> {
                 self.store
                     .update(cx, |s, cx| s.resume_terminal(&terminal_id, cx));
             }
+            LifecycleEffect::ResetChat { chat_id } => {
+                match self.store.update(cx, |s, cx| s.reset_chat(&chat_id, cx)) {
+                    Ok(_) => {
+                        if let Some(workspace) = &self.workspace {
+                            workspace.update(cx, |ws, cx| {
+                                ws.finish_reset_chat(&chat_id, window, cx);
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        emit_err_toast(self.overlays, ToastMessage::ResetFailed, err, cx);
+                    }
+                }
+            }
             LifecycleEffect::HibernateWorkspaceTabs { workspace_id } => {
                 let count = self
                     .store
@@ -301,6 +329,34 @@ impl AppActions<'_> {
                 if count > 0 {
                     emit_ok_toast(self.overlays, ToastMessage::HibernatedAllTabs { count }, cx);
                 }
+            }
+            LifecycleEffect::DeleteChat { chat_id } => {
+                if let Err(err) = self.store.update(cx, |s, cx| s.delete_chat(&chat_id, cx)) {
+                    emit_err_toast(self.overlays, ToastMessage::DeleteFailed, err, cx);
+                }
+            }
+            LifecycleEffect::DeleteWorkspace {
+                workspace_id,
+                delete_data,
+            } => {
+                let mode = if delete_data {
+                    WorkspaceRemovalMode::DeleteWithData
+                } else {
+                    WorkspaceRemovalMode::RemoveOnly
+                };
+
+                if let Err(err) = self
+                    .store
+                    .update(cx, |s, cx| s.remove_workspace(&workspace_id, mode, cx))
+                {
+                    emit_err_toast(self.overlays, ToastMessage::RemoveWorkspaceFailed, err, cx);
+                }
+            }
+            LifecycleEffect::DeleteBot {
+                bot_id,
+                remove_home_dir,
+            } => {
+                self.delete_bot_async(bot_id, remove_home_dir, cx);
             }
             LifecycleEffect::DeleteSideChat {
                 parent_chat_id,
@@ -378,7 +434,198 @@ impl AppActions<'_> {
                 let win_handle = window.map(|win| win.window_handle());
                 self.fork_chat_async(chat_id, up_to_turn, false, focus_composer, win_handle, cx);
             }
+            LifecycleEffect::RewindTurn {
+                chat_id,
+                turn,
+                scope,
+            } => {
+                let win_handle = window.map(|win| win.window_handle());
+                self.rewind_turn_async(chat_id, turn, scope, win_handle, cx);
+            }
+            LifecycleEffect::SubmitCacheExpiredPrompt {
+                chat_id,
+                text,
+                attachments,
+                references,
+                steer,
+            } => {
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(cx, |ws, cx| {
+                        ws.submit_prompt_for_active_chat(
+                            Some(&chat_id),
+                            text,
+                            attachments,
+                            references,
+                            steer,
+                            window.as_deref(),
+                            cx,
+                        );
+                    });
+                }
+            }
         }
+    }
+
+    pub(crate) fn clear_terminal(&self, terminal_id: TerminalId, cx: &mut App) {
+        self.dispatch_terminal_control(TerminalControlCommand::Clear(terminal_id), cx);
+    }
+
+    pub(crate) fn restart_terminal(&self, terminal_id: TerminalId, cx: &mut App) {
+        self.dispatch_terminal_control(TerminalControlCommand::Restart(terminal_id), cx);
+    }
+
+    fn dispatch_terminal_control(&self, command: TerminalControlCommand, cx: &mut App) {
+        if let Some(workspace) = &self.workspace {
+            workspace.update(cx, |ws, cx| {
+                ws.execute_terminal_control(command, cx);
+            });
+        }
+    }
+
+    /// Adds a workspace directory via `AppState` and emits localized error (and optional success)
+    /// toasts.
+    pub(crate) fn add_workspace(
+        &self,
+        path: String,
+        name: Option<String>,
+        toast_on_success: bool,
+        cx: &mut App,
+    ) -> Result<WorkspaceConfig, String> {
+        match self
+            .store
+            .update(cx, |store, cx| store.add_workspace(path, name, cx))
+        {
+            Ok(workspace) => {
+                if toast_on_success {
+                    let mut spec = ToastSpec::ok(ToastMessage::WorkspaceAdded);
+                    spec.detail = Some(workspace.name.clone());
+                    emit_toast(self.overlays, spec, cx);
+                }
+
+                Ok(workspace)
+            }
+            Err(err) => {
+                let detail = err.to_string();
+                emit_err_toast(self.overlays, ToastMessage::WorkspaceInvalid, &detail, cx);
+                Err(detail)
+            }
+        }
+    }
+
+    /// Toggles a bot's paused flag in the runtime and reports save errors with a localized toast.
+    pub(crate) fn toggle_bot_paused(&self, bot_id: BotId, paused: bool, cx: &mut App) {
+        let runtime = self.store.read(cx).runtime().clone();
+        let patch = BotRecordPatch {
+            paused: Some(paused),
+            ..BotRecordPatch::default()
+        };
+        let fut = runtime.update_bot(bot_id, patch, cx);
+        let overlays = self.overlays.downgrade();
+
+        cx.spawn(async move |cx| {
+            if let Err(err) = fut.await {
+                emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
+            }
+        })
+        .detach();
+    }
+
+    /// Opens an existing chat for `summary` (unless `force_new`) or creates a new bot chat using
+    /// `resolve_chat_provider`.
+    pub(crate) fn open_or_create_bot_chat(
+        &self,
+        summary: &BotSummary,
+        force_new: bool,
+        open_panel: bool,
+        cx: &mut App,
+    ) {
+        let bot = summary.bot.clone();
+
+        if !force_new {
+            let existing_chat_id = {
+                let s = self.store.read(cx);
+
+                bot.home_chat_id
+                    .as_ref()
+                    .filter(|id| s.has_open_chat(id))
+                    .cloned()
+                    .or_else(|| {
+                        s.bot_chats(&bot.id)
+                            .first()
+                            .map(|chat| chat.chat_id.clone())
+                    })
+            };
+
+            if let Some(chat_id) = existing_chat_id {
+                self.store.update(cx, |store, cx| {
+                    store.select_chat(&chat_id, cx);
+                    if open_panel {
+                        store.open_bot_panel_tab(&chat_id, bot.id.clone(), cx);
+                    }
+                });
+
+                return;
+            }
+        }
+
+        let (runtime, provider) = resolve_chat_provider(self.store, &bot.provider_id, cx);
+
+        let Some(provider) = provider else {
+            emit_toast(
+                self.overlays,
+                ToastSpec::err(ToastMessage::BotProviderRequired, None),
+                cx,
+            );
+            return;
+        };
+
+        let set_home = bot.home_chat_id.is_none();
+        let title = (!force_new).then(|| bot.name.clone());
+
+        let create_fut = runtime.create_bot_chat(bot, provider, title, set_home, cx);
+        let store = self.store.downgrade();
+        let overlays = self.overlays.downgrade();
+
+        cx.spawn(async move |cx| match create_fut.await {
+            Ok(record) => {
+                let _ = store.update(cx, |store, cx| {
+                    store.upsert_bot_chat_summary(record, true, open_panel, cx);
+                });
+            }
+            Err(err) => {
+                emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
+            }
+        })
+        .detach();
+    }
+
+    /// Creates a side chat under `parent_chat_id`, running `on_ok` inside `window_handle` on
+    /// success or `on_err` plus a localized error toast on failure.
+    pub(crate) fn spawn_create_side_chat(
+        &self,
+        parent_chat_id: ChatId,
+        window_handle: AnyWindowHandle,
+        on_ok: impl FnOnce(SideChatEntry, &mut Window, &mut App) + 'static,
+        on_err: impl FnOnce(&mut AsyncApp) + 'static,
+        cx: &mut App,
+    ) {
+        let task = self
+            .store
+            .update(cx, |s, cx| s.create_side_chat(&parent_chat_id, None, cx));
+        let overlays = self.overlays.downgrade();
+
+        cx.spawn(async move |cx| match task.await {
+            Ok(entry) => {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    on_ok(entry, window, cx);
+                });
+            }
+            Err(err) => {
+                on_err(cx);
+                emit_err_toast_async(&overlays, ToastMessage::SideChatCreateFailed, err, cx);
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn fork_chat_async(
@@ -434,7 +681,91 @@ impl AppActions<'_> {
         .detach();
     }
 
-    fn focus_composer(&self, window: Option<&mut Window>, cx: &mut App) {
+    fn delete_bot_async(&self, bot_id: BotId, remove_home_dir: bool, cx: &mut App) {
+        let runtime = self.store.read(cx).runtime().clone();
+        let delete_fut = runtime.delete_bot(bot_id.clone(), remove_home_dir, cx);
+        let store_weak = self.store.downgrade();
+        let overlays_weak = self.overlays.downgrade();
+
+        cx.spawn(async move |cx| match delete_fut.await {
+            Ok(deleted_chat_ids) => {
+                let _ = store_weak.update(cx, |store, cx| {
+                    store.remove_deleted_bot_state(&bot_id, &deleted_chat_ids, cx);
+                });
+
+                emit_toast_async(&overlays_weak, ToastSpec::ok(ToastMessage::BotDeleted), cx);
+            }
+            Err(err) => {
+                emit_err_toast_async(&overlays_weak, ToastMessage::DeleteFailed, err, cx);
+            }
+        })
+        .detach();
+    }
+
+    fn rewind_turn_async(
+        &self,
+        chat_id: ChatId,
+        turn: u32,
+        scope: RewindScope,
+        window_handle: Option<AnyWindowHandle>,
+        cx: &mut App,
+    ) {
+        let Some((bridge, workspace_id, provider, is_side_chat)) =
+            resolve_rewind_context(self.store, &chat_id, cx)
+        else {
+            let detail = resolve_toast_title(&ToastMessage::RewindProviderNotFound, cx);
+
+            emit_toast(
+                self.overlays,
+                ToastSpec::err(ToastMessage::RewindFailed, Some(detail.to_string())),
+                cx,
+            );
+
+            return;
+        };
+
+        let overlays_weak = self.overlays.downgrade();
+        let workspace_weak = self.workspace.as_ref().map(Entity::downgrade);
+        let target_chat = chat_id.clone();
+
+        bridge.rewind_chat(
+            chat_id,
+            workspace_id,
+            provider,
+            turn,
+            scope,
+            cx,
+            move |result, async_cx| match result {
+                Ok(outcome) => {
+                    if let Some(draft) = outcome.restored_prompt.clone()
+                        && let (Some(win_handle), Some(ws_weak)) = (window_handle, workspace_weak)
+                    {
+                        let _ = async_cx.update_window(win_handle, |_, window, cx| {
+                            let _ = ws_weak.update(cx, |workspace, cx| {
+                                workspace.load_rewound_draft_for_chat(
+                                    &target_chat,
+                                    is_side_chat,
+                                    &draft,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        });
+                    }
+
+                    let _ = overlays_weak.update(async_cx, |o, cx| {
+                        let msg = format_rewind_success_toast(&outcome, cx);
+                        o.push_toast(ToastTone::Success, msg, None, cx);
+                    });
+                }
+                Err(err) => {
+                    emit_err_toast_async(&overlays_weak, ToastMessage::RewindFailed, err, async_cx);
+                }
+            },
+        );
+    }
+
+    pub(crate) fn focus_composer(&self, window: Option<&mut Window>, cx: &mut App) {
         let Some(workspace) = &self.workspace else {
             return;
         };
@@ -445,5 +776,53 @@ impl AppActions<'_> {
         } else {
             workspace.update(cx, |ws, cx| ws.schedule_focus_composer_on_interaction(cx));
         }
+    }
+}
+
+fn resolve_rewind_context(
+    store: &Entity<AppState>,
+    chat_id: &ChatId,
+    cx: &App,
+) -> Option<(AppRuntime, WorkspaceId, ProviderConfig, bool)> {
+    let state = store.read(cx);
+    let (workspace_id, provider_id, is_side_chat) = state.chat_workspace_and_provider(chat_id)?;
+    let provider = state.provider_by_id(&provider_id)?.clone();
+
+    Some((
+        state.runtime().clone(),
+        workspace_id,
+        provider,
+        is_side_chat,
+    ))
+}
+
+fn format_rewind_success_toast(outcome: &RewindChatOutcome, cx: &App) -> SharedString {
+    let turn = outcome.target_turn;
+    let file_count = outcome.files_changed.as_ref().map(Vec::len);
+
+    match outcome.scope {
+        RewindScope::ConversationOnly => tr!(cx, "chat.rewound_conversation_toast", turn = turn),
+        RewindScope::FilesOnly => match file_count {
+            Some(count) if count > 0 => {
+                tr!(
+                    cx,
+                    "chat.rewound_files_count_toast",
+                    count = count,
+                    turn = turn
+                )
+            }
+            _ => tr!(cx, "chat.rewound_files_toast", turn = turn),
+        },
+        RewindScope::ConversationAndFiles => match file_count {
+            Some(count) if count > 0 => {
+                tr!(
+                    cx,
+                    "chat.rewound_both_files_toast",
+                    turn = turn,
+                    count = count
+                )
+            }
+            _ => tr!(cx, "chat.rewound_both_toast", turn = turn),
+        },
     }
 }

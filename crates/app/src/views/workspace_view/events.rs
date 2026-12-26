@@ -4,18 +4,17 @@ use std::time::Duration;
 
 use anyhow::Error;
 use gpui::{App, Context, Window};
-use nmd_app_core::{
-    ArtifactProceedPlan, InteractionSurface, ToastMessage, ToastSpec, plan_artifact_proceed,
-};
+use nmd_app_core::{InteractionSurface, LifecycleRequest, ToastMessage, ToastSpec};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
-use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
+use nmd_protocol::chat::{ChatPhase, ViewSlots, is_thought_level_option_id};
 
 use super::super::app_actions::{
     AppActions, cancel_turn, copy_text_with_toast, emit_err_toast, emit_ok_toast, emit_toast,
-    handle_common_chat_view_event, reopen_async_question, runtime_err_toast_handler,
+    execute_artifact_proceed, handle_common_chat_view_event, reopen_async_question,
+    runtime_err_toast_handler,
 };
 use super::super::chat_stream::{prepend_history_page, spawn_load_older_history_page};
 use super::super::composer_view::ComposerEvent;
@@ -102,26 +101,24 @@ impl WorkspaceView {
                 title,
                 ..
             } => {
-                if let ArtifactProceedPlan::ApproveAndSubmit {
-                    chat_id,
-                    artifact_id,
-                    prompt_text,
-                    ..
-                } = plan_artifact_proceed(
+                let store = self.store.clone();
+                let mut pending = None;
+
+                execute_artifact_proceed(
+                    &store,
                     InteractionSurface::MainComposer,
                     chat_id.clone(),
-                    Some(artifact_id.to_string()),
-                    Some(title.as_ref()),
-                ) {
-                    self.store.read(cx).runtime().set_artifact_status(
-                        &chat_id,
-                        &artifact_id,
-                        ArtifactStatus::Approved,
-                        cx,
-                    );
+                    artifact_id.as_ref(),
+                    title.as_ref(),
+                    cx,
+                    |target_chat_id, prompt_text, _cx| {
+                        pending = Some((target_chat_id, prompt_text));
+                    },
+                );
 
+                if let Some((target_chat_id, prompt_text)) = pending {
                     self.submit_prompt_for_active_chat(
-                        Some(&chat_id),
+                        Some(&target_chat_id),
                         prompt_text,
                         Vec::new(),
                         Vec::new(),
@@ -162,17 +159,43 @@ impl WorkspaceView {
                 turn,
                 preview,
                 is_latest_turn,
-            } => self.overlays.update(cx, |o, cx| {
-                o.confirm_fork_turn(chat_id.clone(), *turn, preview.clone(), *is_latest_turn, cx)
-            }),
+            } => {
+                let store = self.store.clone();
+                let overlays = self.overlays.clone();
+                let workspace = cx.entity();
+
+                AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                    LifecycleRequest::ForkTurn {
+                        chat_id: chat_id.clone(),
+                        turn: *turn,
+                        preview: preview.as_ref().map(|p| p.to_string()),
+                        is_latest_turn: *is_latest_turn,
+                    },
+                    None,
+                    cx,
+                );
+            }
             ChatViewEvent::RewindTurn {
                 chat_id,
                 turn,
                 preview,
                 capabilities,
-            } => self.overlays.update(cx, |o, cx| {
-                o.confirm_rewind_turn(chat_id.clone(), *turn, preview.clone(), *capabilities, cx)
-            }),
+            } => {
+                let store = self.store.clone();
+                let overlays = self.overlays.clone();
+                let workspace = cx.entity();
+
+                AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                    LifecycleRequest::RewindTurn {
+                        chat_id: chat_id.clone(),
+                        turn: *turn,
+                        preview: preview.as_ref().map(|p| p.to_string()),
+                        capabilities: *capabilities,
+                    },
+                    None,
+                    cx,
+                );
+            }
             ChatViewEvent::LoadOlderHistory {
                 chat_id,
                 before_index,
@@ -277,8 +300,8 @@ impl WorkspaceView {
                                 .paste_command_without_executing(code.as_ref());
                             self.schedule_focus_terminal(summary.id, cx);
                         } else {
-                            self.terminal_pending_mut(&summary.id).pending_paste =
-                                Some(code.to_string());
+                            self.pending_terminal_pastes
+                                .insert(summary.id, code.to_string());
                         }
                     }
                     Err(err) => {
@@ -485,6 +508,44 @@ impl WorkspaceView {
         self.earlier_find_load_task = Some((task_chat, task));
     }
 
+    fn sync_open_sheets_from_slots(
+        &self,
+        chat_id: &ChatId,
+        slots: &ViewSlots,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((id, sheet, _)) = &self.subagent_sheet
+            && id == chat_id
+        {
+            sheet.clone().update(cx, |sheet, cx| {
+                sheet.sync_parent_slots(
+                    slots.subagents.clone().unwrap_or_default(),
+                    slots.pending_permissions.clone(),
+                    slots.pending_questions.clone().unwrap_or_default(),
+                    slots.pending_url_elicitations.clone().unwrap_or_default(),
+                    cx,
+                );
+            });
+        }
+
+        if let Some((id, sheet, _)) = &self.background_task_sheet
+            && id == chat_id
+        {
+            let task_id = sheet.read(cx).task_id().clone();
+
+            if let Some(task) = slots
+                .background_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|t| t.task_id == task_id)
+                .cloned()
+            {
+                sheet.clone().update(cx, |s, cx| s.sync_task(task, cx));
+            }
+        }
+    }
+
     fn handle_slots_changed(
         &mut self,
         chat_id: &ChatId,
@@ -495,6 +556,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(entry) = self.cached_views.get(chat_id) else {
+            if let Some(pane) = self.right_sidebar.read(cx).side_chat_view(chat_id, cx) {
+                let slots = pane.read(cx).slots().clone();
+                self.sync_open_sheets_from_slots(chat_id, &slots, cx);
+            }
             return;
         };
 
@@ -590,36 +655,7 @@ impl WorkspaceView {
             self.sync_composer_from_slots(&chat, is_live, &slots, plan_docked, cx);
         }
 
-        if let Some((id, sheet, _)) = &self.subagent_sheet
-            && id == chat_id
-        {
-            sheet.clone().update(cx, |sheet, cx| {
-                sheet.sync_parent_slots(
-                    slots.subagents.clone().unwrap_or_default(),
-                    slots.pending_permissions.clone(),
-                    slots.pending_questions.clone().unwrap_or_default(),
-                    slots.pending_url_elicitations.clone().unwrap_or_default(),
-                    cx,
-                );
-            });
-        }
-
-        if let Some((id, sheet, _)) = &self.background_task_sheet
-            && id == chat_id
-        {
-            let task_id = sheet.read(cx).task_id().clone();
-
-            if let Some(task) = slots
-                .background_tasks
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .find(|t| t.task_id == task_id)
-                .cloned()
-            {
-                sheet.clone().update(cx, |s, cx| s.sync_task(task, cx));
-            }
-        }
+        self.sync_open_sheets_from_slots(chat_id, &slots, cx);
 
         if is_active {
             self.sync_running_items_tray(
@@ -717,18 +753,23 @@ impl WorkspaceView {
                 if let Some(chat_id) = self.active_chat_id.clone()
                     && !self.overlays.read(cx).is_confirm_open()
                 {
-                    self.overlays.update(cx, |o, cx| {
-                        o.confirm_cache_expired_send(
+                    let store = self.store.clone();
+                    let overlays = self.overlays.clone();
+                    let workspace = cx.entity();
+
+                    AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                        LifecycleRequest::CacheExpiredSend {
                             chat_id,
-                            text.clone(),
-                            attachments.clone(),
-                            references.clone(),
-                            *steer,
-                            *elapsed_ms,
-                            *ttl_minutes,
-                            cx,
-                        );
-                    });
+                            text: text.clone(),
+                            attachments: attachments.clone(),
+                            references: references.clone(),
+                            steer: *steer,
+                            elapsed_ms: *elapsed_ms,
+                            ttl_minutes: *ttl_minutes,
+                        },
+                        Some(window),
+                        cx,
+                    );
                 }
             }
             ComposerEvent::ExecuteClientCommand(command) => {
@@ -970,25 +1011,15 @@ impl WorkspaceView {
                     return;
                 };
 
-                match self.store.update(cx, |s, cx| s.reset_chat(&chat_id, cx)) {
-                    Ok(_) => {
-                        self.cached_views.remove(&chat_id);
-                        self.chat_states.remove(&chat_id);
+                let store = self.store.clone();
+                let overlays = self.overlays.clone();
+                let workspace = cx.entity();
 
-                        if self
-                            .subagent_sheet
-                            .as_ref()
-                            .is_some_and(|(id, _, _)| id == &chat_id)
-                        {
-                            self.subagent_sheet = None;
-                        }
-
-                        self.clear_draft_and_focus_composer(window, cx);
-                    }
-                    Err(err) => {
-                        emit_err_toast(&self.overlays, ToastMessage::ResetFailed, err, cx);
-                    }
-                }
+                AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                    LifecycleRequest::ResetChat { chat_id },
+                    Some(window),
+                    cx,
+                );
             }
             ClientSlashCommand::Fork => {
                 let Some(chat_id) = self.active_chat_id.clone() else {

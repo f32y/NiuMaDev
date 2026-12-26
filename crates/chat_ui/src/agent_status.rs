@@ -5,9 +5,23 @@ use gpui::{
 };
 use nmd_protocol::chat::ChatFeedBucket;
 use nmd_ui::{
-    ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, PromptCaretIndicator,
+    ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, PromptCaretIndicator, UiTone,
     UnreadPingDot, center_box, render_status_dot_ring,
 };
+
+pub const CONTEXT_USAGE_WARN_THRESHOLD: f32 = 0.65;
+pub const CONTEXT_USAGE_DANGER_THRESHOLD: f32 = 0.85;
+
+/// Maps a normalized context usage ratio (`0.0..=1.0`) to its semantic warning/danger tone.
+pub fn context_usage_tone(ratio: f32) -> UiTone {
+    if ratio >= CONTEXT_USAGE_DANGER_THRESHOLD {
+        UiTone::Danger
+    } else if ratio >= CONTEXT_USAGE_WARN_THRESHOLD {
+        UiTone::Warn
+    } else {
+        UiTone::Accent
+    }
+}
 
 /// Unified visual state for sessions, subagents, and background tasks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -215,7 +229,7 @@ impl RenderOnce for ContextUsageRing {
         ProgressRing::new(self.ratio)
             .size(self.size)
             .stroke_width(self.stroke_width)
-            .threshold_tones(0.65, 0.85)
+            .threshold_tones(CONTEXT_USAGE_WARN_THRESHOLD, CONTEXT_USAGE_DANGER_THRESHOLD)
             .track_color(cx.theme().border_strong)
     }
 }

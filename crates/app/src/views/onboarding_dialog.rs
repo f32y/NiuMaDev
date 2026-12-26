@@ -21,11 +21,12 @@ use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ProviderIcon, ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner,
-    StyledExt, ToastTone, ToggleSwitch, UiSize, UiTone, center_box, h_between, h_between_gap,
-    h_stack, text_el, tooltip_text, trunc_text, v_flex, v_stack,
+    StyledExt, ToggleSwitch, UiSize, UiTone, center_box, h_between, h_between_gap, h_stack,
+    text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
+use super::app_actions::AppActions;
 use super::settings_helpers::{observe_active_theme_locale, refresh_provider_models_silently};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_state::AppState;
@@ -644,20 +645,12 @@ impl OnboardingDialog {
             };
 
             let _ = cx.update(|_window, cx| {
-                let result = store.update(cx, |store, cx| {
-                    store.add_workspace(chosen.to_string_lossy().into_owned(), None, cx)
-                });
-
-                if let Err(err) = result {
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "workspace.add"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
+                let _ = AppActions::new(&store, &overlays).add_workspace(
+                    chosen.to_string_lossy().into_owned(),
+                    None,
+                    false,
+                    cx,
+                );
 
                 let _ = this.update(cx, |_this, cx| cx.notify());
             });

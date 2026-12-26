@@ -16,7 +16,7 @@ use nmd_terminal::{find_terminal_profile, resolve_effective_default_profile};
 use super::AppState;
 use super::models::{
     ActiveSurface, ChatSummary, FeedBadgeCounts, TerminalRuntimeState, TerminalSummary,
-    count_closable_workspace_tabs, terminal_display_title,
+    count_closable_workspace_tabs, count_hibernatable_workspace_tabs, terminal_display_title,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +93,10 @@ impl SidebarSlice {
     pub fn closable_tab_count(&self, workspace_id: &WorkspaceId) -> usize {
         count_closable_workspace_tabs(workspace_id, &self.chats, &self.terminals)
     }
+
+    pub fn hibernatable_tab_count(&self, workspace_id: &WorkspaceId) -> usize {
+        count_hibernatable_workspace_tabs(workspace_id, &self.chats, &self.terminals)
+    }
 }
 
 /// Narrow projection observed by `WorkspaceView` so background chat/terminal status updates cause zero redraws.
@@ -152,10 +156,11 @@ impl AppState {
         let (active_terminal_display_title, active_terminal_profile_icon) =
             active_terminal.map_or((None, None), |term| {
                 let merged = self.merged_terminal_profiles();
-                let title = terminal_display_title(term, &merged, "Terminal");
+                let resolved = terminal_display_title(term, &merged, "");
+                let title = (!resolved.trim().is_empty()).then_some(resolved);
                 let icon =
                     find_terminal_profile(&merged, term.profile_id.as_deref()).map(|p| p.icon);
-                (Some(title), icon)
+                (title, icon)
             });
 
         TopbarSlice {
@@ -174,8 +179,8 @@ impl AppState {
                 .is_some_and(|chat| self.is_right_panel_open(&chat.chat_id)),
             active_terminal: active_terminal.map(|t| TopbarTerminalSummary {
                 id: t.id.clone(),
-                hibernated: t.hibernated,
-                state: t.state,
+                hibernated: t.is_hibernated(),
+                state: t.state.clone(),
                 cols: t.cols,
                 rows: t.rows,
                 uses_conpty: t.uses_conpty,

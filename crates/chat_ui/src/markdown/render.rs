@@ -63,14 +63,12 @@ pub struct MarkdownRenderContext<'a> {
     pub auto_load_external_images: bool,
     pub message_image_gallery: Option<Rc<[ImageGalleryItem]>>,
     pub(crate) resolved_markdown_images: Option<&'a FxHashMap<usize, ResolvedMarkdownImage>>,
-    pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub table_col_widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeBinding<'a, TranscriptItemId>>,
     pub stable_block_count: usize,
     pub on_copy_code: Option<CodeBlockActionHandler>,
-    pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
     pub on_toggle_markdown_view: Option<CodeBlockActionHandler>,
     pub on_resize_table_columns: Option<TableColResizeHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
@@ -90,21 +88,9 @@ pub struct MarkdownRenderContext<'a> {
 }
 
 impl<'a> MarkdownRenderContext<'a> {
-    fn has_view_toggle(&self, key: &SharedString) -> bool {
-        self.markdown_view_toggles
-            .is_some_and(|set| set.contains(key))
-    }
-
-    fn is_code_block_wrapped(&self, block_key: &SharedString) -> bool {
-        !self.has_view_toggle(block_key)
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_empty(
-        row_key: &'a str,
-        expanded_code_blocks: &'a HashSet<SharedString>,
-        stable_block_count: usize,
-    ) -> Self {
+    /// Creates a minimal Markdown render context for `row_key`, ready to attach optional toggles,
+    /// links, selection, image galleries, and preview handlers via builder methods.
+    pub fn new(row_key: &'a str, stable_block_count: usize) -> Self {
         Self {
             row_key,
             workspace_root: None,
@@ -113,14 +99,12 @@ impl<'a> MarkdownRenderContext<'a> {
             auto_load_external_images: false,
             message_image_gallery: None,
             resolved_markdown_images: None,
-            expanded_code_blocks,
             markdown_view_toggles: None,
             table_col_widths: None,
             selection: None,
             stream_fade: None,
             stable_block_count,
             on_copy_code: None,
-            on_toggle_code_expand: None,
             on_toggle_markdown_view: None,
             on_resize_table_columns: None,
             on_open_image: None,
@@ -132,6 +116,128 @@ impl<'a> MarkdownRenderContext<'a> {
             on_html_preview_action: None,
         }
     }
+
+    pub fn workspace_root(mut self, workspace_root: Option<&'a str>) -> Self {
+        self.workspace_root = workspace_root;
+        self
+    }
+
+    pub fn local_media_epoch(mut self, epoch: u64) -> Self {
+        self.local_media_epoch = epoch;
+        self
+    }
+
+    pub fn allow_local_file_images(mut self, allow: bool) -> Self {
+        self.allow_local_file_images = allow;
+        self
+    }
+
+    pub fn auto_load_external_images(mut self, auto_load: bool) -> Self {
+        self.auto_load_external_images = auto_load;
+        self
+    }
+
+    pub(crate) fn message_images(
+        mut self,
+        gallery: Option<Rc<[ImageGalleryItem]>>,
+        resolved: Option<&'a FxHashMap<usize, ResolvedMarkdownImage>>,
+    ) -> Self {
+        self.message_image_gallery = gallery;
+        self.resolved_markdown_images = resolved;
+        self
+    }
+
+    pub fn view_toggles(
+        mut self,
+        toggles: Option<&'a HashSet<SharedString>>,
+        on_toggle: Option<CodeBlockActionHandler>,
+    ) -> Self {
+        self.markdown_view_toggles = toggles;
+        self.on_toggle_markdown_view = on_toggle;
+        self
+    }
+
+    pub fn table_columns(
+        mut self,
+        widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
+        on_resize: Option<TableColResizeHandler>,
+    ) -> Self {
+        self.table_col_widths = widths;
+        self.on_resize_table_columns = on_resize;
+        self
+    }
+
+    pub fn selection(mut self, selection: Option<&'a SelectionRenderContext<'a>>) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    pub fn stream_fade(mut self, fade: Option<StreamFadeBinding<'a, TranscriptItemId>>) -> Self {
+        self.stream_fade = fade;
+        self
+    }
+
+    pub fn on_copy_code(mut self, handler: Option<CodeBlockActionHandler>) -> Self {
+        self.on_copy_code = handler;
+        self
+    }
+
+    pub fn on_open_url(mut self, handler: Option<CodeBlockActionHandler>) -> Self {
+        self.on_open_url = handler;
+        self
+    }
+
+    pub fn on_open_file(mut self, handler: Option<CodeBlockActionHandler>) -> Self {
+        self.on_open_file = handler;
+        self
+    }
+
+    pub fn image_handlers(
+        mut self,
+        on_open: Option<ImageOpenHandler>,
+        on_context_menu: Option<ImageContextMenuHandler>,
+    ) -> Self {
+        self.on_open_image = on_open;
+        self.on_image_context_menu = on_context_menu;
+        self
+    }
+
+    pub fn on_open_mermaid(mut self, handler: Option<MermaidOpenHandler>) -> Self {
+        self.on_open_mermaid = handler;
+        self
+    }
+
+    pub fn html_preview(
+        mut self,
+        owner: Option<EntityId>,
+        on_action: Option<HtmlPreviewActionHandler>,
+    ) -> Self {
+        self.html_preview_owner = owner;
+        self.on_html_preview_action = on_action;
+        self
+    }
+
+    fn has_view_toggle(&self, key: &SharedString) -> bool {
+        self.markdown_view_toggles
+            .is_some_and(|set| set.contains(key))
+    }
+
+    fn is_code_block_wrapped(&self, wrap_key: &SharedString) -> bool {
+        !self.has_view_toggle(wrap_key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_empty(
+        row_key: &'a str,
+        markdown_view_toggles: &'a HashSet<SharedString>,
+        stable_block_count: usize,
+    ) -> Self {
+        Self::new(row_key, stable_block_count).view_toggles(Some(markdown_view_toggles), None)
+    }
+}
+
+fn code_block_wrap_key(row_key: &str, block_idx: usize) -> SharedString {
+    SharedString::from(format!("{row_key}-code-wrap-{block_idx}"))
 }
 
 /// Asynchronous asset queues populated during a single Markdown render pass.
@@ -761,6 +867,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
     fn render_code_block(&mut self, input: CodeBlockInput<'_, 'ctx>) -> AnyElement {
         let block_key = code_block_key(self.ctx.row_key, input.block_idx);
+        let wrap_key = code_block_wrap_key(self.ctx.row_key, input.block_idx);
         let label = input
             .language
             .cloned()
@@ -769,7 +876,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         let right = self.code_actions(
             self.wrap_btn(
                 SharedString::from(format!("{block_key}-wrap")),
-                block_key.clone(),
+                wrap_key,
                 false,
             ),
             self.copy_btn(
@@ -899,7 +1006,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
         let wrap_btn = self.wrap_btn(
             SharedString::from(format!("{code_key}-wrap")),
-            code_key,
+            code_block_wrap_key(self.ctx.row_key, block_idx),
             false,
         );
         right = right.child(self.code_actions(wrap_btn, copy_btn));
@@ -996,7 +1103,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         if show_code
             && let Some(wrap_btn) = self.wrap_btn(
                 SharedString::from(format!("{block_key}-wrap")),
-                code_block_key(self.ctx.row_key, block_idx),
+                code_block_wrap_key(self.ctx.row_key, block_idx),
                 true,
             )
         {
@@ -1161,7 +1268,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
             if let Some(wrap_btn) = self.wrap_btn(
                 SharedString::from(format!("{block_key}-wrap")),
-                code_block_key(self.ctx.row_key, block_idx),
+                code_block_wrap_key(self.ctx.row_key, block_idx),
                 true,
             ) {
                 right = right.child(wrap_btn);
@@ -1329,7 +1436,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         let actions = self.code_actions(
             self.wrap_btn(
                 SharedString::from(format!("{block_key}-fallback-wrap")),
-                code_block_key(self.ctx.row_key, input.block_idx),
+                code_block_wrap_key(self.ctx.row_key, input.block_idx),
                 true,
             ),
             self.copy_btn(
@@ -1692,8 +1799,9 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         scroll_id_suffix: &str,
     ) -> CodeBodySection {
         let block_key = code_block_key(self.ctx.row_key, input.block_idx);
-        let is_expanded = self.ctx.expanded_code_blocks.contains(&block_key);
-        let is_wrapped = self.ctx.is_code_block_wrapped(&block_key);
+        let wrap_key = code_block_wrap_key(self.ctx.row_key, input.block_idx);
+        let is_expanded = self.ctx.has_view_toggle(&block_key);
+        let is_wrapped = self.ctx.is_code_block_wrapped(&wrap_key);
         let code_font_size = self.theme.typography.code_font_size;
 
         let slice = resolve_visible_code_slice(
@@ -1822,7 +1930,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
             .hover(move |s| s.bg(hover_bg))
             .child(toggle_label);
 
-        if let Some(on_toggle) = self.ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
+        if let Some(on_toggle) = self.ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
             footer_el = footer_el.on_click(move |_event: &ClickEvent, window, cx| {
                 on_toggle(toggle_key.clone(), window, cx);
             });
@@ -1845,7 +1953,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", self.ctx.row_key));
         let table_key = table_block_key(self.ctx.row_key, block_idx);
         let debug_id = table_key.to_string();
-        let is_expanded = self.ctx.expanded_code_blocks.contains(&table_key);
+        let is_expanded = self.ctx.has_view_toggle(&table_key);
 
         let hidden_rows = if !is_expanded {
             rows.len().saturating_sub(INITIAL_VISIBLE_TABLE_ROWS)
@@ -2406,7 +2514,6 @@ mod tests {
         renders: Rc<Cell<usize>>,
         queued_mermaid: Arc<Mutex<usize>>,
         queued_math: Arc<Mutex<usize>>,
-        expanded: HashSet<SharedString>,
         toggles: HashSet<SharedString>,
     }
 
@@ -2419,9 +2526,8 @@ mod tests {
             let mut mermaid = Vec::new();
             let mut math = Vec::new();
 
-            let mut ctx = MarkdownRenderContext::test_empty("r", &self.expanded, self.blocks.len());
-            ctx.markdown_view_toggles = Some(&self.toggles);
-            ctx.on_copy_code = Some(Rc::new(move |text, _, _| copied.lock().push(text)));
+            let mut ctx = MarkdownRenderContext::test_empty("r", &self.toggles, self.blocks.len())
+                .on_copy_code(Some(Rc::new(move |text, _, _| copied.lock().push(text))));
 
             if self.allow_html_preview {
                 ctx.html_preview_owner = Some(cx.entity().entity_id());
@@ -2495,7 +2601,6 @@ mod tests {
                 renders,
                 queued_mermaid,
                 queued_math,
-                expanded: HashSet::new(),
                 toggles: HashSet::new(),
             }
         });

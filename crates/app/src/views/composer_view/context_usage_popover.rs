@@ -10,20 +10,20 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    px, relative,
+    px,
 };
 #[cfg(test)]
 use gpui::{Bounds, point};
 use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms};
-use nmd_chat_ui::ContextUsageRing;
+use nmd_chat_ui::{ContextUsageRing, context_usage_tone};
 use nmd_i18n::{ActiveLocale, UiLocale, tr};
 use nmd_protocol::chat::{
     ChatSessionStats, ContextComposition, ContextSegment, ContextUsage, ContextUsageScope,
     TokenUsageBreakdown,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, RenderCounter, ScrollArea, StyledExt, Theme,
-    h_between_gap, h_flex, h_stack, hover_popover_card, shrink0_text, text_el, v_stack,
+    ActiveTheme, HoverPopoverController, ProgressBar, RenderCounter, ScrollArea, StyledExt, Theme,
+    UiTone, h_between_gap, h_flex, h_stack, hover_popover_card, shrink0_text, text_el, v_stack,
     wrap_hover_popover,
 };
 
@@ -33,8 +33,6 @@ const POPOVER_BORDER_TOTAL_PX: f32 = 2.0;
 const POPOVER_MIN_HEIGHT_PX: f32 = 120.0;
 const HOVER_OPEN_DELAY: Duration = Duration::from_millis(200);
 const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(140);
-const WARN_THRESHOLD: f32 = 0.65;
-const DANGER_THRESHOLD: f32 = 0.85;
 
 fn popover_max_content_height(viewport_height: Pixels) -> Pixels {
     let chrome = px(POPOVER_VIEWPORT_MARGIN_PX * 2.0 + POPOVER_BORDER_TOTAL_PX);
@@ -177,12 +175,8 @@ impl ContextUsagePopover {
     ) -> AnyElement {
         let theme = cx.theme();
         let ratio = usage.used_ratio();
-
-        let accent_tone = match ratio {
-            Some(r) if r >= DANGER_THRESHOLD => theme.danger,
-            Some(r) if r >= WARN_THRESHOLD => theme.warn,
-            _ => theme.accent,
-        };
+        let usage_tone = ratio.map_or(UiTone::Accent, context_usage_tone);
+        let accent_tone = usage_tone.color(theme);
 
         let capacity_label = match usage.max_tokens() {
             Some(max_tokens) => format!(
@@ -229,21 +223,7 @@ impl ContextUsagePopover {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .when_some(ratio, |el, ratio| {
-                el.child(
-                    div()
-                        .w_full()
-                        .h(px(4.0))
-                        .rounded_full()
-                        .bg(theme.border_subtle)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(ratio))
-                                .rounded_full()
-                                .bg(accent_tone),
-                        ),
-                )
+                el.child(ProgressBar::new(ratio).tone(usage_tone).height(4.0))
             });
 
         let mut content = ScrollArea::keyed("composer-context-usage-popover-body")

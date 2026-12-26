@@ -1,9 +1,6 @@
 //! Pure chat activity summary derivation from [`ViewSlots`].
 
-use nmd_protocol::chat::{
-    PermissionOptionType, ViewSlots, derive_view_slots_activity, is_client_mcp_approval_option_id,
-    question_prompt_title,
-};
+use nmd_protocol::chat::{ViewSlots, derive_view_slots_activity, question_prompt_title};
 
 use crate::app_state::ChatActivitySummary;
 
@@ -19,40 +16,14 @@ pub(super) fn derive_chat_activity(
         pending_blocker_detail,
         pending_permission_request_id,
         pending_approve_option_id,
-        pending_deny_option_id,
+        pending_deny_decision,
     ) = if let Some(perm) = slots.pending_permissions.first() {
-        let approve_opt = perm
-            .options
-            .iter()
-            .find(|o| {
-                o.option_type == PermissionOptionType::AllowOnce
-                    && !is_client_mcp_approval_option_id(&o.option_id)
-            })
-            .or_else(|| {
-                perm.options.iter().find(|o| {
-                    o.option_type == PermissionOptionType::AllowAlways
-                        && !is_client_mcp_approval_option_id(&o.option_id)
-                })
-            })
-            .map(|o| o.option_id.clone());
-
-        let deny_opt = perm
-            .options
-            .iter()
-            .find(|o| {
-                matches!(
-                    o.option_type,
-                    PermissionOptionType::RejectOnce | PermissionOptionType::RejectAlways
-                )
-            })
-            .map(|o| o.option_id.clone());
-
         (
             Some(perm.title.clone()),
             perm.raw_input_preview.clone(),
             Some(perm.permission_request_id.clone()),
-            approve_opt,
-            deny_opt,
+            perm.quick_approve_option_id().map(str::to_string),
+            Some(perm.quick_deny_decision()),
         )
     } else if let Some(question) = slots.first_blocking_question() {
         (
@@ -94,7 +65,7 @@ pub(super) fn derive_chat_activity(
         pending_blocker_detail,
         pending_permission_request_id,
         pending_approve_option_id,
-        pending_deny_option_id,
+        pending_deny_decision,
         changed_files,
     }
 }

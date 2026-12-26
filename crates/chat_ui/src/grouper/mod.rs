@@ -31,8 +31,8 @@ use nmd_chat_core::{
     truncate_preview_text,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus,
-    ToolDiff, TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
+    AssistantMessageItem, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem, ToolDiff,
+    TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1477,10 +1477,7 @@ impl TranscriptGrouper {
                                 footer.has_streaming = true;
                             }
                             TranscriptItem::ToolCall(tool) => {
-                                if matches!(
-                                    tool.status,
-                                    ToolCallStatus::Pending | ToolCallStatus::InProgress
-                                ) {
+                                if tool.status.is_active() {
                                     footer.has_streaming = true;
                                 }
 

@@ -373,6 +373,237 @@ pub fn detect_terminal_scheme_appearance(background_hex: &str) -> ThemeAppearanc
     }
 }
 
+pub fn truncate_terminal_profile_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .take(TERMINAL_PROFILE_NAME_MAX_LEN)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalProfileValidationError {
+    EmptyName,
+    EmptyCommand,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn validate_terminal_profile_fields<'a>(
+    id: &TerminalProfileId,
+    source: TerminalProfileSource,
+    name: &str,
+    command: &str,
+    args: Vec<String>,
+    cwd: &str,
+    icon: TerminalProfileIcon,
+    color_scheme_id: Option<String>,
+    hidden: bool,
+    env_pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<TerminalProfile, TerminalProfileValidationError> {
+    let raw_name = name.trim();
+
+    if raw_name.is_empty() {
+        return Err(TerminalProfileValidationError::EmptyName);
+    }
+
+    let raw_command = command.trim();
+
+    if raw_command.is_empty() {
+        return Err(TerminalProfileValidationError::EmptyCommand);
+    }
+
+    let raw_cwd = cwd.trim();
+    let mut env = BTreeMap::new();
+
+    for (key, value) in env_pairs {
+        let key = key.trim();
+        if !key.is_empty() {
+            env.insert(key.to_string(), value.to_string());
+        }
+    }
+
+    Ok(TerminalProfile {
+        id: id.clone(),
+        name: truncate_terminal_profile_name(raw_name),
+        command: raw_command.to_string(),
+        args,
+        starting_directory: (!raw_cwd.is_empty()).then(|| raw_cwd.to_string()),
+        env,
+        icon,
+        hidden,
+        source,
+        color_scheme_id,
+    })
+}
+
+pub fn upsert_terminal_profile(
+    prefs: &TerminalPreferences,
+    profile: TerminalProfile,
+) -> TerminalPreferencesPatch {
+    let mut profiles = prefs.profiles.clone();
+
+    if let Some(slot) = profiles
+        .iter_mut()
+        .find(|existing| existing.id == profile.id)
+    {
+        *slot = profile;
+    } else {
+        profiles.push(profile);
+    }
+
+    TerminalPreferencesPatch {
+        profiles: Some(profiles),
+        ..TerminalPreferencesPatch::default()
+    }
+}
+
+pub fn delete_terminal_profile(
+    prefs: &TerminalPreferences,
+    profile_id: &TerminalProfileId,
+) -> Option<TerminalPreferencesPatch> {
+    let mut profiles = prefs.profiles.clone();
+    let before = profiles.len();
+    profiles.retain(|p| &p.id != profile_id);
+    let clearing_default = prefs.default_profile_id.as_ref() == Some(profile_id);
+
+    if profiles.len() == before && !clearing_default {
+        return None;
+    }
+
+    Some(TerminalPreferencesPatch {
+        profiles: (profiles.len() != before).then_some(profiles),
+        default_profile_id: FieldPatch::clear_if(clearing_default),
+        ..TerminalPreferencesPatch::default()
+    })
+}
+
+pub fn duplicate_terminal_profile(
+    prefs: &TerminalPreferences,
+    source: &TerminalProfile,
+    new_id: TerminalProfileId,
+) -> (TerminalProfile, TerminalPreferencesPatch) {
+    let mut cloned = source.clone();
+    cloned.id = new_id;
+    cloned.source = TerminalProfileSource::Custom;
+    cloned.name = truncate_terminal_profile_name(&format!("{} (Copy)", cloned.name));
+    let patch = upsert_terminal_profile(prefs, cloned.clone());
+    (cloned, patch)
+}
+
+pub fn reset_detected_terminal_profile(
+    prefs: &TerminalPreferences,
+    profile_id: &TerminalProfileId,
+) -> Option<TerminalPreferencesPatch> {
+    let mut profiles = prefs.profiles.clone();
+    let before = profiles.len();
+    profiles.retain(|p| &p.id != profile_id);
+
+    (profiles.len() != before).then_some(TerminalPreferencesPatch {
+        profiles: Some(profiles),
+        ..TerminalPreferencesPatch::default()
+    })
+}
+
+pub fn upsert_terminal_color_scheme(
+    prefs: &TerminalPreferences,
+    scheme: TerminalColorScheme,
+    activate_if_new: bool,
+) -> TerminalPreferencesPatch {
+    let mut schemes = prefs.color_schemes.clone();
+
+    let existed = if let Some(slot) = schemes.iter_mut().find(|existing| existing.id == scheme.id) {
+        *slot = scheme.clone();
+        true
+    } else {
+        schemes.push(scheme.clone());
+        false
+    };
+
+    let (light_scheme_id, dark_scheme_id) = if activate_if_new && !existed {
+        match scheme.appearance {
+            ThemeAppearance::Light => (Some(scheme.id), None),
+            ThemeAppearance::Dark => (None, Some(scheme.id)),
+        }
+    } else {
+        (None, None)
+    };
+
+    TerminalPreferencesPatch {
+        color_schemes: Some(schemes),
+        light_scheme_id,
+        dark_scheme_id,
+        ..TerminalPreferencesPatch::default()
+    }
+}
+
+pub fn import_terminal_color_schemes(
+    prefs: &TerminalPreferences,
+    imported: Vec<TerminalColorScheme>,
+) -> TerminalPreferencesPatch {
+    let mut schemes = prefs.color_schemes.clone();
+    let mut last_light = None;
+    let mut last_dark = None;
+
+    for scheme in imported {
+        match scheme.appearance {
+            ThemeAppearance::Light => last_light = Some(scheme.id.clone()),
+            ThemeAppearance::Dark => last_dark = Some(scheme.id.clone()),
+        }
+
+        if let Some(slot) = schemes.iter_mut().find(|existing| existing.id == scheme.id) {
+            *slot = scheme;
+        } else {
+            schemes.push(scheme);
+        }
+    }
+
+    TerminalPreferencesPatch {
+        color_schemes: Some(schemes),
+        light_scheme_id: last_light,
+        dark_scheme_id: last_dark,
+        ..TerminalPreferencesPatch::default()
+    }
+}
+
+pub fn delete_terminal_color_scheme(
+    prefs: &TerminalPreferences,
+    scheme_id: &str,
+) -> Option<TerminalPreferencesPatch> {
+    let mut schemes = prefs.color_schemes.clone();
+    let before = schemes.len();
+    schemes.retain(|scheme| scheme.id != scheme_id);
+
+    let light_scheme_id =
+        (prefs.light_scheme_id == scheme_id).then(|| TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
+    let dark_scheme_id =
+        (prefs.dark_scheme_id == scheme_id).then(|| TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
+
+    let mut profiles = prefs.profiles.clone();
+    let mut profiles_changed = false;
+
+    for profile in &mut profiles {
+        if profile.color_scheme_id.as_deref() == Some(scheme_id) {
+            profile.color_scheme_id = None;
+            profiles_changed = true;
+        }
+    }
+
+    if schemes.len() == before
+        && light_scheme_id.is_none()
+        && dark_scheme_id.is_none()
+        && !profiles_changed
+    {
+        return None;
+    }
+
+    Some(TerminalPreferencesPatch {
+        color_schemes: Some(schemes),
+        light_scheme_id,
+        dark_scheme_id,
+        profiles: profiles_changed.then_some(profiles),
+        ..TerminalPreferencesPatch::default()
+    })
+}
+
 fn default_terminal_font_size() -> u8 {
     TERMINAL_FONT_SIZE_DEFAULT
 }
@@ -452,5 +683,133 @@ mod tests {
         );
         assert_eq!(clamp_terminal_line_height(0.5), TERMINAL_LINE_HEIGHT_MIN);
         assert_eq!(clamp_terminal_line_height(3.0), TERMINAL_LINE_HEIGHT_MAX);
+    }
+
+    fn sample_scheme(id: &str, appearance: ThemeAppearance) -> TerminalColorScheme {
+        use std::array;
+
+        TerminalColorScheme::from_ansi_palette(
+            id.to_string(),
+            format!("Scheme {id}"),
+            appearance,
+            TerminalColorSchemeSource::Custom,
+            "#111111".to_string(),
+            "#eeeeee".to_string(),
+            "#ffffff".to_string(),
+            "#333333".to_string(),
+            array::from_fn(|_| "#000000".to_string()),
+        )
+    }
+
+    #[test]
+    fn terminal_profile_validation_and_crud_work_end_to_end() {
+        let id = TerminalProfileId::from("custom-zsh");
+
+        assert_eq!(
+            validate_terminal_profile_fields(
+                &id,
+                TerminalProfileSource::Custom,
+                "   ",
+                "/bin/zsh",
+                vec![],
+                "",
+                TerminalProfileIcon::Zsh,
+                None,
+                false,
+                [],
+            ),
+            Err(TerminalProfileValidationError::EmptyName)
+        );
+        assert_eq!(
+            validate_terminal_profile_fields(
+                &id,
+                TerminalProfileSource::Custom,
+                "Zsh",
+                "   ",
+                vec![],
+                "",
+                TerminalProfileIcon::Zsh,
+                None,
+                false,
+                [],
+            ),
+            Err(TerminalProfileValidationError::EmptyCommand)
+        );
+
+        let profile = validate_terminal_profile_fields(
+            &id,
+            TerminalProfileSource::Custom,
+            "  My Zsh  ",
+            " /bin/zsh ",
+            vec!["-l".to_string()],
+            " /tmp ",
+            TerminalProfileIcon::Zsh,
+            Some("custom-dark".to_string()),
+            false,
+            [("FOO", "bar"), ("   ", "ignored")],
+        )
+        .expect("valid profile");
+
+        assert_eq!(profile.name, "My Zsh");
+        assert_eq!(profile.command, "/bin/zsh");
+        assert_eq!(profile.starting_directory.as_deref(), Some("/tmp"));
+        assert_eq!(profile.env.len(), 1);
+        assert_eq!(profile.env.get("FOO").map(String::as_str), Some("bar"));
+
+        let mut prefs = TerminalPreferences::default();
+        prefs.apply_patch(upsert_terminal_profile(&prefs, profile.clone()));
+        assert_eq!(prefs.profiles.len(), 1);
+
+        let (dup, dup_patch) =
+            duplicate_terminal_profile(&prefs, &profile, TerminalProfileId::from("custom-copy"));
+        assert_eq!(dup.name, "My Zsh (Copy)");
+        assert_eq!(dup.source, TerminalProfileSource::Custom);
+        prefs.apply_patch(dup_patch);
+        assert_eq!(prefs.profiles.len(), 2);
+
+        prefs.default_profile_id = Some(id.clone());
+        let del_patch = delete_terminal_profile(&prefs, &id).expect("delete patch");
+        prefs.apply_patch(del_patch);
+        assert_eq!(prefs.profiles.len(), 1);
+        assert_eq!(prefs.default_profile_id, None);
+
+        let detected_id = TerminalProfileId::from("detected-bash");
+        let mut detected_override = profile;
+        detected_override.id = detected_id.clone();
+        detected_override.source = TerminalProfileSource::Detected;
+        prefs.apply_patch(upsert_terminal_profile(&prefs, detected_override));
+        let reset_patch =
+            reset_detected_terminal_profile(&prefs, &detected_id).expect("reset patch");
+        prefs.apply_patch(reset_patch);
+        assert!(prefs.profiles.iter().all(|p| p.id != detected_id));
+    }
+
+    #[test]
+    fn terminal_color_scheme_crud_cascades_reference_resets_on_delete() {
+        let mut prefs = TerminalPreferences::default();
+        let dark = sample_scheme("custom-dark", ThemeAppearance::Dark);
+        prefs.apply_patch(upsert_terminal_color_scheme(&prefs, dark.clone(), true));
+        assert_eq!(prefs.color_schemes.len(), 1);
+        assert_eq!(prefs.dark_scheme_id, "custom-dark");
+
+        let profile = TerminalProfile {
+            id: TerminalProfileId::from("p1"),
+            name: "Zsh".to_string(),
+            command: "/bin/zsh".to_string(),
+            args: vec![],
+            starting_directory: None,
+            env: BTreeMap::new(),
+            icon: TerminalProfileIcon::Zsh,
+            hidden: false,
+            source: TerminalProfileSource::Custom,
+            color_scheme_id: Some("custom-dark".to_string()),
+        };
+        prefs.apply_patch(upsert_terminal_profile(&prefs, profile));
+
+        let del = delete_terminal_color_scheme(&prefs, "custom-dark").expect("delete scheme");
+        prefs.apply_patch(del);
+        assert!(prefs.color_schemes.is_empty());
+        assert_eq!(prefs.dark_scheme_id, TERMINAL_COLOR_SCHEME_FOLLOW_APP);
+        assert_eq!(prefs.profiles[0].color_scheme_id, None);
     }
 }

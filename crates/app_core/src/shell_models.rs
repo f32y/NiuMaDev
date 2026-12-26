@@ -12,8 +12,8 @@ use nmd_base::{FieldPatch, define_patch};
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{
-    ChatBackendMeta, ChatFeedBucket, ChatPhase, StoredComposerDraft, TurnOutcome,
-    classify_chat_feed_bucket,
+    ChatBackendMeta, ChatFeedBucket, ChatPhase, PermissionDecision, StoredComposerDraft,
+    TurnOutcome, classify_chat_feed_bucket,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::state::FrameRateLimit;
@@ -51,8 +51,8 @@ const PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS: u16 = 9_500;
 const CHAT_TAB_ORDER_PREFIX: &str = "chat:";
 const TERMINAL_TAB_ORDER_PREFIX: &str = "terminal:";
 
-/// 5-state runtime lifecycle of a terminal tab or chat drawer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// 6-state runtime lifecycle of a terminal tab or chat drawer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TerminalRuntimeState {
     #[default]
     Dormant,
@@ -60,6 +60,7 @@ pub enum TerminalRuntimeState {
     Spawning,
     Running,
     Exited(Option<i32>),
+    SpawnFailed(String),
 }
 
 /// Unified shell metadata for one terminal workspace tab or chat bottom drawer.
@@ -131,8 +132,19 @@ impl TerminalSummary {
         )
     }
 
+    pub fn is_hibernated(&self) -> bool {
+        self.hibernated || matches!(self.state, TerminalRuntimeState::Hibernated)
+    }
+
+    pub fn spawn_error(&self) -> Option<&str> {
+        match &self.state {
+            TerminalRuntimeState::SpawnFailed(err) => Some(err.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn is_busy_or_spawning(&self) -> bool {
-        !self.hibernated && (self.busy || self.state == TerminalRuntimeState::Spawning)
+        !self.is_hibernated() && (self.busy || self.state == TerminalRuntimeState::Spawning)
     }
 }
 
@@ -186,7 +198,7 @@ pub struct ChatActivitySummary {
     pub pending_blocker_detail: Option<String>,
     pub pending_permission_request_id: Option<String>,
     pub pending_approve_option_id: Option<String>,
-    pub pending_deny_option_id: Option<String>,
+    pub pending_deny_decision: Option<PermissionDecision>,
     pub changed_files: usize,
 }
 
@@ -685,6 +697,27 @@ pub fn count_closable_workspace_tabs(
         + terminals
             .iter()
             .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
+            .count()
+}
+
+pub fn count_hibernatable_workspace_tabs(
+    workspace_id: &WorkspaceId,
+    chats: &[ChatSummary],
+    terminals: &[TerminalSummary],
+) -> usize {
+    let awake_chats = chats
+        .iter()
+        .filter(|chat| &chat.workspace_id == workspace_id && !chat.hibernated)
+        .count();
+
+    awake_chats
+        + terminals
+            .iter()
+            .filter(|term| {
+                &term.workspace_id == workspace_id
+                    && term.is_workspace_tab()
+                    && !term.is_hibernated()
+            })
             .count()
 }
 
@@ -1782,5 +1815,111 @@ mod tests {
                 unread: 1,
             }
         );
+    }
+
+    fn sample_chat(id: &str, ws: &str, hibernated: bool) -> super::ChatSummary {
+        use nmd_base::id::ProviderId;
+        use nmd_protocol::chat::ChatPhase;
+        use nmd_protocol::provider::ProviderType;
+
+        super::ChatSummary {
+            chat_id: ChatId::from(id),
+            workspace_id: WorkspaceId::from(ws),
+            provider_id: ProviderId::from("claude"),
+            provider_type: ProviderType::Claude,
+            cwd: "/tmp".to_string(),
+            auto_title: id.to_string(),
+            title: id.to_string(),
+            has_custom_title: false,
+            phase: ChatPhase::Ready,
+            hibernated,
+            pinned: false,
+            has_external_update: false,
+            activity: super::ChatActivitySummary::default(),
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_activity_at_ms: Some(1),
+            bot_id: None,
+            persisted: true,
+        }
+    }
+
+    fn sample_terminal(
+        id: &str,
+        ws: &str,
+        placement: super::TerminalPlacement,
+    ) -> super::TerminalSummary {
+        use nmd_base::id::TerminalId;
+
+        super::TerminalSummary {
+            id: TerminalId::from(id),
+            workspace_id: WorkspaceId::from(ws),
+            placement,
+            profile_id: None,
+            custom_title: None,
+            title: id.to_string(),
+            shell: "/bin/zsh".to_string(),
+            cwd: "/tmp".to_string(),
+            state: super::TerminalRuntimeState::Running,
+            hibernated: false,
+            busy: false,
+            uses_conpty: false,
+            cols: 80,
+            rows: 24,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn terminal_summary_tracks_hibernated_and_spawn_failed_states() {
+        use super::{TerminalPlacement, TerminalRuntimeState};
+
+        let mut term = sample_terminal("t1", "ws-1", TerminalPlacement::WorkspaceTab);
+        assert!(!term.is_hibernated());
+        assert_eq!(term.spawn_error(), None);
+
+        term.state = TerminalRuntimeState::SpawnFailed("missing shell".to_string());
+        assert_eq!(term.spawn_error(), Some("missing shell"));
+        assert!(!term.is_busy_or_spawning());
+
+        term.state = TerminalRuntimeState::Hibernated;
+        assert!(term.is_hibernated());
+        assert!(!term.is_busy_or_spawning());
+    }
+
+    #[test]
+    fn count_hibernatable_workspace_tabs_counts_awake_chats_and_workspace_terminals_only() {
+        use super::{TerminalPlacement, TerminalRuntimeState, count_hibernatable_workspace_tabs};
+
+        let ws = WorkspaceId::from("ws-1");
+        let awake_chat = sample_chat("c1", "ws-1", false);
+        let hibernated_chat = sample_chat("c2", "ws-1", true);
+        let other_ws_chat = sample_chat("c3", "ws-2", false);
+        let awake_tab = sample_terminal("t1", "ws-1", TerminalPlacement::WorkspaceTab);
+
+        let mut hibernated_tab = sample_terminal("t2", "ws-1", TerminalPlacement::WorkspaceTab);
+        hibernated_tab.hibernated = true;
+        hibernated_tab.state = TerminalRuntimeState::Hibernated;
+
+        let drawer = sample_terminal(
+            "d1",
+            "ws-1",
+            TerminalPlacement::ChatDrawer {
+                chat_id: ChatId::from("c1"),
+                open: true,
+            },
+        );
+
+        let chats = [awake_chat, hibernated_chat, other_ws_chat];
+        let terms = [awake_tab, hibernated_tab, drawer];
+
+        assert_eq!(count_hibernatable_workspace_tabs(&ws, &chats, &terms), 2);
     }
 }

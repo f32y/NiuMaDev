@@ -471,20 +471,22 @@ fn step_active_or_error_icon(
     status: ToolCallStatus,
     theme: &Theme,
 ) -> Option<AnyElement> {
-    match status {
-        ToolCallStatus::Pending | ToolCallStatus::InProgress => Some(
+    if status.is_active() {
+        Some(
             DotPulseSpinner::new(SharedString::from(format!("{id}-{dots_suffix}")))
                 .size(px(12.0))
                 .color(theme.fg_muted)
                 .into_any_element(),
-        ),
-        ToolCallStatus::Failed | ToolCallStatus::Cancelled => Some(
+        )
+    } else if status.is_failed() {
+        Some(
             Icon::new(IconName::TriangleAlert)
                 .size(px(12.0))
                 .color(theme.danger)
                 .into_any_element(),
-        ),
-        ToolCallStatus::Completed => None,
+        )
+    } else {
+        None
     }
 }
 
@@ -770,7 +772,7 @@ fn render_read_step(
     env: &StepEnv<'_, '_>,
     pending_images: &mut Vec<ImageDecodeRequest>,
 ) -> AnyElement {
-    let local_image = (!matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled))
+    let local_image = (!status.is_failed())
         .then(|| {
             resolve_local_image_gallery_item(
                 path.as_ref(),
@@ -852,21 +854,20 @@ fn render_edit_step(
         file_icon = file_icon.opacity(0.65);
     }
 
-    let trailing: AnyElement =
-        if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-            DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
-                .size(px(12.0))
-                .color(env.theme.fg_muted)
-                .into_any_element()
-        } else {
-            render_rotating_chevron(
-                SharedString::from(format!("{id}-edit-chevron")),
-                disclosure.open,
-                px(12.0),
-                env.theme.fg_muted,
-            )
+    let trailing: AnyElement = if status.is_active() {
+        DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
+            .size(px(12.0))
+            .color(env.theme.fg_muted)
             .into_any_element()
-        };
+    } else {
+        render_rotating_chevron(
+            SharedString::from(format!("{id}-edit-chevron")),
+            disclosure.open,
+            px(12.0),
+            env.theme.fg_muted,
+        )
+        .into_any_element()
+    };
 
     let left = h_stack(6.0)
         .flex_min_w_0()
@@ -961,7 +962,7 @@ fn render_generic_tool_step(
 ) -> AnyElement {
     let gallery_items: Vec<ImageGalleryItem> = if !images.is_empty() {
         images.iter().map(ImageGalleryItem::from_blob_ref).collect()
-    } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+    } else if status.is_failed() {
         Vec::new()
     } else {
         local_image_paths

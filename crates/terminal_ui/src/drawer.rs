@@ -32,6 +32,9 @@ pub enum TerminalDrawerAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalHeaderStatus {
     Idle,
+    Hibernated {
+        badge_label: SharedString,
+    },
     Spawning,
     Running {
         cols: u16,
@@ -39,6 +42,9 @@ pub enum TerminalHeaderStatus {
         uses_conpty: bool,
     },
     Exited {
+        badge_label: SharedString,
+    },
+    SpawnFailed {
         badge_label: SharedString,
     },
 }
@@ -62,6 +68,11 @@ pub fn render_terminal_status_badges(
 ) -> Vec<AnyElement> {
     match status {
         TerminalHeaderStatus::Idle => Vec::new(),
+        TerminalHeaderStatus::Hibernated { badge_label } => vec![
+            Badge::new(badge_label.clone())
+                .tone(UiTone::Neutral)
+                .into_any_element(),
+        ],
         TerminalHeaderStatus::Running {
             cols,
             rows,
@@ -94,6 +105,11 @@ pub fn render_terminal_status_badges(
                 .tone(UiTone::Warn)
                 .into_any_element(),
         ],
+        TerminalHeaderStatus::SpawnFailed { badge_label } => vec![
+            Badge::new(badge_label.clone())
+                .tone(UiTone::Danger)
+                .into_any_element(),
+        ],
     }
 }
 
@@ -106,7 +122,7 @@ pub fn render_terminal_spawning_placeholder(
     div()
         .flex_1()
         .min_h_0()
-        .w_full()
+        .size_full()
         .flex()
         .items_center()
         .justify_center()

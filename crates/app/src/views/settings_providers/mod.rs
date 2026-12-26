@@ -31,7 +31,7 @@ use nmd_storage::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PromptCacheTtl, ProviderApiConfig, ProviderConfig,
 };
 use nmd_ui::{
-    Button, MasterDetailLayout, ModalDialog, OVERLAY_PRIORITY_DIALOG, ProviderLogo, TextInputEvent,
+    Button, MasterDetailLayout, ModalDialog, OVERLAY_PRIORITY_SUBMODAL, TextInputEvent,
     TextInputView, ToastTone, UiSize, dismiss_active_select,
 };
 
@@ -52,24 +52,7 @@ use super::settings_helpers::{
 use crate::app_state::{AppState, ProviderModelNotice};
 
 const PROVIDERS_SELECT_PRIORITY: usize = SETTINGS_SELECT_PRIORITY;
-const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 10;
-
-const ACP_ICON_OPTIONS: &[(&str, ProviderLogo)] = &[
-    ("antigravity", ProviderLogo::Antigravity),
-    ("claudecode", ProviderLogo::ClaudeCode),
-    ("codex", ProviderLogo::Codex),
-    ("deepseek", ProviderLogo::DeepSeek),
-    ("geminicli", ProviderLogo::GeminiCli),
-    ("opencode", ProviderLogo::OpenCode),
-    ("cursor", ProviderLogo::Cursor),
-    ("githubcopilot", ProviderLogo::GitHubCopilot),
-    ("kiro", ProviderLogo::Kiro),
-    ("goose", ProviderLogo::Goose),
-    ("amp", ProviderLogo::Amp),
-    ("cline", ProviderLogo::Cline),
-    ("roocode", ProviderLogo::RooCode),
-    ("windsurf", ProviderLogo::Windsurf),
-];
+const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_SUBMODAL;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RailSelection {
@@ -268,10 +251,6 @@ impl ProvidersSettingsPanel {
             self.has_probed_once = true;
             self.refresh_all_statuses(cx);
         }
-    }
-
-    pub fn has_active_submodal(&self) -> bool {
-        self.submodal.is_some()
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {

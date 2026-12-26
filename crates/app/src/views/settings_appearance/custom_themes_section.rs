@@ -13,6 +13,7 @@ use nmd_ui::{
 };
 
 use super::super::ShellOverlayState;
+use super::super::app_actions::open_target;
 use super::super::settings_dialog::SettingsSection;
 use super::super::settings_helpers::{OverlayToastExt, observe_settings_section, pick_single_path};
 use crate::app_state::AppState;
@@ -91,10 +92,6 @@ impl CustomThemesSection {
             self.theme_json_error = None;
             cx.notify();
         }
-    }
-
-    pub(super) fn has_active_submodal(&self) -> bool {
-        self.theme_json_open
     }
 
     pub(super) fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
@@ -267,8 +264,9 @@ impl CustomThemesSection {
 
                     cx.spawn(async move |cx| {
                         let dir = create_task.await;
+                        let dir_str = dir.to_string_lossy().into_owned();
                         cx.update(|cx| {
-                            cx.reveal_path(&dir);
+                            open_target(&dir_str, true, None, None, cx);
                         });
                     })
                     .detach();

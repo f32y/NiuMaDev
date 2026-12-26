@@ -13,12 +13,13 @@ use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_base::now_ms;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputSnapshot, BackgroundTaskStatus,
+    BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputSnapshot,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
     IconButton, IconName, ScrollArea, Scrollbar, StyledExt, Theme, UiSize, UiTone, center_box,
-    h_between_gap, h_stack, shrink0_text, text_el, tooltip_text, trunc_text, v_stack,
+    h_between_gap, h_stack, should_show_scroll_to_bottom_with_padding, shrink0_text, text_el,
+    tooltip_text, trunc_text, v_stack,
 };
 
 use crate::highlight::{
@@ -26,12 +27,14 @@ use crate::highlight::{
 };
 use crate::utils::sheet_header_bar;
 use crate::{
-    background_task_status_icon, background_task_status_label, format_background_task_elapsed,
-    is_background_task_active,
+    background_task_display_title, background_task_status_icon, background_task_status_label,
+    background_task_status_tone, format_background_task_elapsed, is_background_task_active,
 };
 
 const COLLAPSED_COMMAND_HEIGHT_PX: f32 = 64.0;
 const LOG_POLL_INTERVAL_MS: u64 = 500;
+const LOG_LIST_VERTICAL_PADDING_PX: f32 = 16.0;
+const LOG_SCROLL_TO_BOTTOM_THRESHOLD_PX: f32 = 24.0;
 
 /// Host-supplied callback for asynchronously loading a background task's current output snapshot.
 pub type BackgroundTaskOutputLoader = Rc<
@@ -107,9 +110,11 @@ impl BackgroundTaskSheet {
             let handle = list_for_handler.clone();
 
             cx.defer(move |cx| {
-                let show_jump = !handle.is_following_tail()
-                    && !handle.is_scrolled_to_end().unwrap_or(true)
-                    && handle.item_count() > 0;
+                let show_jump = should_show_scroll_to_bottom_with_padding(
+                    &handle,
+                    LOG_LIST_VERTICAL_PADDING_PX,
+                    LOG_SCROLL_TO_BOTTOM_THRESHOLD_PX,
+                );
 
                 entity.update(cx, |this, cx| {
                     if this.show_jump_bottom != show_jump {
@@ -397,14 +402,7 @@ impl BackgroundTaskSheet {
         let theme = cx.theme();
         let active = is_background_task_active(self.task.status);
 
-        let status_tone = match self.task.status {
-            BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping => UiTone::Accent,
-            BackgroundTaskStatus::Completed => UiTone::Ok,
-            BackgroundTaskStatus::Failed => UiTone::Danger,
-            BackgroundTaskStatus::Stopped | BackgroundTaskStatus::Unknown => UiTone::Neutral,
-        };
+        let status_tone = background_task_status_tone(self.task.status);
 
         let elapsed = format_background_task_elapsed(
             self.task.started_at_ms,
@@ -414,11 +412,7 @@ impl BackgroundTaskSheet {
             now_ms(),
         );
 
-        let title = if self.task.label.trim().is_empty() {
-            tr!(cx, "background_task.section_title")
-        } else {
-            SharedString::from(self.task.label.clone())
-        };
+        let title = background_task_display_title(&self.task, cx);
 
         let mut header_left = h_stack(8.0)
             .flex_min_w_0()

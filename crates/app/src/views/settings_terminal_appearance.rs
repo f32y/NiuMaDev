@@ -26,8 +26,8 @@ use nmd_terminal_ui::terminal_theme::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, SelectAlign, SelectOption,
-    SettingRow, StyledExt, TextAreaView, TextInputView, Theme, UiSize, UiTone,
+    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG_SELECT, SelectAlign,
+    SelectOption, SettingRow, StyledExt, TextAreaView, TextInputView, Theme, UiSize, UiTone,
     dismiss_active_select, h_between, h_stack, h_wrap, parse_css_color, text_el, v_stack,
 };
 use uuid::Uuid;
@@ -41,7 +41,7 @@ use super::settings_helpers::{
 };
 use crate::app_state::AppState;
 
-const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
+const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG_SELECT;
 
 const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
     min: TERMINAL_FONT_SIZE_MIN,
@@ -417,10 +417,6 @@ impl TerminalAppearanceSection {
         cx.notify();
     }
 
-    pub fn has_active_submodal(&self, cx: &App) -> bool {
-        self.font_select.read(cx).is_open() || self.import_open || self.editor.is_some()
-    }
-
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
         if self.font_select.read(cx).is_open() {
             self.font_select.update(cx, |picker, cx| picker.close(cx));
@@ -535,36 +531,11 @@ impl TerminalAppearanceSection {
         scheme.appearance = editor.appearance;
         scheme.source = TerminalColorSchemeSource::Custom;
 
-        let mut schemes = self
-            .store
-            .read(cx)
-            .preferences()
-            .terminal
-            .color_schemes
-            .clone();
-
-        if let Some(slot) = schemes.iter_mut().find(|existing| existing.id == scheme.id) {
-            *slot = scheme.clone();
-        } else {
-            schemes.push(scheme.clone());
-        }
-
-        let (light_patch, dark_patch) = if editor.editing_existing_id.is_none() {
-            match scheme.appearance {
-                ThemeAppearance::Light => (Some(scheme.id.clone()), None),
-                ThemeAppearance::Dark => (None, Some(scheme.id.clone())),
-            }
-        } else {
-            (None, None)
-        };
-
-        patch_terminal_prefs(&self.store, cx, |p| {
-            p.color_schemes = Some(schemes);
-            p.light_scheme_id = light_patch;
-            p.dark_scheme_id = dark_patch;
+        let activate_if_new = editor.editing_existing_id.is_none();
+        let saved_name = scheme.name.clone();
+        self.store.update(cx, |store, cx| {
+            store.upsert_terminal_color_scheme(scheme, activate_if_new, cx);
         });
-
-        let saved_name = scheme.name;
         self.editor = None;
 
         let title = tr!(
@@ -582,36 +553,8 @@ impl TerminalAppearanceSection {
         scheme_name: String,
         cx: &mut Context<Self>,
     ) {
-        let (mut schemes, light_id, dark_id, mut profiles) = {
-            let prefs = &self.store.read(cx).preferences().terminal;
-
-            (
-                prefs.color_schemes.clone(),
-                prefs.light_scheme_id.clone(),
-                prefs.dark_scheme_id.clone(),
-                prefs.profiles.clone(),
-            )
-        };
-
-        schemes.retain(|scheme| scheme.id != scheme_id);
-        let light_patch =
-            (light_id == scheme_id).then(|| TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
-        let dark_patch =
-            (dark_id == scheme_id).then(|| TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string());
-        let mut profiles_changed = false;
-
-        for profile in &mut profiles {
-            if profile.color_scheme_id.as_deref() == Some(scheme_id.as_str()) {
-                profile.color_scheme_id = None;
-                profiles_changed = true;
-            }
-        }
-
-        patch_terminal_prefs(&self.store, cx, |p| {
-            p.color_schemes = Some(schemes);
-            p.light_scheme_id = light_patch;
-            p.dark_scheme_id = dark_patch;
-            p.profiles = profiles_changed.then_some(profiles);
+        self.store.update(cx, |store, cx| {
+            store.delete_terminal_color_scheme(&scheme_id, cx);
         });
 
         if self
@@ -681,31 +624,8 @@ impl TerminalAppearanceSection {
         match parsed {
             Ok(imported) => {
                 let count = imported.schemes.len();
-
-                let mut schemes = self
-                    .store
-                    .read(cx)
-                    .preferences()
-                    .terminal
-                    .color_schemes
-                    .clone();
-
-                let mut last_light = None;
-                let mut last_dark = None;
-
-                for scheme in imported.schemes {
-                    match scheme.appearance {
-                        ThemeAppearance::Light => last_light = Some(scheme.id.clone()),
-                        ThemeAppearance::Dark => last_dark = Some(scheme.id.clone()),
-                    }
-
-                    schemes.push(scheme);
-                }
-
-                patch_terminal_prefs(&self.store, cx, |p| {
-                    p.color_schemes = Some(schemes);
-                    p.light_scheme_id = last_light;
-                    p.dark_scheme_id = last_dark;
+                self.store.update(cx, |store, cx| {
+                    store.import_terminal_color_schemes(imported.schemes, cx);
                 });
 
                 self.import_open = false;

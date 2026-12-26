@@ -2,11 +2,13 @@
 
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, SharedString, WeakEntity};
 use nmd_app_core::{PromptResponseKind, ToastMessage, ToastSpec};
-use nmd_base::id::{ChatId, ProviderId, TranscriptItemId};
+use nmd_base::id::{BackgroundTaskId, ChatId, ProviderId, TranscriptItemId};
 use nmd_chat_core::async_question_request_id;
 use nmd_chat_ui::{ChatView, PromptCardsPanel, PromptCardsPanelEvent};
 use nmd_i18n::tr;
-use nmd_protocol::chat::{PermissionDecision, QuestionDecision, UrlDecision, ViewSlots};
+use nmd_protocol::chat::{
+    BackgroundTask, PermissionDecision, QuestionDecision, TranscriptItem, UrlDecision, ViewSlots,
+};
 use nmd_storage::provider::ProviderConfig;
 
 use super::super::ShellOverlayState;
@@ -16,6 +18,7 @@ use super::super::composer_view::ComposerEvent;
 use super::super::subagent_sheet::SubagentSheetEvent;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{AppState, WindowRuntimeState};
+use crate::utils::fetch_background_task_output_into_pane;
 
 pub(crate) fn clear_panel_prompt_submitting(
     kind: PromptResponseKind,
@@ -265,4 +268,49 @@ pub(crate) fn sync_prompt_cards_from_slots(
     let questions = slots.pending_questions.clone().unwrap_or_default();
     let urls = slots.pending_url_elicitations.clone().unwrap_or_default();
     panel.update(cx, |panel, cx| panel.sync(permissions, questions, urls, cx));
+}
+
+/// Resolves a background task snapshot from `pane`'s live slots or transcript items.
+pub(crate) fn find_background_task_in_chat_view(
+    pane: &ChatView,
+    task_id: &BackgroundTaskId,
+) -> Option<BackgroundTask> {
+    pane.slots()
+        .background_tasks
+        .as_deref()
+        .and_then(|list| list.iter().find(|t| t.task_id == *task_id).cloned())
+        .or_else(|| {
+            pane.items().iter().rev().find_map(|item| match item {
+                TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
+                    Some(bt.to_background_task())
+                }
+                _ => None,
+            })
+        })
+}
+
+/// Fetches inline background-task output directly into the emitting `ChatView` entity.
+pub(crate) fn load_background_task_output_for_view(
+    bridge: &AppRuntime,
+    chat_id: ChatId,
+    pane: &Entity<ChatView>,
+    task_id: BackgroundTaskId,
+    cx: &mut App,
+) {
+    let maybe_task = find_background_task_in_chat_view(pane.read(cx), &task_id);
+
+    if let Some(task) = maybe_task {
+        fetch_background_task_output_into_pane(
+            bridge,
+            chat_id,
+            task,
+            pane.downgrade(),
+            task_id,
+            cx,
+        );
+    } else {
+        pane.update(cx, |view, cx| {
+            view.set_background_task_output(task_id, None, cx);
+        });
+    }
 }

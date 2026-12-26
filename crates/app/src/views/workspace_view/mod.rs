@@ -23,7 +23,8 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use nmd_app_core::{
-    CancelTurnTarget, RightSidebarFocusAction, ToastMessage, plan_cancel_turn_target,
+    CancelTurnTarget, LifecycleEffect, RightSidebarFocusAction, ToastMessage,
+    plan_cancel_turn_target,
 };
 use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
@@ -54,10 +55,12 @@ use nmd_ui::{
 use tracing::warn;
 
 use self::chat_session_host::{WindowRuntimeMirror, resolve_chat_provider};
-use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
+use self::prompt_pipeline::AuthRequiredOverride;
 use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
-use super::app_actions::{AppActions, cancel_turn, emit_err_toast, spawn_workspace_trust_prep};
+use super::app_actions::{
+    AppActions, PendingTrustCheck, cancel_turn, emit_err_toast, spawn_workspace_trust_prep,
+};
 use super::chat_stream::{
     ChatStreamAttachment, StreamAttachmentEvent, extract_chat_selection_with_window,
     prepend_history_page, spawn_chat_view,
@@ -69,7 +72,7 @@ use super::status_bar::StatusBar;
 use super::subagent_sheet::SubagentSheet;
 use super::terminal_panes::TerminalDrawerPane;
 use super::topbar_view::{TopbarView, sidebar_occupied_width_px};
-use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
+use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_RATIO,
@@ -112,20 +115,7 @@ impl ChatWorkspaceState {
 }
 
 #[derive(Default)]
-struct TerminalPendingState {
-    spawn_error: Option<String>,
-    pending_paste: Option<String>,
-}
-
-impl TerminalPendingState {
-    fn is_empty(&self) -> bool {
-        self.spawn_error.is_none() && self.pending_paste.is_none()
-    }
-}
-
-#[derive(Default)]
 struct WorkspaceRevisions {
-    terminal_cmd_seq: u64,
     terminal_prefs: u64,
     data: u64,
     drawer_height: u64,
@@ -195,7 +185,7 @@ pub(crate) struct WorkspaceView {
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
     hosted_terminals: HashMap<TerminalId, HostedTerminal>,
-    terminal_pending: HashMap<TerminalId, TerminalPendingState>,
+    pending_terminal_pastes: HashMap<TerminalId, String>,
     revs: WorkspaceRevisions,
     active_terminal_id: Option<TerminalId>,
     chat_states: HashMap<ChatId, ChatWorkspaceState>,
@@ -230,7 +220,6 @@ impl WorkspaceView {
             let slice = s.active_content_slice();
 
             let revs = WorkspaceRevisions {
-                terminal_cmd_seq: 0,
                 terminal_prefs: slice.terminal_prefs_revision,
                 data: s.data_revision(),
                 drawer_height: s.drawer_height_revision(),
@@ -262,13 +251,19 @@ impl WorkspaceView {
         let window_runtime = WindowRuntimeMirror::from_entity(&window_runtime_entity, cx);
         let window_active = window.is_window_active();
 
+        let weak_workspace = cx.weak_entity();
+        topbar.update(cx, |tb, _| tb.set_workspace(weak_workspace.clone()));
+
         let minimap = cx.new(MinimapView::new);
         let chat_host = ChatTranscriptHost::new(cx);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
-        let right_sidebar =
-            cx.new(|cx| RightSidebarPane::new(store.clone(), overlays.clone(), window, cx));
+
+        let right_sidebar = cx.new(|cx| {
+            RightSidebarPane::new(store.clone(), overlays.clone(), weak_workspace, window, cx)
+        });
+
         let initial_chat_width = last_slice.chat_width;
         let running_items_tray = cx.new(|_| RunningItemsTrayView::new(initial_chat_width));
         let overlays_for_trust = overlays.clone();
@@ -305,6 +300,23 @@ impl WorkspaceView {
                     this.trust_modal
                         .update(cx, |modal, cx| modal.open(*pending.clone(), cx));
                 }
+                RightSidebarEvent::DeleteSideChat {
+                    parent_chat_id,
+                    side_chat_id,
+                } => {
+                    let store = this.store.clone();
+                    let overlays = this.overlays.clone();
+                    let workspace = cx.entity();
+
+                    AppActions::with_workspace(&store, &overlays, &workspace).execute_lifecycle(
+                        LifecycleEffect::DeleteSideChat {
+                            parent_chat_id: parent_chat_id.clone(),
+                            side_chat_id: side_chat_id.clone(),
+                        },
+                        None,
+                        cx,
+                    );
+                }
             }),
             cx.subscribe(&running_items_tray, |this, _, event, cx| match event {
                 RunningItemsTrayEvent::OpenSubagent {
@@ -330,21 +342,6 @@ impl WorkspaceView {
                     event.continue_prompt,
                     cx,
                 );
-            }),
-            cx.observe(&overlays, |this, overlays, cx| {
-                let cmd = overlays
-                    .read(cx)
-                    .terminal_command_request()
-                    .map(|(seq, c)| (seq, c.clone()));
-                if let Some((seq, cmd)) = cmd
-                    && seq != this.revs.terminal_cmd_seq
-                {
-                    this.revs.terminal_cmd_seq = seq;
-                    match cmd {
-                        TerminalControlCommand::Clear(id) => this.clear_terminal(&id, cx),
-                        TerminalControlCommand::Restart(id) => this.restart_terminal(&id, cx),
-                    }
-                }
             }),
             cx.observe_global::<Theme>(|this, cx| {
                 this.propagate_terminal_appearance(false, cx);
@@ -386,7 +383,7 @@ impl WorkspaceView {
             composer_height,
             cached_views: HashMap::new(),
             hosted_terminals: HashMap::new(),
-            terminal_pending: HashMap::new(),
+            pending_terminal_pastes: HashMap::new(),
             revs,
             active_terminal_id: None,
             chat_states: HashMap::new(),
@@ -644,10 +641,7 @@ impl WorkspaceView {
             .get(&chat.chat_id)
             .map_or(chat.phase, |e| e.pane.read(cx).slots().phase);
 
-        matches!(
-            phase,
-            ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
-        )
+        phase.is_active_turn()
     }
 
     fn sync_git_branch_polling(&mut self, cx: &mut Context<Self>) {
@@ -723,6 +717,36 @@ impl WorkspaceView {
 
     pub(super) fn cached_pane_weak(&self, chat_id: &ChatId) -> Option<WeakEntity<ChatView>> {
         self.cached_views.get(chat_id).map(|e| e.pane.downgrade())
+    }
+
+    pub(super) fn chat_view_for_chat(
+        &self,
+        chat_id: &ChatId,
+        cx: &App,
+    ) -> Option<Entity<ChatView>> {
+        self.cached_views
+            .get(chat_id)
+            .map(|entry| entry.pane.clone())
+            .or_else(|| self.right_sidebar.read(cx).side_chat_view(chat_id, cx))
+    }
+
+    pub(super) fn sheet_belongs_to_active_chat(
+        &self,
+        sheet_chat_id: &ChatId,
+        active_chat_id: &ChatId,
+        cx: &App,
+    ) -> bool {
+        sheet_chat_id == active_chat_id
+            || self
+                .right_sidebar
+                .read(cx)
+                .is_side_chat_of_parent(sheet_chat_id, active_chat_id)
+            || self
+                .store
+                .read(cx)
+                .side_chats_for_parent(active_chat_id)
+                .iter()
+                .any(|entry| &entry.chat_id == sheet_chat_id)
     }
 
     pub(super) fn defer_focus_when(
@@ -863,24 +887,23 @@ impl WorkspaceView {
         on_err: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let task = self
-            .store
-            .update(cx, |s, cx| s.create_side_chat(&parent_chat_id, None, cx));
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let workspace = cx.entity();
+        let this_ok = cx.weak_entity();
+        let this_err = cx.weak_entity();
 
-        cx.spawn(async move |this, cx| match task.await {
-            Ok(entry) => {
-                let _ = window_handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| on_ok(this, entry, window, cx));
-                });
-            }
-            Err(err) => {
-                let _ = this.update(cx, |this, cx| {
-                    on_err(this, cx);
-                    emit_err_toast(&this.overlays, ToastMessage::SideChatCreateFailed, err, cx);
-                });
-            }
-        })
-        .detach();
+        AppActions::with_workspace(&store, &overlays, &workspace).spawn_create_side_chat(
+            parent_chat_id,
+            window_handle,
+            move |entry, window, cx| {
+                let _ = this_ok.update(cx, |this, cx| on_ok(this, entry, window, cx));
+            },
+            move |async_cx| {
+                let _ = this_err.update(async_cx, |this, cx| on_err(this, cx));
+            },
+            cx,
+        );
     }
 
     pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -1011,9 +1034,61 @@ impl WorkspaceView {
         side_chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) {
+        self.chat_states.remove(side_chat_id);
+
+        if self
+            .subagent_sheet
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == side_chat_id)
+        {
+            self.subagent_sheet = None;
+            cx.notify();
+        }
+
+        if self
+            .background_task_sheet
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == side_chat_id)
+        {
+            self.background_task_sheet = None;
+            cx.notify();
+        }
+
         self.right_sidebar.update(cx, |p, cx| {
             p.cleanup_deleted_side_chat(side_chat_id, cx);
         });
+    }
+
+    pub(crate) fn finish_reset_chat(
+        &mut self,
+        chat_id: &ChatId,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cached_views.remove(chat_id);
+        self.chat_states.remove(chat_id);
+
+        if self
+            .subagent_sheet
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == chat_id)
+        {
+            self.subagent_sheet = None;
+        }
+
+        if self
+            .background_task_sheet
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == chat_id)
+        {
+            self.background_task_sheet = None;
+        }
+
+        if let Some(window) = window {
+            self.clear_draft_and_focus_composer(window, cx);
+        } else {
+            self.schedule_focus_composer_on_interaction(cx);
+        }
     }
 
     /// Toggles the per-chat auxiliary right sidebar and synchronizes keyboard focus.
@@ -1195,7 +1270,7 @@ impl WorkspaceView {
         let focus_in_right =
             window.is_some_and(|win| self.right_sidebar.read(cx).contains_focused(win, cx));
         let active_side_id = self.right_sidebar.read(cx).active_side_chat_id().cloned();
-        let active_side_working = self.right_sidebar.read(cx).active_side_chat_working(cx);
+        let active_side_can_cancel = self.right_sidebar.read(cx).active_side_chat_can_cancel(cx);
 
         let main_can_cancel =
             self.active_chat_id.as_ref().is_some_and(|chat_id| {
@@ -1204,7 +1279,7 @@ impl WorkspaceView {
                     .is_some_and(|s| s.pending_trust_check.is_some())
                     || self.composer.read(cx).is_running_turn()
                     || self.last_slice.active_chat.as_ref().is_some_and(|c| {
-                        &c.chat_id == chat_id && !c.hibernated && c.phase.is_working()
+                        &c.chat_id == chat_id && !c.hibernated && c.phase.can_cancel()
                     })
             });
 
@@ -1213,7 +1288,7 @@ impl WorkspaceView {
             self.right_panel.maximized,
             focus_in_right,
             active_side_id.as_ref(),
-            active_side_working,
+            active_side_can_cancel,
             self.active_chat_id.as_ref(),
             main_can_cancel,
         ) else {
@@ -1905,8 +1980,10 @@ impl WorkspaceView {
 
         {
             let store = self.store.read(cx);
+            let right_sidebar = self.right_sidebar.read(cx);
             let (bg_lru, chats) = (store.background_views(), store.chats());
             let is_awake = |id: &ChatId| chats.iter().any(|c| &c.chat_id == id && !c.hibernated);
+            let is_live_side = |id: &ChatId| right_sidebar.has_live_side_chat(id);
 
             self.cached_views.retain(|id, entry| {
                 let keep = is_awake(id) && bg_lru.contains(id);
@@ -1916,10 +1993,12 @@ impl WorkspaceView {
                 keep
             });
 
-            self.chat_states.retain(|id, _| is_awake(id));
+            self.chat_states
+                .retain(|id, _| is_awake(id) || is_live_side(id));
 
             if let Some((sheet_id, _, _)) = &self.subagent_sheet
                 && !is_awake(sheet_id)
+                && !is_live_side(sheet_id)
             {
                 self.subagent_sheet = None;
             }
@@ -1945,29 +2024,6 @@ impl WorkspaceView {
 
     fn prune_chat_state_if_empty(&mut self, chat_id: &ChatId) {
         self.update_chat_state(chat_id, |_| {});
-    }
-
-    fn update_terminal_pending(
-        &mut self,
-        terminal_id: &TerminalId,
-        f: impl FnOnce(&mut TerminalPendingState),
-    ) {
-        if let Some(pending) = self.terminal_pending.get_mut(terminal_id) {
-            f(pending);
-            if pending.is_empty() {
-                self.terminal_pending.remove(terminal_id);
-            }
-        }
-    }
-
-    fn terminal_pending_mut(&mut self, terminal_id: &TerminalId) -> &mut TerminalPendingState {
-        self.terminal_pending
-            .entry(terminal_id.clone())
-            .or_default()
-    }
-
-    fn prune_terminal_pending_if_empty(&mut self, terminal_id: &TerminalId) {
-        self.update_terminal_pending(terminal_id, |_| {});
     }
 
     fn prune_composer_drafts(&self, cx: &mut Context<Self>) {
@@ -2256,6 +2312,12 @@ impl Render for WorkspaceView {
         if show_right && self.right_panel.maximized {
             return outer
                 .child(PaneSlot::fill(self.right_sidebar.clone()))
+                .children(self.subagent_sheet.as_ref().map(|(_, s, _)| s.clone()))
+                .children(
+                    self.background_task_sheet
+                        .as_ref()
+                        .map(|(_, s, _)| s.clone()),
+                )
                 .child(self.trust_modal.clone());
         }
 

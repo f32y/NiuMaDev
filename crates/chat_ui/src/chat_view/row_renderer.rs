@@ -167,7 +167,7 @@ impl ChatView {
                     show_actions: active_target.as_ref()
                         == Some(&MessageActionTarget::AgentTurn(footer.turn)),
                     disclosures: &self.disclosures.animated,
-                    expanded_diff_file_lists: &self.disclosures.expanded_diff_file_lists,
+                    expanded_diff_file_lists: &self.disclosures.markdown_view_toggles,
                     markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
                     on_toggle_disclosure: Some(Rc::clone(&cbs.on_toggle_disclosure)),
                     on_review_footer: Some(Rc::clone(&cbs.on_review_diff_footer)),
@@ -194,7 +194,6 @@ impl ChatView {
                     workspace_root: self.workspace_root.as_deref(),
                     attention_subagents: &self.transcript.attention_subagents,
                     disclosures: &self.disclosures.animated,
-                    expanded_code_blocks: &self.disclosures.expanded_code_blocks,
                     markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
                     table_col_widths: (!self.disclosures.table_col_widths.is_empty())
                         .then_some(&self.disclosures.table_col_widths),
@@ -202,7 +201,6 @@ impl ChatView {
                     on_open_subagent: Some(Rc::clone(&cbs.on_open_subagent)),
                     on_stop_subagent: Some(Rc::clone(&cbs.on_stop_subagent)),
                     on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
-                    on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
                     on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
                     on_resize_table_columns: Some(Rc::clone(&cbs.on_resize_table_columns)),
                     on_open_url: Some(Rc::clone(&cbs.on_open_url)),
@@ -336,7 +334,7 @@ impl ChatView {
             show_actions,
             is_expanded: self
                 .disclosures
-                .expanded_code_blocks
+                .markdown_view_toggles
                 .contains(&user_expand_key),
             animate_transitions: self.stream.window_visible && !cx.reduce_motion(),
             frame_interval: fade_frame_interval,
@@ -344,7 +342,7 @@ impl ChatView {
             on_hover,
             on_copy: Some(Rc::clone(&cbs.on_copy_text)),
             on_rewind,
-            on_toggle_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
+            on_toggle_expand: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
             on_open_image: Some(Rc::clone(&cbs.on_open_image)),
             on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
         };
@@ -375,33 +373,35 @@ impl ChatView {
         let message_gallery = image_bundle.as_ref().and_then(|b| b.gallery.clone());
         let resolved_markdown_images = image_bundle.as_ref().map(|b| &b.resolved_blocks);
 
-        let md_ctx = MarkdownRenderContext {
-            row_key: assistant.key.as_ref(),
-            workspace_root: self.workspace_root.as_deref(),
-            local_media_epoch: self.local_media_epoch,
-            allow_local_file_images: true,
-            auto_load_external_images: self.auto_load_external_images,
-            message_image_gallery: message_gallery.clone(),
-            resolved_markdown_images,
-            expanded_code_blocks: &self.disclosures.expanded_code_blocks,
-            markdown_view_toggles: Some(&self.disclosures.markdown_view_toggles),
-            table_col_widths: (!self.disclosures.table_col_widths.is_empty())
-                .then_some(&self.disclosures.table_col_widths),
-            selection: Some(sel_ctx),
-            stream_fade: fade_lookup.and_then(|lookup| lookup.binding_for(&assistant.item_id)),
-            stable_block_count: assistant.stable_block_count,
-            on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
-            on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
-            on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
-            on_resize_table_columns: Some(Rc::clone(&cbs.on_resize_table_columns)),
-            on_open_image: Some(Rc::clone(&cbs.on_open_image)),
-            on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
-            on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
-            on_open_url: Some(Rc::clone(&cbs.on_open_url)),
-            on_open_file: Some(Rc::clone(&cbs.on_open_file)),
-            html_preview_owner: Some(entity.entity_id()),
-            on_html_preview_action: Some(Rc::clone(&cbs.on_html_preview_action)),
-        };
+        let md_ctx =
+            MarkdownRenderContext::new(assistant.key.as_ref(), assistant.stable_block_count)
+                .workspace_root(self.workspace_root.as_deref())
+                .local_media_epoch(self.local_media_epoch)
+                .auto_load_external_images(self.auto_load_external_images)
+                .message_images(message_gallery.clone(), resolved_markdown_images)
+                .view_toggles(
+                    Some(&self.disclosures.markdown_view_toggles),
+                    Some(Rc::clone(&cbs.on_toggle_markdown_view)),
+                )
+                .table_columns(
+                    (!self.disclosures.table_col_widths.is_empty())
+                        .then_some(&self.disclosures.table_col_widths),
+                    Some(Rc::clone(&cbs.on_resize_table_columns)),
+                )
+                .selection(Some(sel_ctx))
+                .stream_fade(fade_lookup.and_then(|lookup| lookup.binding_for(&assistant.item_id)))
+                .on_copy_code(Some(Rc::clone(&cbs.on_copy_text)))
+                .image_handlers(
+                    Some(Rc::clone(&cbs.on_open_image)),
+                    Some(Rc::clone(&cbs.on_image_context_menu)),
+                )
+                .on_open_mermaid(Some(Rc::clone(&cbs.on_open_mermaid)))
+                .on_open_url(Some(Rc::clone(&cbs.on_open_url)))
+                .on_open_file(Some(Rc::clone(&cbs.on_open_file)))
+                .html_preview(
+                    Some(entity.entity_id()),
+                    Some(Rc::clone(&cbs.on_html_preview_action)),
+                );
 
         let mut body = v_stack(8.0).w_full().py(px(4.0));
 

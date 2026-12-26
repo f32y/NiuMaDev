@@ -75,22 +75,36 @@ pub fn build_terminal_drawer_labels(cx: &App) -> TerminalDrawerLabels {
     }
 }
 
-/// Converts a `TerminalSummary` into the decoupled `TerminalHeaderState` consumed by `TerminalDrawerPane`.
-pub fn build_terminal_header_state(
-    summary: &TerminalSummary,
-    display_title: SharedString,
-    profile_icon: Option<TerminalProfileIcon>,
+/// Maps terminal runtime status into a localized `TerminalHeaderStatus` shared by
+/// `TerminalDrawerPane` and `TopbarView`.
+pub fn build_terminal_header_status(
+    hibernated: bool,
+    state: &TerminalRuntimeState,
+    cols: u16,
+    rows: u16,
+    uses_conpty: bool,
+    show_hibernated_badge: bool,
     cx: &App,
-) -> TerminalHeaderState {
-    let status = match summary.state {
+) -> TerminalHeaderStatus {
+    if hibernated || matches!(state, TerminalRuntimeState::Hibernated) {
+        return if show_hibernated_badge {
+            TerminalHeaderStatus::Hibernated {
+                badge_label: tr!(cx, "terminal.hibernated_badge"),
+            }
+        } else {
+            TerminalHeaderStatus::Idle
+        };
+    }
+
+    match state {
         TerminalRuntimeState::Dormant | TerminalRuntimeState::Hibernated => {
             TerminalHeaderStatus::Idle
         }
         TerminalRuntimeState::Spawning => TerminalHeaderStatus::Spawning,
         TerminalRuntimeState::Running => TerminalHeaderStatus::Running {
-            cols: summary.cols,
-            rows: summary.rows,
-            uses_conpty: summary.uses_conpty,
+            cols,
+            rows,
+            uses_conpty,
         },
         TerminalRuntimeState::Exited(code) => {
             let badge_label = match code {
@@ -100,7 +114,28 @@ pub fn build_terminal_header_state(
 
             TerminalHeaderStatus::Exited { badge_label }
         }
-    };
+        TerminalRuntimeState::SpawnFailed(_) => TerminalHeaderStatus::SpawnFailed {
+            badge_label: tr!(cx, "terminal.spawn_failed"),
+        },
+    }
+}
+
+/// Converts a `TerminalSummary` into the decoupled `TerminalHeaderState` consumed by `TerminalDrawerPane`.
+pub fn build_terminal_header_state(
+    summary: &TerminalSummary,
+    display_title: SharedString,
+    profile_icon: Option<TerminalProfileIcon>,
+    cx: &App,
+) -> TerminalHeaderState {
+    let status = build_terminal_header_status(
+        summary.is_hibernated(),
+        &summary.state,
+        summary.cols,
+        summary.rows,
+        summary.uses_conpty,
+        false,
+        cx,
+    );
 
     TerminalHeaderState {
         id: summary.id.clone(),
