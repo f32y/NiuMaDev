@@ -4,9 +4,9 @@ use std::hash::Hash;
 use nmd_base::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
     OUTLINE_PREVIEW_MAX_CHARS, PersistencePlan, format_assistant_reply_preview,
-    push_prompt_history_dedup, truncate_preview_text,
+    format_user_message_preview, push_prompt_history_dedup,
 };
-use nmd_protocol::chat::{ConversationOutline, OutlineEntry, TranscriptItem};
+use nmd_protocol::chat::{ConversationOutline, FileReference, OutlineEntry, TranscriptItem};
 use rusqlite::{Connection, Params, params};
 use serde::Deserialize;
 use tracing::warn;
@@ -110,6 +110,8 @@ struct OutlineUserRow {
     #[serde(default)]
     attachments: Vec<serde_json::Value>,
     #[serde(default)]
+    references: Option<Vec<FileReference>>,
+    #[serde(default)]
     created_at_ms: u64,
 }
 
@@ -188,15 +190,13 @@ fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<Trans
 
 fn decode_outline_user_row(payload_json: &str, seq: usize) -> Option<OutlineEntry> {
     let parsed: OutlineUserRow = serde_json::from_str(payload_json).ok()?;
-    let preview = truncate_preview_text(&parsed.text, OUTLINE_PREVIEW_MAX_CHARS);
 
-    let user_preview = if !preview.is_empty() {
-        preview
-    } else if !parsed.attachments.is_empty() {
-        format!("[{} attachment(s)]", parsed.attachments.len())
-    } else {
-        return None;
-    };
+    let user_preview = format_user_message_preview(
+        &parsed.text,
+        parsed.attachments.len(),
+        parsed.references.as_deref().unwrap_or(&[]),
+        OUTLINE_PREVIEW_MAX_CHARS,
+    );
 
     Some(OutlineEntry {
         item_id: TranscriptItemId::from(parsed.id),
@@ -871,5 +871,147 @@ impl DbWrite<'_> {
 
             Ok(copied)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{BlobId, ChatId, TranscriptItemId, WorkspaceId};
+    use nmd_chat_core::{
+        AsyncQuestionReplyEntry, build_conversation_outline_entries,
+        format_async_question_reply_message,
+    };
+    use nmd_protocol::chat::{
+        AssistantMessageItem, BlobRef, FileReference, FileReferenceType, TranscriptItem,
+        UserMessageItem,
+    };
+
+    use crate::Database;
+    use crate::records::{ChatRecord, WorkspaceConfig};
+
+    fn make_blob(id: &str) -> BlobRef {
+        BlobRef {
+            blob_id: BlobId::from(id),
+            media_type: "image/png".to_string(),
+            byte_length: 16,
+        }
+    }
+
+    fn make_ref(path: &str) -> FileReference {
+        FileReference {
+            relative_path: path.to_string(),
+            absolute_path: format!("/repo/{path}"),
+            reference_type: FileReferenceType::File,
+        }
+    }
+
+    #[test]
+    fn sqlite_conversation_outline_matches_live_outline_formatting() {
+        let ws = WorkspaceConfig::test("ws-outline", "Repo", "/repo");
+
+        let chat = ChatRecord::test(
+            ChatId::from("chat-outline"),
+            WorkspaceId::from("ws-outline"),
+            None,
+            "/repo",
+        );
+
+        let reply_text = format_async_question_reply_message(&[
+            AsyncQuestionReplyEntry {
+                question: "Target?".to_string(),
+                answer: "Production".to_string(),
+                question_item_id: "q-1".to_string(),
+            },
+            AsyncQuestionReplyEntry {
+                question: "Notify?".to_string(),
+                answer: "Yes".to_string(),
+                question_item_id: "q-2".to_string(),
+            },
+        ]);
+
+        let items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-1"),
+                turn: 1,
+                text: reply_text,
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 100,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-1"),
+                turn: 1,
+                text: "Deploying to production now.".to_string(),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 110,
+            })),
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-2"),
+                turn: 2,
+                text: "   ".to_string(),
+                attachments: Vec::new(),
+                references: Some(vec![
+                    make_ref("src/lib.rs"),
+                    make_ref("src/main.rs"),
+                    make_ref("Cargo.toml"),
+                    make_ref("README.md"),
+                ]),
+                created_at_ms: 200,
+            })),
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-3"),
+                turn: 3,
+                text: String::new(),
+                attachments: vec![make_blob("b1")],
+                references: None,
+                created_at_ms: 300,
+            })),
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-4"),
+                turn: 4,
+                text: String::new(),
+                attachments: vec![make_blob("b2"), make_blob("b3")],
+                references: None,
+                created_at_ms: 400,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-4"),
+                turn: 4,
+                text: "Reviewed both screenshots.".to_string(),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 410,
+            })),
+        ];
+
+        let indexed: Vec<(usize, &TranscriptItem)> = items.iter().enumerate().collect();
+        let expected_entries = build_conversation_outline_entries(&indexed);
+
+        let (_db, outline) = Database::open_in_memory_and_hydrate(|tx| {
+            tx.upsert_workspace(&ws, None)?;
+            tx.upsert_chat(&chat)?;
+            tx.replace_transcript(&chat.chat_id, &items)?;
+            tx.read().get_conversation_outline(&chat.chat_id)
+        })
+        .expect("hydrate outline");
+
+        let outline = outline.expect("outline exists");
+
+        assert_eq!(outline.total_items, items.len());
+        assert_eq!(outline.entries, expected_entries);
+        assert_eq!(outline.entries[0].user_preview, "Production · Yes");
+        assert_eq!(
+            outline.entries[1].user_preview,
+            "@src/lib.rs, @src/main.rs, @Cargo.toml +1"
+        );
+        assert_eq!(outline.entries[2].user_preview, "Image attachment");
+        assert_eq!(outline.entries[3].user_preview, "2 image attachments");
+        assert_eq!(
+            outline.entries[3].assistant_preview.as_deref(),
+            Some("Reviewed both screenshots.")
+        );
     }
 }

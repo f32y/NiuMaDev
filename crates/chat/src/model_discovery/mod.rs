@@ -11,12 +11,15 @@ mod tests;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use nmd_agent_core::drivers::{
+    driver_for_kind, protocol_api_key_env_names, protocol_bearer_token_env_names,
+};
 use nmd_agent_core::provider_env::{
-    EffectiveProviderEnv, apply_resolved_env, get_env_value, provider_custom_api_env_names,
-    provider_has_custom_endpoint, resolve_custom_endpoint_base_url, resolve_provider_api_protocol,
+    EffectiveProviderEnv, apply_resolved_env, get_env_value, provider_has_custom_endpoint,
+    resolve_custom_endpoint_base_url, resolve_provider_api_protocol,
 };
 use nmd_agent_core::utils::is_loopback_host;
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol};
 use nmd_storage::provider::ProviderConfig;
 use reqwest::{Client, NoProxy, Proxy};
 use serde_json::Value;
@@ -99,11 +102,12 @@ pub fn resolve_endpoint_target(
     let mut merged_env = base_shell_env.clone();
     apply_resolved_env(&mut merged_env, effective_env);
 
-    // Cloud-routed Claude deployments (Bedrock / Vertex / Foundry) use provider-specific
-    // auth and endpoints unless the user selected an explicit API protocol override.
-    if provider.ty() == ProviderType::Claude
-        && provider.options.custom_api_protocol().is_none()
-        && claude_cloud_backend_enabled(&merged_env)
+    let driver = driver_for_kind(provider.ty());
+
+    // Cloud-routed deployments (Bedrock / Vertex / Foundry) use provider-specific auth and
+    // endpoints unless the user selected an API protocol override.
+    if provider.options.custom_api_protocol().is_none()
+        && cloud_backend_enabled(driver.cloud_backend_env_names(), &merged_env)
     {
         return None;
     }
@@ -148,15 +152,18 @@ fn resolve_endpoint_auth(
     custom_api_key: Option<&str>,
 ) -> EndpointAuth {
     let trimmed_custom_key = custom_api_key.map(str::trim).filter(|val| !val.is_empty());
-    let driver_key_env = provider_custom_api_env_names(&provider.options).1;
+    let driver = driver_for_kind(provider.ty());
+    let driver_key_env = driver.custom_api_env_names(&provider.options).1;
+    let driver_extra_keys = driver.extra_custom_api_key_env_names(&provider.options);
+    let protocol_keys = protocol_api_key_env_names(protocol);
 
-    let first_env = |names: &[&str]| {
-        names
+    let first_env = |primary_names: &[&str]| {
+        primary_names
             .iter()
+            .copied()
+            .chain(driver_key_env)
+            .chain(driver_extra_keys.iter().copied())
             .find_map(|name| get_non_empty_env(&effective_env.overrides, name))
-            .or_else(|| {
-                driver_key_env.and_then(|name| get_non_empty_env(&effective_env.overrides, name))
-            })
     };
 
     match protocol {
@@ -164,10 +171,21 @@ fn resolve_endpoint_auth(
             if let Some(key) = trimmed_custom_key {
                 return EndpointAuth::AnthropicKeyWithBearerFallback(key.to_string());
             }
-            if let Some(key) = get_non_empty_env(&effective_env.overrides, "ANTHROPIC_API_KEY") {
+
+            if let Some(key) = protocol_keys
+                .iter()
+                .find_map(|name| get_non_empty_env(&effective_env.overrides, name))
+            {
                 return EndpointAuth::AnthropicKeyWithBearerFallback(key);
             }
-            if let Some(token) = get_non_empty_env(&effective_env.overrides, "ANTHROPIC_AUTH_TOKEN")
+
+            let bearer_names = protocol_bearer_token_env_names(protocol);
+
+            if let Some(token) = driver
+                .bearer_token_env_names()
+                .iter()
+                .chain(bearer_names.iter())
+                .find_map(|name| get_non_empty_env(&effective_env.overrides, name))
             {
                 return EndpointAuth::Bearer(token);
             }
@@ -179,23 +197,17 @@ fn resolve_endpoint_auth(
         }
         ProviderApiProtocol::OpenAi => trimmed_custom_key
             .map(str::to_string)
-            .or_else(|| first_env(&["OPENAI_API_KEY", "CODEX_API_KEY", "DEEPSEEK_API_KEY"]))
+            .or_else(|| first_env(&protocol_keys))
             .map_or(EndpointAuth::None, EndpointAuth::Bearer),
         ProviderApiProtocol::Gemini | ProviderApiProtocol::CloudCode => trimmed_custom_key
             .map(str::to_string)
-            .or_else(|| first_env(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]))
+            .or_else(|| first_env(&protocol_keys))
             .map_or(EndpointAuth::None, EndpointAuth::ApiKey),
     }
 }
 
-fn claude_cloud_backend_enabled(env: &BTreeMap<String, String>) -> bool {
-    [
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ]
-    .into_iter()
-    .any(|name| {
+fn cloud_backend_enabled(env_names: &[&str], env: &BTreeMap<String, String>) -> bool {
+    env_names.iter().any(|name| {
         get_env_value(env, name).is_some_and(|val| {
             let norm = val.trim().to_ascii_lowercase();
             matches!(norm.as_str(), "1" | "true" | "yes")

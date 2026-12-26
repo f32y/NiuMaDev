@@ -4,15 +4,16 @@ pub use nmd_agent_core::normalize_common::{
 pub use nmd_agent_core::time::{parse_rfc3339_ms, parse_timestamp_ms};
 pub use nmd_platform::path::normalize_path_for_compare;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use nmd_agent_core::antigravity_paths::resolve_antigravity_roots;
 use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::provider_env::EffectiveProviderEnv;
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
-use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
+use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
@@ -236,32 +237,32 @@ pub fn resolve_antigravity_scan_roots(
 
     let mut map = HashMap::new();
     let mut roots = Vec::new();
-    let default_home = default_home_dir();
-
-    let push_ag_home = |map: &mut HashMap<String, usize>,
-                        roots: &mut Vec<ResolvedScanRoot>,
-                        home: &Path,
-                        provider_id: Option<&ProviderId>| {
-        let gemini_dir = home.join(".gemini");
-        push_root(map, roots, gemini_dir.join("antigravity-cli"), provider_id);
-        push_root(map, roots, gemini_dir.join("antigravity"), provider_id);
-    };
 
     for provider in providers {
         if matches!(provider.options, ProviderOptions::Antigravity(_)) {
-            let env_home = resolve_home_dir_from_lookup(|key| {
-                provider_env_value(provider, key).map(str::to_string)
-            });
-            let home = env_home.or_else(|| default_home.clone());
+            let mut env_overrides = BTreeMap::new();
 
-            if let Some(home_dir) = home {
-                push_ag_home(&mut map, &mut roots, &home_dir, Some(&provider.id));
+            for key in [
+                "AG_HOME",
+                "ANTIGRAVITY_HOME",
+                "HOME",
+                "USERPROFILE",
+                "HOMEDRIVE",
+                "HOMEPATH",
+            ] {
+                if let Some(val) = provider_env_value(provider, key) {
+                    env_overrides.insert(key.to_string(), val.to_string());
+                }
+            }
+
+            for root in resolve_antigravity_roots(&env_overrides) {
+                push_root(&mut map, &mut roots, root, Some(&provider.id));
             }
         }
     }
 
-    if let Some(home_dir) = default_home {
-        push_ag_home(&mut map, &mut roots, &home_dir, None);
+    for root in resolve_antigravity_roots(&BTreeMap::new()) {
+        push_root(&mut map, &mut roots, root, None);
     }
 
     roots
@@ -282,4 +283,48 @@ pub fn file_stem_lossy(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_storage::provider::{AntigravityProviderOptions, ProviderEnvVar};
+
+    use super::*;
+
+    #[test]
+    fn resolve_antigravity_scan_roots_honors_ag_home_and_antigravity_home() {
+        let mut provider = ProviderConfig::test("p-ag", "Antigravity", ProviderType::Antigravity);
+        provider.options = ProviderOptions::Antigravity(AntigravityProviderOptions::default());
+
+        provider.env = vec![
+            ProviderEnvVar {
+                id: "e1".to_string(),
+                name: "AG_HOME".to_string(),
+                value: "/custom/ag-home".to_string(),
+                enabled: true,
+                sensitive: false,
+                unset: None,
+                redacted: None,
+            },
+            ProviderEnvVar {
+                id: "e2".to_string(),
+                name: "ANTIGRAVITY_HOME".to_string(),
+                value: "/custom/antigravity-home".to_string(),
+                enabled: true,
+                sensitive: false,
+                unset: None,
+                redacted: None,
+            },
+        ];
+
+        let roots = resolve_antigravity_scan_roots(&[provider], None);
+        assert!(roots.iter().any(|r| {
+            r.path == Path::new("/custom/ag-home")
+                && r.provider_ids.contains(&ProviderId::from("p-ag"))
+        }));
+        assert!(roots.iter().any(|r| {
+            r.path == Path::new("/custom/antigravity-home")
+                && r.provider_ids.contains(&ProviderId::from("p-ag"))
+        }));
+    }
 }

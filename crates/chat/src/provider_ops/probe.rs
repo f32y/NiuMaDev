@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_tokio::spawn_blocking;
 use nmd_agent_core::utils::{BoundedCommandError, BoundedCommandSpec, run_bounded_command};
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
@@ -17,10 +16,8 @@ use super::{
     EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env, parse_shell_args,
     resolve_effective_provider_env, resolve_provider_command,
 };
-use crate::drivers::{ACP_PRESETS, DSH_DEFAULT_COMMAND, driver_for_kind};
-use crate::normalize_common::{
-    ensure_npx_yes_arg, extract_pinned_dsh_package_version, parse_dsh_command_line,
-};
+use crate::drivers::{ACP_PRESETS, driver_for_kind, resolve_dsh_command};
+use crate::normalize_common::extract_pinned_dsh_package_version;
 use crate::time::now_ms;
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -160,7 +157,7 @@ pub async fn verify_provider_draft(
     .await
 }
 
-async fn verify_provider_draft_with_base_env(
+pub(crate) async fn verify_provider_draft_with_base_env(
     provider: &ProviderConfig,
     provider_secrets: &ResolvedProviderSecrets,
     global_env: &[ResolvedEnvVar],
@@ -188,13 +185,7 @@ async fn verify_provider_draft_with_base_env(
     apply_driver_dir_env(&mut full_env, &provider.options);
 
     if let ProviderOptions::Dsh(opts) = &provider.options {
-        let raw = if opts.binary_path.trim().is_empty() {
-            DSH_DEFAULT_COMMAND
-        } else {
-            opts.binary_path.trim()
-        };
-
-        let parsed = parse_dsh_command_line(raw);
+        let parsed = resolve_dsh_command(&opts.binary_path);
 
         if parsed.executable.is_empty() {
             return ProviderStatusSnapshot {
@@ -227,21 +218,19 @@ async fn verify_provider_draft_with_base_env(
 
         let resolved_display = resolved_path.to_string_lossy().into_owned();
 
-        if parsed.is_npx {
-            let prefix_args = ensure_npx_yes_arg(&parsed.prefix_args);
-
-            if let Some(pinned) = extract_pinned_dsh_package_version(&prefix_args) {
-                return ProviderStatusSnapshot {
-                    provider_id: provider.id.clone(),
-                    status: ProviderStatus::Ready,
-                    installed: true,
-                    resolved_path: Some(resolved_display),
-                    version: Some(pinned),
-                    checked_at_ms,
-                    error: None,
-                    discovered_models: None,
-                };
-            }
+        if parsed.is_npx
+            && let Some(pinned) = extract_pinned_dsh_package_version(&parsed.prefix_args)
+        {
+            return ProviderStatusSnapshot {
+                provider_id: provider.id.clone(),
+                status: ProviderStatus::Ready,
+                installed: true,
+                resolved_path: Some(resolved_display),
+                version: Some(pinned),
+                checked_at_ms,
+                error: None,
+                discovered_models: None,
+            };
         }
     }
 
@@ -383,9 +372,7 @@ pub async fn detect_onboarding_harnesses(
     secrets_by_provider: BTreeMap<ProviderId, ResolvedProviderSecrets>,
     global_env: Vec<ResolvedEnvVar>,
 ) -> Vec<OnboardingHarnessCandidate> {
-    let base_env = spawn_blocking(LoginShellEnv::resolve)
-        .await
-        .unwrap_or_else(|_| LoginShellEnv::resolve());
+    let base_env = LoginShellEnv::resolve_async().await;
     detect_onboarding_harnesses_with_env(providers, secrets_by_provider, global_env, base_env).await
 }
 
@@ -519,13 +506,7 @@ async fn detect_existing_provider_candidate(
     };
 
     if let ProviderOptions::Dsh(opts) = &provider.options {
-        let raw = if opts.binary_path.trim().is_empty() {
-            DSH_DEFAULT_COMMAND
-        } else {
-            opts.binary_path.trim()
-        };
-
-        let parsed = parse_dsh_command_line(raw);
+        let parsed = resolve_dsh_command(&opts.binary_path);
 
         if parsed.is_npx {
             let resolved_env =
@@ -565,8 +546,7 @@ async fn detect_existing_provider_candidate(
 
             if let Some(npx_path) = LoginShellEnv::resolve_executable(&parsed.executable, &full_env)
             {
-                let prefix_args = ensure_npx_yes_arg(&parsed.prefix_args);
-                let version = extract_pinned_dsh_package_version(&prefix_args);
+                let version = extract_pinned_dsh_package_version(&parsed.prefix_args);
 
                 return OnboardingHarnessCandidate {
                     existing_provider_id: Some(provider.id.clone()),

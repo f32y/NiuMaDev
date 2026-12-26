@@ -12,7 +12,7 @@ use nmd_agent_core::agent_client::{
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::host_events::{HostEvent, HostEventBus};
-use nmd_agent_core::provider_env::provider_has_custom_endpoint;
+use nmd_agent_core::provider_env::{provider_has_custom_endpoint, resolve_provider_command};
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
@@ -22,7 +22,7 @@ use nmd_protocol::quota::{
     ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, is_quota_supported_kind,
     merge_quota_windows,
 };
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::ProviderConfig;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
@@ -190,18 +190,9 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
                     })
                 }
                 ProviderType::Codex => {
-                    let binary_path = match &provider.options {
-                        ProviderOptions::Codex(opts) => {
-                            if opts.binary_path.trim().is_empty() {
-                                "codex"
-                            } else {
-                                opts.binary_path.trim()
-                            }
-                        }
-                        _ => "codex",
-                    };
+                    let (binary_path, _) = resolve_provider_command(&provider.options);
 
-                    if LoginShellEnv::resolve_executable(binary_path, &resolved.env).is_none() {
+                    if LoginShellEnv::resolve_executable(&binary_path, &resolved.env).is_none() {
                         return Ok(QuotaProbeOutcome {
                             snapshot: ProviderQuotaSnapshot::unavailable(
                                 provider.id,

@@ -836,18 +836,14 @@ pub fn commit_prepared_external_chat(
                             imported_at_ms: import_now,
                             source_cwd: candidate.cwd.clone(),
                             file_path: Some(file_path.to_string()),
-                            synced_mtime_ms: Some(disk.mtime_ms),
-                            synced_size_bytes: Some(disk.size_bytes),
+                            synced_mtime_ms: None,
+                            synced_size_bytes: None,
                             dismissed_mtime_ms: None,
                             dismissed_size_bytes: None,
                             last_local_write_at_ms: None,
                         });
                 meta.file_path = Some(file_path.to_string());
-
-                meta.synced_mtime_ms = Some(disk.mtime_ms);
-                meta.synced_size_bytes = Some(disk.size_bytes);
-                meta.dismissed_mtime_ms = None;
-                meta.dismissed_size_bytes = None;
+                meta.mark_synced_from_disk(Some((disk.mtime_ms, disk.size_bytes)));
             }
         }
 
@@ -950,18 +946,21 @@ pub fn commit_prepared_external_chat(
         })
         .unwrap_or(created_at_ms);
 
+    let mut import_meta = ExternalImportMeta {
+        source: candidate.source,
+        imported_at_ms: import_now,
+        source_cwd: candidate.cwd.clone(),
+        file_path: candidate.file_path.clone(),
+        synced_mtime_ms: None,
+        synced_size_bytes: None,
+        dismissed_mtime_ms: None,
+        dismissed_size_bytes: None,
+        last_local_write_at_ms: None,
+    };
+    import_meta.mark_synced_from_disk(disk_watermark.map(|w| (w.mtime_ms, w.size_bytes)));
+
     let backend_meta = ChatBackendMeta {
-        external_import: Some(ExternalImportMeta {
-            source: candidate.source,
-            imported_at_ms: import_now,
-            source_cwd: candidate.cwd.clone(),
-            file_path: candidate.file_path.clone(),
-            synced_mtime_ms: disk_watermark.map(|w| w.mtime_ms),
-            synced_size_bytes: disk_watermark.map(|w| w.size_bytes),
-            dismissed_mtime_ms: None,
-            dismissed_size_bytes: None,
-            last_local_write_at_ms: None,
-        }),
+        external_import: Some(import_meta),
         ..ChatBackendMeta::default()
     };
 

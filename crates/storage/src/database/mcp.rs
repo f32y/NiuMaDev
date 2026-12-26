@@ -10,6 +10,7 @@ use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
+    normalize_mcp_server_for_storage,
 };
 use crate::secret_cipher::{SecretCipher, mcp_secret_aad};
 
@@ -357,6 +358,7 @@ impl DbWrite<'_> {
         server: &McpServerConfig,
         cipher: &SecretCipher,
     ) -> Result<(), StorageError> {
+        let server = normalize_mcp_server_for_storage(server.clone())?;
         let (skeleton, entries) = split_transport_for_storage(&server.transport);
         let config_json = serde_json::to_string(&skeleton)?;
         let mut encrypted_rows = Vec::with_capacity(entries.len());
@@ -431,5 +433,70 @@ impl DbWrite<'_> {
             "DELETE FROM mcp_servers WHERE id = ?1",
             [server_id.as_str()],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::McpServerId;
+
+    use crate::Database;
+    use crate::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+    use crate::secret_cipher::SecretCipher;
+
+    #[test]
+    fn upsert_mcp_server_normalizes_untrimmed_fields_before_persisting() {
+        let cipher = SecretCipher::ephemeral();
+
+        let raw = McpServerConfig {
+            id: McpServerId::from("mcp-norm-1"),
+            name: "  Docs Server  ".to_string(),
+            scope: McpServerScope::Global,
+            workspace_id: None,
+            enabled: true,
+            updated_at_ms: 500,
+            transport: McpTransportConfig::Stdio {
+                command: "  npx  ".to_string(),
+                args: vec![" -y ".to_string(), "  ".to_string(), "docs-mcp".to_string()],
+                env: vec![
+                    McpKeyValueEntry {
+                        name: "  API_KEY  ".to_string(),
+                        value: "secret".to_string(),
+                    },
+                    McpKeyValueEntry {
+                        name: "   ".to_string(),
+                        value: "ignored".to_string(),
+                    },
+                ],
+                share_via_http: false,
+            },
+        };
+
+        let (_db, stored) = Database::open_in_memory_and_hydrate(|tx| {
+            tx.upsert_mcp_server(&raw, &cipher)?;
+            tx.read().list_mcp_servers(&cipher)
+        })
+        .expect("upsert and list");
+
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].name, "Docs Server");
+        assert_eq!(stored[0].updated_at_ms, 500);
+
+        match &stored[0].transport {
+            McpTransportConfig::Stdio {
+                command, args, env, ..
+            } => {
+                assert_eq!(command, "npx");
+                assert_eq!(args, &vec!["-y".to_string(), "docs-mcp".to_string()]);
+                assert_eq!(
+                    env,
+                    &vec![McpKeyValueEntry {
+                        name: "API_KEY".to_string(),
+                        value: "secret".to_string(),
+                    }]
+                );
+            }
+            other => panic!("expected stdio transport, got {other:?}"),
+        }
     }
 }

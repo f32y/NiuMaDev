@@ -194,14 +194,9 @@ impl ChatRuntime {
                     };
 
                     if let Some(meta) = next_record.backend_meta.external_import.as_mut() {
-                        if let Some(disk) = disk_watermark {
-                            meta.synced_mtime_ms = Some(disk.mtime_ms);
-                            meta.synced_size_bytes = Some(disk.size_bytes);
-                        }
-
-                        meta.dismissed_mtime_ms = None;
-                        meta.dismissed_size_bytes = None;
-                        meta.last_local_write_at_ms = None;
+                        meta.mark_synced_from_disk(
+                            disk_watermark.map(|disk| (disk.mtime_ms, disk.size_bytes)),
+                        );
                     }
 
                     let reload_now = now_ms();

@@ -12,7 +12,7 @@ use nmd_agent_core::json_serde::{
     lenient_timestamp_ms, lossy_vec, non_empty_trimmed, parse_value_ref,
 };
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use nmd_agent_core::provider_env::set_env_key;
+use nmd_agent_core::provider_env::{resolve_provider_command, set_env_key};
 use nmd_agent_core::stdio_transport::{StdioLineTransport, StdioTransportConfig};
 use nmd_base::format::slugify_ascii;
 use nmd_base::id::ProviderId;
@@ -23,7 +23,7 @@ use nmd_protocol::quota::{
     ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
     clamp_quota_percent, sort_quota_windows,
 };
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::ProviderConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -538,17 +538,13 @@ pub async fn probe_claude_usage_standalone(
     cwd: PathBuf,
     timeout_duration: Duration,
 ) -> Result<Option<ClaudeUsageProbeData>, ChatError> {
-    let ProviderOptions::Claude(opts) = &provider.options else {
+    if provider.ty() != ProviderType::Claude {
         return Ok(None);
-    };
+    }
 
-    let command_name = if opts.binary_path.trim().is_empty() {
-        "claude"
-    } else {
-        opts.binary_path.trim()
-    };
+    let (command_name, driver_args) = resolve_provider_command(&provider.options);
 
-    let Some(resolved) = LoginShellEnv::resolve_executable(command_name, &env) else {
+    let Some(resolved) = LoginShellEnv::resolve_executable(&command_name, &env) else {
         return Ok(None);
     };
 
@@ -569,7 +565,16 @@ pub async fn probe_claude_usage_standalone(
         "--strict-mcp-config".to_string(),
     ];
 
-    for extra in &opts.extra_args {
+    let extra_args = if driver_args
+        .first()
+        .is_some_and(|arg| arg == "--allow-dangerously-skip-permissions")
+    {
+        &driver_args[1..]
+    } else {
+        &driver_args
+    };
+
+    for extra in extra_args {
         if !extra.trim().is_empty() {
             cli_args.push(extra.clone());
         }

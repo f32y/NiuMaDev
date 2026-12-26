@@ -10,7 +10,7 @@ use nmd_agent_core::json_serde::{
     parse_map_ref, parse_value_ref,
 };
 use nmd_agent_core::normalize_common::contains_any_ascii_ci;
-use nmd_agent_core::provider_env::{remove_env_key, set_env_key};
+use nmd_agent_core::provider_env::{remove_env_key, resolve_provider_command, set_env_key};
 use nmd_agent_core::utils::{
     BoundedCommandError, BoundedCommandSpec, parse_embedded_json_object, run_bounded_command,
 };
@@ -23,7 +23,7 @@ use nmd_protocol::quota::{
     ProviderQuotaUnavailableReason, QuotaWindow, QuotaWindowType, clamp_quota_percent,
     sort_quota_windows,
 };
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::ProviderConfig;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -486,7 +486,7 @@ pub async fn probe_antigravity_quota(
             ProviderQuotaUnavailableReason::Disabled,
         ));
     }
-    let ProviderOptions::Antigravity(opts) = &provider.options else {
+    if provider.ty() != ProviderType::Antigravity {
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider.id.clone(),
             ProviderType::Antigravity,
@@ -496,15 +496,11 @@ pub async fn probe_antigravity_quota(
             checked_at_ms,
             ProviderQuotaUnavailableReason::Unsupported,
         ));
-    };
+    }
 
-    let command_name = if opts.binary_path.trim().is_empty() {
-        "agy"
-    } else {
-        opts.binary_path.trim()
-    };
+    let (command_name, _) = resolve_provider_command(&provider.options);
 
-    let Some(resolved) = LoginShellEnv::resolve_executable(command_name, &env) else {
+    let Some(resolved) = LoginShellEnv::resolve_executable(&command_name, &env) else {
         return Ok(ProviderQuotaSnapshot::unavailable(
             provider.id.clone(),
             ProviderType::Antigravity,

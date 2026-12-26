@@ -57,6 +57,40 @@ pub struct ExternalImportMeta {
     pub last_local_write_at_ms: Option<u64>,
 }
 
+impl ExternalImportMeta {
+    /// Updates watermark state after importing or reloading from disk, clearing prior dismissal
+    /// and local-write suppression timestamps.
+    pub fn mark_synced_from_disk(&mut self, watermark: Option<(u64, u64)>) {
+        if let Some((mtime_ms, size_bytes)) = watermark {
+            self.synced_mtime_ms = Some(mtime_ms);
+            self.synced_size_bytes = Some(size_bytes);
+        }
+
+        self.dismissed_mtime_ms = None;
+        self.dismissed_size_bytes = None;
+        self.last_local_write_at_ms = None;
+    }
+
+    /// Updates watermark state after a local NiuMaDev write, setting suppression timestamp and
+    /// optionally advancing the synced file watermark while clearing any prior dismissal.
+    pub fn mark_local_write(&mut self, write_now_ms: u64, watermark: Option<(u64, u64)>) {
+        self.last_local_write_at_ms = Some(write_now_ms);
+
+        if let Some((mtime_ms, size_bytes)) = watermark {
+            self.synced_mtime_ms = Some(mtime_ms);
+            self.synced_size_bytes = Some(size_bytes);
+            self.dismissed_mtime_ms = None;
+            self.dismissed_size_bytes = None;
+        }
+    }
+
+    /// Marks the current on-disk file watermark as dismissed until the file changes again.
+    pub fn mark_dismissed(&mut self, mtime_ms: u64, size_bytes: u64) {
+        self.dismissed_mtime_ms = Some(mtime_ms);
+        self.dismissed_size_bytes = Some(size_bytes);
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatBackendMeta {
@@ -692,4 +726,58 @@ pub struct ChatTurnMetrics {
     pub tokens_per_sec_estimated: bool,
     pub streaming: bool,
     pub updated_at_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_import_meta_watermark_transitions_are_consistent() {
+        let mut meta = ExternalImportMeta {
+            source: ExternalChatSource::Claude,
+            imported_at_ms: 100,
+            source_cwd: None,
+            file_path: Some("/tmp/session.jsonl".to_string()),
+            synced_mtime_ms: None,
+            synced_size_bytes: None,
+            dismissed_mtime_ms: None,
+            dismissed_size_bytes: None,
+            last_local_write_at_ms: None,
+        };
+
+        meta.mark_synced_from_disk(Some((1_000, 256)));
+        assert_eq!(meta.synced_mtime_ms, Some(1_000));
+        assert_eq!(meta.synced_size_bytes, Some(256));
+        assert_eq!(meta.dismissed_mtime_ms, None);
+        assert_eq!(meta.dismissed_size_bytes, None);
+        assert_eq!(meta.last_local_write_at_ms, None);
+
+        meta.mark_dismissed(2_000, 512);
+        assert_eq!(meta.dismissed_mtime_ms, Some(2_000));
+        assert_eq!(meta.dismissed_size_bytes, Some(512));
+
+        // Local write without disk watermark sets suppression while leaving watermarks untouched.
+        meta.mark_local_write(2_500, None);
+        assert_eq!(meta.last_local_write_at_ms, Some(2_500));
+        assert_eq!(meta.synced_mtime_ms, Some(1_000));
+        assert_eq!(meta.dismissed_mtime_ms, Some(2_000));
+
+        // Local write with disk watermark advances synced state and clears dismissal.
+        meta.mark_local_write(3_000, Some((3_000, 640)));
+        assert_eq!(meta.last_local_write_at_ms, Some(3_000));
+        assert_eq!(meta.synced_mtime_ms, Some(3_000));
+        assert_eq!(meta.synced_size_bytes, Some(640));
+        assert_eq!(meta.dismissed_mtime_ms, None);
+        assert_eq!(meta.dismissed_size_bytes, None);
+
+        // Reloading from disk clears local-write suppression and prior dismissal.
+        meta.mark_dismissed(3_500, 700);
+        meta.mark_synced_from_disk(Some((4_000, 1_024)));
+        assert_eq!(meta.synced_mtime_ms, Some(4_000));
+        assert_eq!(meta.synced_size_bytes, Some(1_024));
+        assert_eq!(meta.dismissed_mtime_ms, None);
+        assert_eq!(meta.dismissed_size_bytes, None);
+        assert_eq!(meta.last_local_write_at_ms, None);
+    }
 }

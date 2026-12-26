@@ -515,6 +515,114 @@ impl PreviewSink {
     }
 }
 
+/// Configuration controlling how [`log_record_to_transcript_events`] converts decoded log records.
+#[derive(Clone, Copy, Debug)]
+pub struct LogRecordEventOptions {
+    pub initial_tool_status: ToolCallStatus,
+    pub max_tool_output_chars: Option<usize>,
+    pub include_notices: bool,
+}
+
+/// Converts a single decoded [`LogRecord`] into zero or more [`TranscriptEvent`]s paired with
+/// optional timestamps so both live subagent loaders and external session replay share one path.
+pub fn log_record_to_transcript_events(
+    record: LogRecord,
+    options: LogRecordEventOptions,
+    out: &mut Vec<(TranscriptEvent, Option<u64>)>,
+) {
+    match record {
+        LogRecord::UserMessage {
+            text,
+            images,
+            timestamp_ms,
+            ..
+        } if !text.is_empty() || !images.is_empty() => {
+            out.push((
+                TranscriptEvent::UserMessage {
+                    text,
+                    images,
+                    created_at_ms: timestamp_ms,
+                },
+                timestamp_ms,
+            ));
+        }
+        LogRecord::Thought {
+            text, timestamp_ms, ..
+        } if !text.is_empty() => {
+            out.push((TranscriptEvent::ThoughtTextDelta(text), timestamp_ms));
+        }
+        LogRecord::AssistantMessage {
+            text,
+            images,
+            timestamp_ms,
+            ..
+        } => {
+            if !text.is_empty() {
+                out.push((TranscriptEvent::AssistantTextDelta(text), timestamp_ms));
+            }
+
+            for img in images {
+                out.push((TranscriptEvent::AssistantImage(img), timestamp_ms));
+            }
+        }
+        LogRecord::ToolCall {
+            call_id,
+            name,
+            title,
+            tool_type,
+            locations,
+            input_text,
+            timestamp_ms,
+            ..
+        } => {
+            out.push((
+                TranscriptEvent::ToolCallStarted {
+                    tool_call_id: ToolCallId::from(call_id),
+                    name,
+                    title,
+                    tool_kind: tool_type,
+                    status: options.initial_tool_status,
+                    locations,
+                    input_text,
+                },
+                timestamp_ms,
+            ));
+        }
+        LogRecord::ToolResult(result) => {
+            let output_text = match options.max_tool_output_chars {
+                Some(limit) => result
+                    .output_text
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| truncate_chars_ascii_ellipsis(&text, limit)),
+                None => result.output_text,
+            };
+
+            out.push((
+                TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                    tool_call_id: ToolCallId::from(result.call_id),
+                    name: result.name,
+                    status: result.status,
+                    diffs: result.diffs,
+                    images: result.images,
+                    output_text,
+                    exit_code: result.exit_code,
+                    ..ToolCallUpdateData::default()
+                }),
+                result.timestamp_ms,
+            ));
+        }
+        LogRecord::Notice {
+            level,
+            message,
+            timestamp_ms,
+            ..
+        } if options.include_notices => {
+            out.push((TranscriptEvent::Notice { level, message }, timestamp_ms));
+        }
+        _ => {}
+    }
+}
+
 /// Sink turning decoded `LogRecord`s into a live `LoadedSubagentHistory` (`TranscriptEvent`s +
 /// summary metadata patch) for Claude and Antigravity subagents.
 #[derive(Default)]
@@ -526,80 +634,41 @@ pub struct SubagentHistorySink {
     pub last_send_message: Option<String>,
 }
 
+const SUBAGENT_EVENT_OPTIONS: LogRecordEventOptions = LogRecordEventOptions {
+    initial_tool_status: ToolCallStatus::InProgress,
+    max_tool_output_chars: None,
+    include_notices: false,
+};
+
 impl SubagentHistorySink {
     pub fn apply(&mut self, records: impl IntoIterator<Item = LogRecord>) {
+        let mut converted = Vec::new();
+
         for rec in records {
-            match rec {
+            match &rec {
                 LogRecord::Meta(meta) => {
-                    if let Some(model) = meta.model {
-                        self.observed_model = Some(model);
+                    if let Some(model) = &meta.model {
+                        self.observed_model = Some(model.clone());
                     }
 
                     self.latest_tokens = self.latest_tokens.max(meta.tokens);
 
-                    if let Some(msg) = meta.last_send_message {
-                        self.last_send_message = Some(msg);
-                    }
-                }
-                LogRecord::UserMessage {
-                    text,
-                    images,
-                    timestamp_ms,
-                    ..
-                } if !text.is_empty() || !images.is_empty() => {
-                    self.events.push(TranscriptEvent::UserMessage {
-                        text,
-                        images,
-                        created_at_ms: timestamp_ms,
-                    });
-                }
-                LogRecord::Thought { text, .. } if !text.is_empty() => {
-                    self.events.push(TranscriptEvent::ThoughtTextDelta(text));
-                }
-                LogRecord::AssistantMessage { text, images, .. } => {
-                    if !text.is_empty() {
-                        self.last_assistant_text = Some(text.clone());
-                        self.events.push(TranscriptEvent::AssistantTextDelta(text));
+                    if let Some(msg) = &meta.last_send_message {
+                        self.last_send_message = Some(msg.clone());
                     }
 
-                    for img in images {
-                        self.events.push(TranscriptEvent::AssistantImage(img));
-                    }
+                    continue;
                 }
-                LogRecord::ToolCall {
-                    call_id,
-                    name,
-                    title,
-                    tool_type,
-                    locations,
-                    input_text,
-                    ..
-                } => {
-                    self.events.push(TranscriptEvent::ToolCallStarted {
-                        tool_call_id: ToolCallId::from(call_id),
-                        name,
-                        title,
-                        tool_kind: tool_type,
-                        status: ToolCallStatus::InProgress,
-                        locations,
-                        input_text,
-                    });
-                }
-                LogRecord::ToolResult(result) => {
-                    self.events
-                        .push(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                            tool_call_id: ToolCallId::from(result.call_id),
-                            name: result.name,
-                            status: result.status,
-                            diffs: result.diffs,
-                            images: result.images,
-                            output_text: result.output_text,
-                            exit_code: result.exit_code,
-                            ..ToolCallUpdateData::default()
-                        }));
+                LogRecord::AssistantMessage { text, .. } if !text.is_empty() => {
+                    self.last_assistant_text = Some(text.clone());
                 }
                 _ => {}
             }
+
+            converted.clear();
+            log_record_to_transcript_events(rec, SUBAGENT_EVENT_OPTIONS, &mut converted);
+            self.events
+                .extend(converted.drain(..).map(|(event, _)| event));
         }
     }
 
@@ -648,5 +717,58 @@ impl SubagentHistorySink {
             summary_patch,
             refresh_on_reopen: refresh_if_non_terminal && !is_terminal,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_record_to_transcript_events_preserves_tool_result_fields_and_truncates() {
+        let mut out = Vec::new();
+
+        let diff = ToolDiff {
+            path: "src/lib.rs".to_string(),
+            old_text: Some("old".to_string()),
+            new_text: "new".to_string(),
+            change_type: None,
+            truncated: None,
+            precomputed: None,
+        };
+
+        log_record_to_transcript_events(
+            LogRecord::ToolResult(Box::new(LogToolResult {
+                call_id: "c-1".to_string(),
+                name: Some("Edit".to_string()),
+                status: Some(ToolCallStatus::Completed),
+                output_text: Some("abcdefghij".to_string()),
+                diffs: vec![diff.clone()],
+                images: Vec::new(),
+                exit_code: Some(0),
+                timestamp_ms: Some(42),
+            })),
+            LogRecordEventOptions {
+                initial_tool_status: ToolCallStatus::Completed,
+                max_tool_output_chars: Some(6),
+                include_notices: true,
+            },
+            &mut out,
+        );
+
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1, Some(42));
+
+        match &out[0].0 {
+            TranscriptEvent::ToolCallUpdated(update) => {
+                assert_eq!(update.tool_call_id, ToolCallId::from("c-1"));
+                assert_eq!(update.name.as_deref(), Some("Edit"));
+                assert_eq!(update.status, Some(ToolCallStatus::Completed));
+                assert_eq!(update.diffs, vec![diff]);
+                assert_eq!(update.exit_code, Some(0));
+                assert_eq!(update.output_text.as_deref(), Some("abcdef..."));
+            }
+            other => panic!("expected ToolCallUpdated, got {other:?}"),
+        }
     }
 }

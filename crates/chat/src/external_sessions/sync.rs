@@ -201,15 +201,13 @@ async fn refresh_chat_sync_watermark_inner(
             let Some(meta) = fresh.backend_meta.external_import.as_mut() else {
                 return Ok(false);
             };
-            if mark_local_write || disk_changed {
-                meta.last_local_write_at_ms = Some(now_ms());
-            }
 
-            if let Some(disk) = disk {
-                meta.synced_mtime_ms = Some(disk.mtime_ms);
-                meta.synced_size_bytes = Some(disk.size_bytes);
-                meta.dismissed_mtime_ms = None;
-                meta.dismissed_size_bytes = None;
+            let watermark = disk.map(|wm| (wm.mtime_ms, wm.size_bytes));
+
+            if mark_local_write || disk_changed {
+                meta.mark_local_write(now_ms(), watermark);
+            } else {
+                meta.mark_synced_from_disk(watermark);
             }
 
             db.update_chat(
@@ -271,8 +269,7 @@ pub async fn dismiss_chat_external_sync(
             if let Some(meta) = fresh.backend_meta.external_import.as_mut()
                 && let Some(disk) = disk
             {
-                meta.dismissed_mtime_ms = Some(disk.mtime_ms);
-                meta.dismissed_size_bytes = Some(disk.size_bytes);
+                meta.mark_dismissed(disk.mtime_ms, disk.size_bytes);
             }
 
             db.update_chat(

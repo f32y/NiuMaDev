@@ -6,15 +6,15 @@ use std::sync::Arc;
 use anyhow::Result;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
+use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::provider_ops::{
     PendingChatOptions, normalize_provider_mode_id, resolve_provider_default_mode,
-    resolve_saved_model_choice, sanitize_endpoint_for_log,
+    resolve_provider_thought_level, resolve_saved_model_choice, sanitize_endpoint_for_log,
 };
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
-use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
-use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
+use nmd_storage::provider::ProviderConfig;
 use parking_lot::Mutex;
 use tracing::{debug, warn};
 
@@ -428,12 +428,9 @@ pub(super) async fn flush_pending_options_after_start(
                 had_explicit_thought = true;
             }
 
-            // Claude Code's `initialize` response does not report the CLI's real `effortLevel`
-            // (it synthesizes a `"high"` placeholder until `system/init` arrives), so a direct
-            // startup thought-level selection must still be dispatched even on placeholder match.
             let force_thought_sync = is_thought_opt
                 && is_startup_reconcile_pass
-                && provider.ty() == ProviderType::Claude;
+                && driver_for_kind(provider.ty()).requires_startup_thought_level_sync();
 
             let (target_id, already_matches) = match matched {
                 Some(opt) => (
@@ -542,81 +539,29 @@ pub(super) async fn apply_configured_default_thought_level(
     provider: &ProviderConfig,
     saved_thought_level: Option<&str>,
 ) {
-    let settings = provider.models.as_ref();
     let live_options = active.config_options();
-    let active_model =
-        find_config_option(&live_options, "model").map(|opt| opt.current_value.as_str());
-    let spec = settings.and_then(|s| active_model.and_then(|slug| s.thought_level_spec(slug)));
 
-    if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
-        return;
-    }
-
-    let custom_allowed: Option<Vec<String>> = match spec.map(|s| &s.supported) {
-        Some(ModelThoughtLevelsPolicy::Custom { levels }) => {
-            let values: Vec<String> = levels
-                .iter()
-                .map(|entry| entry.value.trim().to_string())
-                .filter(|val| !val.is_empty())
-                .collect();
-            (!values.is_empty()).then_some(values)
-        }
-        _ => None,
-    };
-
-    let thought_opt = live_options.iter().find(|opt| opt.is_thought_level());
-
-    let (thought_id, current_value) = match thought_opt {
-        Some(opt) => (opt.id.clone(), opt.current_value.as_str()),
-        None if custom_allowed.is_some() => ("thought_level".to_string(), ""),
-        None => return,
-    };
-
-    let is_choice_allowed = |candidate: &str| -> bool {
-        if let Some(allowed) = &custom_allowed {
-            allowed.iter().any(|choice| choice == candidate)
-        } else if let Some(opt) = thought_opt
-            && !opt.options.is_empty()
-        {
-            opt.options.iter().any(|choice| choice.value == candidate)
-        } else {
-            true
-        }
-    };
-
-    let desired = [
+    let Some((thought_id, desired_effort, current_value)) = resolve_provider_thought_level(
+        &live_options,
+        provider.models.as_ref(),
         saved_thought_level,
-        spec.and_then(|s| s.default_level.as_deref()),
-        settings.and_then(|s| s.default_thought_level.as_deref()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .filter(|val| !val.is_empty())
-    .find(|candidate| is_choice_allowed(candidate));
-
-    let Some(desired_effort) = desired else {
+    ) else {
         return;
     };
 
-    // Claude Code synthesizes a `"high"` placeholder before `system/init` reports the CLI's real
-    // `effortLevel`, so always push configured defaults on startup instead of skipping on match.
-    if provider.ty() != ProviderType::Claude && current_value == desired_effort {
+    let force_sync = driver_for_kind(provider.ty()).requires_startup_thought_level_sync();
+
+    if !force_sync && current_value == desired_effort {
         return;
     }
 
     if let Err(err) = active
-        .set_config_option_with_options(
-            thought_id.clone(),
-            desired_effort.to_string(),
-            false,
-            false,
-        )
+        .set_config_option_with_options(thought_id.clone(), desired_effort.clone(), false, false)
         .await
     {
         warn!(
             config_id = thought_id.as_str(),
-            effort = desired_effort,
+            effort = desired_effort.as_str(),
             error = %err,
             "failed to apply configured default thought level"
         );

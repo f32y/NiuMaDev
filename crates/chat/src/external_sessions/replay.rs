@@ -1,18 +1,25 @@
-use nmd_agent_backends::session_logs::{LogChannel, LogRecord};
-use nmd_agent_core::agent_client::{InlineImageSource, ToolCallUpdateData, TranscriptEvent};
+use std::mem;
+
+use nmd_agent_backends::session_logs::{
+    LogChannel, LogRecord, LogRecordEventOptions, log_record_to_transcript_events,
+};
+use nmd_agent_core::agent_client::{InlineImageSource, TranscriptEvent};
 use nmd_agent_core::transcript_reducer::TranscriptReducer;
 use nmd_agent_core::view_publisher::ViewPublisherConfig;
-use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
-use nmd_chat_core::normalize_update_focus_tool;
+use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, NoticeItem, NoticeLevel, NoticeType, ThoughtItem, ToolCallItem,
-    ToolCallStatus, ToolCallType, ToolLocation, TranscriptItem, UserMessageItem, ViewSlots,
+    AssistantMessageItem, BlobRef, NoticeType, ToolCallStatus, TranscriptItem, ViewSlots,
 };
 
 use super::images::ExternalImageImporter;
-use super::paths::truncate_chars;
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
+
+const REPLAY_EVENT_OPTIONS: LogRecordEventOptions = LogRecordEventOptions {
+    initial_tool_status: ToolCallStatus::Completed,
+    max_tool_output_chars: Some(MAX_TOOL_OUTPUT_CHARS),
+    include_notices: true,
+};
 
 /// Shared replay hydrator routing external JSONL sessions through [`TranscriptReducer`] so
 /// turn numbering, tool call indexing, tool result patching, and focus/HTML normalization stay
@@ -47,230 +54,140 @@ impl ExternalReplayHydrator {
 
     pub(crate) fn apply_record(
         &mut self,
-        record: LogRecord,
+        mut record: LogRecord,
         image_importer: &mut ExternalImageImporter<'_>,
-        id_prefix: &str,
     ) {
-        match record {
-            LogRecord::UserMessage {
-                text,
-                images,
-                timestamp_ms,
-                ..
-            } => {
-                let attachments = import_images(&images, image_importer);
+        let mut pending_async_questions = None;
+        let mut pending_notice_type = None;
+        let mut record_ts = 0_u64;
 
-                if !text.is_empty() || !attachments.is_empty() {
-                    let turn = self.reducer.next_turn();
-                    let id = self.next_id(&format!("{id_prefix}user"));
-
-                    self.reducer.push_item(TranscriptItem::UserMessage(Box::new(
-                        UserMessageItem {
-                            id,
-                            turn,
-                            text,
-                            attachments,
-                            references: None,
-                            created_at_ms: timestamp_ms.unwrap_or(0),
-                        },
-                    )));
-                }
-            }
+        match &mut record {
             LogRecord::AssistantMessage {
-                text,
-                images,
-                mut async_questions,
+                async_questions,
                 timestamp_ms,
                 ..
             } => {
-                let imported = import_images(&images, image_importer);
-                let attached = (!imported.is_empty()).then_some(imported);
+                pending_async_questions = async_questions.take();
+                record_ts = timestamp_ms.unwrap_or(0);
+            }
+            LogRecord::ToolCall { call_id, .. } if call_id.is_empty() => {
+                *call_id = self.next_id("tool").as_str().to_string();
+            }
+            LogRecord::Notice { notice_type, .. } if *notice_type != NoticeType::General => {
+                pending_notice_type = Some(*notice_type);
+            }
+            _ => {}
+        }
 
-                if !text.is_empty() || attached.is_some() || async_questions.is_some() {
-                    let turn = self.reducer.turn_counter().max(1);
-                    let id = self.next_id(&format!("{id_prefix}asst"));
+        let items_before = self.reducer.items().len();
+        let mut events = Vec::new();
+        log_record_to_transcript_events(record, REPLAY_EVENT_OPTIONS, &mut events);
 
-                    if let Some(ref mut aq) = async_questions
-                        && aq.message_id.is_empty()
-                    {
-                        aq.message_id = id.as_str().to_string();
+        for (event, timestamp_ms) in events {
+            let ts = timestamp_ms.unwrap_or(0);
+
+            match event {
+                TranscriptEvent::UserMessage {
+                    text,
+                    images,
+                    created_at_ms,
+                } => {
+                    let stored = import_images(&images, image_importer);
+
+                    if text.is_empty() && stored.is_empty() {
+                        continue;
                     }
 
+                    self.reducer.apply_event(
+                        TranscriptEvent::UserMessage {
+                            text,
+                            images: Vec::new(),
+                            created_at_ms,
+                        },
+                        stored,
+                        ts,
+                    );
+                }
+                TranscriptEvent::AssistantImage(source) => {
+                    if let Some(blob) = image_importer.import_source(&source) {
+                        self.reducer.apply_event(
+                            TranscriptEvent::AssistantImage(source),
+                            vec![blob],
+                            ts,
+                        );
+                    }
+                }
+                TranscriptEvent::ToolCallUpdated(mut update) => {
+                    if update.tool_call_id.as_str().is_empty()
+                        || !self.reducer.has_tool_call(&update.tool_call_id)
+                    {
+                        continue;
+                    }
+
+                    let images = mem::take(&mut update.images);
+                    let stored = import_images(&images, image_importer);
                     self.reducer
-                        .push_item(TranscriptItem::AssistantMessage(Box::new(
-                            AssistantMessageItem {
-                                id,
-                                turn,
-                                text,
-                                images: attached,
-                                async_questions,
-                                streaming: false,
-                                created_at_ms: timestamp_ms.unwrap_or(0),
-                            },
-                        )));
+                        .apply_event(TranscriptEvent::ToolCallUpdated(update), stored, ts);
+                }
+                other => {
+                    self.reducer.apply_event(other, Vec::new(), ts);
                 }
             }
-            LogRecord::Thought {
-                text, timestamp_ms, ..
-            } => {
+        }
+
+        if let Some(mut aq) = pending_async_questions {
+            if self.reducer.items().len() > items_before
+                && let Some(last_seq) = self.reducer.items().len().checked_sub(1)
+                && let Some(TranscriptItem::AssistantMessage(existing)) =
+                    self.reducer.items().get(last_seq).cloned()
+            {
+                let mut updated = existing;
+
+                if aq.message_id.is_empty() {
+                    aq.message_id = updated.id.as_str().to_string();
+                }
+
+                updated.async_questions = Some(aq);
+                self.reducer
+                    .publisher_mut()
+                    .replace_item(last_seq, TranscriptItem::AssistantMessage(updated));
+            } else {
                 let turn = self.reducer.turn_counter().max(1);
-                let id = self.next_id("thought");
+                let id = self.next_id("asst");
+
+                if aq.message_id.is_empty() {
+                    aq.message_id = id.as_str().to_string();
+                }
 
                 self.reducer
-                    .push_item(TranscriptItem::Thought(Box::new(ThoughtItem {
-                        id,
-                        turn,
-                        text,
-                        streaming: false,
-                        created_at_ms: timestamp_ms.unwrap_or(0),
-                    })));
+                    .push_item(TranscriptItem::AssistantMessage(Box::new(
+                        AssistantMessageItem {
+                            id,
+                            turn,
+                            text: String::new(),
+                            images: None,
+                            async_questions: Some(aq),
+                            streaming: false,
+                            created_at_ms: record_ts,
+                        },
+                    )));
             }
-            LogRecord::ToolCall {
-                call_id,
-                name,
-                title,
-                tool_type,
-                locations,
-                input_text,
-                timestamp_ms,
-                ..
-            } => {
-                self.push_tool_call(
-                    &call_id,
-                    name,
-                    title,
-                    tool_type,
-                    locations,
-                    input_text,
-                    timestamp_ms.unwrap_or(0),
-                );
-            }
-            LogRecord::ToolResult(result) => {
-                let imported = import_images(&result.images, image_importer);
-
-                self.apply_tool_result(
-                    &result.call_id,
-                    result.status,
-                    result.output_text,
-                    imported,
-                    result.timestamp_ms.unwrap_or(0),
-                );
-            }
-            LogRecord::Notice {
-                level,
-                notice_type,
-                message,
-                timestamp_ms,
-            } => {
-                self.push_notice(level, notice_type, message, timestamp_ms.unwrap_or(0));
-            }
-            LogRecord::Timestamp(_) | LogRecord::Meta(_) => {}
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn push_tool_call(
-        &mut self,
-        call_id: &str,
-        name: String,
-        title: String,
-        tool_type: ToolCallType,
-        locations: Vec<ToolLocation>,
-        input_text: Option<String>,
-        created_at_ms: u64,
-    ) {
-        let turn = self.reducer.turn_counter().max(1);
-        let item_id = self.next_id("tool");
-
-        let tool_call_id = if call_id.is_empty() {
-            ToolCallId::from(item_id.as_str().to_string())
-        } else {
-            ToolCallId::from(call_id.to_string())
-        };
-
-        let mut item = ToolCallItem {
-            id: item_id,
-            turn,
-            tool_call_id,
-            name,
-            title,
-            tool_type,
-            status: ToolCallStatus::Completed,
-            locations,
-            diffs: None,
-            images: None,
-            html_render: None,
-            input_text,
-            output_text: None,
-            exit_code: None,
-            created_at_ms,
-        };
-        normalize_update_focus_tool(&mut item);
-
-        self.reducer
-            .push_item(TranscriptItem::ToolCall(Box::new(item)));
-    }
-
-    pub(crate) fn apply_tool_result(
-        &mut self,
-        call_id: &str,
-        status: Option<ToolCallStatus>,
-        output_text: Option<String>,
-        images: Vec<BlobRef>,
-        created_at_ms: u64,
-    ) {
-        if call_id.is_empty() {
-            return;
         }
 
-        let tool_call_id = ToolCallId::from(call_id.to_string());
-
-        if !self.reducer.has_tool_call(&tool_call_id) {
-            return;
+        if let Some(notice_type) = pending_notice_type
+            && self.reducer.items().len() > items_before
+            && let Some(last_seq) = self.reducer.items().len().checked_sub(1)
+            && let Some(TranscriptItem::Notice(existing)) =
+                self.reducer.items().get(last_seq).cloned()
+        {
+            let mut updated = existing;
+            updated.notice_type = notice_type;
+            self.reducer
+                .publisher_mut()
+                .replace_item(last_seq, TranscriptItem::Notice(updated));
         }
 
-        let output_text = output_text
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS));
-
-        self.reducer.apply_event(
-            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                tool_call_id,
-                name: None,
-                title: None,
-                tool_type: None,
-                status,
-                locations: Vec::new(),
-                diffs: Vec::new(),
-                images: Vec::new(),
-                input_text: None,
-                output_text,
-                exit_code: None,
-            }),
-            images,
-            created_at_ms,
-        );
-    }
-
-    fn push_notice(
-        &mut self,
-        level: NoticeLevel,
-        notice_type: NoticeType,
-        message: String,
-        created_at_ms: u64,
-    ) {
-        let turn = self.reducer.turn_counter().max(1);
-        let id = self.next_id("notice");
-
-        self.reducer
-            .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
-                id,
-                turn,
-                level,
-                notice_type,
-                message,
-                created_at_ms,
-            })));
+        self.reducer.finish_streaming_blocks();
     }
 
     pub(crate) fn into_items(self) -> Vec<TranscriptItem> {
@@ -279,7 +196,7 @@ impl ExternalReplayHydrator {
 }
 
 /// Routes decoded `LogRecord`s into primary and legacy hydrator tracks, selecting primary when
-/// non-empty (needed for Codex rollout logs that carry legacy `event_msg` mirrors).
+/// non-empty (needed for Codex rollout logs that include legacy `event_msg` mirrors).
 pub(crate) struct DualChannelHydrator {
     primary: ExternalReplayHydrator,
     legacy: ExternalReplayHydrator,
@@ -309,8 +226,8 @@ impl DualChannelHydrator {
             };
 
             match channel {
-                LogChannel::Primary => self.primary.apply_record(record, image_importer, ""),
-                LogChannel::Legacy => self.legacy.apply_record(record, image_importer, "legacy-"),
+                LogChannel::Primary => self.primary.apply_record(record, image_importer),
+                LogChannel::Legacy => self.legacy.apply_record(record, image_importer),
             }
         }
     }
@@ -336,8 +253,11 @@ fn import_images(
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use nmd_agent_backends::session_logs::{ExternalPreviewCollector, LogToolResult};
     use nmd_base::id::ExternalChatId;
+    use nmd_protocol::chat::{NoticeLevel, ToolCallType, ToolDiff};
     use nmd_protocol::workspace::{ExternalChatPreviewRole, ExternalChatSource};
     use nmd_storage::blob_store::BlobStore;
     use tempfile::tempdir;
@@ -371,6 +291,15 @@ mod tests {
         let mut importer = ExternalImageImporter::new(&blobs);
         let mut hydrator = DualChannelHydrator::new("test");
 
+        let diff = ToolDiff {
+            path: "src/lib.rs".to_string(),
+            old_text: Some("let x = 1;".to_string()),
+            new_text: "let x = 2;".to_string(),
+            change_type: None,
+            truncated: None,
+            precomputed: None,
+        };
+
         hydrator.apply_records(
             [
                 LogRecord::UserMessage {
@@ -396,8 +325,11 @@ mod tests {
                 },
                 LogRecord::ToolResult(Box::new(LogToolResult {
                     call_id: "call-1".to_string(),
+                    name: Some("Edit".to_string()),
                     status: Some(ToolCallStatus::Failed),
                     output_text: Some("permission denied".to_string()),
+                    diffs: vec![diff.clone()],
+                    exit_code: Some(13),
                     timestamp_ms: Some(103),
                     ..LogToolResult::default()
                 })),
@@ -408,6 +340,12 @@ mod tests {
                     timestamp_ms: Some(104),
                     ..LogToolResult::default()
                 })),
+                LogRecord::Notice {
+                    level: NoticeLevel::Info,
+                    notice_type: NoticeType::ContextCompacted,
+                    message: "Compacted".to_string(),
+                    timestamp_ms: Some(104),
+                },
                 LogRecord::AssistantMessage {
                     channel: LogChannel::Primary,
                     text: "Done".to_string(),
@@ -420,15 +358,34 @@ mod tests {
         );
 
         let items = hydrator.into_items();
-        assert_eq!(items.len(), 4);
+        assert_eq!(items.len(), 5);
 
         match &items[2] {
             TranscriptItem::ToolCall(tool) => {
                 assert_eq!(tool.turn, 1);
+                assert_eq!(tool.name, "Edit");
                 assert_eq!(tool.status, ToolCallStatus::Failed);
                 assert_eq!(tool.output_text.as_deref(), Some("permission denied"));
+                assert_eq!(tool.diffs.as_deref(), Some(slice::from_ref(&diff)));
+                assert_eq!(tool.exit_code, Some(13));
             }
             other => panic!("expected tool call, got {other:?}"),
+        }
+
+        match &items[3] {
+            TranscriptItem::Notice(notice) => {
+                assert_eq!(notice.notice_type, NoticeType::ContextCompacted);
+                assert_eq!(notice.message, "Compacted");
+            }
+            other => panic!("expected notice, got {other:?}"),
+        }
+
+        match &items[4] {
+            TranscriptItem::AssistantMessage(msg) => {
+                assert!(!msg.streaming);
+                assert_eq!(msg.text, "Done");
+            }
+            other => panic!("expected assistant message, got {other:?}"),
         }
     }
 }

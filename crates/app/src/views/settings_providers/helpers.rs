@@ -9,9 +9,11 @@ use gpui::{
 };
 use nmd_app_core::providers_form::{ProviderFormTextFields, extract_provider_text_fields};
 use nmd_chat::drivers::driver_for_kind;
-use nmd_chat::provider_ops::{format_shell_args, parse_shell_args, provider_custom_api_env_names};
+use nmd_chat::provider_ops::{
+    find_thought_option_in_descriptors, format_shell_args, parse_shell_args,
+    provider_custom_api_env_names,
+};
 use nmd_i18n::{ActiveLocale, tr};
-use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
     ModelOptionDescriptor, ProviderApiProtocol, ProviderStatus, ProviderStatusSnapshot,
     ProviderType,
@@ -547,16 +549,7 @@ pub(super) fn replace_slug_in_vec(list: &mut Vec<String>, old_slug: &str, new_sl
 pub(super) fn extract_discovered_thought_levels(
     options: Option<&[ModelOptionDescriptor]>,
 ) -> Vec<ThoughtLevelOption> {
-    let Some(choices) = options.and_then(|items| {
-        items.iter().find_map(|desc| match desc {
-            ModelOptionDescriptor::Select { id, choices, .. }
-                if is_thought_level_option_id(id) && !choices.is_empty() =>
-            {
-                Some(choices)
-            }
-            _ => None,
-        })
-    }) else {
+    let Some((_, _, _, choices)) = options.and_then(find_thought_option_in_descriptors) else {
         return Vec::new();
     };
 

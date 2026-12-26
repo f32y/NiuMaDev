@@ -2,7 +2,7 @@
 
 pub use nmd_agent_core::drivers::default_builtin_providers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::{env, slice};
 
@@ -28,7 +28,7 @@ use crate::model_discovery::{
 use crate::provider_ops::{
     EffectiveProviderEnv, extract_discovered_models_from_config_options, is_provider_runtime_equal,
     provider_has_custom_endpoint, resolve_effective_provider_env, sanitize_endpoint_for_log,
-    verify_provider_draft as run_verify_provider_draft,
+    verify_provider_draft as run_verify_provider_draft, verify_provider_draft_with_base_env,
 };
 use crate::quota::{ProviderQuotaService, is_subscription_quota_provider};
 use crate::time::now_ms;
@@ -41,6 +41,109 @@ type LoadedProviderContext = (
 );
 
 impl ChatRuntime {
+    /// Trims and validates provider names and verifies at least one provider remains enabled
+    /// after applying `submitted` onto `existing`.
+    pub fn validate_provider_batch_save(
+        existing: &[ProviderConfig],
+        submitted: &mut [ProviderConfig],
+    ) -> Result<(), ChatError> {
+        for provider in submitted.iter_mut() {
+            let trimmed_name = provider.name.trim().to_string();
+
+            if trimmed_name.is_empty() {
+                return Err(ChatError::invalid_request(
+                    "provider name must not be empty",
+                ));
+            }
+
+            provider.name = trimmed_name;
+        }
+
+        let mut simulated_enabled: HashMap<&ProviderId, bool> = existing
+            .iter()
+            .map(|entry| (&entry.id, entry.enabled))
+            .collect();
+
+        for provider in submitted.iter() {
+            simulated_enabled.insert(&provider.id, provider.enabled);
+        }
+
+        if !simulated_enabled.is_empty() && !simulated_enabled.values().any(|&enabled| enabled) {
+            return Err(ChatError::invalid_request(
+                "at least one provider must remain enabled",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Validates deleting `provider_id` against `existing`: rejects missing providers, built-in
+    /// providers, and deleting the final enabled provider.
+    pub fn validate_provider_delete(
+        existing: &[ProviderConfig],
+        provider_id: &ProviderId,
+    ) -> Result<(), ChatError> {
+        let Some(target) = existing.iter().find(|entry| &entry.id == provider_id) else {
+            return Err(ChatError::not_found("provider not found"));
+        };
+
+        if target.is_builtin {
+            return Err(ChatError::invalid_request(
+                "built-in providers cannot be deleted",
+            ));
+        }
+
+        if target.enabled
+            && !existing
+                .iter()
+                .any(|entry| &entry.id != provider_id && entry.enabled)
+        {
+            return Err(ChatError::invalid_request(
+                "at least one provider must remain enabled",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Validates that `provider_id` exists and is enabled before selecting it as the default.
+    pub fn validate_default_provider_id(
+        providers: &[ProviderConfig],
+        provider_id: &ProviderId,
+    ) -> Result<(), ChatError> {
+        let Some(provider) = providers.iter().find(|entry| &entry.id == provider_id) else {
+            return Err(ChatError::not_found("provider not found"));
+        };
+
+        if !provider.enabled {
+            return Err(ChatError::invalid_request(
+                "enable the provider before setting it as default",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Returns a replacement default provider ID when `current_default_id` is no longer an enabled
+    /// provider in `providers`, or `None` if already valid (or no enabled provider exists).
+    pub fn resolve_fallback_default_provider_id(
+        providers: &[ProviderConfig],
+        current_default_id: &ProviderId,
+    ) -> Option<ProviderId> {
+        let current_valid = providers
+            .iter()
+            .any(|entry| entry.enabled && &entry.id == current_default_id);
+
+        if current_valid {
+            return None;
+        }
+
+        providers
+            .iter()
+            .find(|entry| entry.enabled)
+            .map(|entry| entry.id.clone())
+    }
+
     pub async fn list_providers(&self) -> Result<Vec<ProviderConfig>, ChatError> {
         Ok(self.db.read(|db| db.list_providers_redacted()).await?)
     }
@@ -86,15 +189,21 @@ impl ChatRuntime {
         }
 
         let now = now_ms();
-        let submitted_owned = submitted.to_vec();
+        let mut submitted_owned = submitted.to_vec();
         let cipher = Arc::clone(&self.cipher);
 
         let outcomes = self
             .db
             .write(move |db| {
-                let mut existing_by_id: BTreeMap<ProviderId, ProviderConfig> = db
-                    .read()
-                    .list_providers()?
+                let existing = db.read().list_providers()?;
+
+                if let Err(err) =
+                    ChatRuntime::validate_provider_batch_save(&existing, &mut submitted_owned)
+                {
+                    return Ok(Err(err));
+                }
+
+                let mut existing_by_id: BTreeMap<ProviderId, ProviderConfig> = existing
                     .into_iter()
                     .map(|entry| (entry.id.clone(), entry))
                     .collect();
@@ -111,9 +220,9 @@ impl ChatRuntime {
                     results.push((previous, saved.sanitized, saved.redacted, runtime_changed));
                 }
 
-                Ok(results)
+                Ok(Ok(results))
             })
-            .await?;
+            .await??;
 
         let mut redacted_all = Vec::with_capacity(outcomes.len());
         let mut invalidated_pool_ids = Vec::new();
@@ -356,6 +465,7 @@ impl ChatRuntime {
             })
             .await?;
 
+        let base_env = Arc::new(LoginShellEnv::resolve_async().await);
         let global_env = Arc::new(global_env);
         let mut handles = Vec::with_capacity(providers.len());
 
@@ -364,14 +474,16 @@ impl ChatRuntime {
                 .get(&provider.id)
                 .cloned()
                 .unwrap_or_default();
+            let base_env_clone = Arc::clone(&base_env);
             let global_env_clone = Arc::clone(&global_env);
             let cached = model_caches.remove(&provider.id);
 
             handles.push(tokio::spawn(async move {
-                let mut snap = run_verify_provider_draft(
+                let mut snap = verify_provider_draft_with_base_env(
                     &provider,
                     &provider_secrets,
                     &global_env_clone,
+                    &base_env_clone,
                     false,
                 )
                 .await;
@@ -609,15 +721,13 @@ fn sync_quota_after_provider_write(
 }
 
 fn delete_provider_in_db(db: &mut DbWrite<'_>, pid: &ProviderId) -> Result<bool, ChatError> {
-    if db
-        .read()
-        .get_provider(pid)?
-        .is_some_and(|entry| entry.is_builtin)
-    {
-        return Err(ChatError::invalid_request(
-            "Built-in providers cannot be deleted",
-        ));
+    let existing = db.read().list_providers()?;
+
+    if !existing.iter().any(|entry| &entry.id == pid) {
+        return Ok(false);
     }
+
+    ChatRuntime::validate_provider_delete(&existing, pid)?;
 
     Ok(db.delete_provider(pid)?)
 }
@@ -679,4 +789,73 @@ pub fn ensure_default_providers_in_db(
     })?;
 
     Ok(defaults)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_crud_validators_enforce_all_invariants() {
+        let mut builtin = ProviderConfig::test("claude", "Claude Code", ProviderType::Claude);
+        builtin.is_builtin = true;
+        builtin.enabled = true;
+
+        let mut custom = ProviderConfig::test("custom-1", "Custom", ProviderType::Acp);
+        custom.is_builtin = false;
+        custom.enabled = false;
+
+        let existing = vec![builtin.clone(), custom.clone()];
+
+        // Blank name is rejected.
+        let mut blank_name = custom.clone();
+        blank_name.name = "   ".to_string();
+        assert!(
+            ChatRuntime::validate_provider_batch_save(&existing, slice::from_mut(&mut blank_name))
+                .is_err()
+        );
+
+        // Trimmed name is written back when valid.
+        let mut untrimmed = custom.clone();
+        untrimmed.name = "  Custom Renamed  ".to_string();
+        ChatRuntime::validate_provider_batch_save(&existing, slice::from_mut(&mut untrimmed))
+            .expect("trimmed name valid");
+        assert_eq!(untrimmed.name, "Custom Renamed");
+
+        // Disabling the final enabled provider is rejected.
+        let mut disable_last = builtin.clone();
+        disable_last.enabled = false;
+
+        assert!(
+            ChatRuntime::validate_provider_batch_save(
+                &existing,
+                slice::from_mut(&mut disable_last),
+            )
+            .is_err()
+        );
+
+        // Built-in providers cannot be deleted.
+        assert!(ChatRuntime::validate_provider_delete(&existing, &builtin.id).is_err());
+
+        // Deleting a disabled custom provider succeeds while builtin remains enabled.
+        ChatRuntime::validate_provider_delete(&existing, &custom.id).expect("delete disabled");
+
+        // Deleting the final enabled custom provider is rejected.
+        let only_custom = vec![ProviderConfig::test("only", "Only", ProviderType::Acp)];
+        assert!(
+            ChatRuntime::validate_provider_delete(&only_custom, &ProviderId::from("only")).is_err()
+        );
+
+        // Default provider validation and fallback resolution.
+        assert!(ChatRuntime::validate_default_provider_id(&existing, &custom.id).is_err());
+        ChatRuntime::validate_default_provider_id(&existing, &builtin.id).expect("enabled default");
+        assert_eq!(
+            ChatRuntime::resolve_fallback_default_provider_id(&existing, &builtin.id),
+            None
+        );
+        assert_eq!(
+            ChatRuntime::resolve_fallback_default_provider_id(&existing, &custom.id),
+            Some(builtin.id)
+        );
+    }
 }

@@ -1,15 +1,13 @@
 //! Provider model catalog curation, favorites, drag-and-drop ordering, and default model selector.
 
-use std::collections::{HashMap, HashSet};
-
 use gpui::{
     AnyElement, App, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
     Styled, Window, div, px,
 };
 use nmd_base::id::ProviderId;
+use nmd_chat::provider_ops::{CuratedProviderModel, curate_provider_models};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
-use nmd_protocol::provider::ModelOptionDescriptor;
 use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption, format_thought_level_label,
 };
@@ -28,14 +26,7 @@ use super::helpers::{
 use super::{PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
 use crate::app_state::ProviderModelNotice;
 
-pub(super) struct ResolvedModelRow {
-    pub(super) slug: String,
-    pub(super) name: String,
-    pub(super) is_discovered: bool,
-    pub(super) is_favorite: bool,
-    pub(super) is_hidden: bool,
-    pub(super) options: Option<Vec<ModelOptionDescriptor>>,
-}
+pub(super) type ResolvedModelRow = CuratedProviderModel;
 
 pub(super) struct IndexedModelRow {
     pub(super) row: ResolvedModelRow,
@@ -202,80 +193,7 @@ impl ProvidersSettingsPanel {
         };
 
         let discovered = self.store.read(cx).provider_models(&draft.base.id);
-        let settings = draft.base.models.as_ref();
-        let favorites: HashSet<&str> = settings
-            .map(|s| s.favorite_models.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let hidden: HashSet<&str> = settings
-            .map(|s| s.hidden_models.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let mut by_slug = HashMap::new();
-        let mut natural_order = Vec::new();
-
-        for item in discovered {
-            natural_order.push(item.slug.clone());
-
-            by_slug.insert(
-                item.slug.clone(),
-                ResolvedModelRow {
-                    slug: item.slug.clone(),
-                    name: item.name.clone(),
-                    is_discovered: true,
-                    is_favorite: favorites.contains(item.slug.as_str()),
-                    is_hidden: hidden.contains(item.slug.as_str()),
-                    options: item.options.clone(),
-                },
-            );
-        }
-
-        if let Some(s) = settings {
-            for custom in &s.custom_models {
-                let existing = by_slug.get(&custom.slug);
-                let is_discovered = existing.is_some_and(|e| e.is_discovered);
-                let options = custom
-                    .options
-                    .clone()
-                    .or_else(|| existing.and_then(|e| e.options.clone()));
-
-                if existing.is_none() {
-                    natural_order.push(custom.slug.clone());
-                }
-
-                by_slug.insert(
-                    custom.slug.clone(),
-                    ResolvedModelRow {
-                        slug: custom.slug.clone(),
-                        name: custom.name.clone().unwrap_or_else(|| custom.slug.clone()),
-                        is_discovered,
-                        is_favorite: favorites.contains(custom.slug.as_str()),
-                        is_hidden: hidden.contains(custom.slug.as_str()),
-                        options,
-                    },
-                );
-            }
-        }
-
-        let mut ordered = Vec::with_capacity(by_slug.len());
-        let mut emitted = HashSet::new();
-
-        if let Some(s) = settings {
-            for slug in &s.model_order {
-                if let Some(row) = by_slug.remove(slug) {
-                    emitted.insert(slug.clone());
-                    ordered.push(row);
-                }
-            }
-        }
-
-        for slug in natural_order {
-            if !emitted.contains(&slug)
-                && let Some(row) = by_slug.remove(&slug)
-            {
-                ordered.push(row);
-            }
-        }
-
-        ordered
+        curate_provider_models(discovered, draft.base.models.as_ref())
     }
 
     pub(super) fn ensure_models_section_cache(&mut self, cx: &App) {

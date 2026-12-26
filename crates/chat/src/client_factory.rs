@@ -25,8 +25,8 @@ use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
 use crate::drivers::driver_for_kind;
 use crate::dsh::normalize::{
-    build_dsh_custom_endpoint_patch, compute_dsh_custom_endpoint_fingerprint,
-    compute_dsh_mcp_fingerprint,
+    DshCustomEndpointPatch, build_dsh_custom_endpoint_patch,
+    compute_dsh_custom_endpoint_fingerprint, compute_dsh_mcp_fingerprint,
 };
 use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::ChatError;
@@ -296,18 +296,26 @@ fn codex_pool_key_from_request(request: &ClientSpawnRequest) -> Result<CodexPool
     })
 }
 
-fn dsh_pool_key_from_request(
+fn build_dsh_pool_key(
     request: &ClientSpawnRequest,
-    mcp_fingerprint: String,
-    custom_endpoint_fingerprint: String,
-) -> Result<DshPoolKey, ChatError> {
+) -> Result<(DshPoolKey, Option<DshCustomEndpointPatch>), ChatError> {
     let ProviderOptions::Dsh(opts) = &request.provider.options else {
         return Err(ChatError::invalid_request(
             "Expected DeepSeek provider options",
         ));
     };
 
-    Ok(DshPoolKey {
+    let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
+
+    let custom_endpoint = build_dsh_custom_endpoint_patch(
+        &request.provider,
+        &request.env_overrides,
+        &request.discovered_models,
+    );
+    let custom_endpoint_fingerprint =
+        compute_dsh_custom_endpoint_fingerprint(custom_endpoint.as_ref());
+
+    let key = DshPoolKey {
         provider_id: request.provider.id.clone(),
         binary_path: opts.binary_path.clone(),
         home_path: opts.home_path.clone(),
@@ -318,7 +326,9 @@ fn dsh_pool_key_from_request(
         mcp_fingerprint,
         custom_endpoint_fingerprint,
         debug_log: opts.debug_log,
-    })
+    };
+
+    Ok((key, custom_endpoint))
 }
 
 impl Default for DefaultAgentClientFactory {
@@ -351,21 +361,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Dsh(_) => {
-                    let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
-
-                    let custom_endpoint = build_dsh_custom_endpoint_patch(
-                        &request.provider,
-                        &request.env_overrides,
-                        &request.discovered_models,
-                    );
-                    let custom_endpoint_fingerprint =
-                        compute_dsh_custom_endpoint_fingerprint(custom_endpoint.as_ref());
-
-                    let key = dsh_pool_key_from_request(
-                        &request,
-                        mcp_fingerprint,
-                        custom_endpoint_fingerprint,
-                    )?;
+                    let (key, custom_endpoint) = build_dsh_pool_key(&request)?;
 
                     let server = self.dsh_pool.acquire_with_options(
                         key,
@@ -408,12 +404,12 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     Ok(codex_models_to_discovered(&catalog.models))
                 }
                 ProviderOptions::Dsh(_) => {
-                    let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
-                    let key = dsh_pool_key_from_request(&request, mcp_fingerprint, String::new())?;
+                    let (key, custom_endpoint) = build_dsh_pool_key(&request)?;
 
-                    let server = self.dsh_pool.acquire_with_debug_log(
+                    let server = self.dsh_pool.acquire_with_options(
                         key,
                         request.mcp_servers,
+                        custom_endpoint,
                         request.debug_log_path,
                     );
 
@@ -608,4 +604,55 @@ pub(crate) fn provider_auto_allow_mcp_in_auto_mode(provider: &ProviderConfig) ->
             &provider.options,
             ProviderOptions::Antigravity(opts) if opts.auto_allow_mcp_in_auto_mode
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::provider::ProviderType;
+    use nmd_storage::provider::{DshProviderOptions, ProviderApiConfig};
+
+    use super::*;
+
+    #[test]
+    fn build_dsh_pool_key_includes_custom_endpoint_fingerprint() {
+        let mut provider = ProviderConfig::test("dsh-1", "DeepSeek", ProviderType::Dsh);
+
+        provider.options = ProviderOptions::Dsh(DshProviderOptions {
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://proxy.example/v1",
+                "sk-dsh-1",
+            )),
+            ..DshProviderOptions::default()
+        });
+
+        let mut env_overrides = BTreeMap::new();
+        env_overrides.insert(
+            "DSH_BASE_URL".to_string(),
+            "https://proxy.example/v1".to_string(),
+        );
+        env_overrides.insert("DEEPSEEK_API_KEY".to_string(), "sk-dsh-1".to_string());
+
+        let request = ClientSpawnRequest {
+            provider,
+            cwd: PathBuf::from("/tmp"),
+            additional_dirs: Vec::new(),
+            env_overrides,
+            unset_env: Vec::new(),
+            mcp_servers: Vec::new(),
+            mcp_bridge_binary: None,
+            debug_log_path: None,
+            discovered_models: vec![DiscoveredProviderModel {
+                slug: "deepseek-reasoner".to_string(),
+                name: "DeepSeek Reasoner".to_string(),
+                description: None,
+                is_default: Some(true),
+                options: None,
+            }],
+            telemetry: None,
+        };
+
+        let (key, patch) = build_dsh_pool_key(&request).expect("dsh pool key");
+        assert!(patch.is_some());
+        assert!(!key.custom_endpoint_fingerprint.is_empty());
+    }
 }

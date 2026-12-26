@@ -41,18 +41,13 @@ pub(super) fn stamp_external_import_watermark(
         return false;
     };
 
-    import_meta.last_local_write_at_ms = Some(write_now_ms);
-
     if import_meta.file_path.is_none() {
+        import_meta.mark_local_write(write_now_ms, None);
         return false;
     }
 
-    if let Some(disk) = disk_watermark {
-        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-        import_meta.synced_size_bytes = Some(disk.size_bytes);
-        import_meta.dismissed_mtime_ms = None;
-        import_meta.dismissed_size_bytes = None;
-    }
+    let watermark = disk_watermark.map(|disk| (disk.mtime_ms, disk.size_bytes));
+    import_meta.mark_local_write(write_now_ms, watermark);
 
     true
 }

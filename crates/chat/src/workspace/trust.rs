@@ -8,8 +8,9 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
+use nmd_agent_core::antigravity_paths::resolve_antigravity_roots;
 use nmd_agent_core::drivers::driver_for_kind;
-use nmd_agent_core::provider_env::get_env_value;
+use nmd_agent_core::provider_env::{get_env_value, remove_env_key, set_env_key};
 use nmd_base::id::WorkspaceId;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_platform::path::{
@@ -545,7 +546,7 @@ pub fn grant_workspace_trust_for_preset(
 
     match preset {
         AgentTrustPreset::Antigravity => {
-            grant_antigravity_workspace_trust(target_dirs, &agent_home)
+            grant_antigravity_workspace_trust_with_env(target_dirs, &agent_home, &options.env)
         }
         AgentTrustPreset::Claude => {
             grant_claude_workspace_trust(target_dirs, &agent_home, &options.env)
@@ -592,18 +593,42 @@ fn mutate_json_trust_config(
     })
 }
 
+fn resolve_antigravity_trust_config_path(
+    agent_home: &Path,
+    env_map: &BTreeMap<String, String>,
+) -> PathBuf {
+    let mut effective_env = env_map.clone();
+    let home_str = agent_home.to_string_lossy().into_owned();
+    set_env_key(&mut effective_env, "HOME", &home_str);
+    set_env_key(&mut effective_env, "USERPROFILE", &home_str);
+    remove_env_key(&mut effective_env, "HOMEDRIVE");
+    remove_env_key(&mut effective_env, "HOMEPATH");
+
+    let root = resolve_antigravity_roots(&effective_env)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| agent_home.join(".gemini").join("antigravity-cli"));
+
+    root.join("settings.json")
+}
+
 pub fn grant_antigravity_workspace_trust(
     target_dirs: &[String],
     agent_home: &Path,
+) -> TrustWriteOutcome {
+    grant_antigravity_workspace_trust_with_env(target_dirs, agent_home, &BTreeMap::new())
+}
+
+fn grant_antigravity_workspace_trust_with_env(
+    target_dirs: &[String],
+    agent_home: &Path,
+    env_map: &BTreeMap<String, String>,
 ) -> TrustWriteOutcome {
     if target_dirs.is_empty() {
         return TrustWriteOutcome::Unchanged;
     }
 
-    let config_path = agent_home
-        .join(".gemini")
-        .join("antigravity-cli")
-        .join("settings.json");
+    let config_path = resolve_antigravity_trust_config_path(agent_home, env_map);
 
     mutate_json_trust_config(&config_path, true, |config| {
         let mut existing: Vec<String> = match config.get("trustedWorkspaces") {
@@ -867,7 +892,7 @@ fn normalize_to_crlf(text: &str) -> String {
     out
 }
 
-fn resolve_claude_global_config_file(
+pub(super) fn resolve_claude_global_config_file(
     agent_home: &Path,
     env_map: &BTreeMap<String, String>,
 ) -> PathBuf {
@@ -880,8 +905,7 @@ fn resolve_claude_global_config_file(
         return legacy_file;
     }
 
-    let suffix = if env_map
-        .get("CLAUDE_CODE_CUSTOM_OAUTH_URL")
+    let suffix = if get_env_value(env_map, "CLAUDE_CODE_CUSTOM_OAUTH_URL")
         .is_some_and(|v| !v.trim().is_empty())
     {
         "-custom-oauth"
@@ -1384,5 +1408,73 @@ mod path_normalization_tests {
             parse_codex_project_header_path("[[projects.\"arr\"]]"),
             None
         );
+    }
+
+    #[test]
+    fn antigravity_workspace_trust_honors_ag_home_and_antigravity_home() {
+        use std::collections::BTreeMap;
+        use std::fs;
+
+        use tempfile::TempDir;
+
+        use super::{
+            AgentTrustPreset, TrustWriteOutcome, WorkspaceTrustEnvOptions,
+            grant_workspace_trust_for_preset,
+        };
+
+        let temp = TempDir::new().expect("temp dir");
+        let fake_home = temp.path().join("home");
+        let ag_home = temp.path().join("custom-ag-home");
+        let agy_home = temp.path().join("custom-antigravity-home");
+        let project = temp.path().join("project");
+        fs::create_dir_all(&fake_home).expect("home");
+        fs::create_dir_all(&project).expect("project");
+
+        let mut env = BTreeMap::new();
+        env.insert(
+            "AG_HOME".to_string(),
+            ag_home.to_string_lossy().into_owned(),
+        );
+
+        let options = WorkspaceTrustEnvOptions {
+            agent_home: Some(fake_home.clone()),
+            env,
+        };
+
+        let outcome = grant_workspace_trust_for_preset(
+            AgentTrustPreset::Antigravity,
+            &[project.to_string_lossy().into_owned()],
+            &options,
+        );
+
+        assert_eq!(outcome, TrustWriteOutcome::Granted);
+        assert!(ag_home.join("settings.json").is_file());
+        assert!(
+            !fake_home
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("settings.json")
+                .exists()
+        );
+
+        let mut agy_env = BTreeMap::new();
+        agy_env.insert(
+            "ANTIGRAVITY_HOME".to_string(),
+            agy_home.to_string_lossy().into_owned(),
+        );
+
+        let agy_options = WorkspaceTrustEnvOptions {
+            agent_home: Some(fake_home),
+            env: agy_env,
+        };
+
+        let agy_outcome = grant_workspace_trust_for_preset(
+            AgentTrustPreset::Antigravity,
+            &[project.to_string_lossy().into_owned()],
+            &agy_options,
+        );
+
+        assert_eq!(agy_outcome, TrustWriteOutcome::Granted);
+        assert!(agy_home.join("settings.json").is_file());
     }
 }

@@ -123,6 +123,38 @@ pub fn resolve_acp_preset(id: &str) -> Option<&'static AcpPreset> {
     ACP_PRESETS.iter().find(|entry| entry.id == id)
 }
 
+/// Parsed DSH launcher executable and normalized prefix arguments (including `-y` for `npx`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedDshCommand {
+    pub executable: String,
+    pub prefix_args: Vec<String>,
+    pub is_npx: bool,
+}
+
+/// Resolves and parses a DSH command line from `binary_path` (defaulting to `DSH_DEFAULT_COMMAND`)
+/// and ensures `-y` is present for non-interactive `npx` launches.
+pub fn resolve_dsh_command(binary_path: &str) -> ResolvedDshCommand {
+    let raw = if binary_path.trim().is_empty() {
+        DSH_DEFAULT_COMMAND
+    } else {
+        binary_path.trim()
+    };
+
+    let parsed = parse_dsh_command_line(raw);
+
+    let prefix_args = if parsed.is_npx {
+        ensure_npx_yes_arg(&parsed.prefix_args)
+    } else {
+        parsed.prefix_args
+    };
+
+    ResolvedDshCommand {
+        executable: parsed.executable,
+        prefix_args,
+        is_npx: parsed.is_npx,
+    }
+}
+
 /// Resolved command and prefix arguments for spawning or previewing a provider process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderLaunchSpec {
@@ -294,6 +326,31 @@ pub trait ProviderDriver: Sync {
     /// Additional provider-specific environment variable names recognized as custom endpoints.
     fn extra_custom_endpoint_env_names(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Additional provider-specific API key environment variable names checked during model discovery.
+    fn extra_custom_api_key_env_names(
+        &self,
+        _options: &ProviderOptions,
+    ) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Bearer token environment variable names accepted for direct HTTP model discovery.
+    fn bearer_token_env_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Environment variable flags indicating a cloud-routed backend where direct HTTP model
+    /// discovery is skipped unless an API protocol override is configured.
+    fn cloud_backend_env_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether startup thought-level reconciliation must push configured defaults even when the
+    /// initial placeholder value reported before init already matches.
+    fn requires_startup_thought_level_sync(&self) -> bool {
+        false
     }
 
     /// Extracts a custom API endpoint encoded inside driver-specific CLI options (e.g. extra args).
@@ -601,6 +658,13 @@ impl ProviderDriver for AntigravityDriver {
         ProviderApiProtocol::CloudCode
     }
 
+    fn extra_custom_api_key_env_names(
+        &self,
+        _options: &ProviderOptions,
+    ) -> &'static [&'static str] {
+        &["GOOGLE_API_KEY"]
+    }
+
     fn custom_endpoint_from_options<'a>(&self, options: &'a ProviderOptions) -> Option<&'a str> {
         match options {
             ProviderOptions::Antigravity(opts) => antigravity_endpoint_from_args(&opts.extra_args),
@@ -725,6 +789,22 @@ impl ProviderDriver for ClaudeDriver {
         ProviderApiProtocol::Anthropic
     }
 
+    fn bearer_token_env_names(&self) -> &'static [&'static str] {
+        &["ANTHROPIC_AUTH_TOKEN"]
+    }
+
+    fn cloud_backend_env_names(&self) -> &'static [&'static str] {
+        &[
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+        ]
+    }
+
+    fn requires_startup_thought_level_sync(&self) -> bool {
+        true
+    }
+
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
         let ProviderOptions::Claude(opts) = options else {
             return ProviderLaunchSpec {
@@ -808,6 +888,13 @@ impl ProviderDriver for CodexDriver {
 
     fn default_options(&self) -> ProviderOptions {
         ProviderOptions::Codex(CodexProviderOptions::default())
+    }
+
+    fn extra_custom_api_key_env_names(
+        &self,
+        _options: &ProviderOptions,
+    ) -> &'static [&'static str] {
+        &["CODEX_API_KEY"]
     }
 
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
@@ -908,33 +995,27 @@ impl ProviderDriver for DshDriver {
         &["DEEPSEEK_BASE_URL"]
     }
 
+    fn extra_custom_api_key_env_names(
+        &self,
+        _options: &ProviderOptions,
+    ) -> &'static [&'static str] {
+        &["OPENAI_API_KEY"]
+    }
+
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
-        let (raw, extra_args) = match options {
-            ProviderOptions::Dsh(opts) => {
-                let raw = if opts.binary_path.trim().is_empty() {
-                    DSH_DEFAULT_COMMAND
-                } else {
-                    opts.binary_path.trim()
-                };
-
-                (raw, opts.extra_args.as_slice())
-            }
-            _ => (DSH_DEFAULT_COMMAND, &[][..]),
+        let (binary_path, extra_args) = match options {
+            ProviderOptions::Dsh(opts) => (opts.binary_path.as_str(), opts.extra_args.as_slice()),
+            _ => ("", &[][..]),
         };
 
-        let parsed = parse_dsh_command_line(raw);
-
-        let mut args = if parsed.is_npx {
-            ensure_npx_yes_arg(&parsed.prefix_args)
-        } else {
-            parsed.prefix_args
-        };
-
-        args.extend(build_dsh_web_cli_args(None, extra_args));
+        let mut resolved = resolve_dsh_command(binary_path);
+        resolved
+            .prefix_args
+            .extend(build_dsh_web_cli_args(None, extra_args));
 
         ProviderLaunchSpec {
-            command: parsed.executable,
-            args,
+            command: resolved.executable,
+            args: resolved.prefix_args,
         }
     }
 
@@ -1048,6 +1129,16 @@ impl ProviderDriver for AcpDriver {
         )
     }
 
+    fn extra_custom_api_key_env_names(&self, options: &ProviderOptions) -> &'static [&'static str] {
+        if let ProviderOptions::Acp(opts) = options
+            && opts.preset.as_deref() == Some("gemini-cli")
+        {
+            return &["GOOGLE_API_KEY"];
+        }
+
+        &[]
+    }
+
     fn custom_api_endpoint_placeholder(&self, options: &ProviderOptions) -> &'static str {
         if let ProviderOptions::Acp(opts) = options
             && opts.preset.as_deref() == Some("gemini-cli")
@@ -1120,6 +1211,62 @@ pub fn driver_for_kind(ty: ProviderType) -> &'static dyn ProviderDriver {
 /// Returns all registered provider drivers in canonical order.
 pub fn all_drivers() -> &'static [&'static dyn ProviderDriver] {
     ALL_DRIVERS
+}
+
+/// Collects deduplicated API key environment variable names declared across drivers for `protocol`.
+pub fn protocol_api_key_env_names(protocol: ProviderApiProtocol) -> Vec<&'static str> {
+    let mut names = Vec::new();
+
+    let matches_protocol = |driver_protocol: ProviderApiProtocol| match protocol {
+        ProviderApiProtocol::Gemini | ProviderApiProtocol::CloudCode => matches!(
+            driver_protocol,
+            ProviderApiProtocol::Gemini | ProviderApiProtocol::CloudCode
+        ),
+        other => driver_protocol == other,
+    };
+
+    for driver in ALL_DRIVERS {
+        let default_opts = driver.default_options();
+
+        if !matches_protocol(driver.default_api_protocol(&default_opts)) {
+            continue;
+        }
+
+        if let Some(key_env) = driver.custom_api_env_names(&default_opts).1
+            && !names.contains(&key_env)
+        {
+            names.push(key_env);
+        }
+
+        for &extra in driver.extra_custom_api_key_env_names(&default_opts) {
+            if !names.contains(&extra) {
+                names.push(extra);
+            }
+        }
+    }
+
+    names
+}
+
+/// Collects deduplicated bearer token environment variable names declared across drivers for `protocol`.
+pub fn protocol_bearer_token_env_names(protocol: ProviderApiProtocol) -> Vec<&'static str> {
+    let mut names = Vec::new();
+
+    for driver in ALL_DRIVERS {
+        let default_opts = driver.default_options();
+
+        if driver.default_api_protocol(&default_opts) != protocol {
+            continue;
+        }
+
+        for &token_env in driver.bearer_token_env_names() {
+            if !names.contains(&token_env) {
+                names.push(token_env);
+            }
+        }
+    }
+
+    names
 }
 
 /// Returns whether a backend ID requires external session CWDs to match the target workspace.

@@ -1,24 +1,23 @@
 //! Preferences, appearance, themes, workspaces, trusts, keybindings, MCP servers, and providers mutations.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::slice;
 
 use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
 use nmd_base::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmd_chat::ChatRuntime;
 use nmd_chat::quota::is_subscription_quota_provider;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
-    McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
-    sort_mcp_servers, validate_mcp_http_url,
+    McpImportConflictStrategy, McpImportReport, ParsedMcpImport, sort_mcp_servers,
 };
 #[cfg(test)]
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::state::{CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT};
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_storage::mcp::{
-    McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
-};
+use nmd_storage::mcp::{McpServerConfig, normalize_mcp_server};
 #[cfg(test)]
 use nmd_storage::preferences::LocalePreference;
 use nmd_storage::preferences::{
@@ -29,7 +28,6 @@ use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
 use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
-use uuid::Uuid;
 
 use super::theme_locale::contrast_from_preference;
 use super::{AppState, ProviderModelNotice, StateChange, bump};
@@ -42,104 +40,6 @@ fn trim_non_empty(values: Vec<String>) -> Vec<String> {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .collect()
-}
-
-fn normalize_http_transport(
-    url: &str,
-    headers: &[McpKeyValueEntry],
-    launch: Option<McpManagedLaunch>,
-) -> Result<(String, Vec<McpKeyValueEntry>, Option<McpManagedLaunch>)> {
-    let url = validate_mcp_http_url(url).map_err(|err| anyhow!(err.user_message()))?;
-    let headers = normalize_mcp_key_value_entries(headers);
-
-    let launch = match launch {
-        None => None,
-        Some(launch) => {
-            let command = launch.command.trim().to_string();
-
-            if command.is_empty() {
-                bail!("Managed HTTP/SSE MCP server requires a launch command");
-            }
-
-            Some(McpManagedLaunch {
-                command,
-                args: trim_non_empty(launch.args),
-                env: normalize_mcp_key_value_entries(&launch.env),
-            })
-        }
-    };
-
-    Ok((url, headers, launch))
-}
-
-fn normalize_mcp_server(mut server: McpServerConfig) -> Result<McpServerConfig> {
-    let name = server.name.trim().to_string();
-
-    if name.is_empty() {
-        bail!("MCP server name must not be empty");
-    }
-
-    server.name = name;
-
-    if server.scope == McpServerScope::Global {
-        server.workspace_id = None;
-    } else if server.workspace_id.is_none() {
-        bail!("workspace scope requires selecting a workspace");
-    }
-
-    server.transport = match server.transport {
-        McpTransportConfig::Stdio {
-            command,
-            args,
-            env,
-            share_via_http,
-        } => {
-            let command = command.trim().to_string();
-
-            if command.is_empty() {
-                bail!("Stdio MCP server requires a command");
-            }
-
-            McpTransportConfig::Stdio {
-                command,
-                args: trim_non_empty(args),
-                env: normalize_mcp_key_value_entries(&env),
-                share_via_http,
-            }
-        }
-        McpTransportConfig::Http {
-            url,
-            headers,
-            launch,
-        } => {
-            let (url, headers, launch) = normalize_http_transport(&url, &headers, launch)?;
-            McpTransportConfig::Http {
-                url,
-                headers,
-                launch,
-            }
-        }
-        McpTransportConfig::Sse {
-            url,
-            headers,
-            launch,
-        } => {
-            let (url, headers, launch) = normalize_http_transport(&url, &headers, launch)?;
-            McpTransportConfig::Sse {
-                url,
-                headers,
-                launch,
-            }
-        }
-    };
-
-    if server.id.as_str().trim().is_empty() {
-        server.id = McpServerId::from(format!("mcp-{}", Uuid::new_v4()));
-    }
-
-    server.updated_at_ms = now_ms();
-
-    Ok(server)
 }
 
 impl AppState {
@@ -520,7 +420,8 @@ impl AppState {
         server: McpServerConfig,
         cx: &mut Context<Self>,
     ) -> Result<McpServerConfig> {
-        let server = normalize_mcp_server(server)?;
+        let mut server = normalize_mcp_server(server)?;
+        server.updated_at_ms = now_ms();
         self.runtime.upsert_mcp_server(&server);
 
         if let Some(slot) = self.cfg.mcp_servers.iter_mut().find(|s| s.id == server.id) {
@@ -606,19 +507,6 @@ impl AppState {
         });
     }
 
-    fn ensure_another_provider_enabled(&self, excluded_id: &ProviderId) -> Result<()> {
-        if self
-            .cfg
-            .providers
-            .iter()
-            .any(|e| &e.id != excluded_id && e.enabled)
-        {
-            Ok(())
-        } else {
-            bail!("at least one provider must remain enabled")
-        }
-    }
-
     pub(super) fn bump_providers_and_sync_quota(
         &mut self,
         clear_quota: Option<&ProviderId>,
@@ -636,13 +524,7 @@ impl AppState {
         provider_id: ProviderId,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let Some(provider) = self.provider_by_id(&provider_id) else {
-            bail!("provider not found");
-        };
-
-        if !provider.enabled {
-            bail!("enable the provider before setting it as default");
-        }
+        ChatRuntime::validate_default_provider_id(&self.cfg.providers, &provider_id)?;
 
         if self.cfg.prefs.default_provider_id == provider_id {
             return Ok(());
@@ -663,21 +545,11 @@ impl AppState {
         mut provider: ProviderConfig,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProviderConfig>> {
-        let trimmed_name = provider.name.trim().to_string();
-
-        if trimmed_name.is_empty() {
-            return Task::ready(Err(anyhow!("provider name must not be empty")));
-        }
-
-        provider.name = trimmed_name;
-
-        let was_enabled = self.provider_by_id(&provider.id).is_some_and(|e| e.enabled);
-
-        if was_enabled
-            && !provider.enabled
-            && let Err(err) = self.ensure_another_provider_enabled(&provider.id)
-        {
-            return Task::ready(Err(err));
+        if let Err(err) = ChatRuntime::validate_provider_batch_save(
+            &self.cfg.providers,
+            slice::from_mut(&mut provider),
+        ) {
+            return Task::ready(Err(err.into()));
         }
 
         let save_fut = self.runtime.save_provider(provider, cx);
@@ -724,29 +596,10 @@ impl AppState {
         default_provider_id: Option<ProviderId>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ProviderConfig>>> {
-        for provider in &mut providers {
-            let trimmed_name = provider.name.trim().to_string();
-
-            if trimmed_name.is_empty() {
-                return Task::ready(Err(anyhow!("provider name must not be empty")));
-            }
-
-            provider.name = trimmed_name;
-        }
-
-        let mut simulated_enabled: HashMap<ProviderId, bool> = self
-            .cfg
-            .providers
-            .iter()
-            .map(|e| (e.id.clone(), e.enabled))
-            .collect();
-
-        for provider in &providers {
-            simulated_enabled.insert(provider.id.clone(), provider.enabled);
-        }
-
-        if !simulated_enabled.values().any(|&enabled| enabled) {
-            return Task::ready(Err(anyhow!("at least one provider must remain enabled")));
+        if let Err(err) =
+            ChatRuntime::validate_provider_batch_save(&self.cfg.providers, &mut providers)
+        {
+            return Task::ready(Err(err.into()));
         }
 
         if providers.is_empty() {
@@ -798,17 +651,7 @@ impl AppState {
         provider_id: &ProviderId,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let Some(target) = self.provider_by_id(provider_id).cloned() else {
-            bail!("provider not found");
-        };
-
-        if target.is_builtin {
-            bail!("built-in providers cannot be deleted");
-        }
-
-        if target.enabled {
-            self.ensure_another_provider_enabled(provider_id)?;
-        }
+        ChatRuntime::validate_provider_delete(&self.cfg.providers, provider_id)?;
 
         self.runtime.delete_provider(provider_id, cx);
         self.cfg.providers.retain(|e| &e.id != provider_id);
@@ -982,23 +825,10 @@ impl AppState {
     }
 
     pub(super) fn ensure_valid_default_provider(&mut self) {
-        let current_valid = self
-            .cfg
-            .providers
-            .iter()
-            .any(|e| e.enabled && e.id == self.cfg.prefs.default_provider_id);
-
-        if current_valid {
-            return;
-        }
-
-        if let Some(replacement) = self
-            .cfg
-            .providers
-            .iter()
-            .find(|e| e.enabled)
-            .map(|e| e.id.clone())
-        {
+        if let Some(replacement) = ChatRuntime::resolve_fallback_default_provider_id(
+            &self.cfg.providers,
+            &self.cfg.prefs.default_provider_id,
+        ) {
             self.cfg.prefs.default_provider_id = replacement.clone();
             self.persist_preferences(AppPreferencesPatch {
                 default_provider_id: Some(replacement),

@@ -11,7 +11,7 @@ use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig, ProviderMo
 use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
 use crate::normalize_common::DSH_CUSTOM_PROVIDER_ID;
 use crate::provider_env::provider_has_custom_endpoint;
-use crate::thought_level_memory::is_thought_level_option_id;
+use crate::thought_level_memory::{is_thought_level_option_id, resolve_model_switch_thought_level};
 
 /// Extracts a single `thought_level` `ModelOptionDescriptor` from live `ChatConfigOption` slots.
 pub fn extract_thought_descriptor_from_config_options(
@@ -284,6 +284,26 @@ pub fn resolve_effective_thought_option_with_policy(
     )
 }
 
+/// Finds the first non-empty thought-level select descriptor in an option descriptor slice.
+pub fn find_thought_option_in_descriptors(
+    options: &[ModelOptionDescriptor],
+) -> Option<(&str, &str, Option<&str>, &[ModelOptionChoice])> {
+    options.iter().find_map(|desc| match desc {
+        ModelOptionDescriptor::Select {
+            id,
+            label,
+            description,
+            choices,
+        } if is_thought_level_option_id(id) && !choices.is_empty() => Some((
+            id.as_str(),
+            label.as_str(),
+            description.as_deref(),
+            choices.as_slice(),
+        )),
+        _ => None,
+    })
+}
+
 /// Finds the first non-empty thought-level select descriptor on a discovered model entry.
 pub fn find_discovered_thought_option<'a>(
     discovered_models: &'a [DiscoveredProviderModel],
@@ -295,22 +315,63 @@ pub fn find_discovered_thought_option<'a>(
         .iter()
         .find(|entry| entry.slug == clean_slug)
         .and_then(|entry| entry.options.as_deref())
-        .and_then(|opts| {
-            opts.iter().find_map(|desc| match desc {
-                ModelOptionDescriptor::Select {
-                    id,
-                    label,
-                    description,
-                    choices,
-                } if is_thought_level_option_id(id) && !choices.is_empty() => Some((
-                    id.as_str(),
-                    label.as_str(),
-                    description.as_deref(),
-                    choices.as_slice(),
-                )),
-                _ => None,
-            })
-        })
+        .and_then(find_thought_option_in_descriptors)
+}
+
+/// Resolves the target `(option_id, desired_value, current_value)` for a provider's saved or
+/// configured default thinking intensity against live session `config_options`.
+pub fn resolve_provider_thought_level(
+    live_options: &[ChatConfigOption],
+    provider_settings: Option<&ProviderModelSettings>,
+    preferred_level: Option<&str>,
+) -> Option<(String, String, String)> {
+    let active_model = live_options
+        .iter()
+        .find(|opt| is_model_opt(opt))
+        .map(|opt| opt.current_value.as_str());
+    let spec =
+        provider_settings.and_then(|s| active_model.and_then(|slug| s.thought_level_spec(slug)));
+
+    if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
+        return None;
+    }
+
+    let custom_allowed: Option<Vec<String>> = match spec.map(|s| &s.supported) {
+        Some(ModelThoughtLevelsPolicy::Custom { levels }) => {
+            let values: Vec<String> = levels
+                .iter()
+                .map(|entry| entry.value.trim().to_string())
+                .filter(|val| !val.is_empty())
+                .collect();
+            (!values.is_empty()).then_some(values)
+        }
+        _ => None,
+    };
+
+    let thought_opt = live_options.iter().find(|opt| opt.is_thought_level());
+
+    let (thought_id, current_value) = match thought_opt {
+        Some(opt) => (opt.id.clone(), opt.current_value.clone()),
+        None if custom_allowed.is_some() => ("thought_level".to_string(), String::new()),
+        None => return None,
+    };
+
+    let allowed_values: Option<Vec<String>> = custom_allowed.or_else(|| {
+        thought_opt
+            .filter(|opt| !opt.options.is_empty())
+            .map(|opt| opt.options.iter().map(|c| c.value.clone()).collect())
+    });
+
+    let desired = resolve_model_switch_thought_level(
+        active_model,
+        provider_settings,
+        preferred_level,
+        None,
+        None,
+        allowed_values.as_deref(),
+    )?;
+
+    Some((thought_id, desired, current_value))
 }
 
 fn resolve_effective_thought_option_inner(
@@ -424,30 +485,23 @@ fn resolve_effective_thought_option_inner(
             }
         };
 
-    let per_model_default = spec.and_then(|s| s.default_level.as_deref());
-    let provider_default = provider_settings.and_then(|s| s.default_thought_level.as_deref());
     let native_current = native_option
         .map(|opt| opt.current_value.as_str())
         .map(str::trim)
         .filter(|val| !val.is_empty());
+    let supported_values: Vec<String> = select_choices
+        .iter()
+        .map(|choice| choice.value.clone())
+        .collect();
 
-    let current_value = [
+    let current_value = resolve_model_switch_thought_level(
+        Some(clean_slug),
+        provider_settings,
         preferred_value,
-        per_model_default,
-        provider_default,
         native_current,
         fallback_model_default.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .filter(|candidate| !candidate.is_empty())
-    .find(|candidate| {
-        select_choices
-            .iter()
-            .any(|choice| choice.value == *candidate)
-    })
-    .map(str::to_string)
+        Some(&supported_values),
+    )
     .or_else(|| select_choices.first().map(|choice| choice.value.clone()))
     .unwrap_or_default();
 
@@ -463,36 +517,62 @@ fn resolve_effective_thought_option_inner(
     })
 }
 
-fn curate_model_choices(
-    base_choices: &[ConfigSelectOption],
-    current_value: &str,
+/// Curated model row combining discovered catalog metadata with provider settings overrides
+/// (custom models, ordering, favorites, and hidden flags).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuratedProviderModel {
+    pub slug: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_discovered: bool,
+    pub is_favorite: bool,
+    pub is_hidden: bool,
+    pub options: Option<Vec<ModelOptionDescriptor>>,
+}
+
+struct ModelCatalogEntry {
+    slug: String,
+    name: String,
+    description: Option<String>,
+    is_discovered: bool,
+    is_custom_choice: Option<bool>,
+    is_favorite: bool,
+    is_hidden: bool,
+    is_elevated_permission: bool,
+    options: Option<Vec<ModelOptionDescriptor>>,
+}
+
+fn build_curated_model_entries(
+    base_entries: impl IntoIterator<Item = ModelCatalogEntry>,
     settings: Option<&ProviderModelSettings>,
-) -> Vec<ConfigSelectOption> {
+) -> Vec<ModelCatalogEntry> {
     let favorites: HashSet<&str> = settings
         .map(|s| s.favorite_models.iter().map(String::as_str).collect())
         .unwrap_or_default();
     let hidden: HashSet<&str> = settings
         .map(|s| s.hidden_models.iter().map(String::as_str).collect())
         .unwrap_or_default();
-    let mut by_slug: HashMap<String, ConfigSelectOption> = HashMap::new();
+    let mut by_slug: HashMap<String, ModelCatalogEntry> = HashMap::new();
     let mut natural_order: Vec<String> = Vec::new();
 
-    for entry in base_choices {
-        if !by_slug.contains_key(&entry.value) {
-            natural_order.push(entry.value.clone());
+    for mut entry in base_entries {
+        let trimmed_slug = entry.slug.trim();
+
+        if trimmed_slug.is_empty() {
+            continue;
         }
 
-        by_slug.insert(
-            entry.value.clone(),
-            ConfigSelectOption {
-                value: entry.value.clone(),
-                name: entry.name.clone(),
-                description: entry.description.clone(),
-                is_custom: entry.is_custom,
-                is_favorite: favorites.contains(entry.value.as_str()).then_some(true),
-                is_elevated_permission: entry.is_elevated_permission,
-            },
-        );
+        let slug = trimmed_slug.to_string();
+
+        if !by_slug.contains_key(&slug) {
+            natural_order.push(slug.clone());
+        }
+
+        entry.is_favorite = favorites.contains(slug.as_str());
+        entry.is_hidden = hidden.contains(slug.as_str());
+        entry.slug = slug.clone();
+
+        by_slug.insert(slug, entry);
     }
 
     if let Some(s) = settings {
@@ -503,15 +583,18 @@ fn curate_model_choices(
                 continue;
             }
 
-            let existed = by_slug.contains_key(trimmed_slug);
+            let existing = by_slug.get(trimmed_slug);
+            let existed = existing.is_some();
+            let is_discovered = existing.is_some_and(|e| e.is_discovered);
+            let fallback_desc = existing.and_then(|e| e.description.clone());
+            let options = custom
+                .options
+                .clone()
+                .or_else(|| existing.and_then(|e| e.options.clone()));
 
             if !existed {
                 natural_order.push(trimmed_slug.to_string());
             }
-
-            let fallback_desc = by_slug
-                .get(trimmed_slug)
-                .and_then(|existing| existing.description.clone());
 
             let display_name = custom
                 .name
@@ -523,49 +606,126 @@ fn curate_model_choices(
 
             by_slug.insert(
                 trimmed_slug.to_string(),
-                ConfigSelectOption {
-                    value: trimmed_slug.to_string(),
+                ModelCatalogEntry {
+                    slug: trimmed_slug.to_string(),
                     name: display_name,
                     description: fallback_desc,
-                    is_custom: (!existed).then_some(true),
-                    is_favorite: favorites.contains(trimmed_slug).then_some(true),
+                    is_discovered,
+                    is_custom_choice: (!existed).then_some(true),
+                    is_favorite: favorites.contains(trimmed_slug),
+                    is_hidden: hidden.contains(trimmed_slug),
                     is_elevated_permission: false,
+                    options,
                 },
             );
         }
     }
 
-    let mut ordered_slugs: Vec<String> = Vec::with_capacity(by_slug.len());
+    let mut ordered = Vec::with_capacity(by_slug.len());
     let mut seen: HashSet<String> = HashSet::new();
 
     if let Some(s) = settings {
         for slug in &s.model_order {
-            if by_slug.contains_key(slug) && seen.insert(slug.clone()) {
-                ordered_slugs.push(slug.clone());
+            if seen.insert(slug.clone())
+                && let Some(entry) = by_slug.remove(slug)
+            {
+                ordered.push(entry);
             }
         }
     }
 
     for slug in natural_order {
-        if by_slug.contains_key(&slug) && seen.insert(slug.clone()) {
-            ordered_slugs.push(slug);
+        if seen.insert(slug.clone())
+            && let Some(entry) = by_slug.remove(&slug)
+        {
+            ordered.push(entry);
         }
     }
+
+    ordered
+}
+
+/// Resolves a provider's curated model catalog from discovered models and `ProviderModelSettings`,
+/// applying slug trimming/filtering, whitespace-safe display name fallback, deduplication,
+/// custom model overlays, and `model_order` precedence while retaining hidden metadata.
+pub fn curate_provider_models(
+    discovered_models: &[DiscoveredProviderModel],
+    settings: Option<&ProviderModelSettings>,
+) -> Vec<CuratedProviderModel> {
+    let base_entries = discovered_models.iter().map(|item| {
+        let slug = item.slug.trim();
+
+        let name = if item.name.trim().is_empty() {
+            slug.to_string()
+        } else {
+            item.name.clone()
+        };
+
+        ModelCatalogEntry {
+            slug: slug.to_string(),
+            name,
+            description: item.description.clone(),
+            is_discovered: true,
+            is_custom_choice: None,
+            is_favorite: false,
+            is_hidden: false,
+            is_elevated_permission: false,
+            options: item.options.clone(),
+        }
+    });
+
+    build_curated_model_entries(base_entries, settings)
+        .into_iter()
+        .map(|entry| CuratedProviderModel {
+            slug: entry.slug,
+            name: entry.name,
+            description: entry.description,
+            is_discovered: entry.is_discovered,
+            is_favorite: entry.is_favorite,
+            is_hidden: entry.is_hidden,
+            options: entry.options,
+        })
+        .collect()
+}
+
+fn curate_model_choices(
+    base_choices: &[ConfigSelectOption],
+    current_value: &str,
+    settings: Option<&ProviderModelSettings>,
+) -> Vec<ConfigSelectOption> {
+    let base_entries = base_choices.iter().map(|entry| ModelCatalogEntry {
+        slug: entry.value.clone(),
+        name: entry.name.clone(),
+        description: entry.description.clone(),
+        is_discovered: entry.is_custom != Some(true),
+        is_custom_choice: entry.is_custom,
+        is_favorite: false,
+        is_hidden: false,
+        is_elevated_permission: entry.is_elevated_permission,
+        options: None,
+    });
 
     let mut fav_rows = Vec::new();
     let mut regular_rows = Vec::new();
 
-    for slug in ordered_slugs {
-        if hidden.contains(slug.as_str()) && slug != current_value {
+    for entry in build_curated_model_entries(base_entries, settings) {
+        if entry.is_hidden && entry.slug != current_value {
             continue;
         }
 
-        if let Some(choice) = by_slug.remove(&slug) {
-            if choice.is_favorite == Some(true) {
-                fav_rows.push(choice);
-            } else {
-                regular_rows.push(choice);
-            }
+        let choice = ConfigSelectOption {
+            value: entry.slug,
+            name: entry.name,
+            description: entry.description,
+            is_custom: entry.is_custom_choice,
+            is_favorite: entry.is_favorite.then_some(true),
+            is_elevated_permission: entry.is_elevated_permission,
+        };
+
+        if entry.is_favorite {
+            fav_rows.push(choice);
+        } else {
+            regular_rows.push(choice);
         }
     }
 
@@ -742,19 +902,7 @@ pub fn build_prestart_config_options(
     }
 
     let base_model_choices: Vec<ConfigSelectOption> = if !discovered_models.is_empty() {
-        discovered_models
-            .iter()
-            .map(|entry| {
-                let name = if entry.name.trim().is_empty() {
-                    entry.slug.clone()
-                } else {
-                    entry.name.clone()
-                };
-
-                ConfigSelectOption::new(entry.slug.clone(), name)
-                    .with_optional_description(entry.description.clone())
-            })
-            .collect()
+        discovered_models_to_select_choices(discovered_models)
     } else {
         template_options
             .and_then(|opts| opts.iter().find(|opt| is_model_opt(opt)))
@@ -955,5 +1103,166 @@ fn refresh_thought_option_for_model(
             options.insert(insert_at, opt);
         }
         (None, None) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use nmd_storage::provider::{CustomModelEntry, ModelThoughtLevelSpec, ThoughtLevelOption};
+
+    use super::*;
+
+    #[test]
+    fn curate_provider_models_applies_trim_dedup_fallback_and_order() {
+        let discovered = vec![
+            DiscoveredProviderModel {
+                slug: "model-a".to_string(),
+                name: "   ".to_string(),
+                description: Some("First".to_string()),
+                is_default: Some(true),
+                options: Some(vec![ModelOptionDescriptor::Select {
+                    id: "reasoning_effort".to_string(),
+                    label: "Effort".to_string(),
+                    description: None,
+                    choices: vec![ModelOptionChoice {
+                        value: "high".to_string(),
+                        label: "High".to_string(),
+                        description: None,
+                        is_default: Some(true),
+                    }],
+                }]),
+            },
+            DiscoveredProviderModel {
+                slug: "model-a".to_string(),
+                name: "Model A".to_string(),
+                description: Some("Updated".to_string()),
+                is_default: None,
+                options: None,
+            },
+            DiscoveredProviderModel {
+                slug: "model-b".to_string(),
+                name: "Model B".to_string(),
+                description: None,
+                is_default: None,
+                options: None,
+            },
+        ];
+
+        let settings = ProviderModelSettings {
+            custom_models: vec![
+                CustomModelEntry {
+                    slug: "   ".to_string(),
+                    name: Some("Blank".to_string()),
+                    options: None,
+                },
+                CustomModelEntry {
+                    slug: "  model-c ".to_string(),
+                    name: Some("   ".to_string()),
+                    options: None,
+                },
+                CustomModelEntry {
+                    slug: "model-b".to_string(),
+                    name: Some("  Custom B ".to_string()),
+                    options: None,
+                },
+            ],
+            favorite_models: vec!["model-c".to_string()],
+            hidden_models: vec!["model-a".to_string()],
+            model_order: vec!["model-b".to_string(), "model-c".to_string()],
+            ..ProviderModelSettings::default()
+        };
+
+        let curated = curate_provider_models(&discovered, Some(&settings));
+        let slugs: Vec<&str> = curated.iter().map(|m| m.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["model-b", "model-c", "model-a"]);
+
+        assert_eq!(curated[0].name, "Custom B");
+        assert!(curated[0].is_discovered);
+        assert_eq!(curated[1].name, "model-c");
+        assert!(!curated[1].is_discovered);
+        assert!(curated[1].is_favorite);
+        assert!(curated[2].is_hidden);
+    }
+
+    #[test]
+    fn resolve_provider_thought_level_honors_disabled_custom_and_precedence() {
+        let live_options = vec![
+            ChatConfigOption::select(
+                "model",
+                "Model",
+                "gpt-5",
+                vec![ConfigSelectOption::new("gpt-5", "GPT-5")],
+            ),
+            ChatConfigOption::select(
+                "reasoning_effort",
+                "Effort",
+                "medium",
+                vec![
+                    ConfigSelectOption::new("low", "Low"),
+                    ConfigSelectOption::new("medium", "Medium"),
+                    ConfigSelectOption::new("high", "High"),
+                ],
+            ),
+        ];
+
+        let mut specs = BTreeMap::new();
+
+        specs.insert(
+            "gpt-5".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Custom {
+                    levels: vec![
+                        ThoughtLevelOption {
+                            value: "low".to_string(),
+                            label: None,
+                            description: None,
+                        },
+                        ThoughtLevelOption {
+                            value: "high".to_string(),
+                            label: None,
+                            description: None,
+                        },
+                    ],
+                },
+                default_level: Some("high".to_string()),
+            },
+        );
+
+        let settings = ProviderModelSettings {
+            default_thought_level: Some("low".to_string()),
+            model_thought_specs: specs,
+            ..ProviderModelSettings::default()
+        };
+
+        // Preferred value "medium" is outside custom levels, so falls back to per-model "high".
+        assert_eq!(
+            resolve_provider_thought_level(&live_options, Some(&settings), Some("medium")),
+            Some((
+                "reasoning_effort".to_string(),
+                "high".to_string(),
+                "medium".to_string()
+            ))
+        );
+
+        let mut disabled_specs = BTreeMap::new();
+
+        disabled_specs.insert(
+            "gpt-5".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: Some("high".to_string()),
+            },
+        );
+
+        let disabled_settings = ProviderModelSettings {
+            model_thought_specs: disabled_specs,
+            ..ProviderModelSettings::default()
+        };
+        assert_eq!(
+            resolve_provider_thought_level(&live_options, Some(&disabled_settings), Some("high")),
+            None
+        );
     }
 }
