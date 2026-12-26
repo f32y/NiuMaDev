@@ -11,8 +11,12 @@ use nmd_chat_core::{
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, HtmlRenderRef, PlanStep, PlanStepStatus,
     QuestionAnswerOutcome, QuestionField, QuestionFieldType, ThoughtItem, ToolCallItem,
-    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation, TranscriptItem,
-    TurnOutcome, TurnStatusItem, UserMessageItem,
+    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnOutcome,
+    UserMessageItem,
+};
+use nmd_protocol::fixtures::{
+    assistant_msg_at, html_tool_call_at, thought_msg_at, tool_call_at,
+    turn_status_span as protocol_turn_status_span, user_msg_at,
 };
 
 use super::{
@@ -23,14 +27,7 @@ use crate::diff_stats::compute_tool_diff_summary;
 use crate::markdown::MarkdownBlock;
 
 pub(crate) fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
-    TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: ts,
-    }))
+    user_msg_at(id, turn, text, ts)
 }
 
 pub(crate) fn assistant_item(
@@ -40,25 +37,11 @@ pub(crate) fn assistant_item(
     streaming: bool,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        images: None,
-        async_questions: None,
-        streaming,
-        created_at_ms: ts,
-    }))
+    assistant_msg_at(id, turn, text, streaming, ts)
 }
 
 fn thought_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> TranscriptItem {
-    TranscriptItem::Thought(Box::new(ThoughtItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        streaming,
-        created_at_ms: ts,
-    }))
+    thought_msg_at(id, turn, text, streaming, ts)
 }
 
 pub(crate) fn tool_item(
@@ -70,26 +53,7 @@ pub(crate) fn tool_item(
     diffs: Option<Vec<ToolDiff>>,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(format!("tc-{id}")),
-        name: title.to_string(),
-        title: title.to_string(),
-        tool_type: ty,
-        status,
-        locations: vec![ToolLocation {
-            path: "src/main.rs".to_string(),
-            line: Some(12),
-        }],
-        diffs,
-        images: None,
-        html_render: None,
-        input_text: None,
-        output_text: Some("ok\n".to_string()),
-        exit_code: Some(0),
-        created_at_ms: ts,
-    }))
+    tool_call_at(id, turn, ty, status, title, diffs, ts)
 }
 
 fn meta_tool_item(id: &str, turn: u32, name: &str, title: &str, ts: u64) -> TranscriptItem {
@@ -121,23 +85,7 @@ fn html_tool_item(
     output_text: Option<String>,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(format!("tc-{id}")),
-        name: name.to_string(),
-        title: name.to_string(),
-        tool_type: ToolCallType::Other,
-        status,
-        locations: Vec::new(),
-        diffs: None,
-        images: None,
-        html_render,
-        input_text: None,
-        output_text,
-        exit_code: Some(0),
-        created_at_ms: ts,
-    }))
+    html_tool_call_at(id, turn, status, name, html_render, output_text, ts)
 }
 
 fn turn_status_with_plan(
@@ -148,16 +96,7 @@ fn turn_status_with_plan(
     ended_at_ms: u64,
     plan: Option<Vec<PlanStep>>,
 ) -> TranscriptItem {
-    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        status,
-        started_at_ms,
-        ended_at_ms,
-        duration_ms: ended_at_ms.saturating_sub(started_at_ms),
-        plan,
-        created_at_ms: ended_at_ms,
-    }))
+    protocol_turn_status_span(id, turn, status, started_at_ms, ended_at_ms, plan)
 }
 
 fn turn_status_span(

@@ -15,8 +15,8 @@ use nmd_protocol::state::ChatWidthPreference;
 use parking_lot::Mutex;
 
 use super::common::{
-    assistant_item, click_debug, init_chat_ui_test, mount_chat_view, tool_item, turn_status_item,
-    user_item,
+    TINY_PNG, assistant_item, click_debug, init_chat_ui_test, make_png, mount_chat_view, tool_item,
+    turn_status_item, user_item,
 };
 
 #[gpui::test]
@@ -29,14 +29,6 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
         ImageByteLoader, ImageGalleryItem, ImageLightboxEvent, ImageLightboxRequest,
         ImageLightboxView, ImageSourceRef, LightboxPayload, LoadedImageBytes,
     };
-
-    const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
 
     init_chat_ui_test(cx);
     let expected_path = PathBuf::from("/tmp/sample-preview.png");
@@ -166,14 +158,6 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
         ImageByteLoader, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, clear_image_cache,
     };
     use nmd_protocol::chat::BlobRef;
-
-    const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
 
     cx.update(|cx| {
         nmd_ui::init(cx, WindowAppearance::Light);
@@ -742,14 +726,6 @@ fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext)
     use nmd_chat_ui::{ImageByteLoader, ImageLightboxRequest, LoadedImageBytes, clear_image_cache};
     use parking_lot::Mutex;
 
-    const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
-        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
-        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-
     init_chat_ui_test(cx);
     cx.update(clear_image_cache);
     let chat_id = ChatId::from("chat-viewed-work-images");
@@ -957,14 +933,6 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
     };
     use parking_lot::Mutex;
 
-    const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
-        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
-        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-
     init_chat_ui_test(cx);
     cx.update(clear_image_cache);
     let chat_id = ChatId::from("chat-md-gallery-and-external");
@@ -1128,21 +1096,10 @@ fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut Test
 
 #[gpui::test]
 fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut TestAppContext) {
-    use std::io::Cursor;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use nmd_chat_ui::{ImageByteLoader, LoadedImageBytes, LocalFileStamp, clear_image_cache};
-
-    fn make_png(w: u32, h: u32) -> Vec<u8> {
-        let img = RgbaImage::from_pixel(w, h, Rgba([40, 120, 220, 255]));
-        let mut out = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, ImageFormat::Png)
-            .expect("encode png");
-        out.into_inner()
-    }
 
     init_chat_ui_test(cx);
     cx.update(clear_image_cache);
@@ -1288,26 +1245,15 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
 
 #[gpui::test]
 fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext) {
-    use std::io::Cursor;
     use std::sync::Arc;
     use std::{env, fs, process};
 
     use gpui::MouseButton;
-    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use nmd_chat_ui::{
         ImageActionNotice, ImageByteLoader, ImageLightboxRequest, LoadedImageBytes,
         clear_image_cache,
     };
     use parking_lot::Mutex;
-
-    fn make_png(w: u32, h: u32) -> Vec<u8> {
-        let img = RgbaImage::from_pixel(w, h, Rgba([60, 140, 220, 255]));
-        let mut out = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, ImageFormat::Png)
-            .expect("encode png");
-        out.into_inner()
-    }
 
     init_chat_ui_test(cx);
     cx.update(clear_image_cache);
@@ -1580,24 +1526,13 @@ fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
-    use std::io::Cursor;
     use std::sync::Arc;
 
     use gpui::MouseButton;
-    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use nmd_base::id::BlobId;
     use nmd_chat_ui::{ImageByteLoader, ImageLightboxRequest, LoadedImageBytes, clear_image_cache};
     use nmd_protocol::chat::BlobRef;
     use parking_lot::Mutex;
-
-    fn make_png(w: u32, h: u32) -> Vec<u8> {
-        let img = RgbaImage::from_pixel(w, h, Rgba([90, 160, 210, 255]));
-        let mut out = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, ImageFormat::Png)
-            .expect("encode png");
-        out.into_inner()
-    }
 
     fn make_blob(id: &str, len: u64) -> BlobRef {
         BlobRef {
@@ -1897,25 +1832,14 @@ fn failed_remote_inline_image_offers_open_in_browser_fallback(cx: &mut TestAppCo
 
 #[gpui::test]
 fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppContext) {
-    use std::io::Cursor;
     use std::sync::Arc;
     use std::{env, fs, process};
 
-    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use nmd_chat_ui::{
         ImageByteLoader, ImageGalleryItem, ImageLightboxEvent, ImageLightboxRequest,
         ImageLightboxView, ImageSourceRef, LoadedImageBytes,
     };
     use parking_lot::Mutex;
-
-    fn make_png(w: u32, h: u32) -> Vec<u8> {
-        let img = RgbaImage::from_pixel(w, h, Rgba([220, 80, 120, 255]));
-        let mut out = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, ImageFormat::Png)
-            .expect("encode png");
-        out.into_inner()
-    }
 
     init_chat_ui_test(cx);
     let png_bytes = Arc::new(make_png(64, 64));

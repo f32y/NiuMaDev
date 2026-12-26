@@ -1,22 +1,32 @@
+pub(super) use nmd_protocol::fixtures::TINY_PNG;
+
+use std::io::Cursor;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
-use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use nmd_base::id::ChatId;
 use nmd_chat_ui::ChatView;
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
-    AssistantMessageItem, HtmlRenderRef, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
-    ToolDiff, ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem,
+    HtmlRenderRef, ToolCallStatus, ToolCallType, ToolDiff, TranscriptItem, TurnOutcome,
+};
+use nmd_protocol::fixtures::{
+    assistant_msg_at, html_tool_call_at, thought_msg_at, tool_call_at,
+    turn_status_span as protocol_turn_status_span, user_msg_at,
 };
 use nmd_protocol::state::ChatWidthPreference;
 
+pub(super) fn make_png(w: u32, h: u32) -> Vec<u8> {
+    let img = RgbaImage::from_pixel(w, h, Rgba([60, 140, 220, 255]));
+    let mut out = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, ImageFormat::Png)
+        .expect("encode png");
+    out.into_inner()
+}
+
 pub(super) fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
-    TranscriptItem::UserMessage(Box::new(UserMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        attachments: Vec::new(),
-        references: None,
-        created_at_ms: ts,
-    }))
+    user_msg_at(id, turn, text, ts)
 }
 
 pub(super) fn assistant_item(
@@ -26,15 +36,7 @@ pub(super) fn assistant_item(
     streaming: bool,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        images: None,
-        async_questions: None,
-        streaming,
-        created_at_ms: ts,
-    }))
+    assistant_msg_at(id, turn, text, streaming, ts)
 }
 
 pub(super) fn thought_item(
@@ -44,13 +46,7 @@ pub(super) fn thought_item(
     streaming: bool,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::Thought(Box::new(ThoughtItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        streaming,
-        created_at_ms: ts,
-    }))
+    thought_msg_at(id, turn, text, streaming, ts)
 }
 
 pub(super) fn tool_item(
@@ -62,26 +58,7 @@ pub(super) fn tool_item(
     diffs: Option<Vec<ToolDiff>>,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(format!("tc-{id}")),
-        name: title.to_string(),
-        title: title.to_string(),
-        tool_type: ty,
-        status,
-        locations: vec![ToolLocation {
-            path: "src/main.rs".to_string(),
-            line: Some(12),
-        }],
-        diffs,
-        images: None,
-        html_render: None,
-        input_text: None,
-        output_text: Some("ok\n".to_string()),
-        exit_code: Some(0),
-        created_at_ms: ts,
-    }))
+    tool_call_at(id, turn, ty, status, title, diffs, ts)
 }
 
 pub(super) fn turn_status_span(
@@ -91,16 +68,7 @@ pub(super) fn turn_status_span(
     started_at_ms: u64,
     ended_at_ms: u64,
 ) -> TranscriptItem {
-    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        status,
-        started_at_ms,
-        ended_at_ms,
-        duration_ms: ended_at_ms.saturating_sub(started_at_ms),
-        plan: None,
-        created_at_ms: ended_at_ms,
-    }))
+    protocol_turn_status_span(id, turn, status, started_at_ms, ended_at_ms, None)
 }
 
 pub(super) fn init_chat_ui_test(cx: &mut TestAppContext) {
@@ -140,16 +108,7 @@ pub(super) fn turn_status_item(
     status: TurnOutcome,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        status,
-        started_at_ms: ts.saturating_sub(1_000),
-        ended_at_ms: ts,
-        duration_ms: 1_000,
-        plan: None,
-        created_at_ms: ts,
-    }))
+    protocol_turn_status_span(id, turn, status, ts.saturating_sub(1_000), ts, None)
 }
 
 pub(super) fn html_tool_item(
@@ -161,21 +120,5 @@ pub(super) fn html_tool_item(
     output_text: Option<String>,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        tool_call_id: ToolCallId::from(format!("tc-{id}")),
-        name: name.to_string(),
-        title: name.to_string(),
-        tool_type: ToolCallType::Other,
-        status,
-        locations: Vec::new(),
-        diffs: None,
-        images: None,
-        html_render,
-        input_text: None,
-        output_text,
-        exit_code: Some(0),
-        created_at_ms: ts,
-    }))
+    html_tool_call_at(id, turn, status, name, html_render, output_text, ts)
 }

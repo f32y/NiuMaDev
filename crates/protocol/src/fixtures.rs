@@ -4,10 +4,11 @@ use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
 
 use crate::chat::{
     AssistantMessageItem, BlobRef, ChatConfigOption, ChatPhase, ChatSnapshot, ConfigSelectOption,
-    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
-    QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ThoughtItem,
-    ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome, TurnStatusItem,
-    UrlPrompt, UserMessageItem, ViewCursor, ViewSlots,
+    HtmlRenderRef, PermissionOption, PermissionOptionType, PermissionPrompt, PlanStep,
+    QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt, QuestionPromptDeliveryMode,
+    QuestionPromptSource, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType, ToolDiff,
+    ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem,
+    ViewCursor, ViewSlots,
 };
 
 /// Minimal valid 1x1 transparent PNG shared across attachment, blob, and image pipeline tests.
@@ -24,13 +25,22 @@ pub fn user_msg(
     turn: u32,
     text: impl Into<String>,
 ) -> TranscriptItem {
+    user_msg_at(id, turn, text, u64::from(turn) * 1_000)
+}
+
+pub fn user_msg_at(
+    id: impl Into<TranscriptItemId>,
+    turn: u32,
+    text: impl Into<String>,
+    created_at_ms: u64,
+) -> TranscriptItem {
     TranscriptItem::UserMessage(Box::new(UserMessageItem {
         id: id.into(),
         turn,
         text: text.into(),
         attachments: Vec::new(),
         references: None,
-        created_at_ms: u64::from(turn) * 1_000,
+        created_at_ms,
     }))
 }
 
@@ -39,14 +49,24 @@ pub fn assistant_msg(
     turn: u32,
     text: impl Into<String>,
 ) -> TranscriptItem {
+    assistant_msg_at(id, turn, text, false, u64::from(turn) * 1_000 + 100)
+}
+
+pub fn assistant_msg_at(
+    id: impl Into<TranscriptItemId>,
+    turn: u32,
+    text: impl Into<String>,
+    streaming: bool,
+    created_at_ms: u64,
+) -> TranscriptItem {
     TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
         id: id.into(),
         turn,
         text: text.into(),
         images: None,
         async_questions: None,
-        streaming: false,
-        created_at_ms: u64::from(turn) * 1_000 + 100,
+        streaming,
+        created_at_ms,
     }))
 }
 
@@ -55,12 +75,22 @@ pub fn thought_msg(
     turn: u32,
     text: impl Into<String>,
 ) -> TranscriptItem {
+    thought_msg_at(id, turn, text, false, u64::from(turn) * 1_000 + 50)
+}
+
+pub fn thought_msg_at(
+    id: impl Into<TranscriptItemId>,
+    turn: u32,
+    text: impl Into<String>,
+    streaming: bool,
+    created_at_ms: u64,
+) -> TranscriptItem {
     TranscriptItem::Thought(Box::new(ThoughtItem {
         id: id.into(),
         turn,
         text: text.into(),
-        streaming: false,
-        created_at_ms: u64::from(turn) * 1_000 + 50,
+        streaming,
+        created_at_ms,
     }))
 }
 
@@ -92,22 +122,90 @@ pub fn tool_call(
     }))
 }
 
+pub fn tool_call_at(
+    id: &str,
+    turn: u32,
+    tool_type: ToolCallType,
+    status: ToolCallStatus,
+    title: &str,
+    diffs: Option<Vec<ToolDiff>>,
+    created_at_ms: u64,
+) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(format!("tc-{id}")),
+        name: title.to_string(),
+        title: title.to_string(),
+        tool_type,
+        status,
+        locations: vec![ToolLocation {
+            path: "src/main.rs".to_string(),
+            line: Some(12),
+        }],
+        diffs,
+        images: None,
+        html_render: None,
+        input_text: None,
+        output_text: Some("ok\n".to_string()),
+        exit_code: Some(0),
+        created_at_ms,
+    }))
+}
+
+pub fn html_tool_call_at(
+    id: &str,
+    turn: u32,
+    status: ToolCallStatus,
+    name: &str,
+    html_render: Option<HtmlRenderRef>,
+    output_text: Option<String>,
+    created_at_ms: u64,
+) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(format!("tc-{id}")),
+        name: name.to_string(),
+        title: name.to_string(),
+        tool_type: ToolCallType::Other,
+        status,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render,
+        input_text: None,
+        output_text,
+        exit_code: Some(0),
+        created_at_ms,
+    }))
+}
+
 pub fn turn_status(
     id: impl Into<TranscriptItemId>,
     turn: u32,
     status: TurnOutcome,
 ) -> TranscriptItem {
     let started_at_ms = u64::from(turn) * 1_000;
-    let ended_at_ms = started_at_ms + 500;
+    turn_status_span(id, turn, status, started_at_ms, started_at_ms + 500, None)
+}
 
+pub fn turn_status_span(
+    id: impl Into<TranscriptItemId>,
+    turn: u32,
+    status: TurnOutcome,
+    started_at_ms: u64,
+    ended_at_ms: u64,
+    plan: Option<Vec<PlanStep>>,
+) -> TranscriptItem {
     TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
         id: id.into(),
         turn,
         status,
         started_at_ms,
         ended_at_ms,
-        duration_ms: 500,
-        plan: None,
+        duration_ms: ended_at_ms.saturating_sub(started_at_ms),
+        plan,
         created_at_ms: ended_at_ms,
     }))
 }
