@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+schemars = ["dep:schemars", "nmd_base/schemars", "nmd_protocol/schemars"]
+
 [dependencies]
 base64.workspace = true
 chacha20poly1305.workspace = true
@@ -16,6 +19,7 @@ nmd_base.workspace = true
 nmd_chat_core.workspace = true
 nmd_protocol.workspace = true
 percent-encoding.workspace = true
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

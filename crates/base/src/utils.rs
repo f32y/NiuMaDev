@@ -1,7 +1,11 @@
 //! Shared cross-crate utilities for serde, image/SVG sniffing, and Markdown fencing.
 
+#[cfg(feature = "schemars")]
+use std::borrow::Cow;
 use std::ops::Deref;
 
+#[cfg(feature = "schemars")]
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Three-state patch value distinguishing an omitted field (`Unchanged`), an explicit clear
@@ -116,6 +120,21 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldPatch<T> {
             Some(value) => Ok(Self::Set(value)),
             None => Ok(Self::Clear),
         }
+    }
+}
+
+#[cfg(feature = "schemars")]
+impl<T: JsonSchema> JsonSchema for FieldPatch<T> {
+    fn schema_name() -> Cow<'static, str> {
+        Option::<T>::schema_name()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        Option::<T>::json_schema(generator)
+    }
+
+    fn inline_schema() -> bool {
+        true
     }
 }
 

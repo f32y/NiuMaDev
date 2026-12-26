@@ -1,7 +1,11 @@
 use std::borrow::Borrow;
+#[cfg(feature = "schemars")]
+use std::borrow::Cow;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::ops::Deref;
 
+#[cfg(feature = "schemars")]
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
@@ -74,6 +78,21 @@ macro_rules! define_id {
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.0.into()
+            }
+        }
+
+        #[cfg(feature = "schemars")]
+        impl JsonSchema for $name {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("String")
+            }
+
+            fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+                String::json_schema(generator)
+            }
+
+            fn inline_schema() -> bool {
+                true
             }
         }
     };

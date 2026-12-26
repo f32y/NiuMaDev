@@ -16,6 +16,8 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderType};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,6 +40,7 @@ pub fn is_valid_remote_device_id(value: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum RemoteConnectionPath {
     Lan,
@@ -46,6 +49,7 @@ pub enum RemoteConnectionPath {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteRelayHint {
     pub url: String,
@@ -76,6 +80,7 @@ impl RemoteRelayHint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteClientHello {
     pub device_name: String,
@@ -86,6 +91,7 @@ pub struct RemoteClientHello {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHostHello {
     pub host_id: DeviceId,
@@ -103,6 +109,7 @@ pub struct RemoteHostHello {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePushPayload {
     pub v: u8,
@@ -115,6 +122,7 @@ pub struct RemotePushPayload {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePushRegistration {
     pub endpoint: String,
@@ -125,6 +133,7 @@ pub struct RemotePushRegistration {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum RemoteRelayStatus {
     #[default]
@@ -135,6 +144,7 @@ pub enum RemoteRelayStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteRelayConfigSummary {
     pub url: Option<String>,
@@ -150,6 +160,7 @@ pub struct RemoteRelayConfigSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePairedDeviceSummary {
     pub device_id: DeviceId,
@@ -166,6 +177,7 @@ pub struct RemotePairedDeviceSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteActivePairing {
     pub pairing_uri: String,
@@ -176,6 +188,7 @@ pub struct RemoteActivePairing {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHostStatus {
     pub enabled: bool,
@@ -199,6 +212,7 @@ pub struct RemoteHostStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHostConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +238,7 @@ pub struct RemoteHostConfigPatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteProviderSummary {
     pub id: ProviderId,
@@ -237,6 +252,7 @@ pub struct RemoteProviderSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteWorkspaceSummary {
     pub id: WorkspaceId,
@@ -252,6 +268,7 @@ pub struct RemoteWorkspaceSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteChatSummary {
     pub chat_id: ChatId,
@@ -303,6 +320,7 @@ impl RemoteChatSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoteFeedBlocker {
     Permission {
@@ -333,6 +351,7 @@ pub enum RemoteFeedBlocker {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteFeedEntry {
     pub chat: RemoteChatSummary,
@@ -344,6 +363,7 @@ pub struct RemoteFeedEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHostInfo {
     pub host_id: DeviceId,
@@ -360,6 +380,7 @@ pub struct RemoteHostInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteErrorCode {
     BadRequest,
@@ -373,6 +394,7 @@ pub enum RemoteErrorCode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteError {
     pub code: RemoteErrorCode,
@@ -389,6 +411,7 @@ impl RemoteError {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptSubmitIntent {
     #[default]
@@ -398,6 +421,7 @@ pub enum PromptSubmitIntent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactReviewAction {
     Approve,
@@ -405,6 +429,7 @@ pub enum ArtifactReviewAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum UrlElicitationAction {
     Accept,
@@ -413,6 +438,7 @@ pub enum UrlElicitationAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RemoteCommand {
     Ping,
@@ -722,6 +748,7 @@ pub enum RemoteCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum RemoteAttachResult {
     Snapshot {
@@ -735,6 +762,7 @@ pub enum RemoteAttachResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RemoteBlobPutResult {
     AlreadyPresent {
@@ -747,6 +775,7 @@ pub enum RemoteBlobPutResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteBinaryTransferMeta {
     pub transfer_id: u64,
@@ -757,6 +786,7 @@ pub struct RemoteBinaryTransferMeta {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RemoteEvent {
     HostReady {
@@ -819,6 +849,7 @@ pub enum RemoteEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RemoteResponseResult {
     Ok { data: Value },
@@ -826,6 +857,7 @@ pub enum RemoteResponseResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoteControlMessage {
     Request {

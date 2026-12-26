@@ -10,8 +10,9 @@ pub use crate::frame::{
     encode_frames,
 };
 pub use crate::grouper::{
-    DiffLine, DiffLineType, FileDiffSummary, GroupedRow, TurnDiffRollup, WorkGroupRow, WorkStep,
-    compute_diff_lines, format_unified_patch, group_transcript,
+    BackgroundTaskGroupRow, DiffLine, DiffLineType, FileDiffSummary, GroupedRow, SubagentGroupRow,
+    TurnDiffRollup, WorkGroupRow, WorkStep, compute_diff_lines, format_unified_patch,
+    group_transcript,
 };
 pub use crate::identity::{
     DeviceKey, decode_public_key_b64, derive_device_id, encode_public_key_b64,

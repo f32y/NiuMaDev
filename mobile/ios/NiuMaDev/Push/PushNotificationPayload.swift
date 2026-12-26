@@ -1,14 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// Push attention type matching `RemotePushType` (`#[serde(rename_all = "snake_case")]`) in Rust.
-enum NotificationPushType: String, Hashable {
-    case turnFinished = "turn_finished"
-    case turnFailed = "turn_failed"
-    case approvalNeeded = "approval_needed"
-    case questionAsked = "question_asked"
-    case artifactReviewNeeded = "artifact_review_needed"
+typealias NotificationPushType = RemotePushType
 
+extension RemotePushType {
     var prefersAutoPrompt: Bool {
         switch self {
         case .approvalNeeded, .questionAsked, .artifactReviewNeeded:
@@ -82,13 +77,8 @@ struct ChatNotificationDirective: Equatable {
     }
 }
 
-private struct SealedPushMessage: Decodable {
-    let v: Int
-    let host: String
-    let chatId: String
-    let pushType: String
-
-    static func open(_ sealed: String, host: String) -> SealedPushMessage? {
+private enum SealedPushMessage {
+    static func open(_ sealed: String, host: String) -> RemotePushPayload? {
         guard let data = Data(base64Encoded: sealed),
               let key = PushKeys.rawKey(for: host),
               let box = try? ChaChaPoly.SealedBox(combined: data),
@@ -97,7 +87,7 @@ private struct SealedPushMessage: Decodable {
                   using: SymmetricKey(data: key),
                   authenticating: Data(host.utf8)
               ),
-              let message = try? JSONDecoder().decode(SealedPushMessage.self, from: plaintext),
+              let message = try? JSONDecoder().decode(RemotePushPayload.self, from: plaintext),
               message.v == 3,
               message.host == host
         else {

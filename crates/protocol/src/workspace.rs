@@ -1,10 +1,13 @@
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::provider::ProviderType;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ExternalChatSource {
     Antigravity,
@@ -21,6 +24,7 @@ impl_str_enum!(ExternalChatSource, parse => Acp {
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ChatLifecycle {
     #[default]
@@ -36,6 +40,7 @@ impl_str_enum!(ChatLifecycle, parse => Open {
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceType {
     #[default]
@@ -55,6 +60,7 @@ impl WorkspaceType {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ChatType {
     #[default]

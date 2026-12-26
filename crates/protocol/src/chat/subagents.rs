@@ -3,11 +3,14 @@
 use nmd_base::id::SubagentId;
 use nmd_base::impl_str_enum;
 use nmd_base::utils::default_true;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::view::{ChatPatch, ChatSnapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentStatus {
     Pending,
@@ -68,6 +71,7 @@ impl SubagentStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentOperation {
     pub tool_name: String,
@@ -76,6 +80,7 @@ pub struct SubagentOperation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentSummary {
     pub subagent_id: SubagentId,
@@ -112,6 +117,7 @@ pub struct SubagentSummary {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentStopOutcome {
     Stopped,
@@ -120,6 +126,7 @@ pub enum SubagentStopOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentViewSnapshot {
     pub subagent_id: SubagentId,

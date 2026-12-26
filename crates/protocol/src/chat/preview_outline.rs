@@ -1,11 +1,14 @@
 //! Wire-level conversation outline types and transcript activity timestamp derivation.
 
 use nmd_base::id::{ChatId, TranscriptItemId};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::transcript::{TranscriptItem, TurnOutcome};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OutlineEntry {
     pub item_id: TranscriptItemId,
@@ -17,6 +20,7 @@ pub struct OutlineEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationOutline {
     #[serde(rename = "sessionId")]

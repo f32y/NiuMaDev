@@ -18,11 +18,14 @@ use nmd_protocol::chat::{
     ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnStatusItem,
     UserMessageItem,
 };
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::Serialize;
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DiffLineType {
     Context,
@@ -32,6 +35,7 @@ pub enum DiffLineType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DiffLine {
     #[serde(rename = "lineType")]
@@ -42,6 +46,7 @@ pub struct DiffLine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiffSummary {
     pub path: String,
@@ -53,6 +58,11 @@ pub struct FileDiffSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(
+    feature = "schemars",
+    derive(JsonSchema),
+    schemars(extend("x-swift-unknown-with-id" = true))
+)]
 #[serde(tag = "kind", content = "item", rename_all = "snake_case")]
 pub enum WorkStep {
     Thought(Box<ThoughtItem>),
@@ -60,6 +70,7 @@ pub enum WorkStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkGroupRow {
     pub id: String,
@@ -72,6 +83,7 @@ pub struct WorkGroupRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnDiffRollup {
     pub id: String,
@@ -82,53 +94,49 @@ pub struct TurnDiffRollup {
     pub partial: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentGroupRow {
+    pub id: String,
+    pub turn: u32,
+    pub items: Vec<SubagentItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTaskGroupRow {
+    pub id: String,
+    pub turn: u32,
+    pub items: Vec<BackgroundTaskItem>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(
+    feature = "schemars",
+    derive(JsonSchema),
+    schemars(extend("x-swift-unknown-with-id" = true))
+)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
 pub enum GroupedRow {
-    User {
-        item: Box<UserMessageItem>,
-    },
-    Assistant {
-        item: Box<AssistantMessageItem>,
-    },
+    User { item: Box<UserMessageItem> },
+    Assistant { item: Box<AssistantMessageItem> },
     WorkGroup(WorkGroupRow),
-    SingleThought {
-        item: Box<ThoughtItem>,
-    },
-    SingleToolCall {
-        item: Box<ToolCallItem>,
-    },
+    SingleThought { item: Box<ThoughtItem> },
+    SingleToolCall { item: Box<ToolCallItem> },
     TurnDiffRollup(TurnDiffRollup),
-    QuestionAnswer {
-        item: Box<QuestionAnswerItem>,
-    },
-    Notice {
-        item: Box<NoticeItem>,
-    },
-    TurnStatus {
-        item: Box<TurnStatusItem>,
-    },
-    SubagentGroup {
-        id: String,
-        turn: u32,
-        items: Vec<SubagentItem>,
-    },
-    BackgroundTaskGroup {
-        id: String,
-        turn: u32,
-        items: Vec<BackgroundTaskItem>,
-    },
-    Artifact {
-        item: Box<ArtifactItem>,
-    },
-    TurnDivider {
-        id: String,
-        turn: u32,
-    },
+    QuestionAnswer { item: Box<QuestionAnswerItem> },
+    Notice { item: Box<NoticeItem> },
+    TurnStatus { item: Box<TurnStatusItem> },
+    SubagentGroup(SubagentGroupRow),
+    BackgroundTaskGroup(BackgroundTaskGroupRow),
+    Artifact { item: Box<ArtifactItem> },
+    TurnDivider { id: String, turn: u32 },
 }
 
 #[derive(Default)]
@@ -226,8 +234,12 @@ impl GrouperState {
         {
             let items = mem::take(&mut self.subagent_buf);
             let id = format!("subgrp-{}", items[0].id.as_str());
-            self.rows
-                .push(GroupedRow::SubagentGroup { id, turn, items });
+
+            self.rows.push(GroupedRow::SubagentGroup(SubagentGroupRow {
+                id,
+                turn,
+                items,
+            }));
         } else {
             self.subagent_buf.clear();
         }
@@ -239,8 +251,13 @@ impl GrouperState {
         {
             let items = mem::take(&mut self.bgtask_buf);
             let id = format!("bggrp-{}", items[0].id.as_str());
+
             self.rows
-                .push(GroupedRow::BackgroundTaskGroup { id, turn, items });
+                .push(GroupedRow::BackgroundTaskGroup(BackgroundTaskGroupRow {
+                    id,
+                    turn,
+                    items,
+                }));
         } else {
             self.bgtask_buf.clear();
         }

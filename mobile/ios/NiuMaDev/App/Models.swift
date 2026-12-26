@@ -183,57 +183,7 @@ struct FeedChatSummary: Decodable, Hashable {
     let updatedAtMs: UInt64
 }
 
-enum FeedBlocker: Decodable, Hashable {
-    case permission(requestId: String, toolName: String, title: String, options: [PermissionOptionPayload])
-    case question(requestId: String, title: String)
-    case urlElicitation(requestId: String, displayHost: String, message: String)
-    case artifactReview(artifactId: String, title: String)
-    case unknown
-
-    private enum CodingKeys: String, CodingKey {
-        case kind
-        case requestId
-        case toolName
-        case title
-        case options
-        case displayHost
-        case message
-        case artifactId
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let kind = try container.decode(String.self, forKey: .kind)
-
-        switch kind {
-        case "permission":
-            self = .permission(
-                requestId: try container.decode(String.self, forKey: .requestId),
-                toolName: try container.decode(String.self, forKey: .toolName),
-                title: try container.decode(String.self, forKey: .title),
-                options: try container.decodeIfPresent([PermissionOptionPayload].self, forKey: .options) ?? []
-            )
-        case "question":
-            self = .question(
-                requestId: try container.decode(String.self, forKey: .requestId),
-                title: try container.decode(String.self, forKey: .title)
-            )
-        case "url_elicitation":
-            self = .urlElicitation(
-                requestId: try container.decode(String.self, forKey: .requestId),
-                displayHost: try container.decode(String.self, forKey: .displayHost),
-                message: try container.decode(String.self, forKey: .message)
-            )
-        case "artifact_review":
-            self = .artifactReview(
-                artifactId: try container.decode(String.self, forKey: .artifactId),
-                title: try container.decode(String.self, forKey: .title)
-            )
-        default:
-            self = .unknown
-        }
-    }
-}
+typealias FeedBlocker = RemoteFeedBlocker
 
 struct FeedEntryRecord: Decodable, Identifiable, Hashable {
     var id: String { "\(hostId)/\(chat.chatId)" }

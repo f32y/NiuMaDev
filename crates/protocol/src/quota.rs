@@ -4,11 +4,14 @@ use std::collections::HashMap;
 
 use nmd_base::id::ProviderId;
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::provider::ProviderType;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaDisplayMode {
     #[default]
@@ -17,6 +20,7 @@ pub enum QuotaDisplayMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaWindowType {
     Session,
@@ -44,6 +48,7 @@ impl QuotaWindowType {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
     pub id: String,
@@ -61,6 +66,7 @@ pub struct QuotaWindow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "unit", rename_all = "snake_case")]
 pub enum QuotaExtraUsage {
     #[serde(rename_all = "camelCase")]
@@ -96,6 +102,7 @@ impl QuotaExtraUsage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderQuotaStatus {
     Idle,
@@ -114,6 +121,7 @@ impl_str_enum!(ProviderQuotaStatus {
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderQuotaUnavailableReason {
     Unsupported,
@@ -134,6 +142,7 @@ impl_str_enum!(ProviderQuotaUnavailableReason {
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderQuotaSource {
     Sdk,
@@ -150,6 +159,7 @@ impl_str_enum!(ProviderQuotaSource {
 });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderQuotaSnapshot {
     pub provider_id: ProviderId,

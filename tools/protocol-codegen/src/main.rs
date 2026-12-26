@@ -1,0 +1,315 @@
+mod schema;
+mod swift;
+mod ts;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::{env, fs};
+
+use nmd_protocol::chat::{
+    BackgroundTaskOutputDelta, BackgroundTaskOutputSnapshot, ConversationOutline, ViewSlots,
+};
+use nmd_protocol::quota::ProviderQuotaSnapshot;
+use nmd_remote_core::grouper::GroupedRow;
+use nmd_remote_core::protocol::{
+    REMOTE_PROTOCOL_MAJOR, RemoteAttachResult, RemoteBinaryTransferMeta, RemoteBlobPutResult,
+    RemoteClientHello, RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
+    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemotePushPayload,
+    RemotePushRegistration,
+};
+use nmd_remote_core::render_payload::{
+    ChatRenderPayload, DiffResultPayload, SubagentRenderPayload,
+};
+use schemars::generate::SchemaSettings;
+use schemars::{JsonSchema, SchemaGenerator};
+use serde_json::Value;
+
+const TS_OUTPUT_REL: &str = "web/src/protocol/generated.ts";
+const SWIFT_OUTPUT_REL: &str = "mobile/ios/NiuMaDev/Generated/ProtocolModels.swift";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Write,
+    Check,
+}
+
+fn register<T: JsonSchema + ?Sized>(generator: &mut SchemaGenerator) {
+    let _ = generator.subschema_for::<T>();
+}
+
+fn collect_ts_definitions() -> BTreeMap<String, Value> {
+    let mut generator = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator();
+
+    register::<ChatRenderPayload<'_>>(&mut generator);
+    register::<SubagentRenderPayload<'_>>(&mut generator);
+    register::<DiffResultPayload>(&mut generator);
+    register::<GroupedRow>(&mut generator);
+    register::<ViewSlots>(&mut generator);
+    register::<ConversationOutline>(&mut generator);
+    register::<BackgroundTaskOutputSnapshot>(&mut generator);
+    register::<BackgroundTaskOutputDelta>(&mut generator);
+    register::<ProviderQuotaSnapshot>(&mut generator);
+    register::<RemoteConnectionPath>(&mut generator);
+    register::<RemoteClientHello>(&mut generator);
+    register::<RemoteHostHello>(&mut generator);
+    register::<RemoteHostInfo>(&mut generator);
+    register::<RemoteFeedEntry>(&mut generator);
+    register::<RemoteFeedBlocker>(&mut generator);
+    register::<RemoteAttachResult>(&mut generator);
+    register::<RemoteBlobPutResult>(&mut generator);
+    register::<RemoteBinaryTransferMeta>(&mut generator);
+    register::<RemoteEvent>(&mut generator);
+    register::<RemoteCommand>(&mut generator);
+    register::<RemoteControlMessage>(&mut generator);
+    register::<RemotePushPayload>(&mut generator);
+    register::<RemotePushRegistration>(&mut generator);
+
+    generator.take_definitions(false).into_iter().collect()
+}
+
+fn collect_swift_definitions() -> BTreeMap<String, Value> {
+    let mut generator = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator();
+
+    register::<ChatRenderPayload<'_>>(&mut generator);
+    register::<SubagentRenderPayload<'_>>(&mut generator);
+    register::<DiffResultPayload>(&mut generator);
+    register::<GroupedRow>(&mut generator);
+    register::<ViewSlots>(&mut generator);
+    register::<ConversationOutline>(&mut generator);
+    register::<BackgroundTaskOutputSnapshot>(&mut generator);
+    register::<RemoteHostInfo>(&mut generator);
+    register::<RemoteFeedEntry>(&mut generator);
+    register::<RemoteFeedBlocker>(&mut generator);
+    register::<RemotePushPayload>(&mut generator);
+
+    generator.take_definitions(false).into_iter().collect()
+}
+
+fn workspace_root() -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| env::current_dir().expect("current directory"))
+}
+
+fn parse_mode() -> Result<Option<Mode>, String> {
+    let mut args = env::args().skip(1);
+
+    match args.next().as_deref() {
+        None | Some("--write") => {
+            if let Some(extra) = args.next() {
+                return Err(format!("unexpected argument: {extra}"));
+            }
+            Ok(Some(Mode::Write))
+        }
+        Some("--check") => {
+            if let Some(extra) = args.next() {
+                return Err(format!("unexpected argument: {extra}"));
+            }
+            Ok(Some(Mode::Check))
+        }
+        Some("--help" | "-h") => Ok(None),
+        Some(other) => Err(format!("unknown option: {other}")),
+    }
+}
+
+fn first_diff_line(expected: &str, actual: &str) -> usize {
+    let exp_lines: Vec<&str> = expected.lines().collect();
+    let act_lines: Vec<&str> = actual.lines().collect();
+
+    for (idx, (a, b)) in exp_lines.iter().zip(act_lines.iter()).enumerate() {
+        if a != b {
+            return idx + 1;
+        }
+    }
+
+    exp_lines.len().min(act_lines.len()) + 1
+}
+
+fn sync_target(path: &Path, expected: &str, mode: Mode) -> Result<bool, String> {
+    match mode {
+        Mode::Write => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+            }
+
+            let unchanged = fs::read_to_string(path).is_ok_and(|existing| existing == expected);
+
+            if !unchanged {
+                fs::write(path, expected)
+                    .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
+            }
+
+            Ok(true)
+        }
+        Mode::Check => match fs::read_to_string(path) {
+            Ok(existing) if existing == expected => Ok(true),
+            Ok(existing) => {
+                let line = first_diff_line(expected, &existing);
+                eprintln!(
+                    "protocol-codegen: {} is out of date (first difference at line {line}); run `cargo run -q -p protocol-codegen` to regenerate",
+                    path.display()
+                );
+                Ok(false)
+            }
+            Err(_) => {
+                eprintln!(
+                    "protocol-codegen: missing generated file {}; run `cargo run -q -p protocol-codegen` to generate",
+                    path.display()
+                );
+                Ok(false)
+            }
+        },
+    }
+}
+
+fn main() -> ExitCode {
+    let mode = match parse_mode() {
+        Ok(Some(mode)) => mode,
+        Ok(None) => {
+            println!("Usage: protocol-codegen [--write | --check]");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("protocol-codegen: {err}");
+            eprintln!("Usage: protocol-codegen [--write | --check]");
+            return ExitCode::from(2);
+        }
+    };
+
+    let root = workspace_root();
+    let ts_defs = collect_ts_definitions();
+    let swift_defs = collect_swift_definitions();
+
+    let ts_output = ts::emit_typescript(&ts_defs, REMOTE_PROTOCOL_MAJOR);
+    let swift_output = swift::emit_swift(&swift_defs);
+
+    let targets = [
+        (root.join(TS_OUTPUT_REL), ts_output),
+        (root.join(SWIFT_OUTPUT_REL), swift_output),
+    ];
+
+    let mut ok = true;
+
+    for (path, content) in &targets {
+        match sync_target(path, content, mode) {
+            Ok(passed) => ok &= passed,
+            Err(err) => {
+                eprintln!("protocol-codegen: {err}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    enum SampleStatus {
+        Pending,
+        InProgress,
+        /// Documented variant exercises `oneOf` + `const` schema output.
+        Done,
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "camelCase")]
+    struct SampleItem {
+        id: String,
+        status: SampleStatus,
+        #[serde(default)]
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        nullable_count: Option<u32>,
+        #[schemars(with = "String", extend("x-swift-decode-u64-fallback" = true))]
+        content_hash: u64,
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    #[schemars(extend("x-swift-unknown-with-id" = true))]
+    enum SampleRow {
+        Entry { item: SampleItem },
+        Divider { id: String, turn: u32 },
+    }
+
+    #[test]
+    fn schema_collection_and_emission_are_deterministic() {
+        let ts_a = ts::emit_typescript(&collect_ts_definitions(), REMOTE_PROTOCOL_MAJOR);
+        let ts_b = ts::emit_typescript(&collect_ts_definitions(), REMOTE_PROTOCOL_MAJOR);
+        assert_eq!(ts_a, ts_b);
+
+        let swift_a = swift::emit_swift(&collect_swift_definitions());
+        let swift_b = swift::emit_swift(&collect_swift_definitions());
+        assert_eq!(swift_a, swift_b);
+    }
+
+    #[test]
+    fn emits_ts_and_swift_for_structs_optional_fields_enums_and_tagged_unions() {
+        let mut generator = SchemaSettings::draft2020_12()
+            .for_serialize()
+            .into_generator();
+        register::<SampleRow>(&mut generator);
+        let defs: BTreeMap<String, Value> = generator.take_definitions(false).into_iter().collect();
+
+        let ts_code = ts::emit_typescript(&defs, 3);
+
+        assert!(
+            ts_code
+                .contains("export type SampleStatus = \"pending\" | \"in_progress\" | \"done\";")
+        );
+        assert!(ts_code.contains("export interface SampleItem {"));
+        assert!(ts_code.contains("  enabled: boolean;"));
+        assert!(ts_code.contains("  note?: string;"));
+        assert!(ts_code.contains("  nullableCount: number | null;"));
+        assert!(ts_code.contains("  contentHash: string;"));
+        assert!(ts_code.contains("export type SampleRow ="));
+        assert!(ts_code.contains("| { kind: \"entry\"; item: SampleItem }"));
+        assert!(ts_code.contains("| { kind: \"divider\"; id: string; turn: number };"));
+
+        let swift_code = swift::emit_swift(&defs);
+
+        assert!(
+            swift_code
+                .contains("enum SampleStatus: String, CaseIterable, Codable, Hashable, Sendable {")
+        );
+        assert!(swift_code.contains("case inProgress = \"in_progress\""));
+        assert!(swift_code.contains("struct SampleItem: Codable, Hashable, Sendable {"));
+        assert!(swift_code.contains("let status: String"));
+        assert!(swift_code.contains("let note: String?"));
+        assert!(swift_code.contains("let nullableCount: UInt32?"));
+        assert!(
+            swift_code
+                .contains("try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false")
+        );
+        assert!(
+            swift_code.contains("String(try container.decode(UInt64.self, forKey: .contentHash))")
+        );
+        assert!(swift_code.contains("enum SampleRow: Codable, Hashable, Sendable {"));
+        assert!(swift_code.contains("case entry(SampleItem)"));
+        assert!(swift_code.contains("case divider(id: String, turn: UInt32)"));
+        assert!(swift_code.contains("case unknown(id: String, kind: String)"));
+    }
+}

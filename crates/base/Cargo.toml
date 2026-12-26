@@ -8,7 +8,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+schemars = ["dep:schemars"]
+
 [dependencies]
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 smol_str.workspace = true
 thiserror.workspace = true

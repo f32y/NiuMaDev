@@ -2,9 +2,12 @@
 
 use nmd_base::id::ProviderId;
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderType {
     Antigravity,
@@ -24,6 +27,7 @@ impl_str_enum!(ProviderType, parse => Option {
 
 /// HTTP API dialect used when querying a provider's custom endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub enum ProviderApiProtocol {
     #[serde(rename = "openai")]
     OpenAi,
@@ -58,6 +62,7 @@ impl ProviderApiProtocol {
 
 /// Origin of a provider model discovery run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelDiscoverySource {
     HarnessCli,
@@ -67,6 +72,7 @@ pub enum ModelDiscoverySource {
 
 /// Result returned by refreshing a provider's discovered models.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDiscoveryOutcome {
     pub models: Vec<DiscoveredProviderModel>,
@@ -76,6 +82,7 @@ pub struct ModelDiscoveryOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOptionChoice {
     pub value: String,
@@ -87,6 +94,7 @@ pub struct ModelOptionChoice {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ModelOptionDescriptor {
     #[serde(rename_all = "camelCase")]
@@ -109,6 +117,7 @@ pub enum ModelOptionDescriptor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredProviderModel {
     pub slug: String,
@@ -122,6 +131,7 @@ pub struct DiscoveredProviderModel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderStatus {
     Ready,
@@ -131,6 +141,7 @@ pub enum ProviderStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatusSnapshot {
     pub provider_id: ProviderId,

@@ -4,6 +4,7 @@ import type {
   PairedHostRecord,
   RemoteBinaryTransferMeta,
   RemoteBlobPutResult,
+  RemoteCommand,
   RemoteControlMessage,
   RemoteEvent,
 } from "../protocol/types";
@@ -356,7 +357,11 @@ export class WebHostClient {
     }
 
     const id = `web-${this.nextReqSeq++}`;
-    const message: RemoteControlMessage = { kind: "request", id, command };
+    const message: RemoteControlMessage = {
+      kind: "request",
+      id,
+      command: command as RemoteCommand,
+    };
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {

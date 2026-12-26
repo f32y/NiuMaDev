@@ -4870,6 +4870,7 @@ dependencies = [
 name = "nmd_base"
 version = "0.1.0"
 dependencies = [
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "smol_str",
@@ -5179,6 +5180,7 @@ dependencies = [
  "nmd_chat_core",
  "nmd_protocol",
  "percent-encoding",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2",
@@ -6446,6 +6448,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "protocol-codegen"
+version = "0.1.0"
+dependencies = [
+ "nmd_protocol",
+ "nmd_remote_core",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

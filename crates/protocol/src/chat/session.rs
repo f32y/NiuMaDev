@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::transcript::{BlobRef, FileReference, TurnOutcome};
@@ -81,6 +83,7 @@ impl ChatBackendMeta {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StoredComposerDraft {
     #[serde(default)]
@@ -98,6 +101,7 @@ impl StoredComposerDraft {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigSelectOption {
     pub value: String,
@@ -138,6 +142,7 @@ impl ConfigSelectOption {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ChatConfigOptionCategory {
     Mode,
@@ -172,6 +177,7 @@ impl ChatConfigOptionCategory {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ChatConfigOptionType {
     Select,
@@ -179,6 +185,7 @@ pub enum ChatConfigOptionType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatConfigOption {
     pub id: String,
@@ -254,6 +261,7 @@ pub fn is_thought_level_option_id(id: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PlanStepStatus {
     Pending,
@@ -262,6 +270,7 @@ pub enum PlanStepStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum PlanStepPriority {
     Low,
@@ -270,6 +279,7 @@ pub enum PlanStepPriority {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PlanStep {
     pub content: String,
@@ -324,6 +334,7 @@ pub fn settle_turn_plan_steps<'a>(
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SlashCommandType {
     #[default]
@@ -332,6 +343,7 @@ pub enum SlashCommandType {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
@@ -378,6 +390,7 @@ impl SlashCommand {
 /// Token accounting from one provider reporting scope. `total_tokens` is the reported total;
 /// optional categories describe parts of that total and stay absent when unreported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsageBreakdown {
     pub total_tokens: u64,
@@ -408,6 +421,7 @@ impl TokenUsageBreakdown {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum ContextUsageScope {
     Thread,
@@ -415,6 +429,7 @@ pub enum ContextUsageScope {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedTokenUsage {
     pub scope: ContextUsageScope,
@@ -422,6 +437,7 @@ pub struct ScopedTokenUsage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
     pub used_tokens: u64,
@@ -464,6 +480,7 @@ impl ContextUsage {
 /// One labelled part of what currently fills the context window (such as system prompt,
 /// tool definitions, or conversation messages).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextSegment {
     pub label: String,
@@ -476,6 +493,7 @@ pub struct ContextSegment {
 
 /// How the context window is currently filled by content categories.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextComposition {
     pub segments: Vec<ContextSegment>,
@@ -490,6 +508,7 @@ pub struct ContextComposition {
 
 /// Whole-log conversation counters folded by a backend over its full session history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionStats {
     pub turns: u64,
@@ -503,6 +522,7 @@ pub struct ChatSessionStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedPromptItem {
     pub id: String,
@@ -520,6 +540,7 @@ pub struct QueuedPromptItem {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum QueuePauseReason {
     Cancelled,
@@ -528,6 +549,7 @@ pub enum QueuePauseReason {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SteeringMode {
     PromptInject,
@@ -536,6 +558,7 @@ pub enum SteeringMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RewindCapabilities {
     #[serde(default)]
@@ -568,6 +591,7 @@ impl RewindCapabilities {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RewindScope {
     ConversationOnly,
@@ -586,6 +610,7 @@ impl RewindScope {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ChatPhase {
     #[default]
@@ -647,6 +672,7 @@ pub struct RewindChatOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatTurnMetrics {
     pub turn: u32,

@@ -8,6 +8,8 @@ use std::mem;
 
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{ChatPhase, SubagentSummary, ToolDiff, ViewSlots};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
@@ -28,6 +30,7 @@ pub enum DiffPayloadError {
 
 /// Top-level JSON render snapshot projected from a [`ChatViewReplica`].
 #[derive(Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRenderPayload<'a> {
     pub chat_id: &'a str,
@@ -48,6 +51,7 @@ pub struct ChatRenderPayload<'a> {
 /// Includes both iOS metadata (`subagentId`, `summary`, `isLoading`, `errorMessage`)
 /// and Web pagination metadata (`revision`, `startIndex`, `endIndex`, `totalItems`, `hasOlder`, `rows`).
 #[derive(Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentRenderPayload<'a> {
     pub subagent_id: &'a str,
@@ -64,6 +68,7 @@ pub struct SubagentRenderPayload<'a> {
 
 /// Computed unified diff payload for remote clients.
 #[derive(Serialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DiffResultPayload {
     pub lines: Vec<DiffLine>,

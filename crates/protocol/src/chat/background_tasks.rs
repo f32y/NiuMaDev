@@ -2,9 +2,12 @@
 
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum BackgroundTaskType {
     Command,
@@ -22,6 +25,7 @@ impl_str_enum!(BackgroundTaskType, parse => Unknown {
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum BackgroundTaskStatus {
     Pending,
@@ -51,6 +55,7 @@ impl BackgroundTaskStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum BackgroundTaskOutputChannel {
     Stdout,
@@ -59,6 +64,7 @@ pub enum BackgroundTaskOutputChannel {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskOutputChunk {
     pub text: String,
@@ -71,6 +77,7 @@ pub struct BackgroundTaskOutputChunk {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskResourceLink {
     pub name: String,
@@ -82,6 +89,7 @@ pub struct BackgroundTaskResourceLink {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTask {
     pub task_id: BackgroundTaskId,
@@ -134,6 +142,7 @@ impl BackgroundTask {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskOutputSnapshot {
     #[serde(rename = "sessionId")]
@@ -148,6 +157,7 @@ pub struct BackgroundTaskOutputSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskOutputDelta {
     #[serde(rename = "sessionId")]

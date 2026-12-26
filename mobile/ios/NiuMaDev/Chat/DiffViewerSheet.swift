@@ -117,7 +117,7 @@ struct DiffViewerSheet: View {
 
             ScrollView([.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(visibleLines) { line in
+                    ForEach(Array(visibleLines.enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
                             Text(line.oldLine.map(String.init) ?? "")
                                 .font(Theme.mono(10.5))

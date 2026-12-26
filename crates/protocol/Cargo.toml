@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-schemars = ["dep:schemars"]
+schemars = ["dep:schemars", "nmd_base/schemars"]
 test-support = []
 
 [dependencies]

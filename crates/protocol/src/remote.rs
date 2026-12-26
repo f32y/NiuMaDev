@@ -2,9 +2,12 @@
 //! chat runtime events, and the v3 remote control protocol.
 
 use nmd_base::{define_patch, impl_str_enum};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum RemoteDevicePlatform {
     Ios,
@@ -28,6 +31,7 @@ impl_str_enum!(RemoteDevicePlatform, parse => Other {
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RemotePushType {
     TurnFinished,
@@ -48,6 +52,7 @@ impl RemotePushType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum RemotePushEnvironment {
     Sandbox,
@@ -152,6 +157,7 @@ fn default_quiet_hours_weekdays() -> u8 {
 
 /// Host-local Do Not Disturb schedule suppressing outbound mobile push notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MobilePushQuietHours {
     #[serde(default)]

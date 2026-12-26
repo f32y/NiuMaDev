@@ -2,6 +2,8 @@
 
 use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::BackgroundTask;
@@ -15,6 +17,7 @@ use super::subagents::SubagentSummary;
 use super::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ViewSlots {
     pub phase: ChatPhase,
@@ -172,6 +175,7 @@ pub fn effective_chat_title<'a>(custom_title: Option<&'a str>, title: &'a str) -
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ViewCursor {
     pub revision: u64,
@@ -181,6 +185,7 @@ pub struct ViewCursor {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSnapshot {
     #[serde(rename = "sessionId")]
@@ -191,6 +196,7 @@ pub struct ChatSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "key", content = "value", rename_all = "camelCase")]
 pub enum ViewSlotPatch {
     Phase(ChatPhase),
@@ -220,6 +226,7 @@ pub enum ViewSlotPatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ViewOp {
     #[serde(rename_all = "camelCase")]
@@ -244,6 +251,7 @@ pub enum ViewOp {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatPatch {
     #[serde(rename = "sessionId")]
@@ -352,6 +360,7 @@ pub fn question_prompt_title(question: &QuestionPrompt) -> String {
 
 /// Unified feed bucket classification shared by desktop FeedView and remote host snapshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ChatFeedBucket {
     NeedsYou,

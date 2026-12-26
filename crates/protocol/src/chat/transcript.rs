@@ -1,5 +1,7 @@
 //! Chat transcript item variants, tool diffs, artifacts, and attachment references.
 
+#![cfg_attr(feature = "schemars", allow(clippy::absolute_paths))]
+
 use std::collections::HashSet;
 
 use nmd_base::id::{
@@ -7,6 +9,8 @@ use nmd_base::id::{
     is_valid_sha256_hex,
 };
 use nmd_base::impl_str_enum;
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::{
@@ -21,6 +25,7 @@ use super::session::PlanStep;
 use super::subagents::SubagentSummary;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BlobRef {
     pub blob_id: BlobId,
@@ -29,6 +34,7 @@ pub struct BlobRef {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HtmlRenderRef {
     pub render_id: HtmlRenderId,
@@ -38,6 +44,7 @@ pub struct HtmlRenderRef {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum FileReferenceType {
     File,
@@ -45,6 +52,7 @@ pub enum FileReferenceType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FileReference {
     pub relative_path: String,
@@ -53,6 +61,7 @@ pub struct FileReference {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallStatus {
     Pending,
@@ -71,6 +80,7 @@ impl_str_enum!(ToolCallStatus, parse => Pending {
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallType {
     Read,
@@ -99,6 +109,7 @@ impl_str_enum!(ToolCallType, parse => Other {
 });
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolLocation {
     pub path: String,
@@ -107,6 +118,7 @@ pub struct ToolLocation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ToolDiffChangeType {
     Added,
@@ -119,6 +131,7 @@ fn is_zero_u32(value: &u32) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDiffHunk {
     pub old_start: u32,
@@ -179,11 +192,16 @@ mod js_safe_u64 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PrecomputedToolDiff {
     pub added: u32,
     pub deleted: u32,
     #[serde(with = "js_safe_u64")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "String", extend("x-swift-decode-u64-fallback" = true))
+    )]
     pub content_hash: u64,
     pub hunks: Vec<ToolDiffHunk>,
 }
@@ -200,6 +218,7 @@ impl PrecomputedToolDiff {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDiff {
     pub path: String,
@@ -216,6 +235,7 @@ pub struct ToolDiff {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum NoticeLevel {
     Info,
@@ -224,6 +244,7 @@ pub enum NoticeLevel {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeType {
     #[default]
@@ -238,6 +259,7 @@ impl NoticeType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum TurnOutcome {
     Completed,
@@ -252,6 +274,7 @@ impl_str_enum!(TurnOutcome, parse => Option {
 });
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UserMessageItem {
     pub id: TranscriptItemId,
@@ -265,6 +288,7 @@ pub struct UserMessageItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessageItem {
     pub id: TranscriptItemId,
@@ -279,6 +303,7 @@ pub struct AssistantMessageItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ThoughtItem {
     pub id: TranscriptItemId,
@@ -289,6 +314,7 @@ pub struct ThoughtItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallItem {
     pub id: TranscriptItemId,
@@ -316,6 +342,7 @@ pub struct ToolCallItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionAnswerItem {
     pub id: TranscriptItemId,
@@ -338,6 +365,7 @@ pub struct QuestionAnswerItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeItem {
     pub id: TranscriptItemId,
@@ -350,6 +378,7 @@ pub struct NoticeItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStatusItem {
     pub id: TranscriptItemId,
@@ -364,6 +393,7 @@ pub struct TurnStatusItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentItem {
     pub id: TranscriptItemId,
@@ -373,6 +403,7 @@ pub struct SubagentItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskItem {
     pub id: TranscriptItemId,
@@ -459,6 +490,7 @@ impl BackgroundTaskItem {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactType {
     #[default]
@@ -468,6 +500,7 @@ pub enum ArtifactType {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactStatus {
     #[default]
@@ -478,6 +511,7 @@ pub enum ArtifactStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactItem {
     pub id: TranscriptItemId,
@@ -498,6 +532,7 @@ pub struct ArtifactItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptItem {
     UserMessage(Box<UserMessageItem>),

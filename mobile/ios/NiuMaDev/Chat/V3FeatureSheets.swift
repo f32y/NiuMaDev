@@ -88,7 +88,7 @@ struct SubagentSheet: View {
     var body: some View {
         let summary = model.payload?.summary
         let status = summary?.status ?? subagent.status
-        let canStop = (summary?.canStop ?? subagent.canStop ?? false)
+        let canStop = (summary?.canStop ?? subagent.canStop)
             && (status == "running" || status == "pending")
 
         NavigationStack {
@@ -366,7 +366,7 @@ struct BackgroundTaskSheet: View {
                         }
 
                         if let chunks = model.snapshot?.chunks, !chunks.isEmpty {
-                            ForEach(chunks) { chunk in
+                            ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
                                 Text(chunk.text)
                                     .font(Theme.mono(11.5))
                                     .foregroundStyle(

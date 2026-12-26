@@ -36,6 +36,7 @@ members = [
     "crates/web_core",
     "third_party/gpui_tokio",
     "third_party/libghostty-vt-sys",
+    "tools/protocol-codegen",
     "tools/readability",
     "tools/uniffi-bindgen",
 ]

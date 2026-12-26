@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::{SubagentId, ToolCallId};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::transcript::ToolCallType;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionAnswerReceiptEntry {
     pub question: String,
@@ -18,6 +21,7 @@ pub struct QuestionAnswerReceiptEntry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionAnswerRequestType {
     Form,
@@ -25,6 +29,7 @@ pub enum QuestionAnswerRequestType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionAnswerOutcome {
     Answered,
@@ -47,6 +52,7 @@ pub fn is_client_mcp_approval_option_id(option_id: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionOptionType {
     AllowOnce,
@@ -57,6 +63,7 @@ pub enum PermissionOptionType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {
     pub option_id: String,
@@ -67,6 +74,7 @@ pub struct PermissionOption {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionPrompt {
     pub permission_request_id: String,
@@ -88,6 +96,7 @@ pub struct PermissionPrompt {
 
 /// Structured MCP server/tool attribution attached to a `PermissionPrompt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct McpPermissionTarget {
     pub server_name: String,
@@ -115,6 +124,7 @@ impl McpPermissionTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOption {
     pub id: String,
@@ -126,6 +136,7 @@ pub struct QuestionOption {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionFieldType {
     SingleSelect,
@@ -137,6 +148,7 @@ pub enum QuestionFieldType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionField {
     pub id: String,
@@ -163,6 +175,7 @@ pub struct QuestionField {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionPromptDeliveryMode {
     #[default]
@@ -189,6 +202,7 @@ impl QuestionPromptDeliveryMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionPromptSource {
     ElicitationForm,
@@ -196,6 +210,7 @@ pub enum QuestionPromptSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AsyncQuestionAttachment {
     pub message_id: String,
@@ -203,6 +218,7 @@ pub struct AsyncQuestionAttachment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionPrompt {
     pub question_request_id: String,
@@ -237,6 +253,7 @@ impl QuestionPrompt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UrlPrompt {
     pub elicitation_request_id: String,
