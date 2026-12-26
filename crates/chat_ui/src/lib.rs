@@ -18,7 +18,9 @@ pub use crate::chat_find::{ChatFindMatch, FindSegmentKey, find_substring_ranges}
 pub use crate::chat_lifecycle::{
     chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
-pub use crate::chat_view::{ChatTranscriptHost, ChatView, ChatViewEvent, MessageActionTarget};
+pub use crate::chat_view::{
+    ChatTranscriptHost, ChatView, ChatViewEvent, MessageActionTarget, PreparsedHistoryPage,
+};
 pub use crate::client_commands::{
     ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
     ResetCommandType, SideCommandType, is_immediate_builtin_command, merge_slash_commands,

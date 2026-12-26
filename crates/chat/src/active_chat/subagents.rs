@@ -7,18 +7,20 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
-    SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
+    SubagentStreamEvent, SubagentViewSnapshot,
 };
 use tokio::sync::broadcast;
+use tracing::warn;
 
 use super::background_tasks::upsert_background_task;
 use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::{ActiveChat, ChatCore, ReactiveSettleAction};
 use crate::agent_client::{SharedAgentClient, SubagentDelta};
+use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
 use crate::subagent_coordinator::{
-    DirtySubagentPersist, SubagentPageLookup, SubagentStreamHandle, load_dormant_subagent_page,
-    load_subagent_tail_items, persist_dirty_subagents,
+    DirtySubagentPersist, SubagentPageLookup, SubagentRehydration, SubagentStreamHandle,
+    load_dormant_subagent_page, load_subagent_tail_window, persist_dirty_subagents,
 };
 use crate::time::now_ms;
 
@@ -32,7 +34,7 @@ impl ActiveChat {
 
         let failed = self
             .db
-            .write(move |db| Ok(persist_dirty_subagents(db, &chat_id, &dirty)))
+            .write(move |db| Ok(persist_dirty_subagents(db, &chat_id, dirty)))
             .await
             .unwrap_or_default();
 
@@ -40,35 +42,59 @@ impl ActiveChat {
             self.core
                 .lock()
                 .subagents
-                .restore_dirty_after_persist_failure(&failed);
+                .restore_dirty_after_persist_failure(failed);
         }
     }
 
-    pub(super) async fn rehydrate_subagent_items_if_needed(
+    pub(super) async fn rehydrate_subagent_window_if_needed(
         &self,
         subagent_id: &SubagentId,
         only_for_initial_prompt: bool,
-    ) -> Option<Vec<TranscriptItem>> {
-        let needs_load = {
-            let core = self.core.lock();
+    ) -> SubagentRehydration {
+        let (needs_load, pending_evicted) = {
+            let mut core = self.core.lock();
 
-            if only_for_initial_prompt {
+            let needs_load = if only_for_initial_prompt {
                 core.subagents.needs_initial_prompt_rehydration(subagent_id)
             } else {
                 core.subagents.needs_rehydration(subagent_id)
-            }
+            };
+
+            let pending = needs_load
+                .then(|| core.subagents.take_pending_evicted_persist_for(subagent_id))
+                .flatten();
+
+            (needs_load, pending)
         };
 
         if !needs_load {
-            return None;
+            return SubagentRehydration::NotNeeded;
+        }
+
+        if let Some(pending) = pending_evicted {
+            self.flush_subagent_persists(vec![pending]).await;
         }
 
         let chat_id = self.chat_id.clone();
         let sub_id = subagent_id.clone();
-        self.db
-            .read(move |db| Ok(load_subagent_tail_items(db, &chat_id, &sub_id)))
+
+        match self
+            .db
+            .read(move |db| load_subagent_tail_window(db, &chat_id, &sub_id))
             .await
-            .ok()
+        {
+            Ok(window) => SubagentRehydration::Loaded(window),
+            Err(error) => {
+                warn!(
+                    chat_id = self.chat_id.as_str(),
+                    subagent_id = subagent_id.as_str(),
+                    %error,
+                    "failed to rehydrate subagent transcript tail from SQLite"
+                );
+
+                SubagentRehydration::Failed
+            }
+        }
     }
 
     pub(super) async fn prepare_db_for_subagent_rebind(&self, from: &SubagentId, to: &SubagentId) {
@@ -87,7 +113,7 @@ impl ActiveChat {
                 let failed = if dirty.is_empty() {
                     Vec::new()
                 } else {
-                    persist_dirty_subagents(db, &chat_id, &dirty)
+                    persist_dirty_subagents(db, &chat_id, dirty)
                 };
 
                 let _ = db.rebind_subagent_id(&chat_id, &from_id, &to_id);
@@ -101,7 +127,7 @@ impl ActiveChat {
             self.core
                 .lock()
                 .subagents
-                .restore_dirty_after_persist_failure(&failed);
+                .restore_dirty_after_persist_failure(failed);
         }
     }
 
@@ -111,7 +137,7 @@ impl ActiveChat {
         page_size: Option<usize>,
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
         let rehydrated = self
-            .rehydrate_subagent_items_if_needed(subagent_id, false)
+            .rehydrate_subagent_window_if_needed(subagent_id, false)
             .await;
 
         let (result, evicted) = {
@@ -210,12 +236,9 @@ impl ActiveChat {
                 vec![Vec::new(); history.events.len()]
             };
 
-        let rehydrated = if history.events.is_empty() {
-            self.rehydrate_subagent_items_if_needed(&subagent_id, false)
-                .await
-        } else {
-            None
-        };
+        let rehydrated = self
+            .rehydrate_subagent_window_if_needed(&subagent_id, false)
+            .await;
 
         let (snap, dirty) = {
             let mut core = self.lock_core_mut();
@@ -259,7 +282,7 @@ impl ActiveChat {
         before_index: usize,
         page_size: usize,
     ) -> Option<ChatSnapshot> {
-        let summary = {
+        let (summary, min_total_items) = {
             let core = self.core.lock();
 
             match core
@@ -267,7 +290,10 @@ impl ActiveChat {
                 .lookup_page_before(subagent_id, before_index, page_size)
             {
                 SubagentPageLookup::Hot(snapshot) => return Some(*snapshot),
-                SubagentPageLookup::Dormant(summary) => *summary,
+                SubagentPageLookup::Dormant {
+                    summary,
+                    min_total_items,
+                } => (*summary, min_total_items),
                 SubagentPageLookup::Missing => return None,
             }
         };
@@ -275,20 +301,31 @@ impl ActiveChat {
         let chat_id = self.chat_id.clone();
         let sub_id = subagent_id.clone();
 
-        self.db
+        let mut page = self
+            .db
             .read(move |db| {
-                Ok(load_dormant_subagent_page(
+                let mut page = load_dormant_subagent_page(
                     &chat_id,
                     &sub_id,
                     &summary,
                     before_index,
                     page_size,
                     db,
-                ))
+                );
+
+                if let Some(ref mut snapshot) = page {
+                    ensure_items_diffs_precomputed(&mut snapshot.items);
+                }
+
+                Ok(page)
             })
             .await
             .ok()
-            .flatten()
+            .flatten()?;
+
+        page.cursor.total_items = page.cursor.total_items.max(min_total_items);
+
+        Some(page)
     }
 
     async fn stop_active_work_item<F, Fut>(
@@ -363,7 +400,15 @@ impl ActiveChat {
                     subagents,
                     ..
                 } = core;
-                subagents.upsert(delta, main_turn, now, publisher, None);
+
+                subagents.upsert(
+                    delta,
+                    main_turn,
+                    now,
+                    publisher,
+                    SubagentRehydration::NotNeeded,
+                );
+
                 publisher.flush();
             },
         )

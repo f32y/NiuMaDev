@@ -33,7 +33,10 @@ pub use crate::render_payload::{
     compute_diff_payload_json, group_replica_rows, normalize_view_slots, render_chat_payload_json,
     render_subagent_rows_json,
 };
-pub use crate::replica::{ChatViewReplica, PatchApplyOutcome};
+pub use crate::replica::{
+    ChatViewReplica, PagePrependRequest, PatchApplyOutcome, PrependOutcome, PrependRejectReason,
+    TranscriptStreamKey,
+};
 pub use crate::session_codec::{
     ClientHandshakeMachine, DecodedTransportPacket, EncryptedFrameCodec, HandshakeError,
 };

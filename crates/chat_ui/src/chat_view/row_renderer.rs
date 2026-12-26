@@ -280,7 +280,8 @@ impl ChatView {
 
         let rewind_caps = self
             .transcript
-            .slots
+            .window
+            .slots()
             .rewind_capabilities
             .unwrap_or_default();
 
@@ -474,7 +475,8 @@ impl ChatView {
 
         let queued = self
             .transcript
-            .slots
+            .window
+            .slots()
             .queued_prompts
             .as_deref()
             .is_some_and(|items| {

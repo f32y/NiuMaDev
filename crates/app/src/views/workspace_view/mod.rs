@@ -27,6 +27,7 @@ use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
 };
+use nmd_chat_core::{PrependOutcome, PrependRejectReason, TranscriptStreamKey};
 use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, ForkBannerInfo,
     MinimapView, RunningItemsTrayEvent, RunningItemsTrayView, release_owner_html_previews,
@@ -799,6 +800,10 @@ impl WorkspaceView {
         on_loaded: impl FnOnce(&mut ChatView, &mut Context<ChatView>) + 'static,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        let request_epoch = pane_weak
+            .read_with(cx, |pane, _| pane.window_epoch())
+            .unwrap_or(0);
+
         let load_fut = self.store.read(cx).runtime().load_history_through_seq(
             &chat_id,
             before_index,
@@ -817,9 +822,26 @@ impl WorkspaceView {
             }
 
             if let Ok(prepared) = result {
+                let stream = TranscriptStreamKey::Main(chat_id);
+
                 let _ = pane_weak.update(cx, |pane, cx| {
-                    prepend_history_page(pane, prepared, cx);
-                    on_loaded(pane, cx);
+                    let outcome = prepend_history_page(
+                        pane,
+                        stream,
+                        request_epoch,
+                        before_index,
+                        prepared,
+                        cx,
+                    );
+
+                    if !matches!(
+                        outcome,
+                        PrependOutcome::Rejected(
+                            PrependRejectReason::StaleEpoch | PrependRejectReason::StreamMismatch
+                        )
+                    ) {
+                        on_loaded(pane, cx);
+                    }
                 });
             }
         })

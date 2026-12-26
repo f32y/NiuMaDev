@@ -1,9 +1,8 @@
 //! Background storage checkpointing, custom title application, and metrics snapshot persistence.
 
 use nmd_base::FieldPatch;
-use nmd_base::id::ChatId;
 use nmd_protocol::chat::ViewSlotPatch;
-use nmd_storage::DbWrite;
+use nmd_storage::TranscriptStorageTarget;
 use nmd_storage::records::ChatRecordPatch;
 
 use super::external_sync::stamp_external_import_watermark;
@@ -13,7 +12,6 @@ use crate::agent_client::normalize_chat_title;
 use crate::metrics_tracker::{MetricsUpdate, write_cached_turn_metrics};
 use crate::subagent_coordinator::persist_dirty_subagents;
 use crate::time::now_ms;
-use crate::view_publisher::TranscriptPersistencePlan;
 
 impl ActiveChat {
     /// Applies a user-authored custom title override (`Some`) or clears it (`None`) to restore
@@ -139,16 +137,23 @@ impl ActiveChat {
 
         let chat_id_write = chat_id.clone();
 
-        let (transcript_failed, failed_subagents, has_external_file) = self
+        let (failed_transcript_plan, failed_subagents, has_external_file) = self
             .db
             .write(move |db| {
-                let transcript_failed =
-                    apply_transcript_persistence_plan(db, &chat_id_write, &transcript_plan);
+                let has_activity_changes =
+                    !transcript_plan.is_no_change() || !dirty_subagents.is_empty();
+
+                let transcript_failed = db
+                    .apply_persistence_plan(
+                        TranscriptStorageTarget::Main(&chat_id_write),
+                        &transcript_plan,
+                    )
+                    .is_err();
 
                 let failed_subagents = if dirty_subagents.is_empty() {
                     Vec::new()
                 } else {
-                    persist_dirty_subagents(db, &chat_id_write, &dirty_subagents)
+                    persist_dirty_subagents(db, &chat_id_write, dirty_subagents)
                 };
 
                 let existing_meta = db
@@ -169,10 +174,6 @@ impl ActiveChat {
                         checkpoint_now,
                     );
 
-                let has_activity_changes =
-                    !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
-                        || !dirty_subagents.is_empty();
-
                 let patch = ChatRecordPatch {
                     title: (!auto_title.is_empty()).then_some(auto_title),
                     usage: FieldPatch::from_option(usage),
@@ -188,45 +189,30 @@ impl ActiveChat {
                 };
                 let _ = db.update_chat(&chat_id_write, &patch);
 
-                Ok((transcript_failed, failed_subagents, has_external_file))
+                Ok((
+                    transcript_failed.then_some(transcript_plan),
+                    failed_subagents,
+                    has_external_file,
+                ))
             })
             .await
-            .unwrap_or((true, Vec::new(), false));
+            .unwrap_or((None, Vec::new(), false));
 
-        if transcript_failed || !failed_subagents.is_empty() {
+        if failed_transcript_plan.is_some() || !failed_subagents.is_empty() {
             let mut core = self.lock_core_mut();
 
-            if transcript_failed {
-                core.publisher.mark_full_replace_needed();
+            if let Some(failed_plan) = failed_transcript_plan {
+                core.publisher.restore_failed_persistence_plan(failed_plan);
             }
             if !failed_subagents.is_empty() {
                 core.subagents
-                    .restore_dirty_after_persist_failure(&failed_subagents);
+                    .restore_dirty_after_persist_failure(failed_subagents);
             }
         }
 
         if schedule_followup && has_external_file && self.should_sync_external_watermark() {
             local.schedule_external_watermark(chat_id);
         }
-    }
-}
-
-pub(super) fn apply_transcript_persistence_plan(
-    db: &mut DbWrite<'_>,
-    chat_id: &ChatId,
-    plan: &TranscriptPersistencePlan,
-) -> bool {
-    match plan {
-        TranscriptPersistencePlan::NoChange => false,
-        TranscriptPersistencePlan::FullReplace(items) => {
-            db.replace_transcript(chat_id, items).is_err()
-        }
-        TranscriptPersistencePlan::Incremental {
-            truncate_from_seq,
-            upserts,
-        } => db
-            .apply_transcript_delta(chat_id, *truncate_from_seq, upserts)
-            .is_err(),
     }
 }
 

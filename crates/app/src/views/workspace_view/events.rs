@@ -6,11 +6,12 @@ use anyhow::Error;
 use gpui::{App, AsyncApp, ClipboardItem, Context, SharedString, Window};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
 
-use super::super::chat_stream::prepend_history_page;
+use super::super::chat_stream::{prepend_history_page, spawn_load_older_history_page};
 use super::super::composer_view::ComposerEvent;
 use super::super::settings_helpers::OverlayToastExt;
 use super::WorkspaceView;
@@ -18,7 +19,6 @@ use super::chat_activity::{derive_chat_activity, first_pending_subagent_label};
 use super::chat_session_host::{
     PromptResponsePayload, focus_handle_deferred, reopen_async_question_in_runtime,
 };
-use crate::app_runtime::HISTORY_PAGE_SIZE;
 
 impl WorkspaceView {
     fn runtime_err_toast<T>(
@@ -200,26 +200,22 @@ impl WorkspaceView {
             ChatViewEvent::LoadOlderHistory {
                 chat_id,
                 before_index,
+                request_epoch,
             } => {
                 let Some(pane_weak) = self.cached_pane_weak(chat_id) else {
                     return;
                 };
 
-                let load_fut = self.store.read(cx).runtime().load_history_page(
-                    chat_id,
+                let runtime = self.store.read(cx).runtime().clone();
+
+                spawn_load_older_history_page(
+                    &runtime,
+                    pane_weak,
+                    chat_id.clone(),
                     *before_index,
-                    HISTORY_PAGE_SIZE,
+                    *request_epoch,
                     cx,
                 );
-
-                cx.spawn(async move |_, cx| {
-                    let res = load_fut.await;
-                    let _ = pane_weak.update(cx, |pane, cx| match res {
-                        Ok(prepared) => prepend_history_page(pane, prepared, cx),
-                        Err(_) => pane.mark_history_load_failed(cx),
-                    });
-                })
-                .detach();
             }
             ChatViewEvent::FindQueryChanged {
                 chat_id,
@@ -445,6 +441,9 @@ impl WorkspaceView {
         let Some(pane_weak) = self.cached_pane_weak(chat_id) else {
             return;
         };
+        let Ok(request_epoch) = pane_weak.read_with(cx, |pane, _| pane.window_epoch()) else {
+            return;
+        };
 
         let bridge = self.store.read(cx).runtime().clone();
         let (target_chat, task_chat, query_owned) =
@@ -470,8 +469,16 @@ impl WorkspaceView {
 
             let _ = pane_weak.update(cx, |pane, cx| match result {
                 Ok(Some(prepared)) => {
-                    prepend_history_page(pane, prepared, cx);
-                    pane.finish_earlier_find_load(true, cx);
+                    let outcome = prepend_history_page(
+                        pane,
+                        TranscriptStreamKey::Main(target_chat.clone()),
+                        request_epoch,
+                        before,
+                        prepared,
+                        cx,
+                    );
+                    let loaded = matches!(outcome, PrependOutcome::Prepended { .. });
+                    pane.finish_earlier_find_load(loaded, cx);
                 }
                 Ok(None) | Err(_) => pane.finish_earlier_find_load(false, cx),
             });

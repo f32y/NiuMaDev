@@ -28,14 +28,32 @@ impl RemoteHostService {
             prev.abort();
         }
 
-        let (snapshot, _stream_handle) = rt
+        let (snapshot, mut stream_handle) = rt
             .open_subagent(&chat_id, subagent_id.clone(), Some(limit))
             .await
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Subagent not found"))?;
 
-        if let Some(sub_rx) = rt.subscribe_subagent_events(&chat_id) {
-            let handle = spawn_subagent_forwarder(channel.clone(), chat_id, subagent_id, sub_rx);
-            session.attached_subagents.insert(key, handle);
+        let resolved_subagent_id = snapshot.subagent_id.clone();
+
+        if resolved_subagent_id != subagent_id
+            && let Some(prev) = session
+                .attached_subagents
+                .remove(&(chat_id.clone(), resolved_subagent_id.clone()))
+        {
+            prev.abort();
+        }
+
+        if let Some(sub_rx) = stream_handle.take_receiver() {
+            let resolved_key = (chat_id.clone(), resolved_subagent_id.clone());
+
+            let handle = spawn_subagent_forwarder(
+                channel.clone(),
+                chat_id,
+                resolved_subagent_id,
+                stream_handle,
+                sub_rx,
+            );
+            session.attached_subagents.insert(resolved_key, handle);
         }
 
         to_json_value(snapshot)

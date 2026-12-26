@@ -1,6 +1,10 @@
-use nmd_protocol::chat::{
-    ChatPatch, ChatSnapshot, TranscriptItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+pub use nmd_chat_core::history::{
+    PagePrependRequest, PrependOutcome, PrependRejectReason, TranscriptStreamKey,
 };
+
+use nmd_base::id::{ChatId, SubagentId};
+use nmd_chat_core::history::{PatchApplyResult, TranscriptWindow};
+use nmd_protocol::chat::{ChatPatch, ChatSnapshot, TranscriptItem, ViewCursor, ViewSlots};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchApplyOutcome {
@@ -9,213 +13,118 @@ pub enum PatchApplyOutcome {
     RevisionGap { expected: u64, got: u64 },
 }
 
-/// Client-side state replica maintaining a windowed `ChatSnapshot` updated by `ChatPatch`es.
+/// Client-side state replica maintaining a windowed transcript updated by incremental `ChatPatch`es.
 #[derive(Clone, Debug)]
 pub struct ChatViewReplica {
-    snapshot: ChatSnapshot,
+    window: TranscriptWindow,
 }
 
 impl ChatViewReplica {
     pub fn from_snapshot(snapshot: ChatSnapshot) -> Self {
-        Self { snapshot }
+        let stream = TranscriptStreamKey::Main(snapshot.chat_id.clone());
+
+        Self {
+            window: TranscriptWindow::from_snapshot(stream, snapshot, true),
+        }
     }
 
-    pub fn snapshot(&self) -> &ChatSnapshot {
-        &self.snapshot
+    pub fn from_subagent_snapshot(subagent_id: SubagentId, snapshot: ChatSnapshot) -> Self {
+        let stream = TranscriptStreamKey::Subagent {
+            chat_id: snapshot.chat_id.clone(),
+            subagent_id,
+        };
+
+        Self {
+            window: TranscriptWindow::from_snapshot(stream, snapshot, true),
+        }
+    }
+
+    pub fn snapshot(&self) -> ChatSnapshot {
+        self.window.to_snapshot()
+    }
+
+    pub fn chat_id(&self) -> &ChatId {
+        self.window.chat_id()
+    }
+
+    pub fn stream_key(&self) -> &TranscriptStreamKey {
+        self.window.stream()
     }
 
     pub fn revision(&self) -> u64 {
-        self.snapshot.cursor.revision
+        self.window.revision()
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.window.epoch()
     }
 
     pub fn cursor(&self) -> ViewCursor {
-        self.snapshot.cursor
+        self.window.cursor()
     }
 
     pub fn items(&self) -> &[TranscriptItem] {
-        &self.snapshot.items
+        self.window.items()
     }
 
     pub fn slots(&self) -> &ViewSlots {
-        &self.snapshot.slots
+        self.window.slots()
     }
 
     pub fn has_older_items(&self) -> bool {
-        self.snapshot.cursor.start_index > 0
+        self.window.has_older_items()
+    }
+
+    pub fn rebind_subagent(&mut self, from: &SubagentId, to: SubagentId) -> bool {
+        self.window.rebind_subagent(from, to)
     }
 
     /// Applies an incremental patch, returning `RevisionGap` when the client must resync.
     pub fn apply_patch(&mut self, patch: &ChatPatch) -> PatchApplyOutcome {
-        let current = self.snapshot.cursor.revision;
-
-        if patch.to_revision <= current {
-            return PatchApplyOutcome::StaleIgnored;
+        match self.window.apply_patch(patch) {
+            PatchApplyResult::Applied(_) => PatchApplyOutcome::Applied,
+            PatchApplyResult::StaleIgnored | PatchApplyResult::ChatMismatch => {
+                PatchApplyOutcome::StaleIgnored
+            }
+            PatchApplyResult::RevisionGap { expected, got } => {
+                PatchApplyOutcome::RevisionGap { expected, got }
+            }
         }
-        if patch.from_revision != current {
-            return PatchApplyOutcome::RevisionGap {
-                expected: current,
-                got: patch.from_revision,
-            };
-        }
+    }
 
-        for op in &patch.ops {
-            self.apply_op(op);
-        }
-
-        self.snapshot.cursor.revision = patch.to_revision;
-
-        PatchApplyOutcome::Applied
+    /// Prepends an older page after validating stream identity, epoch, cursor, and contiguity.
+    pub fn prepend_older_page_checked(&mut self, req: PagePrependRequest) -> PrependOutcome {
+        self.window.prepend_page(req)
     }
 
     /// Prepends an older page fetched via `chat.load_page` ahead of the current window.
-    pub fn prepend_older_page(&mut self, page: ChatSnapshot) {
-        if page.items.is_empty() {
-            self.snapshot.cursor.start_index = self
-                .snapshot
-                .cursor
-                .start_index
-                .min(page.cursor.start_index);
-            return;
-        }
-
-        let current_start = self.snapshot.cursor.start_index;
-
-        if page.cursor.start_index >= current_start {
-            return;
-        }
-
-        let keep_count = current_start
-            .saturating_sub(page.cursor.start_index)
-            .min(page.items.len());
-        let mut merged = Vec::with_capacity(keep_count + self.snapshot.items.len());
-        merged.extend_from_slice(&page.items[..keep_count]);
-        merged.append(&mut self.snapshot.items);
-        self.snapshot.items = merged;
-        self.snapshot.cursor.start_index = page.cursor.start_index;
-        self.snapshot.cursor.end_index =
-            self.snapshot.cursor.start_index + self.snapshot.items.len();
-
-        self.snapshot.cursor.total_items = self
-            .snapshot
-            .cursor
-            .total_items
-            .max(page.cursor.total_items);
-    }
-
-    fn apply_op(&mut self, op: &ViewOp) {
-        match op {
-            ViewOp::AppendText { item_id, delta } => {
-                for item in self.snapshot.items.iter_mut().rev() {
-                    if item.id() != item_id {
-                        continue;
-                    }
-
-                    match item {
-                        TranscriptItem::AssistantMessage(msg) => msg.text.push_str(delta),
-                        TranscriptItem::Thought(thought) => thought.text.push_str(delta),
-                        _ => {}
-                    }
-
-                    break;
-                }
-            }
-            ViewOp::SetStreaming { item_id, streaming } => {
-                for item in self.snapshot.items.iter_mut().rev() {
-                    if item.id() != item_id {
-                        continue;
-                    }
-
-                    match item {
-                        TranscriptItem::AssistantMessage(msg) => msg.streaming = *streaming,
-                        TranscriptItem::Thought(thought) => thought.streaming = *streaming,
-                        _ => {}
-                    }
-
-                    break;
-                }
-            }
-            ViewOp::SpliceItems {
-                from_index,
-                delete_count,
-                items,
-            } => {
-                self.apply_splice(*from_index, *delete_count, items);
-            }
-            ViewOp::ReplaceSlot { slot } => {
-                apply_slot_patch(&mut self.snapshot.slots, slot);
-            }
-        }
-    }
-
-    fn apply_splice(
-        &mut self,
-        from_index: usize,
-        delete_count: usize,
-        inserted: &[TranscriptItem],
-    ) {
-        let old_total = self.snapshot.cursor.total_items;
-        let clamped_from = from_index.min(old_total);
-        let clamped_delete = delete_count.min(old_total.saturating_sub(clamped_from));
-        let splice_end = clamped_from + clamped_delete;
-        let window_start = self.snapshot.cursor.start_index;
-        let window_end = window_start + self.snapshot.items.len();
-        let delta = inserted.len() as isize - clamped_delete as isize;
-        let new_total = (old_total as isize + delta).max(0) as usize;
-
-        if splice_end <= window_start {
-            // Edit occurred strictly before the loaded window: shift window indices only.
-            self.snapshot.cursor.start_index = (window_start as isize + delta).max(0) as usize;
-            self.snapshot.cursor.end_index =
-                self.snapshot.cursor.start_index + self.snapshot.items.len();
-            self.snapshot.cursor.total_items = new_total;
-            return;
-        }
-
-        if clamped_from > window_end {
-            // Edit lies past the loaded window; update total item count only.
-            self.snapshot.cursor.total_items = new_total;
-            return;
-        }
-
-        let local_start = clamped_from.saturating_sub(window_start);
-        let local_end = splice_end.min(window_end).saturating_sub(window_start);
-
-        let items_to_insert = if clamped_from < window_start {
-            let skip = window_start - clamped_from;
-
-            if skip < inserted.len() {
-                &inserted[skip..]
-            } else {
-                &[]
-            }
-        } else {
-            inserted
+    pub fn prepend_older_page(&mut self, page: ChatSnapshot) -> bool {
+        let stream = match self.window.stream() {
+            TranscriptStreamKey::Main(_) => TranscriptStreamKey::Main(page.chat_id.clone()),
+            TranscriptStreamKey::Subagent { subagent_id, .. } => TranscriptStreamKey::Subagent {
+                chat_id: page.chat_id.clone(),
+                subagent_id: subagent_id.clone(),
+            },
         };
 
-        self.snapshot
-            .items
-            .splice(local_start..local_end, items_to_insert.iter().cloned());
+        let req = PagePrependRequest::from_snapshot(
+            stream,
+            self.window.epoch(),
+            self.window.first_seq(),
+            page,
+        );
 
-        if clamped_from < window_start {
-            let deleted_before = window_start - clamped_from;
-            let inserted_before = inserted.len().min(deleted_before);
-            self.snapshot.cursor.start_index = window_start - deleted_before + inserted_before;
-        }
-
-        self.snapshot.cursor.end_index =
-            self.snapshot.cursor.start_index + self.snapshot.items.len();
-        self.snapshot.cursor.total_items = new_total;
+        matches!(
+            self.window.prepend_page(req),
+            PrependOutcome::Prepended { inserted_count, .. } if inserted_count > 0
+        )
     }
-}
-
-fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) {
-    let _ = slots.apply_patch(patch, true);
 }
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::{ChatId, TranscriptItemId};
-    use nmd_protocol::chat::{AssistantMessageItem, ChatPhase};
+    use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
+    use nmd_protocol::chat::{AssistantMessageItem, ChatPhase, ViewOp, ViewSlotPatch};
 
     use super::*;
 
@@ -313,11 +222,201 @@ mod tests {
             ],
             slots: ViewSlots::default(),
         };
-        replica.prepend_older_page(older);
+        assert!(replica.prepend_older_page(older));
 
         assert_eq!(replica.cursor().start_index, 0);
         assert_eq!(replica.cursor().end_index, 4);
         assert_eq!(replica.items().len(), 4);
+        assert!(!replica.has_older_items());
+    }
+
+    #[test]
+    fn subagent_replica_rejects_cross_subagent_and_stale_epoch_pages() {
+        let chat_id = ChatId::from("c-sub");
+        let sub_a = SubagentId::from("sub-a");
+        let sub_b = SubagentId::from("sub-b");
+        let sub_canon = SubagentId::from("sub-canon");
+
+        let mut replica = ChatViewReplica::from_subagent_snapshot(
+            sub_a.clone(),
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 2,
+                    start_index: 4,
+                    end_index: 6,
+                    total_items: 6,
+                },
+                items: vec![
+                    assistant_item("m-4", 2, "four", false),
+                    assistant_item("m-5", 2, "five", false),
+                ],
+                slots: ViewSlots::default(),
+            },
+        );
+
+        assert_eq!(
+            replica.stream_key(),
+            &TranscriptStreamKey::Subagent {
+                chat_id: chat_id.clone(),
+                subagent_id: sub_a.clone(),
+            }
+        );
+        assert_eq!(replica.epoch(), 0);
+
+        // Cross-subagent page must be rejected without mutating the window.
+        let wrong_sub_req = PagePrependRequest {
+            stream: TranscriptStreamKey::Subagent {
+                chat_id: chat_id.clone(),
+                subagent_id: sub_b,
+            },
+            request_epoch: 0,
+            expected_before_seq: 4,
+            start_seq: 2,
+            has_more_before: true,
+            total_items: 6,
+            items: vec![
+                assistant_item("m-2", 1, "two", false),
+                assistant_item("m-3", 1, "three", false),
+            ],
+        };
+
+        assert_eq!(
+            replica.prepend_older_page_checked(wrong_sub_req),
+            PrependOutcome::Rejected(PrependRejectReason::StreamMismatch)
+        );
+        assert_eq!(replica.cursor().start_index, 4);
+        assert_eq!(replica.items().len(), 2);
+
+        // Rebinding updates the subagent stream key and increments epoch.
+        assert!(replica.rebind_subagent(&sub_a, sub_canon.clone()));
+        assert_eq!(replica.epoch(), 1);
+        assert_eq!(
+            replica.stream_key(),
+            &TranscriptStreamKey::Subagent {
+                chat_id: chat_id.clone(),
+                subagent_id: sub_canon.clone(),
+            }
+        );
+
+        // Stale epoch from before rebind is rejected even with matching stream key.
+        let stale_epoch_req = PagePrependRequest {
+            stream: TranscriptStreamKey::Subagent {
+                chat_id,
+                subagent_id: sub_canon,
+            },
+            request_epoch: 0,
+            expected_before_seq: 4,
+            start_seq: 2,
+            has_more_before: true,
+            total_items: 6,
+            items: vec![
+                assistant_item("m-2", 1, "two", false),
+                assistant_item("m-3", 1, "three", false),
+            ],
+        };
+
+        assert_eq!(
+            replica.prepend_older_page_checked(stale_epoch_req),
+            PrependOutcome::Rejected(PrependRejectReason::StaleEpoch)
+        );
+        assert_eq!(replica.cursor().start_index, 4);
+    }
+
+    #[test]
+    fn replica_rejects_unexpected_empty_page_and_trims_overlap() {
+        let chat_id = ChatId::from("c-trim");
+
+        let mut replica = ChatViewReplica::from_snapshot(ChatSnapshot {
+            chat_id: chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 3,
+                start_index: 4,
+                end_index: 6,
+                total_items: 6,
+            },
+            items: vec![
+                assistant_item("m-4", 2, "four", false),
+                assistant_item("m-5", 2, "five", false),
+            ],
+            slots: ViewSlots::default(),
+        });
+
+        // Empty page with start_index > 0 (has_more_before = true) must not collapse start_index to 0.
+        let bad_empty = ChatSnapshot {
+            chat_id: chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 3,
+                start_index: 4,
+                end_index: 4,
+                total_items: 6,
+            },
+            items: Vec::new(),
+            slots: ViewSlots::default(),
+        };
+
+        assert!(!replica.prepend_older_page(bad_empty));
+        assert_eq!(replica.cursor().start_index, 4);
+        assert!(replica.has_older_items());
+
+        let bad_empty_checked = PagePrependRequest {
+            stream: TranscriptStreamKey::Main(chat_id.clone()),
+            request_epoch: replica.epoch(),
+            expected_before_seq: 4,
+            start_seq: 4,
+            has_more_before: true,
+            total_items: 6,
+            items: Vec::new(),
+        };
+
+        assert_eq!(
+            replica.prepend_older_page_checked(bad_empty_checked),
+            PrependOutcome::Rejected(PrependRejectReason::Discontiguous)
+        );
+        assert_eq!(replica.cursor().start_index, 4);
+
+        // Overlapping page trims duplicate tail items cleanly.
+        let overlapping = ChatSnapshot {
+            chat_id: chat_id.clone(),
+            cursor: ViewCursor {
+                revision: 3,
+                start_index: 2,
+                end_index: 5,
+                total_items: 6,
+            },
+            items: vec![
+                assistant_item("m-2", 1, "two", false),
+                assistant_item("m-3", 1, "three", false),
+                assistant_item("m-4-dup", 2, "dup", false),
+            ],
+            slots: ViewSlots::default(),
+        };
+
+        assert!(replica.prepend_older_page(overlapping));
+        assert_eq!(replica.cursor().start_index, 2);
+        assert_eq!(replica.cursor().end_index, 6);
+        assert_eq!(replica.items().len(), 4);
+        assert_eq!(replica.items()[0].id().as_str(), "m-2");
+        assert_eq!(replica.items()[1].id().as_str(), "m-3");
+        assert_eq!(replica.items()[2].id().as_str(), "m-4");
+        assert_eq!(replica.items()[3].id().as_str(), "m-5");
+
+        // Final empty page with start_index == 0 (has_more_before = false) reaches start cleanly.
+        let reached_start = PagePrependRequest {
+            stream: TranscriptStreamKey::Main(chat_id),
+            request_epoch: replica.epoch(),
+            expected_before_seq: 2,
+            start_seq: 0,
+            has_more_before: false,
+            total_items: 6,
+            items: Vec::new(),
+        };
+
+        assert_eq!(
+            replica.prepend_older_page_checked(reached_start),
+            PrependOutcome::ReachedStart
+        );
+        assert_eq!(replica.cursor().start_index, 0);
         assert!(!replica.has_older_items());
     }
 }

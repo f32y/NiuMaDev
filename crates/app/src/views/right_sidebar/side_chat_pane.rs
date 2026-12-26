@@ -26,7 +26,8 @@ use nmd_ui::{
 use super::super::ShellOverlayState;
 use super::super::chat_draft::{ChatDraftController, insert_quote_into_input};
 use super::super::chat_stream::{
-    ChatStreamAttachment, StreamAttachmentEvent, spawn_bound_chat_view, spawn_prompt_cards_panel,
+    ChatStreamAttachment, StreamAttachmentEvent, spawn_bound_chat_view,
+    spawn_load_older_history_page, spawn_prompt_cards_panel,
 };
 use super::super::composer_view::map_submit_shortcut;
 use super::super::settings_helpers::OverlayToastExt;
@@ -305,6 +306,22 @@ impl SideChatPane {
                                 .update(async_cx, |p, cx| p.activate_question(&request_id, cx));
                         }
                     },
+                );
+            }
+            ChatViewEvent::LoadOlderHistory {
+                chat_id,
+                before_index,
+                request_epoch,
+            } => {
+                let runtime = self.store.read(cx).runtime().clone();
+
+                spawn_load_older_history_page(
+                    &runtime,
+                    self.chat_view.downgrade(),
+                    chat_id.clone(),
+                    *before_index,
+                    *request_epoch,
+                    cx,
                 );
             }
             ChatViewEvent::FindQueryChanged { .. } | ChatViewEvent::LoadEarlierFindMatch { .. } => {

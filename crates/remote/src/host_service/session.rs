@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
+use nmd_chat::SubagentStreamHandle;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatPatch, SubagentStreamEvent};
 use nmd_remote_core::protocol::{
@@ -363,6 +364,7 @@ pub(super) fn spawn_subagent_forwarder(
     channel: EncryptedChannel,
     chat_id: ChatId,
     target_subagent_id: SubagentId,
+    mut stream_handle: SubagentStreamHandle,
     mut rx: broadcast::Receiver<SubagentStreamEvent>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -392,6 +394,8 @@ pub(super) fn spawn_subagent_forwarder(
                     to_subagent_id,
                 }) if from_subagent_id == active_id => {
                     active_id = to_subagent_id.clone();
+                    stream_handle.update_subagent_id(to_subagent_id.clone());
+
                     RemoteEvent::SubagentRebound {
                         chat_id: chat_id.clone(),
                         old_id: from_subagent_id,
@@ -406,6 +410,8 @@ pub(super) fn spawn_subagent_forwarder(
                 break;
             }
         }
+
+        drop(stream_handle);
     })
 }
 

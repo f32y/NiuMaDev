@@ -28,9 +28,8 @@ impl ExternalReplayHydrator {
         Self {
             source_prefix,
             seq: 0,
-            reducer: TranscriptReducer::new(
+            reducer: TranscriptReducer::new_for_chat(
                 ChatId::from(format!("external-replay-{source_prefix}")),
-                Vec::new(),
                 ViewSlots::default(),
                 ViewPublisherConfig::default(),
             ),

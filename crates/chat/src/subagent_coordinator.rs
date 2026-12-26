@@ -1,20 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
-use nmd_chat_core::truncate_preview_text;
+use nmd_chat_core::{
+    InitialTranscriptWindow, PersistencePlan, TranscriptStreamKey, truncate_preview_text,
+};
 use nmd_protocol::chat::{
     BlobRef, ChatPhase, ChatSnapshot, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     SubagentViewSnapshot, ToolCallStatus, TranscriptItem, UserMessageItem, ViewCursor,
     ViewSlotPatch, ViewSlots,
 };
 use nmd_storage::records::StoredSubagentRecord;
-use nmd_storage::{DbRead, DbWrite};
+use nmd_storage::{DbRead, DbWrite, StorageError, TranscriptStorageTarget};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use crate::active_chat::initial_window_from_page;
 use crate::agent_client::{LoadedSubagentHistory, SubagentDelta, TranscriptEvent};
 use crate::time::now_ms;
 use crate::transcript_reducer::TranscriptReducer;
@@ -23,6 +26,7 @@ use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublishe
 pub const MAX_TRACKED_SUBAGENTS: usize = 128;
 pub const MAX_HOT_SUBAGENT_STREAMS: usize = 8;
 pub const MAX_SUBAGENT_PREVIEW_CHARS: usize = 4_000;
+pub(crate) const MAX_HYDRATED_SUBAGENT_ITEMS: usize = 5_000;
 const SUBAGENT_STREAM_BROADCAST_CAPACITY: usize = 256;
 
 const SUBAGENT_PUBLISHER_CONFIG: ViewPublisherConfig = ViewPublisherConfig {
@@ -31,6 +35,13 @@ const SUBAGENT_PUBLISHER_CONFIG: ViewPublisherConfig = ViewPublisherConfig {
     max_patch_log_bytes: 512 * 1024,
     default_page_size: DEFAULT_PAGE_SIZE,
 };
+
+/// Result of attempting to rehydrate a cold subagent transcript tail from SQLite.
+pub(crate) enum SubagentRehydration {
+    NotNeeded,
+    Loaded(InitialTranscriptWindow),
+    Failed,
+}
 
 /// RAII handle guarding a live UI subscription to a subagent stream.
 ///
@@ -81,19 +92,31 @@ impl Drop for SubagentStreamHandle {
 /// When `Dormant` is returned, callers release `ChatCore`'s lock before querying SQLite.
 pub enum SubagentPageLookup {
     Hot(Box<ChatSnapshot>),
-    Dormant(Box<SubagentSummary>),
+    Dormant {
+        summary: Box<SubagentSummary>,
+        min_total_items: usize,
+    },
     Missing,
 }
 
-/// Loads persisted child transcript items used to rehydrate a cold subagent stream.
-pub(crate) fn load_subagent_tail_items(
+/// Loads persisted child transcript window used to rehydrate a cold subagent stream.
+///
+/// Errors are propagated so callers never hydrate an empty fallback window over persisted history.
+pub(crate) fn load_subagent_tail_window(
     db: DbRead<'_>,
     chat_id: &ChatId,
     subagent_id: &SubagentId,
-) -> Vec<TranscriptItem> {
-    db.get_subagent_tail(chat_id, subagent_id, 5_000)
-        .map(|page| page.items)
-        .unwrap_or_default()
+) -> Result<InitialTranscriptWindow, StorageError> {
+    let page = db.load_transcript_page(
+        TranscriptStorageTarget::Subagent {
+            chat_id,
+            subagent_id,
+        },
+        None,
+        MAX_HYDRATED_SUBAGENT_ITEMS,
+    )?;
+
+    Ok(initial_window_from_page(page))
 }
 
 /// Snapshot of dirty subagent state extracted under `ChatCore`'s lock so SQLite writes can run
@@ -101,30 +124,57 @@ pub(crate) fn load_subagent_tail_items(
 pub struct DirtySubagentPersist {
     pub subagent_id: SubagentId,
     pub summary: SubagentSummary,
-    pub items: Option<Vec<TranscriptItem>>,
+    pub persist_meta: bool,
+    pub plan: PersistencePlan,
+    pub(crate) stream_generation: u64,
 }
 
-/// Persists extracted dirty subagent records to SQLite and returns `(id, meta_failed, items_failed)`
-/// for any writes that errored so callers can re-mark those entries dirty after releasing `db`.
+/// Dirty subagent write that failed during SQLite persistence and needs retry tracking.
+pub struct FailedSubagentPersist {
+    pub snapshot: DirtySubagentPersist,
+    pub meta_failed: bool,
+    pub items_failed: bool,
+}
+
+/// Persists extracted dirty subagent records to SQLite and returns any failed writes so callers
+/// can restore dirty tracking or retry queues after releasing `db`.
 pub fn persist_dirty_subagents(
     db: &mut DbWrite<'_>,
     chat_id: &ChatId,
-    dirty: &[DirtySubagentPersist],
-) -> Vec<(SubagentId, bool, bool)> {
+    dirty: Vec<DirtySubagentPersist>,
+) -> Vec<FailedSubagentPersist> {
     let now = now_ms();
     let mut failed = Vec::new();
 
     for snapshot in dirty {
-        let meta_failed = db
-            .upsert_chat_subagent(chat_id, &snapshot.summary, Some(now))
-            .is_err();
-        let items_failed = snapshot.items.as_ref().is_some_and(|items| {
-            db.replace_subagent_transcript(chat_id, &snapshot.subagent_id, items)
+        let needs_meta = snapshot.persist_meta || !snapshot.plan.is_no_change();
+
+        let meta_failed = if needs_meta {
+            db.upsert_chat_subagent(chat_id, &snapshot.summary, Some(now))
                 .is_err()
-        });
+        } else {
+            false
+        };
+
+        let items_failed = if snapshot.plan.is_no_change() {
+            false
+        } else {
+            db.apply_persistence_plan(
+                TranscriptStorageTarget::Subagent {
+                    chat_id,
+                    subagent_id: &snapshot.subagent_id,
+                },
+                &snapshot.plan,
+            )
+            .is_err()
+        };
 
         if meta_failed || items_failed {
-            failed.push((snapshot.subagent_id.clone(), meta_failed, items_failed));
+            failed.push(FailedSubagentPersist {
+                snapshot,
+                meta_failed,
+                items_failed,
+            });
         }
     }
 
@@ -172,12 +222,20 @@ impl SubagentHotStream {
 struct SubagentEntry {
     summary: SubagentSummary,
     stream: Option<SubagentHotStream>,
+    stream_generation: u64,
     initial_prompt_seeded: bool,
     history_loaded: bool,
     refresh_on_reopen: bool,
     may_have_persisted_items: bool,
     dirty_meta: bool,
-    dirty_items: bool,
+}
+
+impl SubagentEntry {
+    fn has_dirty_items(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.reducer.has_pending_persistence())
+    }
 }
 
 /// Manages all subagents belonging to a single chat, including metadata merging, monotonic
@@ -188,7 +246,7 @@ pub struct SubagentCoordinator {
     entries: HashMap<SubagentId, SubagentEntry>,
     events_tx: broadcast::Sender<SubagentStreamEvent>,
     access_seq: u64,
-    pending_evicted_persists: Vec<DirtySubagentPersist>,
+    pending_evicted_persists: HashMap<SubagentId, DirtySubagentPersist>,
 }
 
 impl SubagentCoordinator {
@@ -200,7 +258,7 @@ impl SubagentCoordinator {
             entries: HashMap::new(),
             events_tx,
             access_seq: 0,
-            pending_evicted_persists: Vec::new(),
+            pending_evicted_persists: HashMap::new(),
         }
     }
 
@@ -224,10 +282,42 @@ impl SubagentCoordinator {
         })
     }
 
+    /// Extracts a queued evicted persist for `subagent_id` if the stream is currently cold so
+    /// callers can flush it before rehydrating from SQLite.
+    pub fn take_pending_evicted_persist_for(
+        &mut self,
+        subagent_id: &SubagentId,
+    ) -> Option<DirtySubagentPersist> {
+        if self
+            .entries
+            .get(subagent_id)
+            .is_some_and(|entry| entry.stream.is_some())
+        {
+            self.pending_evicted_persists.remove(subagent_id);
+            return None;
+        }
+
+        self.pending_evicted_persists.remove(subagent_id)
+    }
+
     /// Drains dirty snapshots queued by LRU/capacity eviction so callers can flush them to SQLite
     /// after releasing `ChatCore`'s lock.
     pub fn take_pending_evicted_persists(&mut self) -> Vec<DirtySubagentPersist> {
-        mem::take(&mut self.pending_evicted_persists)
+        let drained = mem::take(&mut self.pending_evicted_persists);
+
+        let mut snapshots: Vec<DirtySubagentPersist> = drained
+            .into_values()
+            .filter(|snapshot| {
+                !self
+                    .entries
+                    .get(&snapshot.subagent_id)
+                    .is_some_and(|entry| entry.stream.is_some())
+            })
+            .collect();
+
+        sort_persists_parent_first(&mut snapshots);
+
+        snapshots
     }
 
     /// Seeds subagents loaded from SQLite on session open/resume.
@@ -251,12 +341,12 @@ impl SubagentCoordinator {
                 SubagentEntry {
                     summary,
                     stream: None,
+                    stream_generation: 0,
                     initial_prompt_seeded: true,
                     history_loaded: false,
                     refresh_on_reopen: false,
                     may_have_persisted_items: true,
                     dirty_meta: false,
-                    dirty_items: false,
                 },
             );
         }
@@ -299,13 +389,13 @@ impl SubagentCoordinator {
 
     /// Merges an incremental `SubagentDelta` into coordinator state, updates its host card
     /// (main transcript or parent subagent stream), and synchronizes `ViewSlots.subagents`.
-    pub fn upsert(
+    pub(crate) fn upsert(
         &mut self,
         delta: SubagentDelta,
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        rehydrated_items: Option<Vec<TranscriptItem>>,
+        rehydration: SubagentRehydration,
     ) -> SubagentSummary {
         let id = delta.subagent_id.clone();
         let initial_prompt = delta.initial_prompt.clone();
@@ -392,12 +482,12 @@ impl SubagentCoordinator {
                 SubagentEntry {
                     summary: summary.clone(),
                     stream: None,
+                    stream_generation: 0,
                     initial_prompt_seeded: false,
                     history_loaded: false,
                     refresh_on_reopen: false,
                     may_have_persisted_items: false,
                     dirty_meta: true,
-                    dirty_items: false,
                 },
             );
 
@@ -407,7 +497,7 @@ impl SubagentCoordinator {
         if let Some(prompt) = initial_prompt
             && !prompt.trim().is_empty()
         {
-            self.seed_initial_prompt_if_empty(&id, prompt, now, rehydrated_items);
+            self.seed_initial_prompt_if_empty(&id, prompt, now, rehydration);
         }
 
         self.project_host_card(&summary, now, main_reducer);
@@ -425,7 +515,7 @@ impl SubagentCoordinator {
     /// Applies one live `TranscriptEvent` inside a subagent stream, synchronizing its summary
     /// preview (`last_message`, `current_operation`, `tool_count`) and broadcasting `ChatPatch`.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_transcript_event(
+    pub(crate) fn apply_transcript_event(
         &mut self,
         subagent_id: &SubagentId,
         parent_subagent_id: Option<SubagentId>,
@@ -434,7 +524,7 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        rehydrated_items: Option<Vec<TranscriptItem>>,
+        rehydration: SubagentRehydration,
     ) {
         if !self.entries.contains_key(subagent_id) {
             let mut delta = SubagentDelta::new(subagent_id.clone());
@@ -443,10 +533,20 @@ impl SubagentCoordinator {
             delta.status = Some(SubagentStatus::Running);
             delta.started_at_ms = Some(now);
             delta.has_transcript = Some(true);
-            self.upsert(delta, main_turn, now, main_reducer, None);
+
+            self.upsert(
+                delta,
+                main_turn,
+                now,
+                main_reducer,
+                SubagentRehydration::NotNeeded,
+            );
         }
 
-        self.ensure_hot_stream(subagent_id, rehydrated_items);
+        if !self.ensure_hot_stream(subagent_id, rehydration) {
+            return;
+        }
+
         let mut summary_changed = false;
         let mut updated_summary: Option<SubagentSummary> = None;
         let mut emitted_patch = None;
@@ -454,7 +554,6 @@ impl SubagentCoordinator {
         if let Some(entry) = self.entries.get_mut(subagent_id) {
             if let Some(stream) = entry.stream.as_mut() {
                 let outcome = stream.reducer.apply_event(event, stored_images, now);
-                entry.dirty_items = true;
 
                 if outcome.tool_started {
                     entry.summary.tool_count =
@@ -532,7 +631,21 @@ impl SubagentCoordinator {
         if from == to {
             return self.resolve_label(to);
         }
+
+        let old_pending = self.pending_evicted_persists.remove(from);
+
         let Some(mut old_entry) = self.entries.remove(from) else {
+            if let Some(mut pending) = old_pending
+                && !self
+                    .entries
+                    .get(to)
+                    .is_some_and(|entry| entry.stream.is_some())
+            {
+                pending.subagent_id = to.clone();
+                pending.summary.subagent_id = to.clone();
+                queue_evicted_persist(&mut self.pending_evicted_persists, pending);
+            }
+
             return self.resolve_label(to);
         };
 
@@ -582,22 +695,75 @@ impl SubagentCoordinator {
                 target.summary.label = old_entry.summary.label;
             }
 
-            if let Some(old_stream) = old_entry.stream {
-                if let Some(target_stream) = target.stream.as_mut() {
-                    target_stream.absorb_subscribers_from(&old_stream);
-                    let mut combined = old_stream.reducer.items().to_vec();
+            if let Some(mut old_stream) = old_entry.stream {
+                old_stream.reducer.rebind_subagent_stream(from, to.clone());
 
-                    for item in target_stream.reducer.items() {
-                        if !combined.iter().any(|existing| existing.id() == item.id()) {
-                            combined.push(item.clone());
+                if let Some(target_stream) = target.stream.as_mut() {
+                    if old_stream.reducer.is_complete_prefix()
+                        && target_stream.reducer.is_complete_prefix()
+                    {
+                        target_stream.absorb_subscribers_from(&old_stream);
+                        let mut combined = old_stream.reducer.items().to_vec();
+
+                        for item in target_stream.reducer.items() {
+                            if !combined.iter().any(|existing| existing.id() == item.id()) {
+                                combined.push(item.clone());
+                            }
                         }
+
+                        target_stream.reducer.replace_complete_items(combined);
+                    } else if target_stream.reducer.has_older_items() {
+                        target_stream.absorb_subscribers_from(&old_stream);
+
+                        let items_to_append: Vec<TranscriptItem> = old_stream
+                            .reducer
+                            .items()
+                            .iter()
+                            .filter(|item| {
+                                !target_stream
+                                    .reducer
+                                    .items()
+                                    .iter()
+                                    .any(|existing| existing.id() == item.id())
+                            })
+                            .cloned()
+                            .collect();
+
+                        for item in items_to_append {
+                            target_stream.reducer.push_item(item);
+                        }
+                    } else {
+                        old_stream.absorb_subscribers_from(target_stream);
+
+                        let items_to_append: Vec<TranscriptItem> = target_stream
+                            .reducer
+                            .items()
+                            .iter()
+                            .filter(|item| {
+                                !old_stream
+                                    .reducer
+                                    .items()
+                                    .iter()
+                                    .any(|existing| existing.id() == item.id())
+                            })
+                            .cloned()
+                            .collect();
+
+                        for item in items_to_append {
+                            old_stream.reducer.push_item(item);
+                        }
+
+                        *target_stream = old_stream;
+                        target.stream_generation = target.stream_generation.saturating_add(1);
+                    }
+                } else {
+                    if !target.may_have_persisted_items && !old_stream.reducer.items().is_empty() {
+                        old_stream.reducer.mark_rewrite_loaded_window();
                     }
 
-                    target_stream.reducer.replace_all_items(combined);
-                    target.dirty_items = true;
-                } else {
                     target.stream = Some(old_stream);
-                    target.dirty_items = true;
+                    target.stream_generation = target.stream_generation.saturating_add(1);
+                    self.pending_evicted_persists.remove(to);
                 }
             }
 
@@ -606,10 +772,26 @@ impl SubagentCoordinator {
 
             target.summary.clone()
         } else {
+            if let Some(stream) = old_entry.stream.as_mut() {
+                stream.reducer.rebind_subagent_stream(from, to.clone());
+            }
+
             let summary = old_entry.summary.clone();
             self.entries.insert(to.clone(), old_entry);
+
             summary
         };
+
+        if let Some(mut pending) = old_pending
+            && self
+                .entries
+                .get(to)
+                .is_some_and(|entry| entry.stream.is_none())
+        {
+            pending.subagent_id = to.clone();
+            pending.summary.subagent_id = to.clone();
+            queue_evicted_persist(&mut self.pending_evicted_persists, pending);
+        }
 
         // Update host card in place from `from` -> `to`.
         let parent_id = merged_summary.parent_subagent_id.clone();
@@ -621,7 +803,6 @@ impl SubagentCoordinator {
             parent_stream
                 .reducer
                 .rebind_subagent_card(from, to, &merged_summary, now);
-            parent_entry.dirty_items = true;
 
             if let Some(patch) = parent_stream.reducer.flush() {
                 let _ = self.events_tx.send(SubagentStreamEvent::Patch {
@@ -657,18 +838,20 @@ impl SubagentCoordinator {
 
     /// Opens an RAII stream subscription for `subagent_id`, returning its current snapshot,
     /// handle, and whether the caller should trigger an on-demand `load_subagent_history`.
-    pub fn open_stream(
+    pub(crate) fn open_stream(
         &mut self,
         subagent_id: &SubagentId,
         page_size: Option<usize>,
         force_refresh_unsettled: bool,
-        rehydrated_items: Option<Vec<TranscriptItem>>,
+        rehydration: SubagentRehydration,
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
+        if !self.ensure_hot_stream(subagent_id, rehydration) {
+            return None;
+        }
 
-        self.ensure_hot_stream(subagent_id, rehydrated_items);
         let entry = self.entries.get_mut(subagent_id)?;
         let stream = entry.stream.as_mut()?;
         stream.prune_drained_merged_subscribers();
@@ -677,7 +860,7 @@ impl SubagentCoordinator {
         let subscribers = Arc::clone(&stream.subscribers);
         sync_stream_slots(stream, &entry.summary);
         let view = stream.reducer.snapshot(page_size);
-        let is_empty = stream.reducer.items().is_empty();
+        let is_empty = stream.reducer.total_items() == 0;
         let needs_history_load = entry.summary.has_transcript
             && ((!entry.history_loaded && is_empty)
                 || (entry.refresh_on_reopen && !entry.summary.status.is_terminal())
@@ -702,7 +885,7 @@ impl SubagentCoordinator {
 
     /// Replaces or populates a subagent stream from on-demand history returned by a driver.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_loaded_history(
+    pub(crate) fn apply_loaded_history(
         &mut self,
         subagent_id: &SubagentId,
         history: LoadedSubagentHistory,
@@ -710,17 +893,27 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        rehydrated_items: Option<Vec<TranscriptItem>>,
+        rehydration: SubagentRehydration,
     ) -> Option<SubagentViewSnapshot> {
         if let Some(mut patch) = history.summary_patch {
             patch.subagent_id = subagent_id.clone();
-            self.upsert(patch, main_turn, now, main_reducer, None);
+
+            self.upsert(
+                patch,
+                main_turn,
+                now,
+                main_reducer,
+                SubagentRehydration::NotNeeded,
+            );
         }
+
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
+        if !self.ensure_hot_stream(subagent_id, rehydration) {
+            return None;
+        }
 
-        self.ensure_hot_stream(subagent_id, rehydrated_items);
         let mut summary_changed = false;
         let mut snapshot = None;
         let mut emitted_patch = None;
@@ -734,8 +927,10 @@ impl SubagentCoordinator {
                 && let Some(stream) = entry.stream.as_mut()
             {
                 let mut rebuilt = TranscriptReducer::new(
-                    self.chat_id.clone(),
-                    Vec::new(),
+                    TranscriptStreamKey::Subagent {
+                        chat_id: self.chat_id.clone(),
+                        subagent_id: subagent_id.clone(),
+                    },
                     subagent_view_slots(&entry.summary),
                     SUBAGENT_PUBLISHER_CONFIG,
                 );
@@ -772,10 +967,20 @@ impl SubagentCoordinator {
                     summary_changed = true;
                 }
 
-                stream.reducer.replace_all_items(new_items);
+                if stream.reducer.is_complete_prefix() {
+                    stream.reducer.replace_complete_items(new_items);
+                } else {
+                    let current_end = stream.reducer.end_seq();
+
+                    if new_items.len() > current_end {
+                        for item in new_items.into_iter().skip(current_end) {
+                            stream.reducer.push_item(item);
+                        }
+                    }
+                }
+
                 sync_stream_slots(stream, &entry.summary);
                 emitted_patch = stream.reducer.flush();
-                entry.dirty_items = true;
                 entry.initial_prompt_seeded = true;
 
                 snapshot = Some(SubagentViewSnapshot {
@@ -811,8 +1016,8 @@ impl SubagentCoordinator {
     }
 
     /// Looks up an older page of transcript items for `subagent_id` in memory, returning
-    /// `SubagentPageLookup::Dormant` when the stream is cold so callers can query SQLite outside
-    /// `ChatCore`'s lock.
+    /// `SubagentPageLookup::Dormant` when the stream is cold or `before_index` crosses a partial
+    /// window boundary (`first_seq > 0`) so callers query SQLite outside `ChatCore`'s lock.
     pub fn lookup_page_before(
         &self,
         subagent_id: &SubagentId,
@@ -822,13 +1027,22 @@ impl SubagentCoordinator {
         let Some(entry) = self.entries.get(subagent_id) else {
             return SubagentPageLookup::Missing;
         };
+
         if let Some(stream) = &entry.stream {
-            return SubagentPageLookup::Hot(Box::new(
-                stream.reducer.page_before(before_index, Some(page_size)),
-            ));
+            if let Some(page) = stream.reducer.page_before(before_index, page_size) {
+                return SubagentPageLookup::Hot(Box::new(page));
+            }
+
+            return SubagentPageLookup::Dormant {
+                summary: Box::new(entry.summary.clone()),
+                min_total_items: stream.reducer.total_items(),
+            };
         }
 
-        SubagentPageLookup::Dormant(Box::new(entry.summary.clone()))
+        SubagentPageLookup::Dormant {
+            summary: Box::new(entry.summary.clone()),
+            min_total_items: 0,
+        }
     }
 
     /// Marks active subagents as `target_status` (for cancel, disconnect, or shutdown), settles
@@ -866,9 +1080,7 @@ impl SubagentCoordinator {
                     ToolCallStatus::Failed
                 };
 
-                if stream.reducer.settle_dangling_tools(tool_status) {
-                    entry.dirty_items = true;
-                }
+                let _ = stream.reducer.settle_dangling_tools(tool_status);
 
                 if entry.summary.last_message.is_none()
                     && let Some(text) = stream.reducer.latest_assistant_text()
@@ -911,70 +1123,125 @@ impl SubagentCoordinator {
     pub fn truncate_from_turn(&mut self, target_turn: u32, main_reducer: &mut TranscriptReducer) {
         self.entries
             .retain(|_, entry| entry.summary.turn < target_turn);
+        self.pending_evicted_persists
+            .retain(|_, snapshot| snapshot.summary.turn < target_turn);
         self.sync_main_slot(main_reducer);
     }
 
-    /// Extracts all dirty subagent summaries and child transcripts while clearing their dirty flags
-    /// so SQLite writes can run without holding `ChatCore`'s lock.
+    /// Extracts all dirty subagent summaries and child persistence plans while clearing dirty
+    /// state so SQLite writes can run without holding `ChatCore`'s lock.
     pub fn take_dirty_for_persist(&mut self) -> Vec<DirtySubagentPersist> {
-        // Persist parents before children so foreign key / parent references stay ordered.
-        let mut order: Vec<SubagentId> = self
+        let mut pending_evicted = mem::take(&mut self.pending_evicted_persists);
+
+        let dirty_ids: Vec<SubagentId> = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.dirty_meta || entry.dirty_items)
+            .filter(|(id, entry)| {
+                entry.dirty_meta
+                    || entry.has_dirty_items()
+                    || (entry.stream.is_none() && pending_evicted.contains_key(*id))
+            })
             .map(|(id, _)| id.clone())
             .collect();
 
-        order.sort_by_key(|id| {
-            self.entries
-                .get(id)
-                .map_or(0, |entry| entry.summary.started_at_ms)
-        });
+        let mut snapshots = Vec::with_capacity(dirty_ids.len() + pending_evicted.len());
 
-        let mut snapshots = mem::take(&mut self.pending_evicted_persists);
-        snapshots.reserve(order.len());
-
-        for id in order {
+        for id in dirty_ids {
             let Some(entry) = self.entries.get_mut(&id) else {
                 continue;
             };
 
-            let items = if entry.dirty_items {
-                entry
-                    .stream
-                    .as_ref()
-                    .map(|stream| stream.reducer.items().to_vec())
-            } else {
-                None
-            };
+            let pending = pending_evicted.remove(&id);
 
-            entry.dirty_meta = false;
+            let (persist_meta, plan, stream_generation) =
+                if let Some(stream) = entry.stream.as_mut() {
+                    let plan = stream.reducer.take_persistence_plan();
+                    let persist_meta = mem::take(&mut entry.dirty_meta);
 
-            if items.is_some() {
-                entry.dirty_items = false;
-                entry.may_have_persisted_items = true;
+                    if !plan.is_no_change() {
+                        entry.may_have_persisted_items = true;
+                    }
+
+                    (persist_meta, plan, entry.stream_generation)
+                } else if let Some(evicted) = pending {
+                    let persist_meta = mem::take(&mut entry.dirty_meta) || evicted.persist_meta;
+
+                    if !evicted.plan.is_no_change() {
+                        entry.may_have_persisted_items = true;
+                    }
+
+                    (persist_meta, evicted.plan, evicted.stream_generation)
+                } else {
+                    let persist_meta = mem::take(&mut entry.dirty_meta);
+                    (
+                        persist_meta,
+                        PersistencePlan::NoChange,
+                        entry.stream_generation,
+                    )
+                };
+
+            if persist_meta || !plan.is_no_change() {
+                snapshots.push(DirtySubagentPersist {
+                    subagent_id: id,
+                    summary: entry.summary.clone(),
+                    persist_meta,
+                    plan,
+                    stream_generation,
+                });
             }
-
-            snapshots.push(DirtySubagentPersist {
-                subagent_id: id,
-                summary: entry.summary.clone(),
-                items,
-            });
         }
+
+        for (_, evicted) in pending_evicted {
+            if !self
+                .entries
+                .get(&evicted.subagent_id)
+                .is_some_and(|entry| entry.stream.is_some())
+            {
+                snapshots.push(evicted);
+            }
+        }
+
+        sort_persists_parent_first(&mut snapshots);
 
         snapshots
     }
 
-    /// Re-marks subagents whose persistence failed so the next checkpoint retries them.
-    pub fn restore_dirty_after_persist_failure(&mut self, failed: &[(SubagentId, bool, bool)]) {
-        for (id, meta_failed, items_failed) in failed {
-            if let Some(entry) = self.entries.get_mut(id) {
-                if *meta_failed {
+    /// Restores dirty tracking or queues evicted retries after failed SQLite persistence.
+    ///
+    /// Failed writes from an older evicted stream are skipped if the subagent was subsequently
+    /// reopened hot so stale retries cannot overwrite fresh stream state.
+    pub fn restore_dirty_after_persist_failure(&mut self, failed: Vec<FailedSubagentPersist>) {
+        for item in failed {
+            let FailedSubagentPersist {
+                mut snapshot,
+                meta_failed,
+                items_failed,
+            } = item;
+
+            snapshot.persist_meta = meta_failed;
+
+            if !items_failed {
+                snapshot.plan = PersistencePlan::NoChange;
+            }
+
+            if let Some(entry) = self.entries.get_mut(&snapshot.subagent_id) {
+                if meta_failed {
                     entry.dirty_meta = true;
                 }
-                if *items_failed {
-                    entry.dirty_items = true;
+
+                if items_failed && !snapshot.plan.is_no_change() {
+                    if let Some(stream) = entry.stream.as_mut() {
+                        if entry.stream_generation == snapshot.stream_generation {
+                            stream
+                                .reducer
+                                .restore_failed_persistence_plan(snapshot.plan);
+                        }
+                    } else {
+                        queue_evicted_persist(&mut self.pending_evicted_persists, snapshot);
+                    }
                 }
+            } else if meta_failed || (items_failed && !snapshot.plan.is_no_change()) {
+                queue_evicted_persist(&mut self.pending_evicted_persists, snapshot);
             }
         }
     }
@@ -988,10 +1255,10 @@ impl SubagentCoordinator {
             return;
         }
 
-        let failed = persist_dirty_subagents(db, &self.chat_id, &dirty);
+        let failed = persist_dirty_subagents(db, &self.chat_id, dirty);
 
         if !failed.is_empty() {
-            self.restore_dirty_after_persist_failure(&failed);
+            self.restore_dirty_after_persist_failure(failed);
         }
     }
 
@@ -1000,7 +1267,7 @@ impl SubagentCoordinator {
         subagent_id: &SubagentId,
         prompt: String,
         now: u64,
-        rehydrated_items: Option<Vec<TranscriptItem>>,
+        rehydration: SubagentRehydration,
     ) {
         let should_seed = self
             .entries
@@ -1010,14 +1277,15 @@ impl SubagentCoordinator {
         if !should_seed {
             return;
         }
-
-        self.ensure_hot_stream(subagent_id, rehydrated_items);
+        if !self.ensure_hot_stream(subagent_id, rehydration) {
+            return;
+        }
 
         if let Some(entry) = self.entries.get_mut(subagent_id) {
             entry.initial_prompt_seeded = true;
 
             if let Some(stream) = entry.stream.as_mut()
-                && stream.reducer.items().is_empty()
+                && stream.reducer.total_items() == 0
             {
                 let item = UserMessageItem {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
@@ -1031,7 +1299,6 @@ impl SubagentCoordinator {
                 stream
                     .reducer
                     .push_item(TranscriptItem::UserMessage(Box::new(item)));
-                entry.dirty_items = true;
 
                 if let Some(patch) = stream.reducer.flush() {
                     let _ = self.events_tx.send(SubagentStreamEvent::Patch {
@@ -1046,8 +1313,8 @@ impl SubagentCoordinator {
     fn ensure_hot_stream(
         &mut self,
         subagent_id: &SubagentId,
-        rehydrated_items: Option<Vec<TranscriptItem>>,
-    ) {
+        rehydration: SubagentRehydration,
+    ) -> bool {
         self.access_seq = self.access_seq.saturating_add(1);
         let seq = self.access_seq;
 
@@ -1055,25 +1322,41 @@ impl SubagentCoordinator {
             && let Some(stream) = entry.stream.as_mut()
         {
             stream.last_access_seq = seq;
-            return;
+            return true;
         }
-        let Some(summary) = self.get_summary(subagent_id) else {
-            return;
+
+        let Some((summary, may_have_persisted)) = self
+            .entries
+            .get(subagent_id)
+            .map(|entry| (entry.summary.clone(), entry.may_have_persisted_items))
+        else {
+            return false;
         };
 
-        let stored_items = rehydrated_items.unwrap_or_default();
+        let initial_window = match rehydration {
+            SubagentRehydration::Loaded(window) => window,
+            SubagentRehydration::NotNeeded if !may_have_persisted => InitialTranscriptWindow::Empty,
+            SubagentRehydration::NotNeeded | SubagentRehydration::Failed => return false,
+        };
 
-        let reducer = TranscriptReducer::new(
-            self.chat_id.clone(),
-            stored_items,
+        let reducer = TranscriptReducer::from_initial(
+            TranscriptStreamKey::Subagent {
+                chat_id: self.chat_id.clone(),
+                subagent_id: subagent_id.clone(),
+            },
             subagent_view_slots(&summary),
+            initial_window,
             SUBAGENT_PUBLISHER_CONFIG,
         );
 
+        self.pending_evicted_persists.remove(subagent_id);
+
         if let Some(entry) = self.entries.get_mut(subagent_id) {
-            if !reducer.items().is_empty() {
+            if reducer.total_items() > 0 {
                 entry.initial_prompt_seeded = true;
             }
+
+            entry.stream_generation = entry.stream_generation.saturating_add(1);
 
             entry.stream = Some(SubagentHotStream {
                 reducer,
@@ -1081,7 +1364,11 @@ impl SubagentCoordinator {
                 merged_subscribers: Vec::new(),
                 last_access_seq: seq,
             });
+
+            return true;
         }
+
+        false
     }
 
     fn evict_cold_streams_if_needed(&mut self) {
@@ -1123,30 +1410,32 @@ impl SubagentCoordinator {
                 let had_items = entry
                     .stream
                     .as_ref()
-                    .is_some_and(|stream| !stream.reducer.items().is_empty());
+                    .is_some_and(|stream| stream.reducer.total_items() > 0);
 
-                if entry.dirty_meta || entry.dirty_items {
-                    let items = if entry.dirty_items {
-                        entry
-                            .stream
-                            .as_ref()
-                            .map(|stream| stream.reducer.items().to_vec())
-                    } else {
-                        None
-                    };
+                let plan = entry
+                    .stream
+                    .as_mut()
+                    .map_or(PersistencePlan::NoChange, |stream| {
+                        stream.reducer.take_persistence_plan()
+                    });
 
-                    entry.dirty_meta = false;
+                if entry.dirty_meta || !plan.is_no_change() {
+                    let persist_meta = mem::take(&mut entry.dirty_meta);
 
-                    if items.is_some() {
-                        entry.dirty_items = false;
+                    if !plan.is_no_change() {
                         entry.may_have_persisted_items = true;
                     }
 
-                    self.pending_evicted_persists.push(DirtySubagentPersist {
-                        subagent_id: id,
-                        summary: entry.summary.clone(),
-                        items,
-                    });
+                    queue_evicted_persist(
+                        &mut self.pending_evicted_persists,
+                        DirtySubagentPersist {
+                            subagent_id: id,
+                            summary: entry.summary.clone(),
+                            persist_meta,
+                            plan,
+                            stream_generation: entry.stream_generation,
+                        },
+                    );
                 }
 
                 if had_items {
@@ -1173,23 +1462,27 @@ impl SubagentCoordinator {
             .map(|(id, _)| id.clone());
 
         if let Some(id) = victim
-            && let Some(entry) = self.entries.remove(&id)
-            && (entry.dirty_meta || entry.dirty_items)
+            && let Some(mut entry) = self.entries.remove(&id)
         {
-            let items = if entry.dirty_items {
-                entry
-                    .stream
-                    .as_ref()
-                    .map(|stream| stream.reducer.items().to_vec())
-            } else {
-                None
-            };
+            let plan = entry
+                .stream
+                .as_mut()
+                .map_or(PersistencePlan::NoChange, |stream| {
+                    stream.reducer.take_persistence_plan()
+                });
 
-            self.pending_evicted_persists.push(DirtySubagentPersist {
-                subagent_id: id,
-                summary: entry.summary,
-                items,
-            });
+            if entry.dirty_meta || !plan.is_no_change() {
+                queue_evicted_persist(
+                    &mut self.pending_evicted_persists,
+                    DirtySubagentPersist {
+                        subagent_id: id,
+                        summary: entry.summary,
+                        persist_meta: entry.dirty_meta,
+                        plan,
+                        stream_generation: entry.stream_generation,
+                    },
+                );
+            }
         }
     }
 
@@ -1204,7 +1497,6 @@ impl SubagentCoordinator {
             && let Some(parent_stream) = parent_entry.stream.as_mut()
         {
             parent_stream.reducer.upsert_subagent_card(summary, now);
-            parent_entry.dirty_items = true;
 
             if let Some(patch) = parent_stream.reducer.flush() {
                 let _ = self.events_tx.send(SubagentStreamEvent::Patch {
@@ -1224,6 +1516,110 @@ impl SubagentCoordinator {
         main_reducer
             .publisher_mut()
             .replace_slot(ViewSlotPatch::Subagents(list));
+    }
+}
+
+fn sort_persists_parent_first(snapshots: &mut [DirtySubagentPersist]) {
+    snapshots.sort_by(|a, b| {
+        a.summary
+            .started_at_ms
+            .cmp(&b.summary.started_at_ms)
+            .then_with(|| a.subagent_id.as_str().cmp(b.subagent_id.as_str()))
+    });
+}
+
+fn queue_evicted_persist(
+    queue: &mut HashMap<SubagentId, DirtySubagentPersist>,
+    incoming: DirtySubagentPersist,
+) {
+    if !incoming.persist_meta && incoming.plan.is_no_change() {
+        return;
+    }
+
+    let id = incoming.subagent_id.clone();
+
+    if let Some(existing) = queue.remove(&id) {
+        let (older, newer) = if incoming.stream_generation >= existing.stream_generation {
+            (existing, incoming)
+        } else {
+            (incoming, existing)
+        };
+
+        let merged_plan = merge_persistence_plans(older.plan, newer.plan);
+
+        queue.insert(
+            id,
+            DirtySubagentPersist {
+                subagent_id: newer.subagent_id,
+                summary: newer.summary,
+                persist_meta: older.persist_meta || newer.persist_meta,
+                plan: merged_plan,
+                stream_generation: newer.stream_generation,
+            },
+        );
+    } else {
+        queue.insert(id, incoming);
+    }
+}
+
+fn merge_persistence_plans(older: PersistencePlan, newer: PersistencePlan) -> PersistencePlan {
+    match (older, newer) {
+        (_, PersistencePlan::FullReplace(items)) => PersistencePlan::FullReplace(items),
+        (prev, PersistencePlan::NoChange) => prev,
+        (PersistencePlan::NoChange, next) => next,
+        (
+            PersistencePlan::FullReplace(mut items),
+            PersistencePlan::Incremental {
+                truncate_from_seq,
+                upserts,
+            },
+        ) => {
+            if let Some(cut) = truncate_from_seq {
+                items.truncate(cut);
+            }
+
+            for (seq, item) in upserts {
+                if seq < items.len() {
+                    items[seq] = item;
+                } else if seq == items.len() {
+                    items.push(item);
+                }
+            }
+
+            PersistencePlan::FullReplace(items)
+        }
+        (
+            PersistencePlan::Incremental {
+                truncate_from_seq: older_trunc,
+                upserts: older_upserts,
+            },
+            PersistencePlan::Incremental {
+                truncate_from_seq: newer_trunc,
+                upserts: newer_upserts,
+            },
+        ) => {
+            let truncate_from_seq = match (older_trunc, newer_trunc) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+
+            let mut merged: BTreeMap<usize, TranscriptItem> = BTreeMap::new();
+
+            for (seq, item) in older_upserts {
+                if newer_trunc.is_none_or(|cut| seq < cut) {
+                    merged.insert(seq, item);
+                }
+            }
+
+            for (seq, item) in newer_upserts {
+                merged.insert(seq, item);
+            }
+
+            PersistencePlan::Incremental {
+                truncate_from_seq,
+                upserts: merged.into_iter().collect(),
+            }
+        }
     }
 }
 
@@ -1247,7 +1643,14 @@ pub fn load_dormant_subagent_snapshot(
     }
 
     let page = db
-        .get_subagent_tail(chat_id, subagent_id, page_size.max(1))
+        .load_transcript_page(
+            TranscriptStorageTarget::Subagent {
+                chat_id,
+                subagent_id,
+            },
+            None,
+            page_size.max(1),
+        )
         .ok()?;
     let start_index = page.cursor_start_index();
     let end_index = start_index.saturating_add(page.items.len());
@@ -1281,8 +1684,16 @@ pub fn load_dormant_subagent_page(
     db: DbRead<'_>,
 ) -> Option<ChatSnapshot> {
     let before_seq = i64::try_from(before_index).unwrap_or(i64::MAX);
+
     let page = db
-        .get_subagent_page_before(chat_id, subagent_id, before_seq, page_size.max(1))
+        .load_transcript_page(
+            TranscriptStorageTarget::Subagent {
+                chat_id,
+                subagent_id,
+            },
+            Some(before_seq),
+            page_size.max(1),
+        )
         .ok()?;
     let start_index = page.cursor_start_index();
     let end_index = start_index.saturating_add(page.items.len());
@@ -1462,7 +1873,7 @@ fn subagent_status_to_phase(status: SubagentStatus) -> ChatPhase {
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ExternalChatId, WorkspaceId};
-    use nmd_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
+    use nmd_protocol::chat::{AssistantMessageItem, ChatBackendMeta, SubagentStreamEvent};
     use nmd_protocol::provider::ProviderType;
     use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
     use nmd_storage::records::{ChatRecord, WorkspaceConfig};
@@ -1471,6 +1882,18 @@ mod tests {
     use super::*;
     use crate::transcript_reducer::TranscriptReducer;
     use crate::view_publisher::ViewPublisherConfig;
+
+    fn sub_assistant_item(id: &str, turn: u32, text: &str) -> TranscriptItem {
+        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.to_string(),
+            images: None,
+            async_questions: None,
+            streaming: false,
+            created_at_ms: u64::from(turn) * 10,
+        }))
+    }
 
     fn with_test_db(chat_id: &ChatId, f: impl FnOnce(&mut DbWrite<'_>)) {
         let dir = TempDir::new().expect("tempdir");
@@ -1540,9 +1963,8 @@ mod tests {
         let chat_id = ChatId::from("chat-coord-1");
 
         with_test_db(&chat_id, |db| {
-            let mut main = TranscriptReducer::new(
+            let mut main = TranscriptReducer::new_for_chat(
                 chat_id.clone(),
-                Vec::new(),
                 ViewSlots::default(),
                 ViewPublisherConfig::default(),
             );
@@ -1559,13 +1981,13 @@ mod tests {
             delta.initial_prompt = Some("Check tokens".to_string());
             delta.can_stop = Some(false);
             delta.has_transcript = Some(true);
-            coord.upsert(delta, 1, 10_000, &mut main, None);
+            coord.upsert(delta, 1, 10_000, &mut main, SubagentRehydration::NotNeeded);
             assert_eq!(main.items().len(), 1);
             assert_eq!(coord.ordered_summaries()[0].started_at_ms, 10_000);
 
             // Open handle before rebind so we verify live Rebound event and RAII Drop.
             let (snapshot, mut handle, _) = coord
-                .open_stream(&prov_id, Some(50), false, None)
+                .open_stream(&prov_id, Some(50), false, SubagentRehydration::NotNeeded)
                 .expect("open provisional");
             let mut rx = handle.take_receiver().expect("rx");
             assert_eq!(snapshot.view.items.len(), 1);
@@ -1578,7 +2000,7 @@ mod tests {
                 1,
                 10_500,
                 &mut main,
-                None,
+                SubagentRehydration::NotNeeded,
             );
 
             // 2. Rebind provisional -> canonical ID (persists + DB rebind + broadcasts Rebound).
@@ -1615,7 +2037,7 @@ mod tests {
             gc.label = Some("Leaf Reader".to_string());
             gc.status = Some(SubagentStatus::Running);
             gc.started_at_ms = Some(11_000);
-            coord.upsert(gc, 1, 11_000, &mut main, None);
+            coord.upsert(gc, 1, 11_000, &mut main, SubagentRehydration::NotNeeded);
 
             assert_eq!(
                 main.items().len(),
@@ -1629,12 +2051,20 @@ mod tests {
             done.status = Some(SubagentStatus::Completed);
             done.settled_at_ms = Some(15_000);
             done.last_message = Some("All clear.".to_string());
-            coord.upsert(done, 1, 15_000, &mut main, None);
+            coord.upsert(done, 1, 15_000, &mut main, SubagentRehydration::NotNeeded);
 
             let mut stale_running = SubagentDelta::new(canonical_id.clone());
             stale_running.status = Some(SubagentStatus::Running);
             stale_running.started_at_ms = Some(99_999);
-            coord.upsert(stale_running, 1, 16_000, &mut main, None);
+
+            coord.upsert(
+                stale_running,
+                1,
+                16_000,
+                &mut main,
+                SubagentRehydration::NotNeeded,
+            );
+
             let parent_summary = coord.get_summary(&canonical_id).expect("parent summary");
             assert_eq!(parent_summary.status, SubagentStatus::Completed);
             assert_eq!(parent_summary.started_at_ms, 10_000);
@@ -1659,9 +2089,8 @@ mod tests {
     fn rebind_preserves_subscriber_drop_tracking_for_lru_eviction() {
         let chat_id = ChatId::from("chat-rebind-subs");
 
-        let mut main = TranscriptReducer::new(
+        let mut main = TranscriptReducer::new_for_chat(
             chat_id.clone(),
-            Vec::new(),
             ViewSlots::default(),
             ViewPublisherConfig::default(),
         );
@@ -1673,20 +2102,34 @@ mod tests {
         prov_delta.label = Some("Provisional".to_string());
         prov_delta.status = Some(SubagentStatus::Running);
         prov_delta.started_at_ms = Some(1_000);
-        coord.upsert(prov_delta, 1, 1_000, &mut main, None);
+
+        coord.upsert(
+            prov_delta,
+            1,
+            1_000,
+            &mut main,
+            SubagentRehydration::NotNeeded,
+        );
 
         let mut target_delta = SubagentDelta::new(target_id.clone());
         target_delta.label = Some("Canonical".to_string());
         target_delta.status = Some(SubagentStatus::Running);
         target_delta.started_at_ms = Some(1_100);
-        coord.upsert(target_delta, 1, 1_100, &mut main, None);
+
+        coord.upsert(
+            target_delta,
+            1,
+            1_100,
+            &mut main,
+            SubagentRehydration::NotNeeded,
+        );
 
         // Open handles on BOTH streams before rebinding prov -> target.
         let (_snap_a, handle_prov, _) = coord
-            .open_stream(&prov_id, Some(20), false, None)
+            .open_stream(&prov_id, Some(20), false, SubagentRehydration::NotNeeded)
             .expect("open provisional stream");
         let (_snap_b, handle_target, _) = coord
-            .open_stream(&target_id, Some(20), false, None)
+            .open_stream(&target_id, Some(20), false, SubagentRehydration::NotNeeded)
             .expect("open target stream");
         coord.rebind(&prov_id, &target_id, 1_200, &mut main);
 
@@ -1729,9 +2172,8 @@ mod tests {
         let chat_id = ChatId::from("chat-evict-queue");
 
         with_test_db(&chat_id, |db| {
-            let mut main = TranscriptReducer::new(
+            let mut main = TranscriptReducer::new_for_chat(
                 chat_id.clone(),
-                Vec::new(),
                 ViewSlots::default(),
                 ViewPublisherConfig::default(),
             );
@@ -1746,7 +2188,14 @@ mod tests {
                 delta.label = Some(format!("Worker {idx}"));
                 delta.status = Some(SubagentStatus::Running);
                 delta.started_at_ms = Some(1_000 + idx as u64);
-                coord.upsert(delta, 1, 1_000 + idx as u64, &mut main, None);
+
+                coord.upsert(
+                    delta,
+                    1,
+                    1_000 + idx as u64,
+                    &mut main,
+                    SubagentRehydration::NotNeeded,
+                );
 
                 coord.apply_transcript_event(
                     &id,
@@ -1756,36 +2205,401 @@ mod tests {
                     1,
                     2_000 + idx as u64,
                     &mut main,
-                    None,
+                    SubagentRehydration::NotNeeded,
                 );
 
                 let mut done = SubagentDelta::new(id);
                 done.status = Some(SubagentStatus::Completed);
                 done.settled_at_ms = Some(3_000 + idx as u64);
-                coord.upsert(done, 1, 3_000 + idx as u64, &mut main, None);
+
+                coord.upsert(
+                    done,
+                    1,
+                    3_000 + idx as u64,
+                    &mut main,
+                    SubagentRehydration::NotNeeded,
+                );
             }
 
             let evicted = coord.take_pending_evicted_persists();
             assert_eq!(evicted.len(), 1);
             assert_eq!(evicted[0].subagent_id, SubagentId::from("sub-0"));
-            assert!(
-                evicted[0]
-                    .items
-                    .as_ref()
-                    .is_some_and(|items| !items.is_empty())
-            );
+            assert!(!evicted[0].plan.is_no_change());
             assert!(coord.needs_rehydration(&SubagentId::from("sub-0")));
 
             // Flush deferred snapshots outside the coordinator, then rehydrate cold stream cleanly.
-            let failed = persist_dirty_subagents(db, &chat_id, &evicted);
+            let failed = persist_dirty_subagents(db, &chat_id, evicted);
             assert!(failed.is_empty());
             let reloaded =
-                load_subagent_tail_items(db.read(), &chat_id, &SubagentId::from("sub-0"));
-            assert!(!reloaded.is_empty());
+                load_subagent_tail_window(db.read(), &chat_id, &SubagentId::from("sub-0"))
+                    .expect("reload subagent tail window");
+            assert!(matches!(
+                reloaded,
+                InitialTranscriptWindow::PersistedComplete(ref items) if !items.is_empty()
+            ));
+
             let (snap, _handle, _) = coord
-                .open_stream(&SubagentId::from("sub-0"), Some(20), false, Some(reloaded))
+                .open_stream(
+                    &SubagentId::from("sub-0"),
+                    Some(20),
+                    false,
+                    SubagentRehydration::Loaded(reloaded),
+                )
                 .expect("reopen evicted stream");
             assert!(!snap.view.items.is_empty());
+        });
+    }
+
+    #[test]
+    fn partial_window_subagent_checkpoint_rebind_and_failure_preserve_older_sqlite_rows() {
+        let chat_id = ChatId::from("chat-sub-partial");
+        let sub_id = SubagentId::from("sub-partial-1");
+
+        with_test_db(&chat_id, |db| {
+            let summary = SubagentSummary {
+                subagent_id: sub_id.clone(),
+                parent_subagent_id: None,
+                turn: 1,
+                label: "Deep Explorer".to_string(),
+                agent_type: None,
+                model: None,
+                effort: None,
+                status: SubagentStatus::Completed,
+                started_at_ms: 1_000,
+                settled_at_ms: Some(2_000),
+                tokens: None,
+                tool_count: None,
+                current_operation: None,
+                last_message: None,
+                error: None,
+                is_background: false,
+                can_stop: false,
+                has_transcript: true,
+            };
+
+            let all_items: Vec<TranscriptItem> = (0..10)
+                .map(|i| sub_assistant_item(&format!("s-{i}"), 1, &format!("msg-{i}")))
+                .collect();
+
+            db.upsert_chat_subagent(&chat_id, &summary, Some(2_000))
+                .expect("seed subagent");
+            db.replace_subagent_transcript(&chat_id, &sub_id, &all_items)
+                .expect("seed 10 subagent rows");
+
+            let mut main = TranscriptReducer::new_for_chat(
+                chat_id.clone(),
+                ViewSlots::default(),
+                ViewPublisherConfig::default(),
+            );
+
+            let mut coord = SubagentCoordinator::new(chat_id.clone());
+            let records = db.read().list_chat_subagents(&chat_id).expect("list subs");
+            coord.seed_from_storage(records);
+
+            // Failed SQLite rehydration must NOT open an empty overwriting stream.
+            assert!(
+                coord
+                    .open_stream(&sub_id, Some(5), false, SubagentRehydration::Failed)
+                    .is_none()
+            );
+
+            // Hydrate a partial tail (first_seq = 6, items = 6..10).
+            let partial = InitialTranscriptWindow::PersistedTail {
+                first_seq: 6,
+                total_items: 10,
+                items: all_items[6..10].to_vec(),
+            };
+
+            let (snap, _handle, _) = coord
+                .open_stream(
+                    &sub_id,
+                    Some(4),
+                    false,
+                    SubagentRehydration::Loaded(partial),
+                )
+                .expect("open partial stream");
+            assert_eq!(snap.view.cursor.start_index, 6);
+            assert_eq!(snap.view.cursor.total_items, 10);
+
+            // lookup_page_before serves 8..10 in memory and falls back to Dormant at first_seq = 6.
+            assert!(matches!(
+                coord.lookup_page_before(&sub_id, 10, 2),
+                SubagentPageLookup::Hot(page) if page.cursor.start_index == 8 && page.items.len() == 2
+            ));
+            assert!(matches!(
+                coord.lookup_page_before(&sub_id, 6, 4),
+                SubagentPageLookup::Dormant {
+                    min_total_items: 10,
+                    ..
+                }
+            ));
+
+            // Appending live output emits Incremental plan only (never FullReplace), even after a
+            // simulated persist failure.
+            coord.apply_transcript_event(
+                &sub_id,
+                None,
+                TranscriptEvent::AssistantTextDelta("live-10".to_string()),
+                Vec::new(),
+                1,
+                3_000,
+                &mut main,
+                SubagentRehydration::NotNeeded,
+            );
+
+            let first_dirty = coord.take_dirty_for_persist();
+            assert_eq!(first_dirty.len(), 1);
+            assert!(matches!(
+                first_dirty[0].plan,
+                PersistencePlan::Incremental {
+                    truncate_from_seq: None,
+                    ref upserts,
+                } if upserts.len() == 1 && upserts[0].0 == 10
+            ));
+
+            // Simulate transient SQLite failure and restore dirty tracking.
+            coord.restore_dirty_after_persist_failure(vec![FailedSubagentPersist {
+                snapshot: first_dirty.into_iter().next().expect("snapshot"),
+                meta_failed: false,
+                items_failed: true,
+            }]);
+
+            let retry_dirty = coord.take_dirty_for_persist();
+            assert_eq!(retry_dirty.len(), 1);
+            assert!(matches!(
+                retry_dirty[0].plan,
+                PersistencePlan::Incremental {
+                    truncate_from_seq: None,
+                    ref upserts,
+                } if upserts.len() == 1 && upserts[0].0 == 10
+            ));
+
+            let failed = persist_dirty_subagents(db, &chat_id, retry_dirty);
+            assert!(failed.is_empty());
+
+            // Older rows 0..6 in SQLite must remain intact alongside row 10.
+            let stored = db
+                .read()
+                .load_transcript_page(
+                    TranscriptStorageTarget::Subagent {
+                        chat_id: &chat_id,
+                        subagent_id: &sub_id,
+                    },
+                    None,
+                    20,
+                )
+                .expect("read all subagent rows");
+
+            assert_eq!(stored.total_items, 11);
+            assert_eq!(stored.items[0].id().as_str(), "s-0");
+            assert_eq!(stored.items[5].id().as_str(), "s-5");
+            assert!(matches!(
+                &stored.items[10],
+                TranscriptItem::AssistantMessage(msg) if msg.text == "live-10"
+            ));
+
+            // Rebinding a provisional hot stream into this partial target must keep first_seq > 0.
+            let prov_id = SubagentId::from("prov-into-partial");
+            let mut prov_delta = SubagentDelta::new(prov_id.clone());
+            prov_delta.label = Some("Provisional".to_string());
+            prov_delta.status = Some(SubagentStatus::Running);
+            prov_delta.started_at_ms = Some(900);
+
+            coord.upsert(
+                prov_delta,
+                1,
+                900,
+                &mut main,
+                SubagentRehydration::NotNeeded,
+            );
+
+            coord.apply_transcript_event(
+                &prov_id,
+                None,
+                TranscriptEvent::AssistantTextDelta("from-provisional".to_string()),
+                Vec::new(),
+                1,
+                950,
+                &mut main,
+                SubagentRehydration::NotNeeded,
+            );
+
+            coord.rebind(&prov_id, &sub_id, 3_500, &mut main);
+            let target_stream = coord.entries[&sub_id].stream.as_ref().expect("hot target");
+            assert_eq!(target_stream.reducer.first_seq(), 6);
+
+            let post_rebind_dirty = coord.take_dirty_for_persist();
+            assert_eq!(post_rebind_dirty.len(), 1);
+            assert!(matches!(
+                post_rebind_dirty[0].plan,
+                PersistencePlan::Incremental {
+                    truncate_from_seq: None,
+                    ref upserts,
+                } if upserts.len() == 1 && upserts[0].0 == 11
+            ));
+
+            let failed = persist_dirty_subagents(db, &chat_id, post_rebind_dirty);
+            assert!(failed.is_empty());
+
+            let after_rebind = db
+                .read()
+                .load_transcript_page(
+                    TranscriptStorageTarget::Subagent {
+                        chat_id: &chat_id,
+                        subagent_id: &sub_id,
+                    },
+                    None,
+                    20,
+                )
+                .expect("read after rebind");
+            assert_eq!(after_rebind.total_items, 12);
+            assert_eq!(after_rebind.items[0].id().as_str(), "s-0");
+
+            // Applying shorter loaded history onto a partial window must keep first_seq > 0 and
+            // must not emit FullReplace or drop older SQLite rows.
+            let _ = coord.apply_loaded_history(
+                &sub_id,
+                LoadedSubagentHistory {
+                    events: vec![TranscriptEvent::AssistantTextDelta(
+                        "partial-refresh".to_string(),
+                    )],
+                    summary_patch: None,
+                    refresh_on_reopen: false,
+                },
+                vec![Vec::new()],
+                1,
+                3_600,
+                &mut main,
+                SubagentRehydration::NotNeeded,
+            );
+
+            let stream_after_history = coord.entries[&sub_id].stream.as_ref().expect("hot target");
+            assert_eq!(stream_after_history.reducer.first_seq(), 6);
+            assert_eq!(stream_after_history.reducer.total_items(), 12);
+            assert!(coord.take_dirty_for_persist().is_empty());
+        });
+    }
+
+    #[test]
+    fn evicted_subagent_persist_failure_retries_until_reopened_hot() {
+        let chat_id = ChatId::from("chat-evict-retry");
+
+        with_test_db(&chat_id, |db| {
+            let mut main = TranscriptReducer::new_for_chat(
+                chat_id.clone(),
+                ViewSlots::default(),
+                ViewPublisherConfig::default(),
+            );
+
+            let mut coord = SubagentCoordinator::new(chat_id.clone());
+
+            for idx in 0..=MAX_HOT_SUBAGENT_STREAMS {
+                let id = SubagentId::from(format!("sub-retry-{idx}"));
+                let mut delta = SubagentDelta::new(id.clone());
+                delta.label = Some(format!("Worker {idx}"));
+                delta.status = Some(SubagentStatus::Running);
+                delta.started_at_ms = Some(1_000 + idx as u64);
+
+                coord.upsert(
+                    delta,
+                    1,
+                    1_000 + idx as u64,
+                    &mut main,
+                    SubagentRehydration::NotNeeded,
+                );
+
+                coord.apply_transcript_event(
+                    &id,
+                    None,
+                    TranscriptEvent::AssistantTextDelta(format!("body-{idx}")),
+                    Vec::new(),
+                    1,
+                    2_000 + idx as u64,
+                    &mut main,
+                    SubagentRehydration::NotNeeded,
+                );
+
+                let mut done = SubagentDelta::new(id);
+                done.status = Some(SubagentStatus::Completed);
+                done.settled_at_ms = Some(3_000 + idx as u64);
+
+                coord.upsert(
+                    done,
+                    1,
+                    3_000 + idx as u64,
+                    &mut main,
+                    SubagentRehydration::NotNeeded,
+                );
+            }
+
+            let evicted_id = SubagentId::from("sub-retry-0");
+            let evicted = coord.take_pending_evicted_persists();
+            assert_eq!(evicted.len(), 1);
+            assert_eq!(evicted[0].subagent_id, evicted_id);
+
+            // Simulate persist failure on evicted subagent: retry queue retains the failed plan.
+            let failed_snapshot = evicted.into_iter().next().expect("evicted snapshot");
+
+            coord.restore_dirty_after_persist_failure(vec![FailedSubagentPersist {
+                snapshot: failed_snapshot,
+                meta_failed: true,
+                items_failed: true,
+            }]);
+
+            let retried = coord.take_pending_evicted_persists();
+            assert_eq!(retried.len(), 1);
+            assert_eq!(retried[0].subagent_id, evicted_id);
+            assert!(!retried[0].plan.is_no_change());
+
+            // Simulate another failure, then reopen hot: stale retry must be skipped once hot.
+            let stale_snapshot = retried.into_iter().next().expect("retried snapshot");
+
+            let stale_copy = DirtySubagentPersist {
+                subagent_id: stale_snapshot.subagent_id.clone(),
+                summary: stale_snapshot.summary.clone(),
+                persist_meta: stale_snapshot.persist_meta,
+                plan: stale_snapshot.plan.clone(),
+                stream_generation: stale_snapshot.stream_generation,
+            };
+
+            coord.restore_dirty_after_persist_failure(vec![FailedSubagentPersist {
+                snapshot: stale_snapshot,
+                meta_failed: false,
+                items_failed: true,
+            }]);
+
+            let (_snap, _handle, _) = coord
+                .open_stream(
+                    &evicted_id,
+                    Some(20),
+                    false,
+                    SubagentRehydration::Loaded(InitialTranscriptWindow::PersistedComplete(vec![
+                        sub_assistant_item("fresh-0", 1, "reloaded"),
+                    ])),
+                )
+                .expect("reopen hot");
+
+            // Opening hot cleared queued stale retry for `evicted_id` and bumped stream_generation.
+            let pending_after_open = coord.take_pending_evicted_persists();
+
+            assert!(
+                pending_after_open
+                    .iter()
+                    .all(|entry| entry.subagent_id != evicted_id)
+            );
+
+            // A late failure callback from the old stream generation must not pollute the hot stream.
+            coord.restore_dirty_after_persist_failure(vec![FailedSubagentPersist {
+                snapshot: stale_copy,
+                meta_failed: false,
+                items_failed: true,
+            }]);
+
+            assert!(!coord.entries[&evicted_id].has_dirty_items());
+            assert!(coord.take_pending_evicted_persists().is_empty());
+
+            // Keep db parameter used so test exercises real SQLite setup too.
+            let _ = db.read().list_chat_subagents(&chat_id).expect("list");
         });
     }
 }

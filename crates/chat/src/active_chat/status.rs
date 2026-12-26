@@ -69,7 +69,7 @@ impl SessionStatusSnapshot {
             provider_kind: core.provider_kind,
             external_chat_id: core.external_chat_id.clone(),
             is_queue_paused_by_error: core.queue.paused_reason() == Some(QueuePauseReason::Error),
-            transcript_item_count: items.len(),
+            transcript_item_count: core.publisher.total_items(),
             last_item_id: items.last().map(|item| item.id().clone()),
             pending_handoff_text: core.pending_handoff_text.clone(),
             client: core.client.clone(),
@@ -95,7 +95,10 @@ impl SessionStatusSnapshot {
             core.queue.paused_reason() == Some(QueuePauseReason::Error),
         );
 
-        changed |= sync_value(&mut self.transcript_item_count, items.len());
+        changed |= sync_value(
+            &mut self.transcript_item_count,
+            core.publisher.total_items(),
+        );
         changed |= sync_opt_cloned(&mut self.last_item_id, items.last().map(TranscriptItem::id));
         changed |= sync_cloned(&mut self.pending_handoff_text, &core.pending_handoff_text);
 

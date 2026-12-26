@@ -34,8 +34,10 @@ use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_chat_core::{
-    is_async_question_message_answered, parse_async_question_reply_message,
-    record_answered_async_question_id, record_answered_async_question_replies,
+    InitialTranscriptWindow, OUTLINE_PREVIEW_MAX_CHARS, TranscriptStreamKey,
+    format_assistant_reply_preview, is_async_question_message_answered,
+    parse_async_question_reply_message, record_answered_async_question_id,
+    record_answered_async_question_replies,
 };
 use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{
@@ -48,7 +50,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord};
+use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord, TranscriptPage};
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
@@ -86,6 +88,43 @@ use crate::view_publisher::ViewPublisherConfig;
 const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
 const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
+pub(crate) const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
+
+pub(crate) fn initial_window_from_page(page: TranscriptPage) -> InitialTranscriptWindow {
+    if page.items.is_empty() && !page.has_more_before {
+        return InitialTranscriptWindow::Empty;
+    }
+
+    let first_seq = page.cursor_start_index();
+
+    if page.has_more_before && first_seq > 0 {
+        InitialTranscriptWindow::PersistedTail {
+            first_seq,
+            total_items: page.total_items,
+            items: page.items,
+        }
+    } else {
+        InitialTranscriptWindow::PersistedComplete(page.items)
+    }
+}
+
+fn initial_window_first_seq(window: &InitialTranscriptWindow) -> usize {
+    match window {
+        InitialTranscriptWindow::PersistedTail { first_seq, .. } => *first_seq,
+        InitialTranscriptWindow::Empty
+        | InitialTranscriptWindow::CompleteUnpersisted(_)
+        | InitialTranscriptWindow::PersistedComplete(_) => 0,
+    }
+}
+
+fn initial_window_items_mut(window: &mut InitialTranscriptWindow) -> &mut [TranscriptItem] {
+    match window {
+        InitialTranscriptWindow::Empty => &mut [],
+        InitialTranscriptWindow::CompleteUnpersisted(items)
+        | InitialTranscriptWindow::PersistedComplete(items)
+        | InitialTranscriptWindow::PersistedTail { items, .. } => items.as_mut_slice(),
+    }
+}
 
 #[derive(Default)]
 struct BackgroundTaskSlot {
@@ -630,7 +669,7 @@ pub trait PromptInjector: Send + Sync + 'static {
 
 pub struct ActiveChatInit {
     pub record: ChatRecord,
-    pub initial_items: Vec<TranscriptItem>,
+    pub initial_window: InitialTranscriptWindow,
     pub initial_slots: ViewSlots,
     pub capabilities: ClientCapabilities,
     pub client: Option<SharedAgentClient>,
@@ -681,43 +720,32 @@ impl ActiveChat {
     /// Synchronously constructs a dormant `ActiveChat` for a brand-new empty local conversation
     /// without issuing any SQLite reads.
     pub fn open_empty(init: ActiveChatInit) -> Arc<Self> {
-        Self::build_active_chat(init, Vec::new(), true)
+        Self::build_active_chat(init, Vec::new())
     }
 
     pub async fn open(init: ActiveChatInit) -> Arc<Self> {
-        let initial_item_len = init.initial_items.len();
         let chat_id_for_open = init.record.chat_id.clone();
 
-        let (stored_subagents, matches_persisted_len) = init
+        let stored_subagents = init
             .db
             .read(move |db| {
-                let subs = db
+                Ok(db
                     .list_chat_subagents(&chat_id_for_open)
-                    .unwrap_or_default();
-
-                let matches = if initial_item_len > 0 {
-                    db.transcript_matches_contiguous_len(&chat_id_for_open, initial_item_len)
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
-
-                Ok((subs, matches))
+                    .unwrap_or_default())
             })
             .await
             .unwrap_or_default();
 
-        Self::build_active_chat(init, stored_subagents, matches_persisted_len)
+        Self::build_active_chat(init, stored_subagents)
     }
 
     fn build_active_chat(
         init: ActiveChatInit,
         stored_subagents: Vec<StoredSubagentRecord>,
-        matches_persisted_len: bool,
     ) -> Arc<Self> {
         let ActiveChatInit {
             record,
-            initial_items,
+            mut initial_window,
             initial_slots,
             capabilities,
             client,
@@ -730,14 +758,20 @@ impl ActiveChat {
             auto_allow_mcp_in_auto_mode,
             prompt_injector,
         } = init;
-        let mut initial_items = initial_items;
-        dismiss_superseded_artifact_reviews(&mut initial_items);
+        let first_seq = initial_window_first_seq(&initial_window);
+        dismiss_superseded_artifact_reviews(initial_window_items_mut(&mut initial_window));
 
-        let max_user_turn = max_user_message_turn(&initial_items);
+        let initial_items = initial_window_items_mut(&mut initial_window);
+        let max_user_turn = max_user_message_turn(initial_items);
         let mut background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot> = HashMap::new();
         let mut artifact_indices = HashMap::new();
-        let seeded_plan_artifact =
-            scan_transcript_indices(&initial_items, &mut background_tasks, &mut artifact_indices);
+
+        let seeded_plan_artifact = scan_transcript_indices(
+            first_seq,
+            initial_items,
+            &mut background_tasks,
+            &mut artifact_indices,
+        );
 
         let mut subagents = SubagentCoordinator::new(record.chat_id.clone());
 
@@ -786,7 +820,7 @@ impl ActiveChat {
 
         if initial_slots.last_model_activity_at_ms.is_none() {
             initial_slots.last_model_activity_at_ms =
-                derive_last_model_activity_at_ms(&initial_items);
+                derive_last_model_activity_at_ms(initial_items);
         }
 
         let turn_checkpoints = record.backend_meta.turn_checkpoints.clone();
@@ -813,20 +847,16 @@ impl ActiveChat {
         let (initial_model, initial_thought) =
             extract_selected_model_and_thought(&initial_slots.config_options);
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
-        let answered_async_questions = collect_answered_async_questions(&initial_items);
+        let answered_async_questions = collect_answered_async_questions(initial_items);
 
         let initial_coalesce_ms = publisher_config.coalesce_ms;
 
-        let mut publisher = TranscriptReducer::new(
-            record.chat_id.clone(),
-            initial_items,
+        let publisher = TranscriptReducer::from_initial(
+            TranscriptStreamKey::Main(record.chat_id.clone()),
             initial_slots,
+            initial_window,
             publisher_config,
         );
-
-        if matches_persisted_len {
-            publisher.mark_all_persisted();
-        }
 
         let core_state = ChatCore {
             provider_id: resolved_provider_id,
@@ -1114,6 +1144,23 @@ impl ActiveChat {
         self.core.lock().publisher.snapshot(page_size)
     }
 
+    pub fn page_before(&self, before_seq: usize, page_size: usize) -> Option<ChatSnapshot> {
+        self.core
+            .lock()
+            .publisher
+            .page_before(before_seq, page_size)
+    }
+
+    /// Returns a cloned copy of all transcript items only when the loaded window covers the full
+    /// prefix starting at sequence 0. Returns `None` on partial windows so callers read SQLite.
+    pub fn full_items_if_complete(&self) -> Option<Vec<TranscriptItem>> {
+        let core = self.core.lock();
+
+        core.publisher
+            .is_complete_prefix()
+            .then(|| core.publisher.items().to_vec())
+    }
+
     pub fn slots(&self) -> ViewSlots {
         self.core.lock().publisher.slots().clone()
     }
@@ -1124,6 +1171,36 @@ impl ActiveChat {
 
     pub fn outline(&self) -> ConversationOutline {
         self.core.lock().publisher.outline()
+    }
+
+    pub(crate) fn outline_with_window_boundary(
+        &self,
+    ) -> (usize, Option<String>, ConversationOutline) {
+        let core = self.core.lock();
+        let first_seq = core.publisher.first_seq();
+        let outline = core.publisher.outline();
+
+        let leading_assistant_preview = if first_seq > 0 {
+            let items = core.publisher.items();
+            let first_user_local = items
+                .iter()
+                .position(|item| matches!(item, TranscriptItem::UserMessage(_)))
+                .unwrap_or(items.len());
+
+            items[..first_user_local]
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    TranscriptItem::AssistantMessage(msg) => {
+                        format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS)
+                    }
+                    _ => None,
+                })
+        } else {
+            None
+        };
+
+        (first_seq, leading_assistant_preview, outline)
     }
 
     pub fn recent_user_prompts(&self, limit: usize) -> Vec<String> {
@@ -1240,15 +1317,15 @@ impl ActiveChat {
 
             let mut changed = false;
 
-            if let Some(&index) = core.artifact_indices.get(artifact_id)
+            if let Some(&abs_seq) = core.artifact_indices.get(artifact_id)
                 && let Some(TranscriptItem::Artifact(existing)) =
-                    core.publisher.items().get(index).cloned()
+                    core.publisher.get_abs(abs_seq).cloned()
                 && existing.status != status
             {
                 let mut updated = *existing;
                 updated.status = status;
                 core.publisher
-                    .replace_item(index, TranscriptItem::Artifact(Box::new(updated)));
+                    .replace_item(abs_seq, TranscriptItem::Artifact(Box::new(updated)));
                 changed = true;
             }
 
@@ -1943,22 +2020,22 @@ impl ActiveChat {
                         core.publisher
                             .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
 
-                        let duplicate_assistant_index =
+                        let duplicate_assistant_seq =
                             core.publisher.items().last().and_then(|last| {
                                 if let TranscriptItem::AssistantMessage(msg) = last
                                     && msg.turn == turn
                                     && msg.images.as_ref().is_none_or(Vec::is_empty)
                                     && is_duplicate_error_text(&msg.text, &error_message)
                                 {
-                                    Some(core.publisher.items().len() - 1)
+                                    Some(core.publisher.end_seq().saturating_sub(1))
                                 } else {
                                     None
                                 }
                             });
 
                         if is_auth_required {
-                            if let Some(index) = duplicate_assistant_index {
-                                core.publisher.truncate_from(index);
+                            if let Some(abs_seq) = duplicate_assistant_seq {
+                                core.publisher.truncate_from_abs(abs_seq);
                             }
                         } else {
                             let notice = TranscriptItem::Notice(Box::new(NoticeItem {
@@ -1970,8 +2047,8 @@ impl ActiveChat {
                                 created_at_ms: ended_at_ms,
                             }));
 
-                            if let Some(index) = duplicate_assistant_index {
-                                core.publisher.replace_item(index, notice);
+                            if let Some(abs_seq) = duplicate_assistant_seq {
+                                core.publisher.replace_item(abs_seq, notice);
                             } else {
                                 core.publisher.push_item(notice);
                             }

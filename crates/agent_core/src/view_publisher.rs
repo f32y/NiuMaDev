@@ -1,11 +1,14 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::mem;
 
-use nmd_base::id::{ChatId, TranscriptItemId};
-use nmd_chat_core::{build_conversation_outline_entries, push_prompt_history_dedup};
+use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
+use nmd_chat_core::{
+    InitialTranscriptWindow, PagePrependRequest, PersistencePlan, PersistenceTracker,
+    PrependOutcome, TranscriptStreamKey, TranscriptWindow, TruncateResult,
+    build_conversation_outline_entries, push_prompt_history_dedup,
+};
 use nmd_protocol::chat::{
-    ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewCursor, ViewOp,
-    ViewSlotPatch, ViewSlots,
+    ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use tokio::sync::broadcast;
 
@@ -14,6 +17,8 @@ pub const DEFAULT_MAX_PATCH_LOG: usize = 200;
 pub const DEFAULT_MAX_PATCH_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_PAGE_SIZE: usize = 80;
 pub const PATCH_BROADCAST_CAPACITY: usize = 256;
+
+pub type TranscriptPersistencePlan = PersistencePlan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewPublisherConfig {
@@ -39,129 +44,176 @@ struct LoggedPatch {
     estimated_bytes: usize,
 }
 
-/// Minimal SQLite persistence plan derived from dirty `ViewPublisher` mutations since the last
-/// checkpoint.
-#[derive(Clone, Debug, PartialEq)]
-pub enum TranscriptPersistencePlan {
-    NoChange,
-    FullReplace(Vec<TranscriptItem>),
-    Incremental {
-        truncate_from_seq: Option<usize>,
-        upserts: Vec<(usize, TranscriptItem)>,
-    },
-}
-
 /// Coalesces high-frequency transcript mutations and slot transitions into bounded `ChatPatch`es.
 pub struct ViewPublisher {
-    chat_id: ChatId,
     config: ViewPublisherConfig,
-    items: Vec<TranscriptItem>,
-    slots: ViewSlots,
-    revision: u64,
+    window: TranscriptWindow,
+    persistence: PersistenceTracker,
     pending_ops: Vec<ViewOp>,
     patch_log: VecDeque<LoggedPatch>,
     patch_log_bytes: usize,
     sender: broadcast::Sender<ChatPatch>,
-    needs_full_replace: bool,
-    dirty_truncate_from: Option<usize>,
-    dirty_indices: BTreeSet<usize>,
 }
 
 impl ViewPublisher {
     pub fn new(
+        stream: TranscriptStreamKey,
+        initial_slots: ViewSlots,
+        config: ViewPublisherConfig,
+    ) -> Self {
+        Self::from_initial(
+            stream,
+            initial_slots,
+            InitialTranscriptWindow::Empty,
+            config,
+        )
+    }
+
+    pub fn from_initial(
+        stream: TranscriptStreamKey,
+        initial_slots: ViewSlots,
+        initial: InitialTranscriptWindow,
+        config: ViewPublisherConfig,
+    ) -> Self {
+        let (sender, _) = broadcast::channel(PATCH_BROADCAST_CAPACITY);
+        let persistence = PersistenceTracker::from_initial(&initial);
+        let window = TranscriptWindow::from_initial(stream, initial_slots, initial, false);
+
+        Self {
+            config,
+            window,
+            persistence,
+            pending_ops: Vec::new(),
+            patch_log: VecDeque::new(),
+            patch_log_bytes: 0,
+            sender,
+        }
+    }
+
+    pub fn new_for_chat(
+        chat_id: ChatId,
+        initial_slots: ViewSlots,
+        config: ViewPublisherConfig,
+    ) -> Self {
+        Self::new(TranscriptStreamKey::Main(chat_id), initial_slots, config)
+    }
+
+    pub fn with_items(
         chat_id: ChatId,
         initial_items: Vec<TranscriptItem>,
         initial_slots: ViewSlots,
         config: ViewPublisherConfig,
     ) -> Self {
-        let (sender, _) = broadcast::channel(PATCH_BROADCAST_CAPACITY);
-        let needs_full_replace = !initial_items.is_empty();
-
-        Self {
-            chat_id,
+        Self::from_initial(
+            TranscriptStreamKey::Main(chat_id),
+            initial_slots,
+            InitialTranscriptWindow::CompleteUnpersisted(initial_items),
             config,
-            items: initial_items,
-            slots: initial_slots,
-            revision: 0,
-            pending_ops: Vec::new(),
-            patch_log: VecDeque::new(),
-            patch_log_bytes: 0,
-            sender,
-            needs_full_replace,
-            dirty_truncate_from: None,
-            dirty_indices: BTreeSet::new(),
-        }
+        )
     }
 
-    /// Marks the current `items` snapshot as already persisted in SQLite (`seq = 0..len`),
-    /// enabling incremental delta checkpoints for subsequent mutations.
+    /// Marks the current loaded window as persisted in SQLite so subsequent mutations produce
+    /// incremental plans.
     pub fn mark_all_persisted(&mut self) {
-        self.needs_full_replace = false;
-        self.dirty_truncate_from = None;
-        self.dirty_indices.clear();
+        self.persistence.mark_clean();
     }
 
-    /// Forces the next checkpoint to perform a full transcript rewrite (used after a failed delta).
-    pub fn mark_full_replace_needed(&mut self) {
-        self.needs_full_replace = true;
-        self.dirty_truncate_from = None;
-        self.dirty_indices.clear();
+    /// Requests a rewrite of the currently loaded window on the next checkpoint.
+    ///
+    /// On a partial window (`first_seq > 0`), the resulting plan stays incremental from
+    /// `first_seq` so persisted history prior to `first_seq` is preserved.
+    pub fn mark_rewrite_loaded_window(&mut self) {
+        self.persistence.mark_rewrite_loaded_window();
+    }
+
+    /// Merges a failed [`PersistencePlan`] back into dirty tracking without escalating a partial
+    /// window into a full replacement.
+    pub fn restore_failed_persistence_plan(&mut self, plan: PersistencePlan) {
+        self.persistence.restore_failed_plan(plan, &self.window);
+    }
+
+    pub fn has_pending_persistence(&self) -> bool {
+        self.persistence.has_pending_changes()
     }
 
     /// Extracts the minimal persistence plan for all mutations since the previous checkpoint and
     /// clears dirty tracking.
-    pub fn take_persistence_plan(&mut self) -> TranscriptPersistencePlan {
-        if self.needs_full_replace {
-            self.needs_full_replace = false;
-            self.dirty_truncate_from = None;
-            self.dirty_indices.clear();
-            return TranscriptPersistencePlan::FullReplace(self.items.clone());
-        }
-
-        let truncate_from_seq = self.dirty_truncate_from.take();
-        let dirty_indices = mem::take(&mut self.dirty_indices);
-
-        if truncate_from_seq.is_none() && dirty_indices.is_empty() {
-            return TranscriptPersistencePlan::NoChange;
-        }
-
-        let mut upserts = Vec::with_capacity(dirty_indices.len());
-
-        for index in dirty_indices {
-            if let Some(item) = self.items.get(index) {
-                upserts.push((index, item.clone()));
-            }
-        }
-
-        if truncate_from_seq.is_none() && upserts.is_empty() {
-            return TranscriptPersistencePlan::NoChange;
-        }
-
-        TranscriptPersistencePlan::Incremental {
-            truncate_from_seq,
-            upserts,
-        }
+    pub fn take_persistence_plan(&mut self) -> PersistencePlan {
+        self.persistence.take_plan(&self.window)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    pub fn window(&self) -> &TranscriptWindow {
+        &self.window
+    }
+
+    pub fn stream(&self) -> &TranscriptStreamKey {
+        self.window.stream()
+    }
+
     pub fn chat_id(&self) -> &ChatId {
-        &self.chat_id
+        self.window.chat_id()
     }
 
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.window.revision()
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.window.epoch()
+    }
+
+    pub fn first_seq(&self) -> usize {
+        self.window.first_seq()
+    }
+
+    pub fn end_seq(&self) -> usize {
+        self.window.end_seq()
+    }
+
+    pub fn total_items(&self) -> usize {
+        self.window.total_items()
+    }
+
+    pub fn is_complete_prefix(&self) -> bool {
+        self.window.is_complete_prefix()
+    }
+
+    pub fn has_older_items(&self) -> bool {
+        self.window.has_older_items()
     }
 
     pub fn items(&self) -> &[TranscriptItem] {
-        &self.items
+        self.window.items()
     }
 
     pub fn into_items(self) -> Vec<TranscriptItem> {
-        self.items
+        self.window.into_items()
     }
 
     pub fn slots(&self) -> &ViewSlots {
-        &self.slots
+        self.window.slots()
+    }
+
+    pub fn abs_seq_to_local(&self, abs_seq: usize) -> Option<usize> {
+        self.window.abs_seq_to_local(abs_seq)
+    }
+
+    pub fn local_to_abs_seq(&self, local: usize) -> usize {
+        self.window.local_to_abs_seq(local)
+    }
+
+    pub fn get_abs(&self, abs_seq: usize) -> Option<&TranscriptItem> {
+        self.window.get_abs(abs_seq)
+    }
+
+    pub fn rebind_subagent_stream(&mut self, from: &SubagentId, to: SubagentId) -> bool {
+        self.window.rebind_subagent(from, to)
+    }
+
+    /// Prepends an already-persisted older page into the loaded window without dirtying
+    /// persistence tracking.
+    pub fn prepend_persisted_page(&mut self, req: PagePrependRequest) -> PrependOutcome {
+        self.window.prepend_page(req)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -175,60 +227,39 @@ impl ViewPublisher {
 
     pub fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
         let limit = page_size.unwrap_or(self.config.default_page_size).max(1);
-        let total = self.items.len();
-        let start = total.saturating_sub(limit);
-
-        ChatSnapshot {
-            chat_id: self.chat_id.clone(),
-            cursor: ViewCursor {
-                revision: self.revision,
-                start_index: start,
-                end_index: total,
-                total_items: total,
-            },
-            items: self.items[start..total].to_vec(),
-            slots: self.slots.clone(),
-        }
+        self.window.snapshot_page(Some(limit))
     }
 
-    pub fn page_before(&self, before_index: usize, page_size: Option<usize>) -> ChatSnapshot {
-        let limit = page_size.unwrap_or(self.config.default_page_size).max(1);
-        let total = self.items.len();
-        let end = before_index.min(total);
-        let start = end.saturating_sub(limit);
-
-        ChatSnapshot {
-            chat_id: self.chat_id.clone(),
-            cursor: ViewCursor {
-                revision: self.revision,
-                start_index: start,
-                end_index: end,
-                total_items: total,
-            },
-            items: self.items[start..end].to_vec(),
-            slots: self.slots.clone(),
-        }
+    /// Serves an older page strictly from memory when available.
+    ///
+    /// Returns `None` when `before_seq <= first_seq && first_seq > 0` so callers fall back to
+    /// SQLite.
+    pub fn page_before(&self, before_seq: usize, page_size: usize) -> Option<ChatSnapshot> {
+        self.window.page_before(before_seq, page_size)
     }
 
-    pub fn replace_all_items(&mut self, items: Vec<TranscriptItem>) {
-        let old_len = self.items.len();
-        self.items = items.clone();
-        self.needs_full_replace = true;
-        self.dirty_truncate_from = None;
-        self.dirty_indices.clear();
+    /// Replaces the entire stream with a complete prefix (`first_seq = 0`) and bumps `epoch`.
+    pub fn replace_complete_items(&mut self, items: Vec<TranscriptItem>) {
+        let old_total = self.window.total_items();
+        self.window.replace_complete_items(items.clone());
+        self.persistence.mark_rewrite_loaded_window();
 
-        self.enqueue_op(ViewOp::SpliceItems {
-            from_index: 0,
-            delete_count: old_len,
-            items,
-        });
+        if old_total > 0 || !items.is_empty() {
+            self.enqueue_op(ViewOp::SpliceItems {
+                from_index: 0,
+                delete_count: old_total,
+                items,
+            });
+        }
     }
 
     pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
-        if from_revision == self.revision {
+        let current_revision = self.window.revision();
+
+        if from_revision == current_revision {
             return Some(Vec::new());
         }
-        if from_revision > self.revision {
+        if from_revision > current_revision {
             return None;
         }
 
@@ -249,10 +280,17 @@ impl ViewPublisher {
     }
 
     pub fn outline(&self) -> ConversationOutline {
-        let pairs: Vec<(usize, &TranscriptItem)> = self.items.iter().enumerate().collect();
+        let pairs: Vec<(usize, &TranscriptItem)> = self
+            .window
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(local_idx, item)| (self.window.local_to_abs_seq(local_idx), item))
+            .collect();
+
         ConversationOutline {
-            chat_id: self.chat_id.clone(),
-            total_items: self.items.len(),
+            chat_id: self.window.chat_id().clone(),
+            total_items: self.window.total_items(),
             entries: build_conversation_outline_entries(&pairs),
         }
     }
@@ -266,7 +304,7 @@ impl ViewPublisher {
 
         let mut prompts = Vec::new();
 
-        for item in self.items.iter().rev() {
+        for item in self.window.items().iter().rev() {
             let TranscriptItem::UserMessage(msg) = item else {
                 continue;
             };
@@ -281,83 +319,62 @@ impl ViewPublisher {
     }
 
     pub fn push_item(&mut self, item: TranscriptItem) -> usize {
-        let index = self.items.len();
-        self.items.push(item.clone());
-
-        if !self.needs_full_replace {
-            self.dirty_indices.insert(index);
-        }
+        let abs_seq = self.window.push_item(item.clone());
+        self.persistence.mark_upsert(abs_seq);
 
         self.enqueue_op(ViewOp::SpliceItems {
-            from_index: index,
+            from_index: abs_seq,
             delete_count: 0,
             items: vec![item],
         });
 
-        index
+        abs_seq
     }
 
-    pub fn replace_item(&mut self, index: usize, item: TranscriptItem) {
-        if index >= self.items.len() {
+    pub fn replace_item(&mut self, abs_seq: usize, item: TranscriptItem) {
+        if self
+            .window
+            .replace_item_at_abs(abs_seq, item.clone())
+            .is_none()
+        {
             return;
         }
 
-        self.items[index] = item.clone();
-
-        if !self.needs_full_replace {
-            self.dirty_indices.insert(index);
-        }
+        self.persistence.mark_upsert(abs_seq);
 
         self.enqueue_op(ViewOp::SpliceItems {
-            from_index: index,
+            from_index: abs_seq,
             delete_count: 1,
             items: vec![item],
         });
     }
 
-    pub fn truncate_from(&mut self, from_index: usize) -> usize {
-        if from_index >= self.items.len() {
-            return 0;
+    pub fn truncate_from(&mut self, from_abs_seq: usize) -> TruncateResult {
+        let old_total = self.window.total_items();
+        let result = self.window.truncate_from_abs(from_abs_seq);
+
+        if result == TruncateResult::NoChange {
+            return result;
         }
 
-        let delete_count = self.items.len() - from_index;
-        self.items.truncate(from_index);
-
-        if !self.needs_full_replace {
-            self.dirty_truncate_from = Some(
-                self.dirty_truncate_from
-                    .map_or(from_index, |prev| prev.min(from_index)),
-            );
-            self.dirty_indices.retain(|&idx| idx < from_index);
-        }
+        let delete_count = old_total.saturating_sub(from_abs_seq);
+        self.persistence.mark_truncate(from_abs_seq);
 
         self.enqueue_op(ViewOp::SpliceItems {
-            from_index,
+            from_index: from_abs_seq,
             delete_count,
             items: Vec::new(),
         });
 
-        delete_count
+        result
     }
 
-    pub fn append_text(&mut self, index: usize, item_id: &TranscriptItemId, delta: &str) {
-        if delta.is_empty() || index >= self.items.len() {
+    pub fn append_text(&mut self, abs_seq: usize, item_id: &TranscriptItemId, delta: &str) {
+        if !self.window.append_text_at_abs(abs_seq, item_id, delta) {
             return;
         }
 
-        match &mut self.items[index] {
-            TranscriptItem::AssistantMessage(message) if &message.id == item_id => {
-                message.text.push_str(delta);
-            }
-            TranscriptItem::Thought(thought) if &thought.id == item_id => {
-                thought.text.push_str(delta);
-            }
-            _ => return,
-        }
-
-        if !self.needs_full_replace {
-            self.dirty_indices.insert(index);
-        }
+        self.persistence.mark_upsert(abs_seq);
 
         self.enqueue_op(ViewOp::AppendText {
             item_id: item_id.clone(),
@@ -365,26 +382,11 @@ impl ViewPublisher {
         });
     }
 
-    pub fn set_streaming(&mut self, index: usize, item_id: &TranscriptItemId, streaming: bool) {
-        if index >= self.items.len() {
-            return;
-        }
-
-        let changed = match &mut self.items[index] {
-            TranscriptItem::AssistantMessage(message) if &message.id == item_id => {
-                let prev = message.streaming;
-                message.streaming = streaming;
-                prev != streaming
-            }
-            TranscriptItem::Thought(thought) if &thought.id == item_id => {
-                let prev = thought.streaming;
-                thought.streaming = streaming;
-                prev != streaming
-            }
-            _ => false,
-        };
-
-        if changed {
+    pub fn set_streaming(&mut self, abs_seq: usize, item_id: &TranscriptItemId, streaming: bool) {
+        if self
+            .window
+            .set_streaming_at_abs(abs_seq, item_id, streaming)
+        {
             self.enqueue_op(ViewOp::SetStreaming {
                 item_id: item_id.clone(),
                 streaming,
@@ -393,7 +395,7 @@ impl ViewPublisher {
     }
 
     pub fn replace_slot(&mut self, slot: ViewSlotPatch) {
-        if !apply_slot_patch(&mut self.slots, &slot) {
+        if !self.window.apply_slot_patch(&slot) {
             return;
         }
         self.enqueue_op(ViewOp::ReplaceSlot { slot });
@@ -405,12 +407,11 @@ impl ViewPublisher {
         }
 
         let ops = mem::take(&mut self.pending_ops);
-        let from_revision = self.revision;
-        let to_revision = from_revision + 1;
-        self.revision = to_revision;
+        let from_revision = self.window.revision();
+        let to_revision = self.window.bump_revision();
 
         let patch = ChatPatch {
-            chat_id: self.chat_id.clone(),
+            chat_id: self.window.chat_id().clone(),
             from_revision,
             to_revision,
             ops,
@@ -504,10 +505,6 @@ impl ViewPublisher {
     }
 }
 
-fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) -> bool {
-    slots.apply_patch(patch, false)
-}
-
 fn estimate_patch_bytes(patch: &ChatPatch) -> usize {
     let mut total = 96;
 
@@ -516,56 +513,16 @@ fn estimate_patch_bytes(patch: &ChatPatch) -> usize {
             ViewOp::AppendText { item_id, delta } => 64 + item_id.len() + delta.len(),
             ViewOp::SetStreaming { item_id, .. } => 48 + item_id.len(),
             ViewOp::SpliceItems { items, .. } => {
-                64 + items.iter().map(estimate_item_bytes).sum::<usize>()
+                64 + items
+                    .iter()
+                    .map(TranscriptItem::estimated_bytes)
+                    .sum::<usize>()
             }
             ViewOp::ReplaceSlot { slot } => 64 + estimate_slot_bytes(slot),
         };
     }
 
     total
-}
-
-fn estimate_item_bytes(item: &TranscriptItem) -> usize {
-    match item {
-        TranscriptItem::UserMessage(msg) => 128 + msg.text.len() + msg.attachments.len() * 96,
-        TranscriptItem::AssistantMessage(msg) => 96 + msg.text.len(),
-        TranscriptItem::Thought(thought) => 96 + thought.text.len(),
-        TranscriptItem::ToolCall(tool) => {
-            let diff_bytes: usize = tool
-                .diffs
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .map(|d| {
-                    64 + d.path.len()
-                        + d.old_text.as_deref().map_or(0, str::len)
-                        + d.new_text.len()
-                        + d.precomputed.as_ref().map_or(0, |p| p.estimated_bytes())
-                })
-                .sum();
-
-            192 + tool.name.len()
-                + tool.title.len()
-                + tool.output_text.as_deref().map_or(0, str::len)
-                + diff_bytes
-        }
-        TranscriptItem::QuestionAnswer(qa) => 192 + qa.entries.len() * 128,
-        TranscriptItem::Notice(notice) => 96 + notice.message.len(),
-        TranscriptItem::TurnStatus(_) => 96,
-        TranscriptItem::Subagent(sub) => {
-            192 + sub.summary.label.len()
-                + sub.summary.last_message.as_deref().map_or(0, str::len)
-                + sub.summary.error.as_deref().map_or(0, str::len)
-        }
-        TranscriptItem::BackgroundTask(task) => {
-            192 + task.label.len() + task.output_preview.as_deref().map_or(0, str::len)
-        }
-        TranscriptItem::Artifact(artifact) => {
-            192 + artifact.title.len()
-                + artifact.summary.as_deref().map_or(0, str::len)
-                + artifact.path.as_deref().map_or(0, str::len)
-        }
-    }
 }
 
 fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
@@ -634,9 +591,8 @@ mod tests {
         let chat_id = ChatId::from("chat-vp");
 
         // Empty initial publisher starts clean.
-        let mut empty_pub = ViewPublisher::new(
+        let mut empty_pub = ViewPublisher::new_for_chat(
             chat_id.clone(),
-            Vec::new(),
             ViewSlots::default(),
             ViewPublisherConfig::default(),
         );
@@ -647,7 +603,7 @@ mod tests {
         );
 
         // Non-empty initial publisher requires FullReplace until mark_all_persisted() is called.
-        let mut hydrated = ViewPublisher::new(
+        let mut hydrated = ViewPublisher::with_items(
             chat_id,
             vec![user_item("u1", 1, "one"), assistant_item("a1", 1, "hi")],
             ViewSlots::default(),
@@ -696,7 +652,10 @@ mod tests {
         );
 
         // Truncate + push before checkpoint emits both truncate_from_seq and new upserts.
-        hydrated.truncate_from(1);
+        assert_eq!(
+            hydrated.truncate_from(1),
+            TruncateResult::WithinWindow { removed_count: 2 }
+        );
         hydrated.push_item(user_item("u2-new", 2, "rewound"));
 
         match hydrated.take_persistence_plan() {
@@ -712,8 +671,8 @@ mod tests {
             other => panic!("expected truncate+upsert incremental plan, got {other:?}"),
         }
 
-        // mark_full_replace_needed / replace_all_items forces FullReplace.
-        hydrated.mark_full_replace_needed();
+        // mark_rewrite_loaded_window on a complete prefix forces FullReplace.
+        hydrated.mark_rewrite_loaded_window();
         assert!(matches!(
             hydrated.take_persistence_plan(),
             TranscriptPersistencePlan::FullReplace(items) if items.len() == 2
@@ -721,12 +680,97 @@ mod tests {
     }
 
     #[test]
-    fn view_publisher_coalescing_and_byte_budget_bounds() {
-        use nmd_protocol::chat::{AssistantMessageItem, ViewOp, ViewSlotPatch};
+    fn partial_window_publisher_keeps_abs_coords_fallback_paging_and_never_full_replaces() {
+        let chat_id = ChatId::from("chat-partial-vp");
 
-        let mut publisher = ViewPublisher::new(
+        let mut publisher = ViewPublisher::from_initial(
+            TranscriptStreamKey::Main(chat_id.clone()),
+            ViewSlots::default(),
+            InitialTranscriptWindow::PersistedTail {
+                first_seq: 10,
+                total_items: 12,
+                items: vec![user_item("u10", 5, "ten"), assistant_item("a11", 5, "elev")],
+            },
+            ViewPublisherConfig::default(),
+        );
+
+        assert_eq!(publisher.first_seq(), 10);
+        assert_eq!(publisher.end_seq(), 12);
+        assert_eq!(publisher.total_items(), 12);
+        assert!(!publisher.is_complete_prefix());
+        assert!(publisher.has_older_items());
+        assert_eq!(publisher.take_persistence_plan(), PersistencePlan::NoChange);
+
+        // Outline uses absolute sequence indices and total_items.
+        let outline = publisher.outline();
+        assert_eq!(outline.total_items, 12);
+        assert_eq!(outline.entries.len(), 1);
+        assert_eq!(outline.entries[0].seq, 10);
+
+        // page_before serves within window and returns None at/below first_seq.
+        let in_mem = publisher.page_before(12, 1).expect("in-memory page");
+        assert_eq!(in_mem.cursor.start_index, 11);
+        assert_eq!(in_mem.cursor.end_index, 12);
+        assert_eq!(in_mem.cursor.total_items, 12);
+        assert!(publisher.page_before(10, 5).is_none());
+        assert!(publisher.page_before(4, 5).is_none());
+
+        // Mutations emit absolute sequence ops and incremental plans.
+        publisher.append_text(11, &TranscriptItemId::from("a11"), "en");
+        let seq12 = publisher.push_item(user_item("u12", 6, "twelve"));
+        assert_eq!(seq12, 12);
+        assert_eq!(publisher.total_items(), 13);
+
+        let patch = publisher.flush().expect("flushed patch");
+
+        assert!(patch.ops.iter().any(|op| matches!(
+            op,
+            ViewOp::SpliceItems {
+                from_index: 12,
+                delete_count: 0,
+                items,
+            } if items.len() == 1
+        )));
+
+        let plan = publisher.take_persistence_plan();
+
+        assert!(matches!(
+            plan,
+            PersistencePlan::Incremental {
+                truncate_from_seq: None,
+                ref upserts,
+            } if upserts.len() == 2 && upserts[0].0 == 11 && upserts[1].0 == 12
+        ));
+
+        // Restoring a failed plan and even mark_rewrite_loaded_window never emit FullReplace.
+        publisher.restore_failed_persistence_plan(plan);
+        publisher.mark_rewrite_loaded_window();
+        let retry = publisher.take_persistence_plan();
+
+        assert!(matches!(
+            retry,
+            PersistencePlan::Incremental {
+                truncate_from_seq: Some(10),
+                ref upserts,
+            } if upserts.len() == 3 && upserts[0].0 == 10 && upserts[2].0 == 12
+        ));
+
+        // replace_complete_items resets first_seq = 0 and bumps epoch.
+        let prev_epoch = publisher.epoch();
+        publisher.replace_complete_items(vec![user_item("u0", 1, "fresh")]);
+        assert_eq!(publisher.first_seq(), 0);
+        assert_eq!(publisher.total_items(), 1);
+        assert!(publisher.epoch() > prev_epoch);
+        assert!(matches!(
+            publisher.take_persistence_plan(),
+            PersistencePlan::FullReplace(items) if items.len() == 1
+        ));
+    }
+
+    #[test]
+    fn view_publisher_coalescing_and_byte_budget_bounds() {
+        let mut publisher = ViewPublisher::new_for_chat(
             ChatId::from("chat-vp"),
-            Vec::new(),
             ViewSlots::default(),
             ViewPublisherConfig {
                 coalesce_ms: 16,

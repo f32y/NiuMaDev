@@ -760,3 +760,234 @@ async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
     .await
     .expect("supervisor actor should exit and drop client_rx when ActiveChat drops");
 }
+
+#[tokio::test]
+async fn partial_window_checkpoint_and_failure_preserve_older_rows_and_status_count() {
+    use nmd_chat_core::PersistencePlan;
+    use nmd_protocol::chat::AssistantMessageItem;
+    use nmd_storage::TranscriptStorageTarget;
+
+    let mut all_items = Vec::new();
+
+    for turn in 1..=5u32 {
+        all_items.push(user_msg_item(
+            &format!("u-{turn}"),
+            turn,
+            &format!("turn {turn}"),
+            u64::from(turn) * 100,
+        ));
+
+        all_items.push(TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: TranscriptItemId::from(format!("a-{turn}")),
+                turn,
+                text: format!("reply {turn}"),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: u64::from(turn) * 100 + 1,
+            },
+        )));
+    }
+
+    let (client, events_rx, _handle) = immediate_reply_client();
+
+    let opened = ActiveChatHarness::new("chat-partial-ckpt", "ws-partial", ProviderType::Claude)
+        .with_persisted_tail(all_items, 6)
+        .with_client(client, events_rx)
+        .with_coalesce_ms(0)
+        .open()
+        .await;
+    let active = opened.active;
+    let db = opened.db;
+    let chat_id = ChatId::from("chat-partial-ckpt");
+
+    assert_eq!(active.transcript_item_count(), 10);
+    assert!(active.full_items_if_complete().is_none());
+
+    let (_, mut patches) = active.attach(None);
+    active
+        .submit_prompt("turn 6".to_string(), Vec::new(), Vec::new())
+        .expect("submit turn 6");
+    recv_phase_patch(&mut patches, ChatPhase::Ready).await;
+
+    assert_eq!(active.transcript_item_count(), 13);
+
+    // Simulate a failed incremental checkpoint plan followed by retry: must stay incremental
+    // and never wipe rows 0..6 in SQLite.
+    let retry_plan = PersistencePlan::Incremental {
+        truncate_from_seq: None,
+        upserts: vec![(10, user_msg_item("u-6-retry", 6, "turn 6", 600))],
+    };
+
+    active
+        .core
+        .lock()
+        .publisher
+        .restore_failed_persistence_plan(retry_plan);
+
+    let extracted_plan = active.core.lock().publisher.take_persistence_plan();
+
+    assert!(matches!(
+        extracted_plan,
+        PersistencePlan::Incremental {
+            truncate_from_seq: None,
+            ref upserts,
+        } if upserts.len() == 1 && upserts[0].0 == 10
+    ));
+
+    active
+        .core
+        .lock()
+        .publisher
+        .restore_failed_persistence_plan(extracted_plan);
+
+    active.checkpoint_to_storage().await;
+
+    let stored = db
+        .read(move |db| db.load_transcript_page(TranscriptStorageTarget::Main(&chat_id), None, 20))
+        .await
+        .expect("read persisted rows");
+
+    assert_eq!(stored.total_items, 13);
+    assert_eq!(stored.items[0].id().as_str(), "u-1");
+    assert_eq!(stored.items[5].id().as_str(), "a-3");
+    assert_eq!(stored.items[6].id().as_str(), "u-4");
+    assert!(matches!(
+        &stored.items[10],
+        TranscriptItem::UserMessage(msg) if msg.text == "turn 6"
+    ));
+
+    active.close().await;
+}
+
+#[tokio::test]
+async fn partial_window_rewind_handles_within_window_cross_boundary_and_empty_reset() {
+    use nmd_protocol::chat::{AssistantMessageItem, RewindScope};
+    use nmd_storage::TranscriptStorageTarget;
+
+    use crate::agent_client::RewindChatOutcome as ClientRewindOutcome;
+
+    let mut all_items = Vec::new();
+
+    for turn in 1..=5u32 {
+        all_items.push(user_msg_item(
+            &format!("u-{turn}"),
+            turn,
+            &format!("turn {turn}"),
+            u64::from(turn) * 100,
+        ));
+
+        all_items.push(TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: TranscriptItemId::from(format!("a-{turn}")),
+                turn,
+                text: format!("reply {turn}"),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: u64::from(turn) * 100 + 1,
+            },
+        )));
+    }
+
+    let recorded_rollbacks = Arc::new(Mutex::new(Vec::new()));
+    let recorded_ref = Arc::clone(&recorded_rollbacks);
+
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_rewind(move |req| {
+            recorded_ref
+                .lock()
+                .push((req.target_turn, req.turns_to_rollback));
+            Ok(ClientRewindOutcome::default())
+        })
+        .build();
+
+    let caps = ClientCapabilities {
+        supports_rewind_conversation: true,
+        ..ClientCapabilities::default()
+    };
+
+    let opened = ActiveChatHarness::new("chat-partial-rewind", "ws-rw", ProviderType::Codex)
+        .with_persisted_tail(all_items, 6)
+        .with_capabilities(caps)
+        .with_client(Arc::new(scripted), events_rx)
+        .open()
+        .await;
+    let active = opened.active;
+    let db = opened.db;
+    let chat_id = ChatId::from("chat-partial-rewind");
+
+    // 1. Rewind within loaded partial window (turn 5 -> seq 8).
+    let out1 = active
+        .rewind_to_turn(5, RewindScope::ConversationOnly, Vec::new(), Vec::new())
+        .await
+        .expect("within-window rewind");
+    assert_eq!(
+        out1.restored_prompt.as_ref().map(|p| p.text.as_str()),
+        Some("turn 5")
+    );
+    assert_eq!(active.transcript_item_count(), 8);
+    assert!(active.full_items_if_complete().is_none());
+
+    let chat_read_1 = chat_id.clone();
+
+    let stored1 = db
+        .read(move |db| {
+            db.load_transcript_page(TranscriptStorageTarget::Main(&chat_read_1), None, 20)
+        })
+        .await
+        .expect("read after rewind 1");
+    assert_eq!(stored1.total_items, 8);
+    assert_eq!(stored1.items[0].id().as_str(), "u-1");
+    assert_eq!(stored1.items[7].id().as_str(), "a-4");
+
+    // 2. Cross-boundary rewind into 0..first_seq (turn 2 -> seq 2).
+    let out2 = active
+        .rewind_to_turn(2, RewindScope::ConversationOnly, Vec::new(), Vec::new())
+        .await
+        .expect("cross-boundary rewind");
+
+    assert_eq!(
+        out2.restored_prompt.as_ref().map(|p| p.text.as_str()),
+        Some("turn 2")
+    );
+    assert_eq!(active.transcript_item_count(), 2);
+    assert_eq!(
+        active.full_items_if_complete().map(|items| items.len()),
+        Some(2)
+    );
+
+    let chat_read_2 = chat_id.clone();
+
+    let stored2 = db
+        .read(move |db| {
+            db.load_transcript_page(TranscriptStorageTarget::Main(&chat_read_2), None, 20)
+        })
+        .await
+        .expect("read after rewind 2");
+    assert_eq!(stored2.total_items, 2);
+    assert_eq!(stored2.items[0].id().as_str(), "u-1");
+    assert_eq!(stored2.items[1].id().as_str(), "a-1");
+
+    // 3. Rewind to turn 1 empties transcript completely (total_items == 0).
+    let out3 = active
+        .rewind_to_turn(1, RewindScope::ConversationOnly, Vec::new(), Vec::new())
+        .await
+        .expect("full rewind");
+    assert_eq!(
+        out3.restored_prompt.as_ref().map(|p| p.text.as_str()),
+        Some("turn 1")
+    );
+    assert_eq!(active.transcript_item_count(), 0);
+
+    let stored3 = db
+        .read(move |db| db.load_transcript_page(TranscriptStorageTarget::Main(&chat_id), None, 20))
+        .await
+        .expect("read after rewind 3");
+    assert_eq!(stored3.total_items, 0);
+
+    assert_eq!(*recorded_rollbacks.lock(), vec![(5, 1), (2, 3), (1, 1)]);
+
+    active.close().await;
+}

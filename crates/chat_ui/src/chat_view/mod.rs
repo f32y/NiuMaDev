@@ -23,7 +23,9 @@ use gpui::{
 };
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_base::now_ms;
-use nmd_chat_core::{format_assistant_reply_preview, truncate_preview_text};
+use nmd_chat_core::{
+    TranscriptStreamKey, TranscriptWindow, format_assistant_reply_preview, truncate_preview_text,
+};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
@@ -44,7 +46,8 @@ use crate::background_task_card::BackgroundTaskOutputState;
 use crate::cache_util::PendingAssetQueues;
 use crate::diff_theme::DiffThemeColors;
 use crate::grouper::{
-    ForkBannerInfo, PendingStatusInput, PreparedRow, TranscriptGrouper, WorkStep,
+    ForkBannerInfo, PendingStatusInput, PreparedRow, PreparsedHistoryItems, TranscriptGrouper,
+    WorkStep,
 };
 use crate::html_frame::{HtmlDocumentLoader, release_owner_html_previews, sync_html_webview_theme};
 use crate::image_cache::{
@@ -143,6 +146,7 @@ pub enum ChatViewEvent {
     LoadOlderHistory {
         chat_id: ChatId,
         before_index: usize,
+        request_epoch: u64,
     },
     FindQueryChanged {
         chat_id: ChatId,
@@ -199,6 +203,17 @@ pub struct PatchApplySummary {
     pub revision_gap: bool,
 }
 
+/// Sealed history page with stream, epoch, and cursor metadata for validated prepending.
+pub struct PreparsedHistoryPage {
+    pub stream: TranscriptStreamKey,
+    pub request_epoch: u64,
+    pub expected_before_seq: usize,
+    pub start_seq: usize,
+    pub has_more_before: bool,
+    pub total_items: usize,
+    pub prepared: PreparsedHistoryItems,
+}
+
 /// Consolidated per-frame bounds probe populated by row canvases and read once after list layout.
 #[derive(Default)]
 pub(super) struct FrameLayoutProbe {
@@ -246,11 +261,10 @@ pub(super) enum TranscriptPopupMenu {
     ImageContext(ImageContextMenuState),
 }
 
-/// Transcript item model, grouper, view slots, and optimistic turn tracking.
-#[derive(Default)]
+/// Transcript item window, grouper, view slots, and optimistic turn tracking.
 pub(super) struct TranscriptStore {
     pub(super) grouper: TranscriptGrouper,
-    pub(super) items: Vec<TranscriptItem>,
+    pub(super) window: TranscriptWindow,
     pub(super) item_versions: Vec<u64>,
     pub(super) next_item_version: u64,
     pub(super) pending_user_messages: Vec<UserMessageItem>,
@@ -258,21 +272,36 @@ pub(super) struct TranscriptStore {
     pub(super) optimistic_turn_started_at_ms: Option<u64>,
     pub(super) optimistic_previous_phase: Option<ChatPhase>,
     pub(super) next_optimistic_seq: u64,
-    pub(super) cursor: ViewCursor,
-    pub(super) slots: ViewSlots,
     pub(super) attention_subagents: HashSet<SubagentId>,
     pub(super) latest_activity_at_ms: Option<u64>,
     pub(super) fork_info: Option<ForkBannerInfo>,
 }
 
 impl TranscriptStore {
+    pub(super) fn new(stream: TranscriptStreamKey) -> Self {
+        Self {
+            grouper: TranscriptGrouper::default(),
+            window: TranscriptWindow::new(stream, ViewSlots::default(), false),
+            item_versions: Vec::new(),
+            next_item_version: 0,
+            pending_user_messages: Vec::new(),
+            pending_status_label: None,
+            optimistic_turn_started_at_ms: None,
+            optimistic_previous_phase: None,
+            next_optimistic_seq: 0,
+            attention_subagents: HashSet::new(),
+            latest_activity_at_ms: None,
+            fork_info: None,
+        }
+    }
+
     pub(super) fn alloc_item_version(&mut self) -> u64 {
         self.next_item_version = self.next_item_version.wrapping_add(1).max(1);
         self.next_item_version
     }
 
     pub(super) fn bump_item_version_at(&mut self, idx: usize) {
-        if idx < self.items.len() {
+        if idx < self.window.items().len() {
             let next_ver = self.alloc_item_version();
             if let Some(slot) = self.item_versions.get_mut(idx) {
                 *slot = next_ver;
@@ -280,31 +309,15 @@ impl TranscriptStore {
         }
     }
 
-    pub(super) fn find_item_mut(
-        &mut self,
-        item_id: &TranscriptItemId,
-    ) -> Option<(usize, &mut TranscriptItem)> {
-        self.items
-            .iter_mut()
-            .enumerate()
-            .rev()
-            .find(|(_, item)| item.id() == item_id)
-    }
-
-    pub(super) fn sync_cursor_end(&mut self) {
-        self.cursor.end_index = self.cursor.start_index + self.items.len();
-        self.cursor.total_items = self.cursor.end_index;
-    }
-
     pub(super) fn has_more_history(&self) -> bool {
-        self.cursor.start_index > 0
+        self.window.has_older_items()
     }
 
     pub(super) fn is_turn_active(&self) -> bool {
         self.pending_status_label.is_some()
             || !self.pending_user_messages.is_empty()
             || matches!(
-                self.slots.phase,
+                self.window.slots().phase,
                 ChatPhase::Prompting
                     | ChatPhase::AwaitingPermission
                     | ChatPhase::Cancelling
@@ -315,14 +328,15 @@ impl TranscriptStore {
 
     pub(super) fn rebuild_attention_subagents(&mut self) {
         self.attention_subagents.clear();
+        let slots = self.window.slots();
 
         self.attention_subagents.extend(
-            self.slots
+            slots
                 .pending_permissions
                 .iter()
                 .filter_map(|p| p.subagent_id.clone())
                 .chain(
-                    self.slots
+                    slots
                         .pending_questions
                         .as_deref()
                         .unwrap_or(&[])
@@ -331,7 +345,7 @@ impl TranscriptStore {
                         .filter_map(|q| q.subagent_id.clone()),
                 )
                 .chain(
-                    self.slots
+                    slots
                         .pending_url_elicitations
                         .as_deref()
                         .unwrap_or(&[])
@@ -353,10 +367,16 @@ impl TranscriptStore {
     }
 
     pub(super) fn effective_turn_started_at_ms(&self) -> Option<u64> {
-        self.slots
+        self.window
+            .slots()
             .active_turn_started_at_ms
             .or(self.optimistic_turn_started_at_ms)
-            .or_else(|| self.items.last().map(TranscriptItem::created_at_ms))
+            .or_else(|| {
+                self.window
+                    .items()
+                    .last()
+                    .map(TranscriptItem::created_at_ms)
+            })
     }
 
     pub(super) fn active_pending_status(&self) -> Option<PendingStatusInput> {
@@ -364,21 +384,22 @@ impl TranscriptStore {
             return None;
         }
 
-        let waiting_input = self.slots.first_blocking_question().is_some()
-            || self
-                .slots
+        let slots = self.window.slots();
+
+        let waiting_input = slots.first_blocking_question().is_some()
+            || slots
                 .pending_url_elicitations
                 .as_ref()
                 .is_some_and(|list| !list.is_empty());
 
-        let waiting_approval = self.slots.phase == ChatPhase::AwaitingPermission
-            || !self.slots.pending_permissions.is_empty()
+        let waiting_approval = slots.phase == ChatPhase::AwaitingPermission
+            || !slots.pending_permissions.is_empty()
             || waiting_input;
 
         Some(PendingStatusInput {
             label: self.pending_status_label.clone(),
             started_at_ms: self.effective_turn_started_at_ms(),
-            stopping: self.slots.phase == ChatPhase::Cancelling,
+            stopping: slots.phase == ChatPhase::Cancelling,
             waiting_approval,
             waiting_input,
         })
@@ -530,7 +551,7 @@ pub(super) struct ViewportState {
     pub(super) pinned_jump_turn: Option<usize>,
     pub(super) minimap_left_gutter_px: f32,
     pub(super) minimap_viewport_height_px: f32,
-    pub(super) loading_older_history: bool,
+    pub(super) loading_older_history_epoch: Option<u64>,
     pub(super) frame_probe: Rc<RefCell<FrameLayoutProbe>>,
     pub(super) external_scrollbar_view: Option<EntityId>,
     pub(super) last_scrollbar_sync: Rc<Cell<(u32, u32)>>,
@@ -547,6 +568,10 @@ impl ViewportState {
             })),
             ..Self::default()
         }
+    }
+
+    pub(super) fn is_loading_older_history(&self) -> bool {
+        self.loading_older_history_epoch.is_some()
     }
 
     pub(super) fn reset_to_tail(&mut self, list_state: &ListState) {
@@ -944,6 +969,39 @@ impl ChatView {
         chat_width: ChatWidthPreference,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_stream(
+            TranscriptStreamKey::Main(chat_id),
+            workspace_name,
+            chat_width,
+            cx,
+        )
+    }
+
+    pub fn new_for_subagent(
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        workspace_name: impl Into<SharedString>,
+        chat_width: ChatWidthPreference,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_stream(
+            TranscriptStreamKey::Subagent {
+                chat_id,
+                subagent_id,
+            },
+            workspace_name,
+            chat_width,
+            cx,
+        )
+    }
+
+    fn new_with_stream(
+        stream: TranscriptStreamKey,
+        workspace_name: impl Into<SharedString>,
+        chat_width: ChatWidthPreference,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let chat_id = stream.chat_id().clone();
         let list_state = ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW_PX))
             .estimate_unmeasured_heights();
         list_state.set_follow_mode(FollowMode::Tail);
@@ -1014,12 +1072,18 @@ impl ChatView {
                         }
                     }
 
-                    if near_top && this.has_more_history() && !this.viewport.loading_older_history {
-                        this.viewport.loading_older_history = true;
+                    if near_top
+                        && this.has_more_history()
+                        && this.viewport.loading_older_history_epoch.is_none()
+                    {
+                        let request_epoch = this.transcript.window.epoch();
+                        this.viewport.loading_older_history_epoch = Some(request_epoch);
                         should_notify = true;
+
                         cx.emit(ChatViewEvent::LoadOlderHistory {
                             chat_id: this.chat_id.clone(),
-                            before_index: this.transcript.cursor.start_index,
+                            before_index: this.transcript.window.first_seq(),
+                            request_epoch,
                         });
                     }
 
@@ -1081,7 +1145,7 @@ impl ChatView {
             suppress_empty_hint: false,
             side_chat_action_enabled: false,
             row_callbacks: ChatRowCallbacks::new(cx.weak_entity()),
-            transcript: TranscriptStore::default(),
+            transcript: TranscriptStore::new(stream),
             row_cache: RowIndexCache::default(),
             disclosures: DisclosureStore::default(),
             viewport: ViewportState::new(),
@@ -1096,13 +1160,44 @@ impl ChatView {
         &self.chat_id
     }
 
+    pub fn stream(&self) -> &TranscriptStreamKey {
+        self.transcript.window.stream()
+    }
+
+    pub fn window_epoch(&self) -> u64 {
+        self.transcript.window.epoch()
+    }
+
+    pub fn is_loading_older_history(&self) -> bool {
+        self.viewport.is_loading_older_history()
+    }
+
+    /// Binds this pane to a subagent stream key so cross-subagent pages are rejected.
+    pub fn set_subagent_stream(&mut self, subagent_id: SubagentId, cx: &mut Context<Self>) {
+        let changed = match self.transcript.window.stream().subagent_id().cloned() {
+            Some(prev) => self.transcript.window.rebind_subagent(&prev, subagent_id),
+            None => {
+                *self.transcript.window.stream_mut() = TranscriptStreamKey::Subagent {
+                    chat_id: self.chat_id.clone(),
+                    subagent_id,
+                };
+                true
+            }
+        };
+
+        if changed && self.viewport.loading_older_history_epoch.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Estimates UI-side heap memory held by this `ChatView` on demand for memory diagnostics.
     pub fn estimate_memory_bytes(&self) -> usize {
         let (t, v, r) = (&self.transcript, &self.viewport, &self.row_cache);
+        let items = t.window.items();
 
         size_of::<Self>()
-            + t.items.capacity() * size_of::<TranscriptItem>()
-            + t.items
+            + size_of_val(items)
+            + items
                 .iter()
                 .map(TranscriptItem::estimated_bytes)
                 .sum::<usize>()
@@ -1334,15 +1429,15 @@ impl ChatView {
     }
 
     pub fn cursor(&self) -> ViewCursor {
-        self.transcript.cursor
+        self.transcript.window.cursor()
     }
 
     pub fn slots(&self) -> &ViewSlots {
-        &self.transcript.slots
+        self.transcript.window.slots()
     }
 
     pub fn items(&self) -> &[TranscriptItem] {
-        &self.transcript.items
+        self.transcript.window.items()
     }
 
     pub fn registered_min_fade_alpha(&self, row_key_prefix: &str) -> Option<f32> {
@@ -1377,7 +1472,7 @@ impl ChatView {
             }
         }
 
-        for item in self.transcript.items.iter().rev() {
+        for item in self.transcript.window.items().iter().rev() {
             if let TranscriptItem::AssistantMessage(msg) = item
                 && let Some(preview) = format_assistant_reply_preview(&msg.text, 200)
             {
@@ -1396,7 +1491,7 @@ impl ChatView {
 
         let mut paths = HashSet::new();
 
-        for item in &self.transcript.items {
+        for item in self.transcript.window.items() {
             if let TranscriptItem::ToolCall(tool) = item
                 && let Some(diffs) = &tool.diffs
             {
@@ -1535,7 +1630,8 @@ impl ChatView {
         let resolved_row_index = direct_row_index.or_else(|| {
             let loaded_item = self
                 .transcript
-                .items
+                .window
+                .items()
                 .iter()
                 .find(|item| item.id() == item_id)?;
             let target_turn = hint_turn.unwrap_or_else(|| loaded_item.turn());
@@ -2032,7 +2128,7 @@ impl Render for ChatView {
 
         let entity = cx.entity();
 
-        if self.transcript.grouper.is_empty() && !self.viewport.loading_older_history {
+        if self.transcript.grouper.is_empty() && !self.viewport.is_loading_older_history() {
             return self.render_empty_transcript(entity, cx);
         }
 
@@ -2163,7 +2259,7 @@ impl Render for ChatView {
 
         container = container.child(self.render_scrollbar_layer());
 
-        if self.viewport.loading_older_history {
+        if self.viewport.is_loading_older_history() {
             container = container.child(
                 div()
                     .absolute()

@@ -107,24 +107,26 @@ impl RemoteHostService {
         before_index: u32,
         page_size: Option<u32>,
     ) -> Result<Value, RemoteError> {
+        let rt = &self.inner.runtime;
         let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
 
-        let page = self
-            .inner
-            .runtime
+        let page = rt
             .load_history_page_before(&chat_id, before_index as i64, limit)
             .await
             .map_err(chat_err)?;
-        let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
-        let end_index = start_index + page.items.len();
+        let revision = rt
+            .chat_snapshot(&chat_id, Some(1))
+            .map_or(0, |snap| snap.cursor.revision);
+        let start_index = page.cursor_start_index();
+        let end_index = start_index.saturating_add(page.items.len());
 
         to_json_value(ChatSnapshot {
             chat_id,
             cursor: ViewCursor {
-                revision: 0,
+                revision,
                 start_index,
                 end_index,
-                total_items: page.total_items,
+                total_items: page.total_items.max(end_index),
             },
             items: page.items,
             slots: ViewSlots::default(),

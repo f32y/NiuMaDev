@@ -10,6 +10,7 @@ use gpui::{
 };
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
+use nmd_chat_core::TranscriptStreamKey;
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, HtmlDocumentLoader, ImageByteLoader,
     PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers,
@@ -26,7 +27,9 @@ use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner};
 use tokio::sync::broadcast;
 
-use super::chat_stream::{ChatViewHostConfig, spawn_bound_chat_view, spawn_prompt_cards_panel};
+use super::chat_stream::{
+    ChatViewHostConfig, prepend_history_page, spawn_bound_chat_view, spawn_prompt_cards_panel,
+};
 use super::settings_helpers::observe_theme_locale;
 use crate::app_runtime::{
     AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
@@ -159,6 +162,10 @@ impl SubagentSheet {
             &view_config,
             cx,
         );
+
+        chat_view.update(cx, |view, cx| {
+            view.set_subagent_stream(init.subagent_id.clone(), cx);
+        });
 
         let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| {
             this.handle_chat_view_event(event, cx);
@@ -376,6 +383,9 @@ impl SubagentSheet {
         self.loading = true;
         self.stream_task = None;
         self.stream_handle = None;
+        self.chat_view.update(cx, |view, cx| {
+            view.set_subagent_stream(subagent_id.clone(), cx);
+        });
 
         if let Some(found) = self
             .all_subagents
@@ -437,7 +447,9 @@ impl SubagentSheet {
         }
 
         let prepared_view = opened.prepared_view;
+        let active_subagent = self.active_subagent_id.clone();
         self.chat_view.update(cx, |view, cx| {
+            view.set_subagent_stream(active_subagent, cx);
             view.apply_preparsed_snapshot(prepared_view, cx);
         });
         let receiver = opened.handle.take_receiver();
@@ -514,6 +526,10 @@ impl SubagentSheet {
                             handle.update_subagent_id(to_subagent_id.clone());
                         }
 
+                        self.chat_view.update(cx, |view, cx| {
+                            view.set_subagent_stream(to_subagent_id.clone(), cx);
+                        });
+
                         summary_changed = true;
                         cx.emit(SubagentSheetEvent::SubagentRebound {
                             from_subagent_id,
@@ -578,8 +594,12 @@ impl SubagentSheet {
             ChatViewEvent::StopSubagent { subagent_id, .. } => {
                 cx.emit(SubagentSheetEvent::StopSubagent(subagent_id.clone()));
             }
-            ChatViewEvent::LoadOlderHistory { before_index, .. } => {
-                self.load_older_subagent_page(*before_index, cx);
+            ChatViewEvent::LoadOlderHistory {
+                before_index,
+                request_epoch,
+                ..
+            } => {
+                self.load_older_subagent_page(*before_index, *request_epoch, cx);
             }
             ChatViewEvent::OpenBackgroundTask { task_id, .. } => {
                 cx.emit(SubagentSheetEvent::OpenBackgroundTask(task_id.clone()));
@@ -638,10 +658,19 @@ impl SubagentSheet {
         }
     }
 
-    fn load_older_subagent_page(&self, before_index: usize, cx: &mut Context<Self>) {
+    fn load_older_subagent_page(
+        &self,
+        before_index: usize,
+        request_epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
         let chat_view_weak = self.chat_view.downgrade();
         let chat_id = self.chat_id.clone();
         let subagent_id = self.active_subagent_id.clone();
+        let stream = TranscriptStreamKey::Subagent {
+            chat_id: chat_id.clone(),
+            subagent_id: subagent_id.clone(),
+        };
         let generation = self.open_generation;
         let weak_self = cx.weak_entity();
 
@@ -657,23 +686,28 @@ impl SubagentSheet {
                     .unwrap_or(false);
 
                 if !still_matching {
+                    let _ = chat_view_weak.update(async_cx, |view, cx| {
+                        view.finish_older_history_load(request_epoch, cx);
+                    });
                     return;
                 }
 
                 match page_snapshot {
-                    Some((prepared_items, start_index, total_items)) => {
+                    Some(prepared) => {
                         let _ = chat_view_weak.update(async_cx, |view, cx| {
-                            view.prepend_preparsed_history_page(
-                                prepared_items,
-                                start_index,
-                                total_items,
+                            let _ = prepend_history_page(
+                                view,
+                                stream,
+                                request_epoch,
+                                before_index,
+                                prepared,
                                 cx,
                             );
                         });
                     }
                     None => {
                         let _ = chat_view_weak.update(async_cx, |view, cx| {
-                            view.mark_history_load_failed(cx);
+                            view.finish_older_history_load(request_epoch, cx);
                         });
                     }
                 }

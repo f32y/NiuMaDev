@@ -85,8 +85,10 @@ pub(super) struct ActiveChatHarness {
     pub(super) blobs: Arc<BlobStore>,
     pub(super) workspace: WorkspaceConfig,
     pub(super) record: ChatRecord,
-    pub(super) initial_items: Vec<TranscriptItem>,
+    pub(super) seed_items: Vec<TranscriptItem>,
+    pub(super) initial_window: Option<InitialTranscriptWindow>,
     pub(super) initial_slots: ViewSlots,
+    pub(super) capabilities: ClientCapabilities,
     pub(super) client: Option<SharedAgentClient>,
     pub(super) events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
     pub(super) publisher_config: ViewPublisherConfig,
@@ -119,11 +121,13 @@ impl ActiveChatHarness {
             blobs,
             workspace,
             record,
-            initial_items: Vec::new(),
+            seed_items: Vec::new(),
+            initial_window: None,
             initial_slots: ViewSlots {
                 phase: ChatPhase::Ready,
                 ..ViewSlots::default()
             },
+            capabilities: ClientCapabilities::default(),
             client: None,
             events_rx: None,
             publisher_config: ViewPublisherConfig::default(),
@@ -160,7 +164,31 @@ impl ActiveChatHarness {
     }
 
     pub(super) fn with_initial_items(mut self, items: Vec<TranscriptItem>) -> Self {
-        self.initial_items = items;
+        self.seed_items = items;
+        self.initial_window = None;
+        self
+    }
+
+    pub(super) fn with_persisted_tail(
+        mut self,
+        all_items: Vec<TranscriptItem>,
+        first_seq: usize,
+    ) -> Self {
+        let total_items = all_items.len();
+        let tail_items = all_items[first_seq..].to_vec();
+        self.seed_items = all_items;
+
+        self.initial_window = Some(InitialTranscriptWindow::PersistedTail {
+            first_seq,
+            total_items,
+            items: tail_items,
+        });
+
+        self
+    }
+
+    pub(super) fn with_capabilities(mut self, capabilities: ClientCapabilities) -> Self {
+        self.capabilities = capabilities;
         self
     }
 
@@ -218,7 +246,7 @@ impl ActiveChatHarness {
         let ws = self.workspace.clone();
         let rec = self.record.clone();
         let chat_id = rec.chat_id.clone();
-        let items = self.initial_items.clone();
+        let items = self.seed_items.clone();
 
         self.db
             .write(move |db| {
@@ -242,11 +270,18 @@ impl ActiveChatHarness {
         WorkspaceConfig,
         ActiveChatInit,
     ) {
+        let initial_window = match self.initial_window {
+            Some(window) => window,
+            None if self.seed_items.is_empty() => InitialTranscriptWindow::Empty,
+            None if self.seed_db => InitialTranscriptWindow::PersistedComplete(self.seed_items),
+            None => InitialTranscriptWindow::CompleteUnpersisted(self.seed_items),
+        };
+
         let init = ActiveChatInit {
             record: self.record,
-            initial_items: self.initial_items,
+            initial_window,
             initial_slots: self.initial_slots,
-            capabilities: ClientCapabilities::default(),
+            capabilities: self.capabilities,
             client: self.client,
             events_rx: self.events_rx,
             publisher_config: self.publisher_config,

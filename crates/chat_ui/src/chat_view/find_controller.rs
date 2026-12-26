@@ -237,7 +237,7 @@ impl ChatView {
                 chat_id: self.chat_id.clone(),
                 query: self.find.query.clone(),
                 case_sensitive: self.find.case_sensitive,
-                before_index: self.transcript.cursor.start_index,
+                before_index: self.transcript.window.first_seq(),
             });
 
             cx.notify();
@@ -828,7 +828,7 @@ impl ChatView {
             chat_id: self.chat_id.clone(),
             query: self.find.query.clone(),
             case_sensitive: self.find.case_sensitive,
-            before_index: self.transcript.cursor.start_index,
+            before_index: self.transcript.window.first_seq(),
         });
     }
 }

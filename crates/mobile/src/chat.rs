@@ -16,7 +16,8 @@ use nmd_remote_core::protocol::{
     RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent,
 };
 use nmd_remote_core::{
-    ChatViewReplica, DiffPayloadError, GroupedRow, PatchApplyOutcome, compute_diff_payload_json,
+    ChatViewReplica, DiffPayloadError, GroupedRow, PagePrependRequest, PatchApplyOutcome,
+    PrependOutcome, PrependRejectReason, TranscriptStreamKey, compute_diff_payload_json,
     group_replica_rows, render_chat_payload_json,
 };
 use parking_lot::Mutex;
@@ -164,17 +165,34 @@ fn spawn_session_event_loop<H, Init, InitFut, OnEv, OnEvFut, OnLag, OnLagFut>(
     });
 }
 
+struct LoadingPageGuard<'a>(&'a AtomicBool);
+
+impl Drop for LoadingPageGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn prepend_older_page_into(
     base: &SessionBase,
     command: RemoteCommand,
-    apply_page: impl FnOnce(ChatSnapshot),
+    apply_page: impl FnOnce(ChatSnapshot) -> PrependOutcome,
     notify: impl FnOnce(),
 ) -> Result<bool, MobileError> {
     let page: ChatSnapshot = base.request_decoded(command)?;
-    let loaded = !page.items.is_empty();
-    apply_page(page);
-    notify();
-    Ok(loaded)
+    let outcome = apply_page(page);
+
+    match outcome {
+        PrependOutcome::Prepended { inserted_count, .. } => {
+            notify();
+            Ok(inserted_count > 0)
+        }
+        PrependOutcome::ReachedStart => {
+            notify();
+            Ok(false)
+        }
+        PrependOutcome::Rejected(_) => Ok(false),
+    }
 }
 
 struct ChatState {
@@ -189,6 +207,7 @@ struct ChatState {
 pub struct ChatSessionHandle {
     base: SessionBase,
     state: Mutex<ChatState>,
+    loading_older_page: AtomicBool,
     dirty: Arc<AtomicBool>,
     dirty_notify: Arc<Notify>,
 }
@@ -214,6 +233,7 @@ impl ChatSessionHandle {
                 is_loading: true,
                 error_message: None,
             }),
+            loading_older_page: AtomicBool::new(false),
             dirty: Arc::new(AtomicBool::new(false)),
             dirty_notify: Arc::new(Notify::new()),
         });
@@ -276,21 +296,20 @@ impl ChatSessionHandle {
             {
                 match *event {
                     RemoteEvent::ChatPatch { patch } if patch.chat_id == self.base.chat_id => {
-                        let needs_resync = {
+                        let outcome = {
                             let mut st = self.state.lock();
 
-                            st.replica.as_mut().is_some_and(|replica| {
-                                matches!(
-                                    Arc::make_mut(replica).apply_patch(&patch),
-                                    PatchApplyOutcome::RevisionGap { .. }
-                                )
-                            })
+                            st.replica
+                                .as_mut()
+                                .map(|replica| Arc::make_mut(replica).apply_patch(&patch))
                         };
 
-                        if needs_resync {
-                            self.attach_live(None).await;
-                        } else {
-                            self.mark_dirty(true);
+                        match outcome {
+                            Some(PatchApplyOutcome::Applied) => self.mark_dirty(true),
+                            Some(PatchApplyOutcome::RevisionGap { .. }) => {
+                                self.attach_live(None).await;
+                            }
+                            Some(PatchApplyOutcome::StaleIgnored) | None => {}
                         }
                     }
                     RemoteEvent::ChatSnapshot { snapshot }
@@ -618,7 +637,17 @@ impl ChatSessionHandle {
     }
 
     pub fn load_older_page(&self) -> Result<bool, MobileError> {
-        let before = {
+        if self
+            .loading_older_page
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(false);
+        }
+
+        let _loading_guard = LoadingPageGuard(&self.loading_older_page);
+
+        let (request_epoch, expected_before_seq) = {
             let st = self.state.lock();
 
             let Some(replica) = &st.replica else {
@@ -628,20 +657,30 @@ impl ChatSessionHandle {
                 return Ok(false);
             }
 
-            replica.cursor().start_index as u32
+            (replica.epoch(), replica.cursor().start_index)
         };
+
+        let before_index = u32::try_from(expected_before_seq).unwrap_or(u32::MAX);
 
         prepend_older_page_into(
             &self.base,
             RemoteCommand::ChatLoadPage {
                 chat_id: self.base.chat_id.clone(),
-                before_index: before,
+                before_index,
                 page_size: Some(OLDER_PAGE_SIZE),
             },
             |page| {
-                if let Some(replica) = self.state.lock().replica.as_mut() {
-                    Arc::make_mut(replica).prepend_older_page(page);
-                }
+                let req = PagePrependRequest::from_snapshot(
+                    TranscriptStreamKey::Main(page.chat_id.clone()),
+                    request_epoch,
+                    expected_before_seq,
+                    page,
+                );
+
+                self.state.lock().replica.as_mut().map_or(
+                    PrependOutcome::Rejected(PrependRejectReason::StaleEpoch),
+                    |replica| Arc::make_mut(replica).prepend_older_page_checked(req),
+                )
             },
             || self.notify_immediate(),
         )
@@ -840,6 +879,7 @@ struct SubagentRenderPayload<'a> {
 pub struct SubagentSessionHandle {
     base: SessionBase,
     state: Mutex<SubagentState>,
+    loading_older_page: AtomicBool,
 }
 
 impl SubagentSessionHandle {
@@ -864,6 +904,7 @@ impl SubagentSessionHandle {
                 is_loading: true,
                 error_message: None,
             }),
+            loading_older_page: AtomicBool::new(false),
         });
 
         spawn_session_event_loop(
@@ -872,11 +913,20 @@ impl SubagentSessionHandle {
             shutdown_rx,
             events_rx,
             move |h| async move { h.initial_attach(subagent_id).await },
-            |h, ev| async move { h.handle_host_event(ev) },
-            |_| async {},
+            |h, ev| async move { h.handle_host_event(ev).await },
+            |h| async move {
+                if matches!(h.base.client.state(), HostConnectionState::Online { .. }) {
+                    h.resync_snapshot().await;
+                }
+            },
         );
 
         handle
+    }
+
+    async fn resync_snapshot(&self) {
+        let subagent_id = self.state.lock().subagent_id.clone();
+        self.initial_attach(subagent_id).await;
     }
 
     async fn initial_attach(&self, subagent_id: SubagentId) {
@@ -895,7 +945,10 @@ impl SubagentSessionHandle {
                 .map_err(|err| RemoteTransportError::Core(err.into()))
         }) {
             Ok(snap) => {
-                let next_replica = Arc::new(ChatViewReplica::from_snapshot(snap.view));
+                let next_replica = Arc::new(ChatViewReplica::from_subagent_snapshot(
+                    snap.subagent_id.clone(),
+                    snap.view,
+                ));
 
                 let previous = {
                     let mut st = self.state.lock();
@@ -920,56 +973,91 @@ impl SubagentSessionHandle {
         self.base.observer.changed();
     }
 
-    fn handle_host_event(&self, event: ClientHostEvent) {
-        let ClientHostEvent::RemoteEvent { host_id, event } = event else {
-            return;
-        };
-        if host_id.as_str() != self.base.host_id {
-            return;
-        }
-
-        let mut changed = false;
-
-        match *event {
-            RemoteEvent::SubagentPatch {
-                chat_id,
-                subagent_id,
-                patch,
-            } if chat_id == self.base.chat_id => {
-                let mut st = self.state.lock();
-
-                if st.subagent_id == subagent_id
-                    && let Some(replica) = st.replica.as_mut()
-                {
-                    let _ = Arc::make_mut(replica).apply_patch(&patch);
-                    changed = true;
-                }
-            }
-            RemoteEvent::SubagentSummaryUpdated { chat_id, summary }
-                if chat_id == self.base.chat_id =>
+    async fn handle_host_event(&self, event: ClientHostEvent) {
+        match event {
+            ClientHostEvent::StateChanged { host_id, state }
+                if host_id.as_str() == self.base.host_id =>
             {
-                let mut st = self.state.lock();
-                if st.subagent_id == summary.subagent_id {
-                    st.summary = Some(*summary);
-                    changed = true;
+                if matches!(state, HostConnectionState::Online { .. }) {
+                    self.resync_snapshot().await;
                 }
             }
-            RemoteEvent::SubagentRebound {
-                chat_id,
-                old_id,
-                new_id,
-            } if chat_id == self.base.chat_id => {
-                let mut st = self.state.lock();
-                if st.subagent_id == old_id {
-                    st.subagent_id = new_id;
-                    changed = true;
+            ClientHostEvent::RemoteEvent { host_id, event }
+                if host_id.as_str() == self.base.host_id =>
+            {
+                match *event {
+                    RemoteEvent::SubagentPatch {
+                        chat_id,
+                        subagent_id,
+                        patch,
+                    } if chat_id == self.base.chat_id => {
+                        let outcome = {
+                            let mut st = self.state.lock();
+
+                            if st.subagent_id == subagent_id {
+                                st.replica
+                                    .as_mut()
+                                    .map(|replica| Arc::make_mut(replica).apply_patch(&patch))
+                            } else {
+                                None
+                            }
+                        };
+
+                        match outcome {
+                            Some(PatchApplyOutcome::Applied) => self.base.observer.changed(),
+                            Some(PatchApplyOutcome::RevisionGap { .. }) => {
+                                self.resync_snapshot().await;
+                            }
+                            Some(PatchApplyOutcome::StaleIgnored) | None => {}
+                        }
+                    }
+                    RemoteEvent::SubagentSummaryUpdated { chat_id, summary }
+                        if chat_id == self.base.chat_id =>
+                    {
+                        let changed = {
+                            let mut st = self.state.lock();
+
+                            if st.subagent_id == summary.subagent_id {
+                                st.summary = Some(*summary);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+
+                        if changed {
+                            self.base.observer.changed();
+                        }
+                    }
+                    RemoteEvent::SubagentRebound {
+                        chat_id,
+                        old_id,
+                        new_id,
+                    } if chat_id == self.base.chat_id => {
+                        let changed = {
+                            let mut st = self.state.lock();
+
+                            if st.subagent_id == old_id {
+                                st.subagent_id = new_id.clone();
+
+                                if let Some(replica) = st.replica.as_mut() {
+                                    Arc::make_mut(replica).rebind_subagent(&old_id, new_id);
+                                }
+
+                                true
+                            } else {
+                                false
+                            }
+                        };
+
+                        if changed {
+                            self.base.observer.changed();
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => {}
-        }
-
-        if changed {
-            self.base.observer.changed();
         }
     }
 }
@@ -1008,7 +1096,17 @@ impl SubagentSessionHandle {
     }
 
     pub fn load_older_page(&self) -> Result<bool, MobileError> {
-        let (sub_id, before) = {
+        if self
+            .loading_older_page
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(false);
+        }
+
+        let _loading_guard = LoadingPageGuard(&self.loading_older_page);
+
+        let (sub_id, request_epoch, expected_before_seq) = {
             let st = self.state.lock();
 
             let Some(replica) = &st.replica else {
@@ -1018,21 +1116,41 @@ impl SubagentSessionHandle {
                 return Ok(false);
             }
 
-            (st.subagent_id.clone(), replica.cursor().start_index as u32)
+            (
+                st.subagent_id.clone(),
+                replica.epoch(),
+                replica.cursor().start_index,
+            )
         };
+
+        let before_index = u32::try_from(expected_before_seq).unwrap_or(u32::MAX);
+        let requested_sub_id = sub_id.clone();
 
         prepend_older_page_into(
             &self.base,
             RemoteCommand::SubagentLoadPage {
                 chat_id: self.base.chat_id.clone(),
                 subagent_id: sub_id,
-                before_index: before,
+                before_index,
                 page_size: Some(OLDER_PAGE_SIZE),
             },
             |page| {
-                if let Some(replica) = self.state.lock().replica.as_mut() {
-                    Arc::make_mut(replica).prepend_older_page(page);
-                }
+                let stream = TranscriptStreamKey::Subagent {
+                    chat_id: page.chat_id.clone(),
+                    subagent_id: requested_sub_id,
+                };
+
+                let req = PagePrependRequest::from_snapshot(
+                    stream,
+                    request_epoch,
+                    expected_before_seq,
+                    page,
+                );
+
+                self.state.lock().replica.as_mut().map_or(
+                    PrependOutcome::Rejected(PrependRejectReason::StaleEpoch),
+                    |replica| Arc::make_mut(replica).prepend_older_page_checked(req),
+                )
             },
             || self.base.observer.changed(),
         )

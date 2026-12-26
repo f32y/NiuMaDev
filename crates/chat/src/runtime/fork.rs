@@ -10,7 +10,7 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch, TranscriptSliceFilter};
-use nmd_storage::{DbWrite, StorageError};
+use nmd_storage::{DbWrite, StorageError, TranscriptStorageTarget};
 use uuid::Uuid;
 
 use super::{ChatRuntime, ForkChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest};
@@ -68,7 +68,12 @@ impl ChatRuntime {
                     return Ok(false);
                 }
 
-                let tail = db.get_transcript_tail(&source_chat_id, 1)?;
+                let tail = db.load_transcript_page(
+                    TranscriptStorageTarget::Main(&source_chat_id),
+                    None,
+                    1,
+                )?;
+
                 Ok(tail.total_items == expected_total
                     && tail.items.last().map(|item| item.id().as_str())
                         == expected_last_id.as_deref())
@@ -290,16 +295,16 @@ fn fork_local_chat_in_db_with_options(
     let target_chat_kind = options.target_chat_type.unwrap_or(source.chat_type);
     let total_items = db
         .read()
-        .get_transcript_tail(source_chat_id, 1)?
+        .load_transcript_page(TranscriptStorageTarget::Main(source_chat_id), None, 1)?
         .total_items;
 
     let (slice_items, copy_max_seq, is_truncated) = if let Some(max_seq) = options.max_seq_inclusive
     {
         let max_seq_i64 = max_seq as i64;
 
-        let page = db.read().get_transcript_page_before(
-            source_chat_id,
-            max_seq_i64.saturating_add(1),
+        let page = db.read().load_transcript_page(
+            TranscriptStorageTarget::Main(source_chat_id),
+            Some(max_seq_i64.saturating_add(1)),
             MAX_HYDRATED_TRANSCRIPT_ITEMS,
         )?;
 

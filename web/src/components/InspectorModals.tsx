@@ -17,6 +17,7 @@ export function InspectorModals() {
   const htmlPreview = useAppStore((s) => s.htmlPreview);
   const closeHtmlPreview = useAppStore((s) => s.closeHtmlPreview);
   const subagentDrawer = useAppStore((s) => s.subagentDrawer);
+  const loadOlderSubagentPage = useAppStore((s) => s.loadOlderSubagentPage);
   const stopSubagent = useAppStore((s) => s.stopSubagent);
   const closeSubagent = useAppStore((s) => s.closeSubagent);
   const bgTaskDrawer = useAppStore((s) => s.bgTaskDrawer);
@@ -240,6 +241,22 @@ export function InspectorModals() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {subagentDrawer.hasOlder && !subagentDrawer.isLoading && !subagentDrawer.error && (
+                <div className="flex justify-center pb-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadOlderSubagentPage()}
+                    className="rounded-full px-4 py-1.5 text-xs font-medium border cursor-pointer"
+                    style={{
+                      background: "var(--nmd-card)",
+                      borderColor: "var(--nmd-rule)",
+                      color: "var(--nmd-secondary)",
+                    }}
+                  >
+                    {t(locale, "loadOlder")}
+                  </button>
+                </div>
+              )}
               {subagentDrawer.isLoading ? (
                 <div className="flex justify-center py-8">
                   <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--nmd-accent)" }} />

@@ -6,14 +6,15 @@ use std::fmt::Write as _;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
-use nmd_base::id::DeviceId;
+use nmd_base::id::{DeviceId, SubagentId};
 use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
 use nmd_remote_core::protocol::{RemoteClientHello, RemoteRelayHint};
 use nmd_remote_core::{
     ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeviceKey,
-    EncryptedFrameCodec, FrameType, PairingUri, PatchApplyOutcome, compute_diff_payload_json,
-    decode_public_key_b64, encode_public_key_b64, format_grouped_device_id, open_push_payload,
-    render_chat_payload_json, render_subagent_rows_json,
+    EncryptedFrameCodec, FrameType, PagePrependRequest, PairingUri, PatchApplyOutcome,
+    PrependOutcome, TranscriptStreamKey, compute_diff_payload_json, decode_public_key_b64,
+    encode_public_key_b64, format_grouped_device_id, open_push_payload, render_chat_payload_json,
+    render_subagent_rows_json,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -383,6 +384,34 @@ impl WasmTransport {
     }
 }
 
+fn prepend_older_page_checked_inner(
+    replica: &mut ChatViewReplica,
+    page_json: &str,
+    request_epoch: u64,
+    expected_before_seq: usize,
+) -> Result<String, String> {
+    let page: ChatSnapshot =
+        serde_json::from_str(page_json).map_err(|err| format!("invalid page snapshot: {err}"))?;
+
+    let stream = match replica.stream_key() {
+        TranscriptStreamKey::Main(_) => TranscriptStreamKey::Main(page.chat_id.clone()),
+        TranscriptStreamKey::Subagent { subagent_id, .. } => TranscriptStreamKey::Subagent {
+            chat_id: page.chat_id.clone(),
+            subagent_id: subagent_id.clone(),
+        },
+    };
+
+    let req = PagePrependRequest::from_snapshot(stream, request_epoch, expected_before_seq, page);
+
+    let status = match replica.prepend_older_page_checked(req) {
+        PrependOutcome::Prepended { .. } => "prepended",
+        PrependOutcome::ReachedStart => "reached_start",
+        PrependOutcome::Rejected(_) => "rejected",
+    };
+
+    Ok(status.to_string())
+}
+
 /// Client-side windowed chat/subagent replica producing grouped render payloads identical to iOS.
 #[wasm_bindgen]
 pub struct WasmChatReplica {
@@ -400,9 +429,27 @@ impl WasmChatReplica {
         })
     }
 
+    #[wasm_bindgen(js_name = fromSubagentSnapshotJson)]
+    pub fn from_subagent_snapshot_json(subagent_id: &str, json: &str) -> Result<Self, JsValue> {
+        let snapshot: ChatSnapshot =
+            serde_json::from_str(json).map_err(|err| js_err(format!("invalid snapshot: {err}")))?;
+
+        Ok(Self {
+            replica: ChatViewReplica::from_subagent_snapshot(
+                SubagentId::from(subagent_id),
+                snapshot,
+            ),
+        })
+    }
+
     #[wasm_bindgen]
     pub fn revision(&self) -> f64 {
         self.replica.revision() as f64
+    }
+
+    #[wasm_bindgen]
+    pub fn epoch(&self) -> f64 {
+        self.replica.epoch() as f64
     }
 
     #[wasm_bindgen(js_name = startIndex)]
@@ -413,6 +460,12 @@ impl WasmChatReplica {
     #[wasm_bindgen(js_name = hasOlderItems)]
     pub fn has_older_items(&self) -> bool {
         self.replica.has_older_items()
+    }
+
+    #[wasm_bindgen(js_name = rebindSubagent)]
+    pub fn rebind_subagent(&mut self, from: &str, to: &str) -> bool {
+        self.replica
+            .rebind_subagent(&SubagentId::from(from), SubagentId::from(to))
     }
 
     /// Applies an incremental `ChatPatch` JSON and returns `"applied"`, `"stale"`, or `"gap"`.
@@ -434,14 +487,34 @@ impl WasmChatReplica {
     pub fn prepend_older_page_json(&mut self, page_json: &str) -> Result<bool, JsValue> {
         let page: ChatSnapshot = serde_json::from_str(page_json)
             .map_err(|err| js_err(format!("invalid page snapshot: {err}")))?;
-        let loaded = !page.items.is_empty();
-        self.replica.prepend_older_page(page);
-        Ok(loaded)
+        Ok(self.replica.prepend_older_page(page))
+    }
+
+    /// Validates epoch, cursor, and contiguity before prepending an older page JSON.
+    /// Returns `"prepended"`, `"reached_start"`, or `"rejected"`.
+    #[wasm_bindgen(js_name = prependOlderPageCheckedJson)]
+    pub fn prepend_older_page_checked_json(
+        &mut self,
+        page_json: &str,
+        request_epoch: f64,
+        expected_before_seq: u32,
+    ) -> Result<String, JsValue> {
+        if !request_epoch.is_finite() || request_epoch < 0.0 {
+            return Err(js_err("requestEpoch must be a non-negative finite number"));
+        }
+
+        prepend_older_page_checked_inner(
+            &mut self.replica,
+            page_json,
+            request_epoch as u64,
+            expected_before_seq as usize,
+        )
+        .map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = snapshotJson)]
     pub fn snapshot_json(&self) -> Result<String, JsValue> {
-        serde_json::to_string(self.replica.snapshot()).map_err(js_err)
+        serde_json::to_string(&self.replica.snapshot()).map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = renderPayloadJson)]
@@ -452,7 +525,7 @@ impl WasmChatReplica {
         error_message: Option<String>,
     ) -> String {
         render_chat_payload_json(
-            self.replica.snapshot().chat_id.as_str(),
+            self.replica.chat_id().as_str(),
             Some(&self.replica),
             is_hibernated_preview,
             is_loading,
@@ -595,5 +668,95 @@ mod tests {
 
         assert_eq!(val["hostId"], host_key.device_id().as_str());
         assert_eq!(val["lanWtCertHashes"][0], uri.lan_wt_cert_hashes[0]);
+    }
+
+    #[test]
+    fn checked_page_prepend_reports_prepended_reached_start_and_rejected() {
+        use nmd_base::id::{ChatId, TranscriptItemId};
+        use nmd_protocol::chat::{AssistantMessageItem, TranscriptItem, ViewCursor, ViewSlots};
+
+        let make_item = |id: &str, text: &str| {
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from(id),
+                turn: 1,
+                text: text.to_string(),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 100,
+            }))
+        };
+
+        let mut replica = ChatViewReplica::from_subagent_snapshot(
+            SubagentId::from("sub-prov"),
+            ChatSnapshot {
+                chat_id: ChatId::from("chat-1"),
+                cursor: ViewCursor {
+                    revision: 4,
+                    start_index: 3,
+                    end_index: 4,
+                    total_items: 4,
+                },
+                items: vec![make_item("m-3", "three")],
+                slots: ViewSlots::default(),
+            },
+        );
+
+        let page = ChatSnapshot {
+            chat_id: ChatId::from("chat-1"),
+            cursor: ViewCursor {
+                revision: 4,
+                start_index: 2,
+                end_index: 3,
+                total_items: 4,
+            },
+            items: vec![make_item("m-2", "two")],
+            slots: ViewSlots::default(),
+        };
+        let page_json = serde_json::to_string(&page).unwrap();
+
+        // Stale epoch is rejected.
+        assert_eq!(
+            prepend_older_page_checked_inner(&mut replica, &page_json, 99, 3).unwrap(),
+            "rejected"
+        );
+        // Cursor mismatch is rejected.
+        assert_eq!(
+            prepend_older_page_checked_inner(&mut replica, &page_json, 0, 2).unwrap(),
+            "rejected"
+        );
+        // Matching epoch and cursor prepends cleanly.
+        assert_eq!(
+            prepend_older_page_checked_inner(&mut replica, &page_json, 0, 3).unwrap(),
+            "prepended"
+        );
+        assert_eq!(replica.cursor().start_index, 2);
+
+        // Rebind bumps epoch so prior epoch pages are rejected.
+        assert!(replica.rebind_subagent(&SubagentId::from("sub-prov"), SubagentId::from("sub-1")));
+        assert_eq!(replica.epoch(), 1);
+
+        let empty_start = ChatSnapshot {
+            chat_id: ChatId::from("chat-1"),
+            cursor: ViewCursor {
+                revision: 4,
+                start_index: 0,
+                end_index: 0,
+                total_items: 4,
+            },
+            items: Vec::new(),
+            slots: ViewSlots::default(),
+        };
+        let empty_start_json = serde_json::to_string(&empty_start).unwrap();
+
+        assert_eq!(
+            prepend_older_page_checked_inner(&mut replica, &empty_start_json, 0, 2).unwrap(),
+            "rejected"
+        );
+        assert_eq!(
+            prepend_older_page_checked_inner(&mut replica, &empty_start_json, 1, 2).unwrap(),
+            "reached_start"
+        );
+        assert!(!replica.has_older_items());
     }
 }

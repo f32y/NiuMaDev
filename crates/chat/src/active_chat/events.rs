@@ -27,6 +27,7 @@ use crate::agent_client::{
     normalize_chat_title,
 };
 use crate::mcp_approvals::{find_native_mcp_allow_option_id, inject_client_mcp_permission_options};
+use crate::subagent_coordinator::SubagentRehydration;
 use crate::time::now_ms;
 use crate::transcript_reducer::ReducerOutcome;
 
@@ -70,7 +71,7 @@ impl ActiveChat {
         }
 
         let persisted_images = self.persist_event_images(&mut event).await;
-        let rehydrated_subagent_items = self.prepare_subagent_event_rehydration(&event).await;
+        let subagent_rehydration = self.prepare_subagent_event_rehydration(&event).await;
 
         let mut effects = EventEffects::default();
         let mut pending_evicted_subagents = Vec::new();
@@ -90,7 +91,7 @@ impl ActiveChat {
                 &self.chat_id,
                 event,
                 persisted_images,
-                rehydrated_subagent_items,
+                subagent_rehydration,
                 now,
                 &mut effects,
             );
@@ -179,10 +180,7 @@ impl ActiveChat {
             .unwrap_or_default()
     }
 
-    async fn prepare_subagent_event_rehydration(
-        &self,
-        event: &ClientEvent,
-    ) -> Option<Vec<TranscriptItem>> {
+    async fn prepare_subagent_event_rehydration(&self, event: &ClientEvent) -> SubagentRehydration {
         match event {
             ClientEvent::SubagentUpserted(delta)
                 if delta
@@ -190,11 +188,11 @@ impl ActiveChat {
                     .as_deref()
                     .is_some_and(|prompt| !prompt.trim().is_empty()) =>
             {
-                self.rehydrate_subagent_items_if_needed(&delta.subagent_id, true)
+                self.rehydrate_subagent_window_if_needed(&delta.subagent_id, true)
                     .await
             }
             ClientEvent::SubagentTranscript { subagent_id, .. } => {
-                self.rehydrate_subagent_items_if_needed(subagent_id, false)
+                self.rehydrate_subagent_window_if_needed(subagent_id, false)
                     .await
             }
             ClientEvent::SubagentRebound {
@@ -203,9 +201,9 @@ impl ActiveChat {
             } => {
                 self.prepare_db_for_subagent_rebind(from_subagent_id, to_subagent_id)
                     .await;
-                None
+                SubagentRehydration::NotNeeded
             }
-            _ => None,
+            _ => SubagentRehydration::NotNeeded,
         }
     }
 
@@ -248,7 +246,7 @@ fn dispatch_client_event(
     chat_id: &ChatId,
     event: ClientEvent,
     persisted_images: Vec<BlobRef>,
-    rehydrated_subagent_items: Option<Vec<TranscriptItem>>,
+    subagent_rehydration: SubagentRehydration,
     now: u64,
     effects: &mut EventEffects,
 ) {
@@ -284,7 +282,7 @@ fn dispatch_client_event(
                 core,
                 event,
                 persisted_images,
-                rehydrated_subagent_items,
+                subagent_rehydration,
                 now,
                 effects,
             );
@@ -559,7 +557,7 @@ fn apply_subagent_and_bg_event(
     core: &mut ChatCore,
     event: ClientEvent,
     persisted_images: Vec<BlobRef>,
-    rehydrated_subagent_items: Option<Vec<TranscriptItem>>,
+    subagent_rehydration: SubagentRehydration,
     now: u64,
     effects: &mut EventEffects,
 ) {
@@ -573,7 +571,7 @@ fn apply_subagent_and_bg_event(
                 subagents,
                 ..
             } = core;
-            subagents.upsert(delta, main_turn, now, publisher, rehydrated_subagent_items);
+            subagents.upsert(delta, main_turn, now, publisher, subagent_rehydration);
 
             core.sync_metrics_external_wait(now);
             effects.reactive_settle_action = core.note_background_work_updated();
@@ -602,7 +600,7 @@ fn apply_subagent_and_bg_event(
                 main_turn,
                 now,
                 publisher,
-                rehydrated_subagent_items,
+                subagent_rehydration,
             );
 
             effects.schedule_coalesced_flush = true;

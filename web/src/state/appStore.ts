@@ -234,6 +234,7 @@ interface AppStoreState {
   openHtmlPreview: (hostId: string, renderId: string, title?: string) => Promise<void>;
   closeHtmlPreview: () => void;
   openSubagent: (hostId: string, chatId: string, subagentId: string) => Promise<void>;
+  loadOlderSubagentPage: () => Promise<void>;
   stopSubagent: () => Promise<void>;
   closeSubagent: () => void;
   openBgTask: (hostId: string, chatId: string, taskId: string) => Promise<void>;
@@ -245,18 +246,123 @@ interface AppStoreState {
   clearToast: () => void;
 }
 
+type StoreSet = (fn: (s: AppStoreState) => Partial<AppStoreState>) => void;
+type StoreGet = () => AppStoreState;
+
+type WasmChatReplicaExt = WasmChatReplica & {
+  epoch?: () => number;
+  rebindSubagent?: (from: string, to: string) => boolean;
+  prependOlderPageCheckedJson?: (
+    pageJson: string,
+    requestEpoch: number,
+    expectedBeforeSeq: number,
+  ) => string;
+};
+
+type WasmChatReplicaCtorExt = typeof WasmChatReplica & {
+  fromSubagentSnapshotJson?: (subagentId: string, json: string) => WasmChatReplica;
+};
+
 // Active WASM replicas live outside Zustand state to prevent immer/serialization overhead.
 let activeChatReplica: WasmChatReplica | null = null;
 let activeChatHibernated = false;
 let activeChatRaf: number | null = null;
+let chatSelectionGeneration = 0;
+let olderChatLoadInFlight: number | null = null;
+let chatGapResyncInFlight: { generation: number; promise: Promise<void> } | null = null;
+
 let activeSubagentReplica: WasmChatReplica | null = null;
+let subagentGeneration = 0;
+let olderSubagentLoadInFlight: number | null = null;
+let subagentReattachInFlight: { generation: number; promise: Promise<void> } | null = null;
+
+let nextLoadToken = 0;
 let bgIdleDetachTimer: ReturnType<typeof setTimeout> | null = null;
 let swMessageBound = false;
 const notifiedNeedsYouIds = new Set<string>();
 
+function readStorageItem(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function createSubagentReplica(subagentId: string, snapshotJson: string): WasmChatReplica {
+  const ctor = WasmChatReplica as WasmChatReplicaCtorExt;
+  if (typeof ctor.fromSubagentSnapshotJson === "function") {
+    return ctor.fromSubagentSnapshotJson(subagentId, snapshotJson);
+  }
+  return WasmChatReplica.fromSnapshotJson(snapshotJson);
+}
+
+function replicaEpoch(replica: WasmChatReplica): number {
+  const ext = replica as WasmChatReplicaExt;
+  return typeof ext.epoch === "function" ? ext.epoch() : 0;
+}
+
+function rebindSubagentReplica(replica: WasmChatReplica, from: string, to: string): boolean {
+  const ext = replica as WasmChatReplicaExt;
+  return typeof ext.rebindSubagent === "function" ? ext.rebindSubagent(from, to) : false;
+}
+
+function prependOlderPageChecked(
+  replica: WasmChatReplica,
+  pageJson: string,
+  requestEpoch: number,
+  expectedBeforeSeq: number,
+): "prepended" | "reached_start" | "rejected" {
+  const ext = replica as WasmChatReplicaExt;
+  if (typeof ext.prependOlderPageCheckedJson === "function") {
+    const result = ext.prependOlderPageCheckedJson(pageJson, requestEpoch, expectedBeforeSeq);
+    if (result === "prepended" || result === "reached_start") {
+      return result;
+    }
+    return "rejected";
+  }
+
+  if (replica.startIndex() !== expectedBeforeSeq) {
+    return "rejected";
+  }
+  const loaded = replica.prependOlderPageJson(pageJson);
+  if (loaded) {
+    return "prepended";
+  }
+  return replica.hasOlderItems() ? "rejected" : "reached_start";
+}
+
+function isChatSelected(state: AppStoreState, hostId: string, chatId: string): boolean {
+  return state.selectedChat?.hostId === hostId && state.selectedChat?.chatId === chatId;
+}
+
+function isSubagentDrawerOpen(
+  state: AppStoreState,
+  hostId: string,
+  chatId: string,
+  subagentId: string,
+): boolean {
+  const drawer = state.subagentDrawer;
+  return (
+    drawer !== null &&
+    drawer.hostId === hostId &&
+    drawer.chatId === chatId &&
+    drawer.subagentId === subagentId
+  );
+}
+
+function cancelActiveChatRaf(): void {
+  if (activeChatRaf !== null) {
+    if (typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(activeChatRaf);
+    }
+    activeChatRaf = null;
+  }
+}
+
 function loadSavedPushKinds(): RemotePushType[] {
   try {
-    const raw = localStorage.getItem("nmd:webpush-kinds");
+    const raw = readStorageItem("nmd:webpush-kinds");
     if (!raw) return [...ALL_REMOTE_PUSH_KINDS];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [...ALL_REMOTE_PUSH_KINDS];
@@ -288,12 +394,12 @@ function extractHashDeepLinkChat(): ActiveChatSelection | null {
 }
 
 function loadSavedTheme(): ThemeMode {
-  const raw = localStorage.getItem("nmd:theme");
+  const raw = readStorageItem("nmd:theme");
   return raw === "light" || raw === "dark" || raw === "system" ? raw : "system";
 }
 
 function loadSavedNetworkPref(): NetworkPreference {
-  const raw = localStorage.getItem("nmd:netpref");
+  const raw = readStorageItem("nmd:netpref");
   return raw === "lan_only" || raw === "relay_only" || raw === "auto" ? raw : "auto";
 }
 
@@ -313,13 +419,22 @@ function extractHashPairingUri(): string | null {
   return fullUrl;
 }
 
-function scheduleChatRenderFlush(set: (fn: (s: AppStoreState) => Partial<AppStoreState>) => void): void {
+function scheduleChatRenderFlush(set: StoreSet): void {
   if (activeChatRaf !== null) return;
+
+  const scheduledGeneration = chatSelectionGeneration;
+  const scheduledReplica = activeChatReplica;
 
   activeChatRaf = requestAnimationFrame(() => {
     activeChatRaf = null;
 
-    if (!activeChatReplica) return;
+    if (
+      scheduledGeneration !== chatSelectionGeneration ||
+      !activeChatReplica ||
+      activeChatReplica !== scheduledReplica
+    ) {
+      return;
+    }
 
     const json = activeChatReplica.renderPayloadJson(activeChatHibernated, false, undefined);
     const parsed = JSON.parse(json) as ChatRenderPayload;
@@ -387,8 +502,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   locale: detectDefaultLocale(),
   theme: loadSavedTheme(),
   globalNetworkPref: loadSavedNetworkPref(),
-  notificationsEnabled: localStorage.getItem("nmd:notify") === "1",
-  webPushEnabled: localStorage.getItem("nmd:webpush") === "1",
+  notificationsEnabled: readStorageItem("nmd:notify") === "1",
+  webPushEnabled: readStorageItem("nmd:webpush") === "1",
   webPushBusy: false,
   webPushKinds: loadSavedPushKinds(),
   lnaPermission: "unsupported",
@@ -437,11 +552,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               void get().syncWebPushForHost(hostId);
             }
 
-            // Seamlessly re-attach active chat on reconnect or Relay -> LAN upgrade.
+            // Re-attach active chat on reconnect or Relay -> LAN upgrade.
             const sel = get().selectedChat;
             if (sel && sel.hostId === hostId && !activeChatHibernated) {
               const rev = activeChatReplica ? activeChatReplica.revision() : undefined;
-              void attachLiveChat(hostId, sel.chatId, rev, set, get);
+              void attachLiveChat(hostId, sel.chatId, rev, chatSelectionGeneration, set, get);
+            }
+
+            const drawer = get().subagentDrawer;
+            if (drawer && drawer.hostId === hostId) {
+              void triggerSubagentResync(
+                drawer.hostId,
+                drawer.chatId,
+                drawer.subagentId,
+                subagentGeneration,
+                set,
+                get,
+              );
             }
           }
         },
@@ -481,7 +608,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       Boolean(existingPushSub) &&
       typeof Notification !== "undefined" &&
       Notification.permission === "granted" &&
-      localStorage.getItem("nmd:webpush") !== "0";
+      readStorageItem("nmd:webpush") !== "0";
 
     set({
       initialized: true,
@@ -532,7 +659,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const sel = get().selectedChat;
         if (sel && !activeChatHibernated && get().hostStates[sel.hostId]?.status === "online") {
           const rev = activeChatReplica ? activeChatReplica.revision() : undefined;
-          void attachLiveChat(sel.hostId, sel.chatId, rev, set, get);
+          void attachLiveChat(sel.hostId, sel.chatId, rev, chatSelectionGeneration, set, get);
         }
       }
     });
@@ -559,8 +686,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setGuestMode: async (enabled) => {
     remoteManager.shutdownAll();
+    chatSelectionGeneration += 1;
+    olderChatLoadInFlight = null;
+    chatGapResyncInFlight = null;
+    cancelActiveChatRaf();
     activeChatReplica?.free();
     activeChatReplica = null;
+
+    subagentGeneration += 1;
+    olderSubagentLoadInFlight = null;
+    subagentReattachInFlight = null;
+    activeSubagentReplica?.free();
+    activeSubagentReplica = null;
+
     set({
       initialized: false,
       guestMode: enabled,
@@ -569,6 +707,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       hostData: {},
       selectedChat: null,
       chatRender: null,
+      subagentDrawer: null,
     });
     await get().bootstrap();
   },
@@ -868,8 +1007,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const clearSel = s.selectedChat?.hostId === hostId;
       if (clearSel) {
+        chatSelectionGeneration += 1;
+        olderChatLoadInFlight = null;
+        chatGapResyncInFlight = null;
+        cancelActiveChatRaf();
         activeChatReplica?.free();
         activeChatReplica = null;
+      }
+
+      const clearSubagent = s.subagentDrawer?.hostId === hostId;
+      if (clearSubagent) {
+        subagentGeneration += 1;
+        olderSubagentLoadInFlight = null;
+        subagentReattachInFlight = null;
+        activeSubagentReplica?.free();
+        activeSubagentReplica = null;
       }
 
       return {
@@ -878,6 +1030,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         hostData: nextData,
         selectedChat: clearSel ? null : s.selectedChat,
         chatRender: clearSel ? null : s.chatRender,
+        subagentDrawer: clearSubagent ? null : s.subagentDrawer,
       };
     });
   },
@@ -944,6 +1097,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       void prevClient?.request({ op: "chat_detach", chatId: prev.chatId }).catch(() => undefined);
     }
 
+    const generation = ++chatSelectionGeneration;
+    olderChatLoadInFlight = null;
+    chatGapResyncInFlight = null;
+    cancelActiveChatRaf();
     activeChatReplica?.free();
     activeChatReplica = null;
 
@@ -962,9 +1119,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     // Hydrate cached chat snapshot for instant 0ms paint while live attach runs.
     await ensureWasmReady();
     const cached = await loadCachedChatSnapshot(hostId, chatId);
+
+    if (generation !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
+      return;
+    }
+
     let cachedRevision: number | undefined;
 
-    if (cached && get().selectedChat?.hostId === hostId && get().selectedChat?.chatId === chatId) {
+    if (cached) {
       try {
         activeChatReplica = WasmChatReplica.fromSnapshotJson(cached.snapshotJson);
         cachedRevision = cached.revision;
@@ -979,7 +1141,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const client = remoteManager.getClient(hostId);
     if (!client || client.getState().status !== "online") {
-      set({ chatLoading: false });
+      if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
+        set({ chatLoading: false });
+      }
       return;
     }
 
@@ -991,9 +1155,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           pageSize: 80,
         });
 
-        if (get().selectedChat?.hostId !== hostId || get().selectedChat?.chatId !== chatId) return;
+        if (generation !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
+          return;
+        }
 
         const snapJson = JSON.stringify(snap);
+        cancelActiveChatRaf();
         activeChatReplica?.free();
         activeChatReplica = WasmChatReplica.fromSnapshotJson(snapJson);
         const parsed = JSON.parse(
@@ -1003,14 +1170,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({ chatRender: parsed, chatLoading: false, chatError: null });
         void saveCachedChatSnapshot(hostId, chatId, snapJson, activeChatReplica.revision());
       } catch (err) {
-        set({ chatLoading: false, chatError: String(err) });
+        if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
+          set({ chatLoading: false, chatError: String(err) });
+        }
       }
 
       return;
     }
 
-    await attachLiveChat(hostId, chatId, cachedRevision, set, get);
-    void client.request({ op: "chat_mark_read", chatId }).catch(() => undefined);
+    await attachLiveChat(hostId, chatId, cachedRevision, generation, set, get);
+
+    if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
+      void client.request({ op: "chat_mark_read", chatId }).catch(() => undefined);
+    }
   },
 
   closeSelectedChat: () => {
@@ -1021,6 +1193,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       void client?.request({ op: "chat_detach", chatId: prev.chatId }).catch(() => undefined);
     }
 
+    chatSelectionGeneration += 1;
+    olderChatLoadInFlight = null;
+    chatGapResyncInFlight = null;
+    cancelActiveChatRaf();
     activeChatReplica?.free();
     activeChatReplica = null;
     set({ selectedChat: null, chatRender: null, chatLoading: false, chatError: null });
@@ -1028,30 +1204,58 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   loadOlderChatPage: async () => {
     const sel = get().selectedChat;
-    if (!sel || !activeChatReplica || !activeChatReplica.hasOlderItems()) return;
+    const replica = activeChatReplica;
+    if (!sel || !replica || !replica.hasOlderItems() || olderChatLoadInFlight !== null) {
+      return;
+    }
 
     const client = remoteManager.getClient(sel.hostId);
     if (!client) return;
 
-    const beforeIndex = activeChatReplica.startIndex();
+    const { hostId, chatId } = sel;
+    const generation = chatSelectionGeneration;
+    const requestEpoch = replicaEpoch(replica);
+    const expectedBeforeSeq = replica.startIndex();
+    const token = ++nextLoadToken;
+    olderChatLoadInFlight = token;
 
     try {
       const page = await client.request<Record<string, unknown>>({
         op: "chat_load_page",
-        chatId: sel.chatId,
-        beforeIndex,
+        chatId,
+        beforeIndex: expectedBeforeSeq,
         pageSize: 80,
       });
 
-      if (activeChatReplica) {
-        activeChatReplica.prependOlderPageJson(JSON.stringify(page));
+      if (
+        generation !== chatSelectionGeneration ||
+        !isChatSelected(get(), hostId, chatId) ||
+        activeChatReplica !== replica
+      ) {
+        return;
+      }
+
+      const outcome = prependOlderPageChecked(
+        replica,
+        JSON.stringify(page),
+        requestEpoch,
+        expectedBeforeSeq,
+      );
+
+      if (outcome === "prepended" || outcome === "reached_start") {
         const parsed = JSON.parse(
-          activeChatReplica.renderPayloadJson(activeChatHibernated, false, undefined),
+          replica.renderPayloadJson(activeChatHibernated, false, undefined),
         ) as ChatRenderPayload;
         set({ chatRender: parsed });
       }
     } catch (err) {
-      get().showToast("error", String(err));
+      if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
+        get().showToast("error", String(err));
+      }
+    } finally {
+      if (olderChatLoadInFlight === token) {
+        olderChatLoadInFlight = null;
+      }
     }
   },
 
@@ -1062,15 +1266,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const client = remoteManager.getClient(sel.hostId);
     if (!client) return;
 
+    const { hostId, chatId } = sel;
+    const generation = chatSelectionGeneration;
     set({ chatLoading: true, chatError: null });
 
     try {
-      await client.request({ op: "chat_load", chatId: sel.chatId });
+      await client.request({ op: "chat_load", chatId });
+      if (generation !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
+        return;
+      }
+
       activeChatHibernated = false;
-      await attachLiveChat(sel.hostId, sel.chatId, undefined, set, get);
-      void get().refreshHost(sel.hostId);
+      await attachLiveChat(hostId, chatId, undefined, generation, set, get);
+      void get().refreshHost(hostId);
     } catch (err) {
-      set({ chatLoading: false, chatError: String(err) });
+      if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
+        set({ chatLoading: false, chatError: String(err) });
+      }
     }
   },
 
@@ -1250,6 +1462,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   closeHtmlPreview: () => set({ htmlPreview: null }),
 
   openSubagent: async (hostId, chatId, subagentId) => {
+    const prev = get().subagentDrawer;
+    if (
+      prev &&
+      (prev.hostId !== hostId || prev.chatId !== chatId || prev.subagentId !== subagentId)
+    ) {
+      const prevClient = remoteManager.getClient(prev.hostId);
+      void prevClient
+        ?.request({
+          op: "subagent_detach",
+          chatId: prev.chatId,
+          subagentId: prev.subagentId,
+        })
+        .catch(() => undefined);
+    }
+
+    const generation = ++subagentGeneration;
+    olderSubagentLoadInFlight = null;
+    subagentReattachInFlight = null;
     activeSubagentReplica?.free();
     activeSubagentReplica = null;
 
@@ -1266,43 +1496,71 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       },
     });
 
-    try {
-      const client = remoteManager.getClient(hostId);
-      if (!client) throw new Error("Host offline");
+    await attachSubagentStream(hostId, chatId, subagentId, generation, true, set, get);
+  },
 
-      const snap = await client.request<{
-        subagentId: string;
-        summary: SubagentSummary;
-        view: Record<string, unknown>;
-      }>({
-        op: "subagent_attach",
+  loadOlderSubagentPage: async () => {
+    const drawer = get().subagentDrawer;
+    const replica = activeSubagentReplica;
+    if (!drawer || !replica || !replica.hasOlderItems() || olderSubagentLoadInFlight !== null) {
+      return;
+    }
+
+    const client = remoteManager.getClient(drawer.hostId);
+    if (!client) return;
+
+    const { hostId, chatId, subagentId } = drawer;
+    const generation = subagentGeneration;
+    const requestEpoch = replicaEpoch(replica);
+    const expectedBeforeSeq = replica.startIndex();
+    const token = ++nextLoadToken;
+    olderSubagentLoadInFlight = token;
+
+    try {
+      const page = await client.request<Record<string, unknown>>({
+        op: "subagent_load_page",
         chatId,
         subagentId,
+        beforeIndex: expectedBeforeSeq,
         pageSize: 80,
       });
 
-      await ensureWasmReady();
-      activeSubagentReplica = WasmChatReplica.fromSnapshotJson(JSON.stringify(snap.view));
-      const rowsJson = activeSubagentReplica.renderSubagentRowsJson();
+      if (
+        generation !== subagentGeneration ||
+        !isSubagentDrawerOpen(get(), hostId, chatId, subagentId) ||
+        activeSubagentReplica !== replica
+      ) {
+        return;
+      }
 
-      set({
-        subagentDrawer: {
-          hostId,
-          chatId,
-          subagentId: snap.subagentId,
-          summary: snap.summary,
-          rowsJson,
-          hasOlder: activeSubagentReplica.hasOlderItems(),
-          isLoading: false,
-          error: null,
-        },
-      });
+      const outcome = prependOlderPageChecked(
+        replica,
+        JSON.stringify(page),
+        requestEpoch,
+        expectedBeforeSeq,
+      );
+
+      if (outcome === "prepended" || outcome === "reached_start") {
+        const rowsJson = replica.renderSubagentRowsJson();
+        const hasOlder = replica.hasOlderItems();
+
+        set((s) => ({
+          subagentDrawer: s.subagentDrawer
+            ? { ...s.subagentDrawer, rowsJson, hasOlder }
+            : null,
+        }));
+      }
     } catch (err) {
-      set((s) => ({
-        subagentDrawer: s.subagentDrawer
-          ? { ...s.subagentDrawer, isLoading: false, error: String(err) }
-          : null,
-      }));
+      if (
+        generation === subagentGeneration &&
+        isSubagentDrawerOpen(get(), hostId, chatId, subagentId)
+      ) {
+        get().showToast("error", String(err));
+      }
+    } finally {
+      if (olderSubagentLoadInFlight === token) {
+        olderSubagentLoadInFlight = null;
+      }
     }
   },
 
@@ -1331,6 +1589,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         .catch(() => undefined);
     }
 
+    subagentGeneration += 1;
+    olderSubagentLoadInFlight = null;
+    subagentReattachInFlight = null;
     activeSubagentReplica?.free();
     activeSubagentReplica = null;
     set({ subagentDrawer: null });
@@ -1434,11 +1695,19 @@ async function attachLiveChat(
   hostId: string,
   chatId: string,
   sinceRevision: number | undefined,
-  set: (fn: (s: AppStoreState) => Partial<AppStoreState>) => void,
-  get: () => AppStoreState,
+  expectedGeneration: number,
+  set: StoreSet,
+  get: StoreGet,
 ): Promise<void> {
+  if (expectedGeneration !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
+    return;
+  }
+
   const client = remoteManager.getClient(hostId);
   if (!client || client.getState().status !== "online") return;
+
+  const replicaAtStart = activeChatReplica;
+  const epochAtStart = replicaAtStart ? replicaEpoch(replicaAtStart) : -1;
 
   try {
     const res = await client.request<RemoteAttachResult>({
@@ -1448,14 +1717,19 @@ async function attachLiveChat(
       pageSize: 80,
     });
 
-    if (get().selectedChat?.hostId !== hostId || get().selectedChat?.chatId !== chatId) {
+    if (expectedGeneration !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
       return;
     }
 
     await ensureWasmReady();
 
+    if (expectedGeneration !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
+      return;
+    }
+
     if (res.mode === "snapshot") {
       const snapJson = JSON.stringify(res.snapshot);
+      cancelActiveChatRaf();
       activeChatReplica?.free();
       activeChatReplica = WasmChatReplica.fromSnapshotJson(snapJson);
       activeChatHibernated = false;
@@ -1466,9 +1740,12 @@ async function attachLiveChat(
       set(() => ({ chatRender: parsed, chatLoading: false, chatError: null }));
       void saveCachedChatSnapshot(hostId, chatId, snapJson, activeChatReplica.revision());
     } else if (res.mode === "catchup") {
-      let gap = !activeChatReplica;
+      let gap =
+        !activeChatReplica ||
+        activeChatReplica !== replicaAtStart ||
+        replicaEpoch(activeChatReplica) !== epochAtStart;
 
-      if (activeChatReplica) {
+      if (!gap && activeChatReplica) {
         for (const patch of res.patches) {
           const outcome = activeChatReplica.applyPatchJson(JSON.stringify(patch));
           if (outcome === "gap") {
@@ -1479,7 +1756,7 @@ async function attachLiveChat(
       }
 
       if (gap) {
-        await attachLiveChat(hostId, chatId, undefined, set, get);
+        await attachLiveChat(hostId, chatId, undefined, expectedGeneration, set, get);
         return;
       }
 
@@ -1497,8 +1774,127 @@ async function attachLiveChat(
       }
     }
   } catch (err) {
-    set(() => ({ chatLoading: false, chatError: String(err) }));
+    if (expectedGeneration === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
+      set(() => ({ chatLoading: false, chatError: String(err) }));
+    }
   }
+}
+
+function triggerChatGapResync(
+  hostId: string,
+  chatId: string,
+  generation: number,
+  set: StoreSet,
+  get: StoreGet,
+): Promise<void> {
+  if (chatGapResyncInFlight && chatGapResyncInFlight.generation === generation) {
+    return chatGapResyncInFlight.promise;
+  }
+
+  const promise = attachLiveChat(hostId, chatId, undefined, generation, set, get).finally(() => {
+    if (chatGapResyncInFlight?.promise === promise) {
+      chatGapResyncInFlight = null;
+    }
+  });
+
+  chatGapResyncInFlight = { generation, promise };
+  return promise;
+}
+
+async function attachSubagentStream(
+  hostId: string,
+  chatId: string,
+  subagentId: string,
+  expectedGeneration: number,
+  recordError: boolean,
+  set: StoreSet,
+  get: StoreGet,
+): Promise<void> {
+  if (expectedGeneration !== subagentGeneration) return;
+
+  try {
+    const client = remoteManager.getClient(hostId);
+    if (!client) throw new Error("Host offline");
+
+    const snap = await client.request<{
+      subagentId: string;
+      summary: SubagentSummary;
+      view: Record<string, unknown>;
+    }>({
+      op: "subagent_attach",
+      chatId,
+      subagentId,
+      pageSize: 80,
+    });
+
+    await ensureWasmReady();
+
+    const drawer = get().subagentDrawer;
+    if (
+      expectedGeneration !== subagentGeneration ||
+      !drawer ||
+      drawer.hostId !== hostId ||
+      drawer.chatId !== chatId ||
+      (drawer.subagentId !== subagentId && drawer.subagentId !== snap.subagentId)
+    ) {
+      return;
+    }
+
+    activeSubagentReplica?.free();
+    activeSubagentReplica = createSubagentReplica(snap.subagentId, JSON.stringify(snap.view));
+    const rowsJson = activeSubagentReplica.renderSubagentRowsJson();
+
+    set(() => ({
+      subagentDrawer: {
+        hostId,
+        chatId,
+        subagentId: snap.subagentId,
+        summary: snap.summary,
+        rowsJson,
+        hasOlder: activeSubagentReplica ? activeSubagentReplica.hasOlderItems() : false,
+        isLoading: false,
+        error: null,
+      },
+    }));
+  } catch (err) {
+    if (recordError && expectedGeneration === subagentGeneration) {
+      set((s) => ({
+        subagentDrawer: s.subagentDrawer
+          ? { ...s.subagentDrawer, isLoading: false, error: String(err) }
+          : null,
+      }));
+    }
+  }
+}
+
+function triggerSubagentResync(
+  hostId: string,
+  chatId: string,
+  subagentId: string,
+  generation: number,
+  set: StoreSet,
+  get: StoreGet,
+): Promise<void> {
+  if (subagentReattachInFlight && subagentReattachInFlight.generation === generation) {
+    return subagentReattachInFlight.promise;
+  }
+
+  const promise = attachSubagentStream(
+    hostId,
+    chatId,
+    subagentId,
+    generation,
+    false,
+    set,
+    get,
+  ).finally(() => {
+    if (subagentReattachInFlight?.promise === promise) {
+      subagentReattachInFlight = null;
+    }
+  });
+
+  subagentReattachInFlight = { generation, promise };
+  return promise;
 }
 
 function handleRemoteEvent(
@@ -1597,6 +1993,7 @@ function handleRemoteEvent(
 
       if (sel && sel.hostId === hostId && sel.chatId === snapChatId) {
         const snapJson = JSON.stringify(event.snapshot);
+        cancelActiveChatRaf();
         activeChatReplica?.free();
         activeChatReplica = WasmChatReplica.fromSnapshotJson(snapJson);
         activeChatHibernated = false;
@@ -1614,7 +2011,7 @@ function handleRemoteEvent(
         const outcome = activeChatReplica.applyPatchJson(JSON.stringify(event.patch));
 
         if (outcome === "gap") {
-          void attachLiveChat(hostId, patchChatId, undefined, set, get);
+          void triggerChatGapResync(hostId, patchChatId, chatSelectionGeneration, set, get);
         } else if (outcome === "applied") {
           scheduleChatRenderFlush(set);
         }
@@ -1634,9 +2031,21 @@ function handleRemoteEvent(
         const outcome = activeSubagentReplica.applyPatchJson(JSON.stringify(event.patch));
         if (outcome === "applied") {
           const rowsJson = activeSubagentReplica.renderSubagentRowsJson();
+          const hasOlder = activeSubagentReplica.hasOlderItems();
           set((s) => ({
-            subagentDrawer: s.subagentDrawer ? { ...s.subagentDrawer, rowsJson } : null,
+            subagentDrawer: s.subagentDrawer
+              ? { ...s.subagentDrawer, rowsJson, hasOlder }
+              : null,
           }));
+        } else if (outcome === "gap") {
+          void triggerSubagentResync(
+            drawer.hostId,
+            drawer.chatId,
+            drawer.subagentId,
+            subagentGeneration,
+            set,
+            get,
+          );
         }
       }
       break;
@@ -1667,6 +2076,9 @@ function handleRemoteEvent(
         drawer.chatId === event.chatId &&
         drawer.subagentId === event.oldId
       ) {
+        if (activeSubagentReplica) {
+          rebindSubagentReplica(activeSubagentReplica, event.oldId, event.newId);
+        }
         set((s) => ({
           subagentDrawer: s.subagentDrawer
             ? { ...s.subagentDrawer, subagentId: event.newId }

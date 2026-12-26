@@ -12,25 +12,28 @@ use super::{BackgroundTaskSlot, ChatCore};
 use crate::agent_client::ArtifactUpsertData;
 
 pub(super) fn scan_transcript_indices(
+    first_seq: usize,
     items: &[TranscriptItem],
     background_tasks: &mut HashMap<BackgroundTaskId, BackgroundTaskSlot>,
     artifact_indices: &mut HashMap<String, usize>,
 ) -> Option<ArtifactItem> {
     let mut latest_plan_artifact = None;
 
-    for (index, item) in items.iter().enumerate() {
+    for (local_index, item) in items.iter().enumerate() {
+        let abs_seq = first_seq.saturating_add(local_index);
+
         match item {
             TranscriptItem::BackgroundTask(task) => {
                 let slot = background_tasks.entry(task.task_id.clone()).or_default();
 
                 if task.is_settlement_entry() {
-                    slot.settled_index = Some(index);
+                    slot.settled_index = Some(abs_seq);
                 } else {
-                    slot.start_index = Some(index);
+                    slot.start_index = Some(abs_seq);
                 }
             }
             TranscriptItem::Artifact(artifact) => {
-                artifact_indices.insert(artifact.artifact_id.clone(), index);
+                artifact_indices.insert(artifact.artifact_id.clone(), abs_seq);
                 if artifact.artifact_type == ArtifactType::Plan {
                     latest_plan_artifact = Some((**artifact).clone());
                 }
@@ -67,7 +70,13 @@ impl ChatCore {
             artifact_indices,
             ..
         } = self;
-        scan_transcript_indices(publisher.items(), background_tasks, artifact_indices);
+
+        scan_transcript_indices(
+            publisher.first_seq(),
+            publisher.items(),
+            background_tasks,
+            artifact_indices,
+        );
 
         background_tasks.retain(|_, slot| {
             slot.task.is_some() || slot.start_index.is_some() || slot.settled_index.is_some()
@@ -77,18 +86,17 @@ impl ChatCore {
 
 fn rebind_task_transcript_entry(
     core: &mut ChatCore,
-    index: usize,
+    abs_seq: usize,
     to_task_id: &BackgroundTaskId,
     item_id: TranscriptItemId,
 ) {
-    if let Some(TranscriptItem::BackgroundTask(existing)) =
-        core.publisher.items().get(index).cloned()
+    if let Some(TranscriptItem::BackgroundTask(existing)) = core.publisher.get_abs(abs_seq).cloned()
     {
         let mut rebound = *existing;
         rebound.id = item_id;
         rebound.task_id = to_task_id.clone();
         core.publisher
-            .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+            .replace_item(abs_seq, TranscriptItem::BackgroundTask(Box::new(rebound)));
     }
 }
 
@@ -201,8 +209,8 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
         (slot.start_index, slot.settled_index)
     };
 
-    if let Some(start_index) = start_index_opt {
-        let (orig_turn, orig_created) = match core.publisher.items().get(start_index) {
+    if let Some(start_seq) = start_index_opt {
+        let (orig_turn, orig_created) = match core.publisher.get_abs(start_seq) {
             Some(TranscriptItem::BackgroundTask(existing)) => {
                 (existing.turn, existing.created_at_ms)
             }
@@ -211,12 +219,12 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
 
         let start_item = build_background_task_item(&task, start_id, orig_turn, orig_created);
         core.publisher.replace_item(
-            start_index,
+            start_seq,
             TranscriptItem::BackgroundTask(Box::new(start_item)),
         );
 
         if is_settled {
-            let has_intervening_items = start_index + 1 < core.publisher.items().len();
+            let has_intervening_items = start_seq.saturating_add(1) < core.publisher.end_seq();
 
             if settled_index_opt.is_some() || has_intervening_items {
                 let settled_id = TranscriptItemId::from(format!(
@@ -225,17 +233,17 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
                 ));
                 let settled_item = build_background_task_item(&task, settled_id, current_turn, now);
 
-                if let Some(settled_index) = settled_index_opt {
+                if let Some(settled_seq) = settled_index_opt {
                     core.publisher.replace_item(
-                        settled_index,
+                        settled_seq,
                         TranscriptItem::BackgroundTask(Box::new(settled_item)),
                     );
                 } else {
-                    let settled_index = core
+                    let settled_seq = core
                         .publisher
                         .push_item(TranscriptItem::BackgroundTask(Box::new(settled_item)));
                     if let Some(slot) = core.background_tasks.get_mut(&task_id) {
-                        slot.settled_index = Some(settled_index);
+                        slot.settled_index = Some(settled_seq);
                     }
                 }
             }
@@ -323,26 +331,28 @@ pub(super) fn latest_plan_artifact_from_items(items: &[TranscriptItem]) -> Optio
 }
 
 pub(super) fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status: ArtifactStatus) {
+    let first_seq = core.publisher.first_seq();
+
     let pending_updates: Vec<(usize, ArtifactItem)> = core
         .publisher
         .items()
         .iter()
         .enumerate()
-        .filter_map(|(index, item)| match item {
+        .filter_map(|(local_index, item)| match item {
             TranscriptItem::Artifact(artifact)
                 if artifact.status == ArtifactStatus::AwaitingReview =>
             {
                 let mut updated = (**artifact).clone();
                 updated.status = target_status;
-                Some((index, updated))
+                Some((first_seq.saturating_add(local_index), updated))
             }
             _ => None,
         })
         .collect();
 
-    for (index, updated) in pending_updates {
+    for (abs_seq, updated) in pending_updates {
         core.publisher
-            .replace_item(index, TranscriptItem::Artifact(Box::new(updated)));
+            .replace_item(abs_seq, TranscriptItem::Artifact(Box::new(updated)));
     }
 
     if let Some(latest) = core.publisher.slots().latest_plan_artifact.clone()

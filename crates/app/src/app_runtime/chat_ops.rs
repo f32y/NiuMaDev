@@ -17,7 +17,7 @@ use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{
     ChatRuntime, ChatTabOp, CommitMode, RewindChatRequest, new_local_chat_record,
 };
-use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
+use nmd_chat_ui::PreparsedChatSnapshot;
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
@@ -39,8 +39,8 @@ use super::session_startup::{
     store_provider_option_template,
 };
 use super::{
-    AppRuntime, AttachedChat, OpenedSubagent, PromptActionError, RecoveredChatStream, bridge_tokio,
-    bridge_tokio_err, call_tokio, now_ms,
+    AppRuntime, AttachedChat, OpenedSubagent, PreparedHistoryPage, PromptActionError,
+    RecoveredChatStream, bridge_tokio, bridge_tokio_err, call_tokio, now_ms,
 };
 
 const RUNTIME_STARTING_ERR: &str = "Runtime is still starting";
@@ -1177,7 +1177,7 @@ impl AppRuntime {
         before_index: usize,
         page_size: usize,
         cx: &mut App,
-        on_result: impl FnOnce(Option<(PreparsedHistoryItems, usize, usize)>, &mut AsyncApp) + 'static,
+        on_result: impl FnOnce(Option<PreparedHistoryPage>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.chat_runtime);
 
@@ -1187,16 +1187,7 @@ impl AppRuntime {
                 runtime
                     .load_subagent_page(&chat_id, &subagent_id, before_index, page_size)
                     .await
-                    .map(|snapshot| {
-                        let start_index = snapshot.cursor.start_index;
-                        let total_items = snapshot.cursor.total_items;
-
-                        (
-                            PreparsedHistoryItems::new(snapshot.items),
-                            start_index,
-                            total_items,
-                        )
-                    })
+                    .map(PreparedHistoryPage::from_snapshot)
             },
             |res| res.ok().flatten(),
             on_result,

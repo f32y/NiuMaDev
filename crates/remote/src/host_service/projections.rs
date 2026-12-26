@@ -357,8 +357,13 @@ impl RemoteHostService {
             .load_history_tail(chat_id, page_size)
             .await
             .map_err(chat_err)?;
-        let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
-        let end_index = start_index + page.items.len();
+
+        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)) {
+            return Ok(snapshot);
+        }
+
+        let start_index = page.cursor_start_index();
+        let end_index = start_index.saturating_add(page.items.len());
 
         Ok(ChatSnapshot {
             chat_id: record.chat_id.clone(),
@@ -366,7 +371,7 @@ impl RemoteHostService {
                 revision: 0,
                 start_index,
                 end_index,
-                total_items: page.total_items,
+                total_items: page.total_items.max(end_index),
             },
             items: page.items,
             slots: ViewSlots {

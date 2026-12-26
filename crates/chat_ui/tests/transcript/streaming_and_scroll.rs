@@ -6,6 +6,7 @@ use gpui::{
     TouchPhase, point, px,
 };
 use nmd_base::id::TranscriptItemId;
+use nmd_chat_core::{PagePrependRequest, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, MessageActionTarget, PreparedRow, WorkStep};
 use nmd_protocol::chat::{
     ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, QuestionPrompt,
@@ -61,13 +62,21 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
 
     // Prepend an older history page and verify total rows increase while cursor start drops to 0.
     h.update(|pane, cx| {
+        let request_epoch = pane.window_epoch();
+
         pane.prepend_history_page(
-            vec![
-                user_item("u1", 1, "Earlier prompt", 1000),
-                assistant_item("a1", 1, "Earlier reply", false, 1500),
-            ],
-            0,
-            4,
+            PagePrependRequest {
+                stream: TranscriptStreamKey::Main(pane.chat_id().clone()),
+                request_epoch,
+                expected_before_seq: 2,
+                start_seq: 0,
+                has_more_before: false,
+                total_items: 4,
+                items: vec![
+                    user_item("u1", 1, "Earlier prompt", 1000),
+                    assistant_item("a1", 1, "Earlier reply", false, 1500),
+                ],
+            },
             cx,
         );
     });

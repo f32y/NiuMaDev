@@ -56,8 +56,8 @@ use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatPatch, ConversationOutline, FileReference, StoredComposerDraft,
-    SubagentSummary, TranscriptItem,
+    ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
+    StoredComposerDraft, SubagentSummary, TranscriptItem,
 };
 use nmd_protocol::chat_recap::{ChatRecapQuery, ChatRecapSnapshot};
 use nmd_protocol::provider::DiscoveredProviderModel;
@@ -144,19 +144,37 @@ pub enum RecoveredChatStream {
 /// Paginated history batch with markdown blocks pre-parsed off the UI thread.
 pub struct PreparedHistoryPage {
     pub start_index: usize,
+    pub has_more_before: bool,
     pub total_items: usize,
     pub prepared_items: PreparsedHistoryItems,
 }
 
 impl PreparedHistoryPage {
     fn from_page(page: TranscriptPage) -> Self {
-        let start_index = page.cursor_start_index();
+        let start_index = page
+            .first_seq
+            .map_or_else(|| page.cursor_start_index(), |seq| seq.max(0) as usize);
+        let has_more_before = page.has_more_before;
         let total_items = page.total_items;
 
         Self {
             start_index,
+            has_more_before,
             total_items,
             prepared_items: PreparsedHistoryItems::new(page.items),
+        }
+    }
+
+    pub(super) fn from_snapshot(snapshot: ChatSnapshot) -> Self {
+        let start_index = snapshot.cursor.start_index;
+        let has_more_before = start_index > 0;
+        let total_items = snapshot.cursor.total_items;
+
+        Self {
+            start_index,
+            has_more_before,
+            total_items,
+            prepared_items: PreparsedHistoryItems::new(snapshot.items),
         }
     }
 }
@@ -1682,8 +1700,16 @@ impl AppRuntime {
             false,
             "load full transcript task failed",
             move |rt| async move {
-                if let Some(snapshot) = rt.chat_snapshot(&chat_id, None) {
-                    return Ok(snapshot.items);
+                if let Some(active) = rt.get_active_chat(&chat_id) {
+                    let snapshot = active.snapshot(Some(usize::MAX));
+
+                    if snapshot.cursor.start_index == 0
+                        && snapshot.cursor.end_index >= snapshot.cursor.total_items
+                    {
+                        return Ok(snapshot.items);
+                    }
+
+                    active.checkpoint_to_storage().await;
                 }
 
                 let _ = rt.db().flush().await;

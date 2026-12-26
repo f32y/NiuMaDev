@@ -30,7 +30,7 @@ use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatBackendMeta, ChatPatch, ChatSnapshot, ConversationOutline,
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
-    SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, ViewSlots,
+    SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
@@ -46,7 +46,7 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
-use nmd_storage::{Database, DbRead, DbWrite, StorageError};
+use nmd_storage::{Database, DbRead, DbWrite, StorageError, TranscriptStorageTarget};
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{OnceCell, broadcast, oneshot, watch};
@@ -56,7 +56,9 @@ use uuid::Uuid;
 
 use self::fork::rename_chat_in_db;
 use self::sessions::ChatLifecycleState;
-use crate::active_chat::{ActiveChat, PromptInjector, RewindChatOutcome};
+use crate::active_chat::{
+    ActiveChat, MAX_HYDRATED_TRANSCRIPT_ITEMS, PromptInjector, RewindChatOutcome,
+};
 use crate::agent_client::{
     BoxFuture, ClaudeUsageProbeData, PermissionDecision, QuestionDecision, UrlDecision,
     normalize_chat_title,
@@ -96,8 +98,6 @@ use crate::workspace::{
     GitBranchReader, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
     WorkspaceFileIndex, import_mcp_servers_into_db, resolve_effective_mcp_servers,
 };
-
-const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
 
 /// Selects whether a persistence write waits for SQLite commit or enqueues fire-and-forget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1126,6 +1126,13 @@ impl ChatRuntime {
             .map(|active| active.snapshot(page_size))
     }
 
+    /// Returns all transcript items from memory only when the active chat holds a complete
+    /// prefix starting at sequence 0.
+    pub fn full_items_if_complete(&self, chat_id: &ChatId) -> Option<Vec<TranscriptItem>> {
+        self.get_active_chat(chat_id)
+            .and_then(|active| active.full_items_if_complete())
+    }
+
     pub fn chat_patches_since(
         &self,
         chat_id: &ChatId,
@@ -1364,8 +1371,46 @@ impl ChatRuntime {
         page_size: usize,
     ) -> Result<TranscriptPage, ChatError> {
         let chat_id = chat_id.clone();
-        self.read_transcript_page(move |db| db.get_transcript_tail(&chat_id, page_size))
-            .await
+        self.read_transcript_page(move |db| {
+            db.load_transcript_page(TranscriptStorageTarget::Main(&chat_id), None, page_size)
+        })
+        .await
+    }
+
+    /// Serves an older transcript page memory-first from the active chat when available, falling
+    /// back to SQLite when the chat is dormant or `before_seq` crosses a partial window boundary.
+    pub async fn load_chat_page_before(
+        &self,
+        chat_id: &ChatId,
+        before_seq: usize,
+        page_size: usize,
+    ) -> Result<TranscriptPage, ChatError> {
+        let active_total = if let Some(active) = self.get_active_chat(chat_id) {
+            if let Some(mut snapshot) = active.page_before(before_seq, page_size) {
+                ensure_items_diffs_precomputed(&mut snapshot.items);
+                return Ok(transcript_page_from_snapshot(snapshot));
+            }
+
+            active.transcript_item_count()
+        } else {
+            0
+        };
+
+        let chat_id = chat_id.clone();
+        let before_seq_i64 = i64::try_from(before_seq).unwrap_or(i64::MAX);
+
+        let mut page = self
+            .read_transcript_page(move |db| {
+                db.load_transcript_page(
+                    TranscriptStorageTarget::Main(&chat_id),
+                    Some(before_seq_i64),
+                    page_size,
+                )
+            })
+            .await?;
+        page.total_items = page.total_items.max(active_total);
+
+        Ok(page)
     }
 
     pub async fn load_history_page_before(
@@ -1374,11 +1419,9 @@ impl ChatRuntime {
         before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, ChatError> {
-        let chat_id = chat_id.clone();
-        self.read_transcript_page(move |db| {
-            db.get_transcript_page_before(&chat_id, before_seq, page_size)
-        })
-        .await
+        let clamped_before = usize::try_from(before_seq).unwrap_or(0);
+        self.load_chat_page_before(chat_id, clamped_before, page_size)
+            .await
     }
 
     pub async fn open_subagent(
@@ -1495,7 +1538,43 @@ impl ChatRuntime {
 
     pub async fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, ChatError> {
         if let Some(active) = self.get_active_chat(chat_id) {
-            return Ok(active.outline());
+            let (first_seq, leading_assistant_preview, memory_outline) =
+                active.outline_with_window_boundary();
+
+            if first_seq == 0 {
+                return Ok(memory_outline);
+            }
+
+            let chat_id_read = chat_id.clone();
+
+            let db_outline = self
+                .db
+                .read(move |db| db.get_conversation_outline(&chat_id_read))
+                .await?;
+
+            let Some(db_outline) = db_outline else {
+                return Ok(memory_outline);
+            };
+
+            let mut entries: Vec<_> = db_outline
+                .entries
+                .into_iter()
+                .filter(|entry| entry.seq < first_seq)
+                .collect();
+
+            if let (Some(last_older), Some(preview)) =
+                (entries.last_mut(), leading_assistant_preview)
+            {
+                last_older.assistant_preview = Some(preview);
+            }
+
+            entries.extend(memory_outline.entries);
+
+            return Ok(ConversationOutline {
+                chat_id: memory_outline.chat_id,
+                total_items: memory_outline.total_items,
+                entries,
+            });
         }
 
         let chat_id_read = chat_id.clone();
@@ -1712,9 +1791,30 @@ impl ChatRuntime {
     }
 }
 
+fn transcript_page_from_snapshot(snapshot: ChatSnapshot) -> TranscriptPage {
+    let start_index = snapshot.cursor.start_index;
+    let has_more_before = start_index > 0;
+
+    let (first_seq, last_seq) = if snapshot.items.is_empty() {
+        (None, None)
+    } else {
+        let first = start_index as i64;
+        let last = start_index.saturating_add(snapshot.items.len().saturating_sub(1)) as i64;
+        (Some(first), Some(last))
+    };
+
+    TranscriptPage {
+        items: snapshot.items,
+        first_seq,
+        last_seq,
+        has_more_before,
+        total_items: snapshot.cursor.total_items,
+    }
+}
+
 fn is_chat_empty_in_db_read(db: DbRead<'_>, chat_id: &ChatId) -> Result<bool, StorageError> {
     if db
-        .get_transcript_tail(chat_id, 1)
+        .load_transcript_page(TranscriptStorageTarget::Main(chat_id), None, 1)
         .is_ok_and(|tail| tail.total_items > 0)
     {
         return Ok(false);
@@ -2377,6 +2477,165 @@ mod tests {
         .await;
 
         assert!(runtime.get_chat(&chat_id).await.unwrap().is_none());
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn partial_window_outline_merges_sqlite_turns_and_page_before_falls_back() {
+        use nmd_base::id::TranscriptItemId;
+        use nmd_chat_core::InitialTranscriptWindow;
+        use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
+
+        use crate::active_chat::ActiveChatInit;
+        use crate::agent_client::ClientCapabilities;
+
+        let (dir, runtime) = started_test_runtime().await;
+
+        let ws = test_workspace(
+            "ws-partial-rt",
+            "Partial RT",
+            dir.path().to_string_lossy().into_owned(),
+            None,
+        );
+
+        runtime
+            .upsert_workspace(&ws, None)
+            .await
+            .expect("insert ws");
+
+        let claude = runtime
+            .ensure_default_providers()
+            .await
+            .expect("seed providers")
+            .into_iter()
+            .find(|p| p.ty() == ProviderType::Claude)
+            .expect("claude builtin");
+
+        let record = runtime
+            .create_local_chat(
+                &ws.id,
+                &claude,
+                ws.root_path.clone(),
+                Some("Partial".into()),
+            )
+            .await
+            .expect("create local chat");
+        let chat_id = record.chat_id.clone();
+
+        let make_user = |id: &str, turn: u32, text: &str| {
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from(id),
+                turn,
+                text: text.to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: u64::from(turn) * 100,
+            }))
+        };
+
+        let make_asst = |id: &str, turn: u32, text: &str| {
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from(id),
+                turn,
+                text: text.to_string(),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: u64::from(turn) * 100 + 1,
+            }))
+        };
+
+        // Persist 7 rows: turn 1 (0..2), turn 2 user (2) + assistant (3), turn 3 (4..6), turn 4 user (6).
+        let persisted = vec![
+            make_user("u1", 1, "first"),
+            make_asst("a1", 1, "reply 1"),
+            make_user("u2", 2, "second"),
+            make_asst("a2", 2, "reply 2 live"),
+            make_user("u3", 3, "third"),
+            make_asst("a3", 3, "reply 3"),
+            make_user("u4", 4, "fourth"),
+        ];
+
+        let chat_write = chat_id.clone();
+        let persisted_write = persisted.clone();
+
+        runtime
+            .db()
+            .write(move |db| db.replace_transcript(&chat_write, &persisted_write))
+            .await
+            .expect("seed transcript");
+
+        // Hydrate active chat starting at first_seq = 3 (starts with turn 2's assistant message!).
+        let init = ActiveChatInit {
+            record,
+            initial_window: InitialTranscriptWindow::PersistedTail {
+                first_seq: 3,
+                total_items: persisted.len(),
+                items: persisted[3..].to_vec(),
+            },
+            initial_slots: ViewSlots::default(),
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: None,
+            publisher_config: ViewPublisherConfig::default(),
+            db: runtime.db().clone(),
+            blobs: Arc::clone(runtime.blobs()),
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+            prompt_injector: None,
+        };
+        let active = ActiveChat::open(init).await;
+        runtime.register_active_chat(chat_id.clone(), Arc::clone(&active));
+
+        // Partial window must return None from full_items_if_complete.
+        assert!(runtime.full_items_if_complete(&chat_id).is_none());
+
+        // Outline merges turns 1..2 from SQLite with turns 3..4 from memory with exact abs seqs.
+        let outline = runtime.outline(&chat_id).await.expect("merged outline");
+
+        assert_eq!(outline.total_items, 7);
+        assert_eq!(outline.entries.len(), 4);
+        assert_eq!(
+            outline
+                .entries
+                .iter()
+                .map(|entry| (entry.turn, entry.seq, entry.user_preview.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, 0, "first"),
+                (2, 2, "second"),
+                (3, 4, "third"),
+                (4, 6, "fourth"),
+            ]
+        );
+        assert_eq!(
+            outline.entries[1].assistant_preview.as_deref(),
+            Some("reply 2 live")
+        );
+
+        // Memory-first load_chat_page_before serves items >= first_seq from memory and falls back
+        // to SQLite when before_seq <= first_seq.
+        let mem_page = runtime
+            .load_chat_page_before(&chat_id, 7, 2)
+            .await
+            .expect("in-memory page");
+        assert_eq!(mem_page.first_seq, Some(5));
+        assert_eq!(mem_page.last_seq, Some(6));
+        assert_eq!(mem_page.total_items, 7);
+        assert!(mem_page.has_more_before);
+
+        let db_page = runtime
+            .load_history_page_before(&chat_id, 3, 2)
+            .await
+            .expect("sqlite fallback page");
+        assert_eq!(db_page.first_seq, Some(1));
+        assert_eq!(db_page.last_seq, Some(2));
+        assert_eq!(db_page.total_items, 7);
+        assert!(db_page.has_more_before);
+        assert_eq!(db_page.items[0].id().as_str(), "a1");
+        assert_eq!(db_page.items[1].id().as_str(), "u2");
 
         runtime.shutdown().await;
     }

@@ -367,6 +367,12 @@ impl PreparsedTranscriptMarkdown {
             && self.async_user_replies.is_empty()
     }
 
+    pub(crate) fn clamp_trusted_len(&mut self, max_len: usize) {
+        if let Some(range) = &mut self.trusted_item_range {
+            range.end = range.end.min(max_len);
+        }
+    }
+
     fn is_trusted_index(&self, item_idx: usize) -> bool {
         self.trusted_item_range
             .as_ref()

@@ -6,14 +6,15 @@ use std::sync::atomic::Ordering;
 
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId};
+use nmd_chat_core::InitialTranscriptWindow;
 use nmd_protocol::bot::BotSessionMode;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, WorkspaceType};
-use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch};
+use nmd_storage::{CoalesceKey, TranscriptStorageTarget};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
 use tracing::warn;
 
@@ -21,7 +22,7 @@ use super::{
     ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS,
     ResumeChatRequest, WriteCommit, new_local_chat_record,
 };
-use crate::active_chat::{ActiveChat, ActiveChatInit};
+use crate::active_chat::{ActiveChat, ActiveChatInit, initial_window_from_page};
 use crate::agent_client::{
     ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, OpenSessionMode,
     OpenSessionRequest, ProviderTelemetryHandle, SharedAgentClient, build_workspace_roots,
@@ -273,7 +274,7 @@ impl ChatRuntime {
     fn build_active_chat_init(
         &self,
         record: ChatRecord,
-        initial_items: Vec<TranscriptItem>,
+        initial_window: InitialTranscriptWindow,
         initial_slots: ViewSlots,
         capabilities: ClientCapabilities,
         client: Option<SharedAgentClient>,
@@ -282,7 +283,7 @@ impl ChatRuntime {
     ) -> ActiveChatInit {
         ActiveChatInit {
             record,
-            initial_items,
+            initial_window,
             initial_slots,
             capabilities,
             client,
@@ -375,7 +376,7 @@ impl ChatRuntime {
         &self,
         chat_id: ChatId,
         record: ChatRecord,
-        initial_items: Vec<TranscriptItem>,
+        initial_window: InitialTranscriptWindow,
         initial_slots: ViewSlots,
         capabilities: ClientCapabilities,
         client: SharedAgentClient,
@@ -385,7 +386,7 @@ impl ChatRuntime {
     ) -> Arc<ActiveChat> {
         let init = self.build_active_chat_init(
             record,
-            initial_items,
+            initial_window,
             initial_slots,
             capabilities,
             Some(client),
@@ -474,7 +475,7 @@ impl ChatRuntime {
             .open_and_register_active_chat(
                 chat_id,
                 record,
-                Vec::new(),
+                InitialTranscriptWindow::Empty,
                 initial_slots,
                 spawned.init_outcome.capabilities,
                 spawned.client,
@@ -505,18 +506,21 @@ impl ChatRuntime {
 
         let req_chat_id = request.chat_id.clone();
 
-        let (record, persisted_items) = self
+        let (record, persisted_window) = self
             .db
             .read(move |db| {
                 let Some(record) = db.get_chat(&req_chat_id)? else {
                     return Ok(None);
                 };
 
-                let mut page =
-                    db.get_transcript_tail(&req_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+                let mut page = db.load_transcript_page(
+                    TranscriptStorageTarget::Main(&req_chat_id),
+                    None,
+                    MAX_HYDRATED_TRANSCRIPT_ITEMS,
+                )?;
                 ensure_items_diffs_precomputed(&mut page.items);
 
-                Ok(Some((record, page.items)))
+                Ok(Some((record, initial_window_from_page(page))))
             })
             .await?
             .ok_or_else(|| Self::chat_not_found(&request.chat_id))?;
@@ -651,12 +655,14 @@ impl ChatRuntime {
                 )
                 .await?;
 
+            let persisted_slice = initial_window_items(&persisted_window);
+
             let fallback_handoff =
-                (!used_primary && has_external_import && !persisted_items.is_empty())
+                (!used_primary && has_external_import && !persisted_slice.is_empty())
                     .then(|| {
                         build_fork_handoff_digest(
                             record.effective_title(),
-                            &persisted_items,
+                            persisted_slice,
                             record.chat_type,
                             DEFAULT_HANDOFF_CHAR_BUDGET,
                         )
@@ -767,7 +773,7 @@ impl ChatRuntime {
             self.open_and_register_active_chat(
                 request.chat_id,
                 updated_record,
-                persisted_items,
+                persisted_window,
                 initial_slots,
                 spawned.init_outcome.capabilities,
                 spawned.client,
@@ -799,7 +805,7 @@ impl ChatRuntime {
 
         let dormant = ActiveChat::open_empty(self.build_active_chat_init(
             record,
-            Vec::new(),
+            InitialTranscriptWindow::Empty,
             initial_slots,
             ClientCapabilities::default(),
             None,
@@ -821,15 +827,18 @@ impl ChatRuntime {
 
         let chat_id_read = chat_id.clone();
 
-        let (record, persisted_items, auto_allow_mcp_in_auto_mode) = self
+        let (record, persisted_window, auto_allow_mcp_in_auto_mode) = self
             .db
             .read(move |db| {
                 let Some(record) = db.get_chat(&chat_id_read)? else {
                     return Ok(None);
                 };
 
-                let mut page =
-                    db.get_transcript_tail(&chat_id_read, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+                let mut page = db.load_transcript_page(
+                    TranscriptStorageTarget::Main(&chat_id_read),
+                    None,
+                    MAX_HYDRATED_TRANSCRIPT_ITEMS,
+                )?;
                 ensure_items_diffs_precomputed(&mut page.items);
                 let resolved_provider_id = record
                     .provider_id
@@ -842,7 +851,11 @@ impl ChatRuntime {
                     .flatten()
                     .is_some_and(|provider| provider_auto_allow_mcp_in_auto_mode(&provider));
 
-                Ok(Some((record, page.items, auto_allow_mcp)))
+                Ok(Some((
+                    record,
+                    initial_window_from_page(page),
+                    auto_allow_mcp,
+                )))
             })
             .await?
             .ok_or_else(|| Self::chat_not_found(chat_id))?;
@@ -851,7 +864,7 @@ impl ChatRuntime {
 
         let dormant = ActiveChat::open(self.build_active_chat_init(
             record,
-            persisted_items,
+            persisted_window,
             initial_slots,
             ClientCapabilities::default(),
             None,
@@ -1207,6 +1220,15 @@ impl ChatRuntime {
         self.commit_chat_tab_op(chat_id, ChatTabOp::Delete, CommitMode::Await)
             .wait()
             .await
+    }
+}
+
+fn initial_window_items(window: &InitialTranscriptWindow) -> &[TranscriptItem] {
+    match window {
+        InitialTranscriptWindow::Empty => &[],
+        InitialTranscriptWindow::CompleteUnpersisted(items)
+        | InitialTranscriptWindow::PersistedComplete(items)
+        | InitialTranscriptWindow::PersistedTail { items, .. } => items.as_slice(),
     }
 }
 

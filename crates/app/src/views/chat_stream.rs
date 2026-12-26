@@ -8,16 +8,20 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Error;
-use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, SharedString, Task, Window};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Context, Entity, SharedString, Task, WeakEntity, Window,
+};
 use nmd_base::id::ChatId;
+use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{
-    ChatTranscriptHost, ChatView, HtmlDocumentLoader, ImageByteLoader, PromptCardsPanel,
-    PromptCardsPanelStyle,
+    ChatTranscriptHost, ChatView, HtmlDocumentLoader, ImageByteLoader, PreparsedHistoryPage,
+    PromptCardsPanel, PromptCardsPanelStyle,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 
 use crate::app_runtime::{
-    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, PreparedHistoryPage, RecoveredChatStream,
+    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, PreparedHistoryPage,
+    RecoveredChatStream,
 };
 use crate::utils::{BroadcastBatch, recv_broadcast_batch};
 
@@ -112,15 +116,51 @@ pub(crate) fn spawn_prompt_cards_panel<V>(
 
 pub(crate) fn prepend_history_page(
     pane: &mut ChatView,
+    stream: TranscriptStreamKey,
+    request_epoch: u64,
+    expected_before_seq: usize,
     prepared: PreparedHistoryPage,
     cx: &mut Context<ChatView>,
-) {
+) -> PrependOutcome {
     pane.prepend_preparsed_history_page(
-        prepared.prepared_items,
-        prepared.start_index,
-        prepared.total_items,
+        PreparsedHistoryPage {
+            stream,
+            request_epoch,
+            expected_before_seq,
+            start_seq: prepared.start_index,
+            has_more_before: prepared.has_more_before,
+            total_items: prepared.total_items,
+            prepared: prepared.prepared_items,
+        },
         cx,
-    );
+    )
+}
+
+/// Loads one older main-chat history page off the UI thread and prepends it into `pane_weak`,
+/// clearing the loading indicator on failure for matching `request_epoch`.
+pub(crate) fn spawn_load_older_history_page<V: 'static>(
+    runtime: &AppRuntime,
+    pane_weak: WeakEntity<ChatView>,
+    chat_id: ChatId,
+    before_index: usize,
+    request_epoch: u64,
+    cx: &mut Context<V>,
+) {
+    let load_fut = runtime.load_history_page(&chat_id, before_index, HISTORY_PAGE_SIZE, cx);
+
+    cx.spawn(async move |_, cx| {
+        let res = load_fut.await;
+        let stream = TranscriptStreamKey::Main(chat_id);
+
+        let _ = pane_weak.update(cx, |pane, cx| match res {
+            Ok(prepared) => {
+                let _ =
+                    prepend_history_page(pane, stream, request_epoch, before_index, prepared, cx);
+            }
+            Err(_) => pane.finish_older_history_load(request_epoch, cx),
+        });
+    })
+    .detach();
 }
 
 /// Extracts non-whitespace selection text from `pane` (off-thread when needed) and runs `on_ready`
