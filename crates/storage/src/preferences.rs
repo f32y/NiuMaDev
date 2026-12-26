@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use nmd_base::id::{ProviderId, ThemeId};
+use nmd_base::utils::default_true;
 use nmd_base::{FieldPatch, define_patch};
 use nmd_protocol::quota::QuotaDisplayMode;
 use nmd_protocol::remote::{MobilePushQuietHours, MobilePushQuietHoursPatch};
@@ -252,10 +253,6 @@ pub fn create_default_preferences() -> AppPreferences {
         mcp_shared_idle_shutdown: McpSharedIdleShutdown::FiveMinutes,
         terminal: TerminalPreferences::default(),
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_transcript_font_size() -> f32 {

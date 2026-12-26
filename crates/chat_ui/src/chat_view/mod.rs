@@ -22,6 +22,7 @@ use gpui::{
     list, px,
 };
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
+use nmd_base::now_ms;
 use nmd_chat_core::{format_assistant_reply_preview, truncate_preview_text};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -2236,8 +2237,4 @@ fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
 
 fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {
     chat_width.max_width_px().map(|w| w as f32)
-}
-
-fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }

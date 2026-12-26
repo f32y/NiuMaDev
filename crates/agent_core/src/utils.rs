@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
+use url::{Host, Url};
 
 use crate::error::ChatError;
 
@@ -270,31 +271,46 @@ pub fn parse_embedded_json_object(stdout: &str) -> Option<Map<String, Value>> {
     None
 }
 
-/// Extracts `host:port` (with default port 80/443 when omitted) from an `http://` or `https://` URL.
-pub fn extract_http_host_port(url: &str) -> Option<String> {
-    let (default_port, rest) = if let Some(after) = url.strip_prefix("https://") {
-        (443_u16, after)
-    } else {
-        let after = url.strip_prefix("http://")?;
-        (80_u16, after)
+/// Parses an `http://` or `https://` URL that specifies a non-empty host.
+pub fn parse_http_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+
+    let Some((scheme, after_scheme)) = trimmed.split_once("://") else {
+        return Err(format!("URL must use http:// or https://: '{trimmed}'"));
     };
 
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-
-    if host_port.is_empty() {
-        return None;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!("URL must use http:// or https://: '{trimmed}'"));
     }
 
-    if host_port.starts_with('[') {
-        if host_port.contains("]:") {
-            Some(host_port.to_string())
-        } else {
-            Some(format!("{host_port}:{default_port}"))
-        }
-    } else if host_port.contains(':') {
-        Some(host_port.to_string())
-    } else {
-        Some(format!("{host_port}:{default_port}"))
+    if after_scheme.is_empty() || after_scheme.starts_with(['/', '?', '#']) {
+        return Err(format!("URL is missing host: '{trimmed}'"));
     }
+
+    let parsed = Url::parse(trimmed).map_err(|err| format!("Invalid URL '{trimmed}': {err}"))?;
+
+    if parsed.host_str().is_none_or(|host| host.trim().is_empty()) {
+        return Err(format!("URL is missing host: '{trimmed}'"));
+    }
+
+    Ok(parsed)
+}
+
+/// Returns whether `url` points to a loopback host (`localhost`, `127.0.0.0/8`, or `::1`).
+pub fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(Host::Ipv6(addr)) => addr.is_loopback(),
+        None => false,
+    }
+}
+
+/// Extracts `host:port` (with default port 80/443 when omitted) from an `http://` or `https://` URL.
+pub fn extract_http_host_port(url: &str) -> Option<String> {
+    let parsed = parse_http_url(url).ok()?;
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default()?;
+
+    Some(format!("{host}:{port}"))
 }

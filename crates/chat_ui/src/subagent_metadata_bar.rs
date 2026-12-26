@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
     Task, Window, div, px,
 };
+use nmd_base::now_ms;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
 use nmd_ui::{ActiveTheme, Theme};
@@ -182,8 +183,4 @@ fn render_meta_chip(label: SharedString, mono: bool, theme: &Theme) -> AnyElemen
     }
 
     chip.child(label).into_any_element()
-}
-
-fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }

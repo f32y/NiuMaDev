@@ -33,7 +33,7 @@ use nmd_base::path::{
     is_network_or_device_path, is_windows_drive_path, parse_file_uri_to_local_path,
     percent_decode_bytes, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
-use nmd_base::utils::looks_like_svg;
+use nmd_base::utils::{image_media_type_from_ext, looks_like_svg};
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_ui::{ActiveTheme, DotPulseSpinner, Icon, IconName, tooltip_text};
@@ -1737,17 +1737,7 @@ pub fn detect_media_type_from_bytes_and_path(bytes: &[u8], path: Option<&Path>) 
 
     path.and_then(|p| p.extension())
         .and_then(|ext| ext.to_str())
-        .and_then(|ext| match ext.to_ascii_lowercase().as_str() {
-            "png" => Some("image/png"),
-            "jpg" | "jpeg" => Some("image/jpeg"),
-            "webp" => Some("image/webp"),
-            "gif" => Some("image/gif"),
-            "svg" => Some("image/svg+xml"),
-            "bmp" => Some("image/bmp"),
-            "tif" | "tiff" => Some("image/tiff"),
-            "ico" => Some("image/x-icon"),
-            _ => None,
-        })
+        .and_then(image_media_type_from_ext)
         .map(str::to_string)
 }
 

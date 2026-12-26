@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-use nmd_protocol::chat::{ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome};
+use nmd_protocol::chat::{
+    ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome, effective_chat_title,
+};
 use nmd_protocol::chat_recap::{
     CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT, ChatRecapQuery, ChatRecapSnapshot, RecapBackfillStatus,
     RecapBucketPoint, RecapBucketRange, RecapCoreSummary, RecapGranularity, RecapHarnessOption,
@@ -580,11 +582,8 @@ fn load_chats_map(
                 )
             };
 
-        let effective_title = custom_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| title.trim())
+        let effective_title = effective_chat_title(custom_title.as_deref(), &title)
+            .unwrap_or("")
             .to_string();
 
         let normalized_model = last_model_id

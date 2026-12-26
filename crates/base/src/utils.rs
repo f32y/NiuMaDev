@@ -124,6 +124,70 @@ pub fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Serde default helper returning `true`.
+pub fn default_true() -> bool {
+    true
+}
+
+/// Constant-time equality comparison for secret tokens and HMAC tags.
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+
+    let mut diff = 0u8;
+
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+
+    diff == 0
+}
+
+/// Sniffs PNG, JPEG, WebP, or GIF magic headers from raw bytes.
+pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff] {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+
+    None
+}
+
+/// Maps a lowercase/mixed-case image file extension (without leading dot) to its MIME type.
+pub fn image_media_type_from_ext(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+/// Returns whether `path` ends with a supported local raster image extension (PNG/JPEG/WebP/GIF).
+pub fn has_raster_image_extension(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+
+    image_media_type_from_ext(ext)
+        .and_then(normalize_supported_image_media_type)
+        .is_some()
+}
+
 /// Returns whether `bytes` begins with an SVG document header (BOM-, whitespace-, and case-tolerant).
 ///
 /// Uses lossy UTF-8 decoding on the 512-byte prefix so multi-byte characters split across the

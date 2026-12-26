@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use nmd_base::format::truncate_chars_ascii_ellipsis;
+use nmd_base::format::{slugify_ascii_bounded, truncate_chars_ascii_ellipsis};
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use uuid::Uuid;
 
@@ -63,30 +63,7 @@ pub fn is_valid_bot_slug(slug: &str) -> bool {
 
 /// Converts an arbitrary Bot display name into a safe, lowercase ASCII directory slug.
 pub fn slugify_bot_name(name: &str) -> String {
-    let mut slug = String::new();
-    let mut prev_hyphen = false;
-
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_hyphen = false;
-        } else if !slug.is_empty() && !prev_hyphen {
-            slug.push('-');
-            prev_hyphen = true;
-        }
-
-        if slug.len() >= MAX_SLUG_LEN {
-            break;
-        }
-    }
-
-    let trimmed = slug.trim_matches('-').to_string();
-
-    if trimmed.is_empty() {
-        "bot".to_string()
-    } else {
-        trimmed
-    }
+    slugify_ascii_bounded(name, '-', MAX_SLUG_LEN, "bot")
 }
 
 /// Allocates a unique valid slug by appending `-2`, `-3`, ... when the base slug is already taken.

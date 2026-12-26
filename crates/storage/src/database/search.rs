@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
-use nmd_protocol::chat::TranscriptItem;
+use nmd_protocol::chat::{TranscriptItem, effective_chat_title};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ChatLifecycle;
 use rusqlite::types::Value as SqlValue;
@@ -459,11 +459,8 @@ fn load_candidate_chats(
         let lifecycle_raw: String = row.get(8)?;
         let updated_at_ms: i64 = row.get(9)?;
 
-        let effective_title = custom_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| title.trim())
+        let effective_title = effective_chat_title(custom_title.as_deref(), &title)
+            .unwrap_or("")
             .to_string();
 
         Ok(ChatMetaRow {

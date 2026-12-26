@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::TerminalProfileId;
+use nmd_base::utils::default_true;
 use nmd_base::{FieldPatch, define_patch};
 use serde::{Deserialize, Serialize};
 
@@ -377,10 +378,6 @@ fn default_terminal_font_size() -> u8 {
 
 fn default_terminal_line_height() -> f32 {
     TERMINAL_LINE_HEIGHT_DEFAULT
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_follow_app_scheme() -> String {

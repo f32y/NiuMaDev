@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::{ChatId, DeviceId};
+use nmd_base::now_ms;
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::workspace::ChatType;
@@ -416,8 +417,4 @@ impl RemoteHostService {
             ch.close(code, reason);
         }
     }
-}
-
-fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }

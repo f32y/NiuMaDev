@@ -24,6 +24,7 @@ use crate::drivers::is_elevated_permission_mode;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
+use crate::utils::parse_http_url;
 
 /// Shared ASCII case-insensitive substring check used by provider auth-error detectors.
 pub fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
@@ -448,23 +449,8 @@ pub fn truncate_single_line(text: &str, max_chars: usize) -> String {
 /// Validates that `url` uses `http://` or `https://` and extracts a non-empty host suitable
 /// for displaying in URL elicitation prompts.
 pub fn validate_http_url_host(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split('/').next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().map(|h| format!("{h}]"))?
-    } else {
-        host_port.split(':').next()?.to_string()
-    };
-
-    if host.trim().is_empty() {
-        None
-    } else {
-        Some(host)
-    }
+    let parsed = parse_http_url(url).ok()?;
+    parsed.host_str().map(ToOwned::to_owned)
 }
 
 /// Parses an MCP/ACP/Claude/Codex JSON Schema `object` (`properties`, `required`, `enum`,

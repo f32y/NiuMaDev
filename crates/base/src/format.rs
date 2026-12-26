@@ -262,6 +262,52 @@ pub fn slugify_ascii(raw: &str, sep: char) -> String {
     out.trim_matches(sep).to_string()
 }
 
+/// Bounded variant of [`slugify_ascii`] capping the generated slug at `max_len` ASCII bytes and
+/// falling back to `fallback` when the trimmed result is empty.
+pub fn slugify_ascii_bounded(raw: &str, sep: char, max_len: usize, fallback: &str) -> String {
+    let mut slug = slugify_ascii(raw, sep);
+
+    if slug.len() > max_len {
+        slug.truncate(max_len);
+        slug = slug.trim_matches(sep).to_string();
+    }
+
+    if slug.is_empty() {
+        fallback.to_string()
+    } else {
+        slug
+    }
+}
+
+/// Formats a signed byte-count delta (`+1.2 KB`, `-512 B`).
+pub fn format_byte_delta(delta: i64) -> String {
+    let sign = if delta >= 0 { "+" } else { "-" };
+    format!("{sign}{}", format_byte_size(delta.unsigned_abs()))
+}
+
+/// Computes an active or settled elapsed duration in milliseconds, returning `None` when no
+/// start time is available or a settled duration is shorter than `min_settled_ms`.
+pub fn resolve_active_or_settled_elapsed_ms(
+    started_at_ms: u64,
+    settled_at_ms: Option<u64>,
+    duration_ms: Option<u64>,
+    is_active: bool,
+    now_ms: u64,
+    min_settled_ms: u64,
+) -> Option<u64> {
+    if is_active {
+        return (started_at_ms > 0).then(|| now_ms.saturating_sub(started_at_ms));
+    }
+
+    let elapsed = duration_ms.or_else(|| {
+        settled_at_ms
+            .filter(|&end| started_at_ms > 0 && end >= started_at_ms)
+            .map(|end| end.saturating_sub(started_at_ms))
+    })?;
+
+    (elapsed >= min_settled_ms).then_some(elapsed)
+}
+
 /// Replaces any character outside `[A-Za-z0-9_-]` with `replacement`, preserving original case.
 pub fn sanitize_ascii_ident(raw: &str, replacement: char) -> String {
     raw.chars()

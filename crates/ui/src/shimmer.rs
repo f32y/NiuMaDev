@@ -8,6 +8,7 @@ use gpui::{
     LineLayout, ParentElement, Pixels, RenderOnce, SharedString, Style, Styled, TextAlign, TextRun,
     TimedColorSweep, TruncateFrom, Window, div, px, size,
 };
+use nmd_base::format::collapse_whitespace;
 
 use crate::theme::ActiveTheme;
 
@@ -97,22 +98,7 @@ fn sanitize_single_line(text: SharedString) -> SharedString {
         return text;
     }
 
-    let mut output = String::with_capacity(text.len().min(256));
-    let mut last_was_space = true;
-
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if !last_was_space {
-                output.push(' ');
-                last_was_space = true;
-            }
-        } else {
-            output.push(ch);
-            last_was_space = false;
-        }
-    }
-
-    SharedString::from(output.trim_end().to_string())
+    SharedString::from(collapse_whitespace(text.as_ref()))
 }
 
 impl RenderOnce for ShimmerText {

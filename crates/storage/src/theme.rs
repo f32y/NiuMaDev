@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use nmd_base::format::slugify_ascii_bounded;
 use nmd_base::id::ThemeId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -190,32 +191,7 @@ pub fn is_safe_css_color(raw: &str) -> bool {
 }
 
 fn slugify_theme_name(name: &str) -> String {
-    let mut slug = String::new();
-    let mut last_dash = true;
-
-    for ch in name.trim().chars() {
-        let lower = ch.to_ascii_lowercase();
-
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
-            slug.push(lower);
-            last_dash = false;
-        } else if !last_dash {
-            slug.push('-');
-            last_dash = true;
-        }
-
-        if slug.len() >= 48 {
-            break;
-        }
-    }
-
-    let trimmed = slug.trim_matches('-').to_string();
-
-    if trimmed.is_empty() {
-        "custom-theme".to_string()
-    } else {
-        trimmed
-    }
+    slugify_ascii_bounded(name, '-', 48, "custom-theme")
 }
 
 fn validate_optional_css(color: Option<&str>, field: &str) -> Result<(), String> {

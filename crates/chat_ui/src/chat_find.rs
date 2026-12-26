@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use gpui::SharedString;
+use nmd_base::text::{find_case_insensitive_ranges, find_exact_ranges};
 use nmd_protocol::chat::NoticeType;
 use rustc_hash::FxHashMap;
 
@@ -155,64 +156,7 @@ pub fn find_substring_ranges_with_needle(text: &str, needle: FindNeedle<'_>) -> 
         return Vec::new();
     }
 
-    let lowered = text.to_lowercase();
-
-    if lowered.len() == text.len() {
-        return find_exact_ranges(&lowered, needle_lower)
-            .into_iter()
-            .filter(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
-            .collect();
-    }
-
-    let mut byte_map: Vec<(usize, usize)> = Vec::with_capacity(lowered.len() + 1);
-
-    for (orig_start, ch) in text.char_indices() {
-        let orig_end = orig_start + ch.len_utf8();
-        let lower_len: usize = ch.to_lowercase().map(char::len_utf8).sum();
-        for _ in 0..lower_len {
-            byte_map.push((orig_start, orig_end));
-        }
-    }
-
-    let mut ranges = Vec::new();
-
-    for lower_range in find_exact_ranges(&lowered, needle_lower) {
-        if lower_range.start < byte_map.len()
-            && lower_range.end > 0
-            && lower_range.end <= byte_map.len()
-        {
-            let orig_start = byte_map[lower_range.start].0;
-            let orig_end = byte_map[lower_range.end - 1].1;
-
-            if orig_start < orig_end
-                && text.is_char_boundary(orig_start)
-                && text.is_char_boundary(orig_end)
-            {
-                ranges.push(orig_start..orig_end);
-            }
-        }
-    }
-
-    ranges
-}
-
-fn find_exact_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut search_from = 0usize;
-
-    while search_from < haystack.len() {
-        let Some(rel_start) = haystack[search_from..].find(needle) else {
-            break;
-        };
-
-        let start = search_from + rel_start;
-        let end = start + needle.len();
-        ranges.push(start..end);
-        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
-        search_from = end.max(start + step);
-    }
-
-    ranges
+    find_case_insensitive_ranges(text, &[needle_lower])
 }
 
 /// Precomputed highlight byte ranges for a truncated code preview (collapsed closed-block head

@@ -15,6 +15,7 @@ use nmd_agent_core::provider_env::{
     EffectiveProviderEnv, apply_resolved_env, get_env_value, provider_custom_api_env_names,
     provider_has_custom_endpoint, resolve_custom_endpoint_base_url, resolve_provider_api_protocol,
 };
+use nmd_agent_core::utils::is_loopback_host;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::ProviderConfig;
 use reqwest::{Client, NoProxy, Proxy};
@@ -231,15 +232,6 @@ fn collect_proxy_env(merged_env: &BTreeMap<String, String>) -> BTreeMap<String, 
     out
 }
 
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
-        Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
-        None => false,
-    }
-}
-
 fn build_http_client(
     base_url: &Url,
     proxy_env: &BTreeMap<String, String>,
@@ -252,7 +244,7 @@ fn build_http_client(
         || proxy_env.contains_key("HTTP_PROXY")
         || proxy_env.contains_key("HTTPS_PROXY");
 
-    if is_loopback_url(base_url) && !has_explicit_proxy {
+    if is_loopback_host(base_url) && !has_explicit_proxy {
         builder = builder.no_proxy();
     }
 

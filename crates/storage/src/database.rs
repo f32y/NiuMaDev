@@ -5,6 +5,8 @@ pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key
 
 pub(crate) use self::remote::{RemoteHostConfigPayload, StoredWtCertPayload};
 
+pub(super) use nmd_base::now_ms;
+
 mod actor;
 mod app_state;
 mod background_tasks;
@@ -400,10 +402,6 @@ fn configure_writer_connection(conn: &Connection, is_file: bool) -> Result<(), S
     conn.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
 
     Ok(())
-}
-
-pub(super) fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }
 
 pub(super) fn u64_to_i64(value: u64) -> i64 {

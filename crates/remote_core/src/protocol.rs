@@ -11,7 +11,7 @@ use nmd_base::id::{
 use nmd_base::utils::{FieldPatch, is_false};
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
-    PermissionOption, RewindScope, SubagentSummary,
+    PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
 };
 use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderType};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
@@ -284,19 +284,7 @@ pub struct RemoteChatSummary {
 
 impl RemoteChatSummary {
     pub fn display_title(&self) -> &str {
-        self.custom_title
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                let trimmed = self.title.trim();
-
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                }
-            })
-            .unwrap_or("Untitled chat")
+        effective_chat_title(self.custom_title.as_deref(), &self.title).unwrap_or("Untitled chat")
     }
 
     pub fn needs_attention(&self) -> bool {

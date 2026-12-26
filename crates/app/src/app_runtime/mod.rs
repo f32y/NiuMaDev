@@ -1,6 +1,8 @@
 //! Single-process bridge connecting the GPUI foreground thread to SQLite storage and
 //! the Tokio-hosted `ChatRuntime`.
 
+pub use nmd_base::now_ms;
+
 mod bots;
 mod chat_ops;
 mod external_sessions;
@@ -1976,8 +1978,4 @@ impl AppRuntime {
 /// Resolves the platform user-data directory, respecting `NMD_DATA_DIR` for isolated profiles.
 pub fn resolve_data_dir() -> PathBuf {
     dirs::resolve_data_dir("NMD_DATA_DIR", "NiuMaDev")
-}
-
-pub fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }

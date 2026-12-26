@@ -117,10 +117,7 @@ pub(super) fn append_command_output_tail(entry: &mut String, delta: &str) -> Str
     entry.push_str(delta);
 
     if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
-        let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
-        while !entry.is_char_boundary(cut) {
-            cut += 1;
-        }
+        let cut = entry.ceil_char_boundary(entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES);
         entry.drain(..cut);
     }
 

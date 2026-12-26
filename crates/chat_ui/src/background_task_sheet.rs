@@ -11,6 +11,7 @@ use gpui::{
     Subscription, Task, Window, div, list, px,
 };
 use nmd_base::id::{BackgroundTaskId, ChatId};
+use nmd_base::now_ms;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputSnapshot, BackgroundTaskStatus,
@@ -414,10 +415,6 @@ fn flatten_output_lines(snapshot: &BackgroundTaskOutputSnapshot) -> Vec<LogLine>
     }
 
     lines
-}
-
-fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }
 
 impl Render for BackgroundTaskSheet {

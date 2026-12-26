@@ -1,5 +1,7 @@
 //! Banner prompting the user to reload or dismiss external session file modifications.
 
+pub use nmd_base::format::format_byte_delta;
+
 use std::rc::Rc;
 
 use gpui::{
@@ -145,17 +147,4 @@ pub fn render_external_sync_banner(
                         ),
                 ),
         )
-}
-
-pub fn format_byte_delta(delta: i64) -> String {
-    let sign = if delta >= 0 { "+" } else { "-" };
-    let abs = delta.unsigned_abs();
-
-    if abs >= 1024 * 1024 {
-        format!("{sign}{:.1} MB", abs as f64 / (1024.0 * 1024.0))
-    } else if abs >= 1024 {
-        format!("{sign}{:.1} KB", abs as f64 / 1024.0)
-    } else {
-        format!("{sign}{abs} B")
-    }
 }

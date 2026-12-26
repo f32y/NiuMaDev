@@ -17,6 +17,7 @@ use gpui::{
 use nmd_base::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
+use nmd_base::text::is_cjk;
 use nmd_protocol::chat::NoticeType;
 use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot};
 use rustc_hash::FxHashMap;
@@ -1486,13 +1487,6 @@ fn clamped_closest_index_for_position(
 
 fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_' || is_cjk(ch)
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
-    )
 }
 
 pub fn expand_word_range(text: &str, byte_offset: usize) -> (usize, usize) {

@@ -9,6 +9,7 @@ use nmd_base::id::{
 use nmd_base::utils::is_false;
 use nmd_protocol::chat::{
     BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
+    effective_chat_title,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
@@ -150,11 +151,7 @@ impl ChatRecord {
     /// Returns the active title for display, preferring a user-authored `custom_title` over the
     /// automatic harness `title`. Returns an empty string when the chat is still untitled.
     pub fn effective_title(&self) -> &str {
-        self.custom_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| self.title.trim())
+        effective_chat_title(self.custom_title.as_deref(), &self.title).unwrap_or("")
     }
 }
 

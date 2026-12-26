@@ -5,6 +5,7 @@ use std::ops::Range;
 use nmd_base::format::{
     collapse_whitespace, truncate_chars_ascii_ellipsis as truncate_chars_with_ellipsis,
 };
+use nmd_base::text::find_case_insensitive_ranges;
 use nmd_protocol::chat::TranscriptItem;
 
 use crate::records::HighlightedText;
@@ -204,69 +205,8 @@ pub fn find_all_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> 
         return Vec::new();
     }
 
-    let lowered = text.to_lowercase();
-    let direct_byte_map = lowered.len() == text.len();
-
-    // Precompute lowered-byte -> original-byte mapping only when Unicode case folding changes byte lengths.
-    let byte_map: Vec<(usize, usize)> = if direct_byte_map {
-        Vec::new()
-    } else {
-        let mut map = Vec::with_capacity(lowered.len() + 1);
-
-        for (orig_start, ch) in text.char_indices() {
-            let orig_end = orig_start + ch.len_utf8();
-            let lower_len: usize = ch.to_lowercase().map(char::len_utf8).sum();
-            for _ in 0..lower_len {
-                map.push((orig_start, orig_end));
-            }
-        }
-
-        map
-    };
-
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-
-    for term in terms {
-        if term.is_empty() {
-            continue;
-        }
-
-        let mut search_from = 0usize;
-
-        while search_from < lowered.len() {
-            let Some(rel_start) = lowered[search_from..].find(term.as_str()) else {
-                break;
-            };
-
-            let match_start = search_from + rel_start;
-            let match_end = match_start + term.len();
-
-            if direct_byte_map {
-                if text.is_char_boundary(match_start) && text.is_char_boundary(match_end) {
-                    ranges.push(match_start..match_end);
-                }
-            } else if match_start < byte_map.len() && match_end > 0 && match_end <= byte_map.len() {
-                let orig_start = byte_map[match_start].0;
-                let orig_end = byte_map[match_end - 1].1;
-
-                if orig_start < orig_end
-                    && text.is_char_boundary(orig_start)
-                    && text.is_char_boundary(orig_end)
-                {
-                    ranges.push(orig_start..orig_end);
-                }
-            }
-
-            // Advance by at least one UTF-8 character to avoid infinite loops on zero-width edge cases.
-            let step = lowered[match_start..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-            search_from = match_end.max(match_start + step);
-        }
-    }
-
-    merge_overlapping_ranges(ranges)
+    let term_refs: Vec<&str> = terms.iter().map(String::as_str).collect();
+    merge_overlapping_ranges(find_case_insensitive_ranges(text, &term_refs))
 }
 
 /// Highlights all matches of `terms` within `text` without truncating `text`.
@@ -380,13 +320,7 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
         return text;
     }
 
-    let mut end = max_bytes;
-
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
-    &text[..end]
+    &text[..text.floor_char_boundary(max_bytes)]
 }
 
 fn merge_overlapping_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {

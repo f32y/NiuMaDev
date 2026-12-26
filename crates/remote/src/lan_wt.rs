@@ -3,6 +3,8 @@
 //! Runs on UDP `0.0.0.0:<lan_port>` alongside the TCP WebSocket listener so HTTPS web clients
 //! (Cloudflare Pages) can establish direct LAN connections without Mixed Content or public CAs.
 
+pub use nmd_base::now_ms;
+
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -384,10 +386,6 @@ fn build_server_config(bind_addr: SocketAddr, identity: Identity) -> ServerConfi
         .max_idle_timeout(Some(Duration::from_secs(60)))
         .expect("valid idle timeout")
         .build()
-}
-
-pub fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }
 
 #[cfg(test)]

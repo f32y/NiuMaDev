@@ -2,6 +2,7 @@
 
 use nmd_base::id::SubagentId;
 use nmd_base::impl_str_enum;
+use nmd_base::utils::default_true;
 use serde::{Deserialize, Serialize};
 
 use super::view::{ChatPatch, ChatSnapshot};
@@ -64,10 +65,6 @@ impl SubagentStatus {
             Self::Completed | Self::Failed | Self::Stopped | Self::Unknown
         )
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

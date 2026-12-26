@@ -143,12 +143,7 @@ pub fn normalize_font_family_preference(raw: Option<&str>) -> Option<String> {
 
         if total_len + separator_len + token.len() > MAX_FONT_FAMILY_LENGTH {
             if tokens.is_empty() {
-                let mut end = token.len().min(MAX_FONT_FAMILY_LENGTH);
-
-                while end > 0 && !token.is_char_boundary(end) {
-                    end -= 1;
-                }
-
+                let end = token.floor_char_boundary(token.len().min(MAX_FONT_FAMILY_LENGTH));
                 let sliced = token[..end].trim();
 
                 if !sliced.is_empty() {

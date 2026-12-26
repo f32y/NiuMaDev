@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::iter::Copied;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::slice;
 
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
@@ -233,6 +233,80 @@ pub fn infer_tool_diff_change_kind(diff: &ToolDiff) -> ToolDiffChangeType {
 ///
 /// Prefers host-precomputed hunks when present and caps materialized output to `max_lines`
 /// without corrupting `added`/`deleted` totals.
+/// Single line yielded while walking a [`ComputedLineDiffGroup`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffHunkLine<'a> {
+    Context {
+        old_line: usize,
+        new_line: usize,
+        text: &'a str,
+    },
+    Removed {
+        old_line: usize,
+        text: &'a str,
+    },
+    Added {
+        new_line: usize,
+        text: &'a str,
+    },
+}
+
+impl GroupedDiffHunk {
+    /// Walks context, removed, and added lines in display order with 1-based line numbers.
+    pub fn for_each_line<'a>(
+        &self,
+        old_lines: &[&'a str],
+        new_lines: &[&'a str],
+        mut visit: impl FnMut(DiffHunkLine<'a>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let mut old_cursor = self.old_start;
+        let mut new_cursor = self.new_start;
+
+        for hunk in &self.changes {
+            while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
+                visit(DiffHunkLine::Context {
+                    old_line: old_cursor + 1,
+                    new_line: new_cursor + 1,
+                    text: old_lines[old_cursor],
+                })?;
+
+                old_cursor += 1;
+                new_cursor += 1;
+            }
+
+            for idx in hunk.before.clone() {
+                visit(DiffHunkLine::Removed {
+                    old_line: idx + 1,
+                    text: old_lines[idx],
+                })?;
+            }
+
+            for idx in hunk.after.clone() {
+                visit(DiffHunkLine::Added {
+                    new_line: idx + 1,
+                    text: new_lines[idx],
+                })?;
+            }
+
+            old_cursor = hunk.before.end;
+            new_cursor = hunk.after.end;
+        }
+
+        while old_cursor < self.old_end && new_cursor < self.new_end {
+            visit(DiffHunkLine::Context {
+                old_line: old_cursor + 1,
+                new_line: new_cursor + 1,
+                text: old_lines[old_cursor],
+            })?;
+
+            old_cursor += 1;
+            new_cursor += 1;
+        }
+
+        ControlFlow::Continue(())
+    }
+}
+
 pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedToolDiff {
     if let Some(pre) = &diff.precomputed {
         return materialize_precomputed_tool_diff(diff, pre, max_lines);
@@ -281,55 +355,36 @@ pub fn materialize_tool_diff(diff: &ToolDiff, max_lines: usize) -> MaterializedT
             });
         }
 
-        let mut old_cursor = group.old_start;
-        let mut new_cursor = group.new_start;
-
-        for hunk in &group.changes {
-            while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
-                push_line(MaterializedDiffLine {
-                    old_line: Some(old_cursor + 1),
-                    new_line: Some(new_cursor + 1),
+        let _ = group.for_each_line(&old_lines, &new_lines, |entry| {
+            let line = match entry {
+                DiffHunkLine::Context {
+                    old_line,
+                    new_line,
+                    text,
+                } => MaterializedDiffLine {
+                    old_line: Some(old_line),
+                    new_line: Some(new_line),
                     ty: MaterializedDiffLineType::Context,
-                    text: old_lines[old_cursor].to_string(),
-                });
-
-                old_cursor += 1;
-                new_cursor += 1;
-            }
-
-            for idx in hunk.before.clone() {
-                push_line(MaterializedDiffLine {
-                    old_line: Some(idx + 1),
+                    text: text.to_string(),
+                },
+                DiffHunkLine::Removed { old_line, text } => MaterializedDiffLine {
+                    old_line: Some(old_line),
                     new_line: None,
                     ty: MaterializedDiffLineType::Removed,
-                    text: old_lines[idx].to_string(),
-                });
-            }
-
-            for idx in hunk.after.clone() {
-                push_line(MaterializedDiffLine {
+                    text: text.to_string(),
+                },
+                DiffHunkLine::Added { new_line, text } => MaterializedDiffLine {
                     old_line: None,
-                    new_line: Some(idx + 1),
+                    new_line: Some(new_line),
                     ty: MaterializedDiffLineType::Added,
-                    text: new_lines[idx].to_string(),
-                });
-            }
+                    text: text.to_string(),
+                },
+            };
 
-            old_cursor = hunk.before.end;
-            new_cursor = hunk.after.end;
-        }
+            push_line(line);
 
-        while old_cursor < group.old_end && new_cursor < group.new_end {
-            push_line(MaterializedDiffLine {
-                old_line: Some(old_cursor + 1),
-                new_line: Some(new_cursor + 1),
-                ty: MaterializedDiffLineType::Context,
-                text: old_lines[old_cursor].to_string(),
-            });
-
-            old_cursor += 1;
-            new_cursor += 1;
-        }
+            ControlFlow::Continue(())
+        });
     }
 
     MaterializedToolDiff {

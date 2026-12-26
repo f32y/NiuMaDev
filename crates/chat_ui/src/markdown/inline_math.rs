@@ -19,6 +19,7 @@ use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ShapedLine,
     SharedString, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
+use nmd_base::text::is_cjk;
 
 use crate::diff_body::build_code_text_runs;
 use crate::highlight::HighlightRun;
@@ -496,7 +497,7 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
             continue;
         }
 
-        if is_cjk_breakable(ch) {
+        if is_cjk(ch) {
             let mut rel_end = rel_start + ch.len_utf8();
 
             // Keep immediate closing punctuation attached to the preceding CJK character.
@@ -515,7 +516,7 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
         let mut rel_end = rel_start + ch.len_utf8();
 
         while let Some(&(next_rel, next_ch)) = iter.peek() {
-            if next_ch == '\n' || next_ch.is_whitespace() || is_cjk_breakable(next_ch) {
+            if next_ch == '\n' || next_ch.is_whitespace() || is_cjk(next_ch) {
                 break;
             }
             iter.next();
@@ -533,13 +534,6 @@ fn push_text_tokens(text: &str, range: Range<usize>, out: &mut Vec<FlowToken>) {
 
         out.push(FlowToken::Text((base + rel_start)..(base + rel_end)));
     }
-}
-
-fn is_cjk_breakable(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
-    )
 }
 
 fn is_closing_cjk_punct(ch: char) -> bool {

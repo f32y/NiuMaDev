@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::format::resolve_active_or_settled_elapsed_ms;
 use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
@@ -55,19 +56,16 @@ pub struct SubagentCardRenderContext<'a> {
 
 /// Formats a subagent's live or settled elapsed duration, hiding settled durations under 100ms.
 pub fn format_subagent_elapsed(summary: &SubagentSummary, now_ms: u64) -> Option<SharedString> {
-    if summary.started_at_ms == 0 {
-        return None;
-    }
+    let elapsed = resolve_active_or_settled_elapsed_ms(
+        summary.started_at_ms,
+        summary.settled_at_ms,
+        None,
+        summary.status.is_active(),
+        now_ms,
+        MIN_SETTLED_DURATION_MS,
+    )?;
 
-    let started_ms = summary.started_at_ms;
-
-    if summary.status.is_active() {
-        return Some(format_elapsed_duration(now_ms.saturating_sub(started_ms)));
-    }
-
-    let settled_ms = summary.settled_at_ms.filter(|&ts| ts >= started_ms)?;
-    let duration_ms = settled_ms.saturating_sub(started_ms);
-    (duration_ms >= MIN_SETTLED_DURATION_MS).then(|| format_elapsed_duration(duration_ms))
+    Some(format_elapsed_duration(elapsed))
 }
 
 /// Returns the unified Onyx status icon element for a subagent lifecycle status

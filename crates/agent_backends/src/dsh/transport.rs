@@ -7,6 +7,7 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use http::header::{CONTENT_TYPE, COOKIE, HeaderValue, ORIGIN, SET_COOKIE};
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::utils::parse_http_url as parse_http_url_raw;
 use parking_lot::Mutex;
 use reqwest::Client as HttpClient;
 use reqwest::redirect::Policy as RedirectPolicy;
@@ -19,7 +20,6 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::debug;
-use url::Url;
 use uuid::Uuid;
 
 pub const DSH_REMOTE_STREAM_MUX_PATH: &str = "/api/remote.mux";
@@ -124,22 +124,11 @@ enum WsOutgoingFrame {
 
 /// Parses an HTTP(S) launch or base URL (`http://127.0.0.1:PORT/path?query`).
 pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, ChatError> {
-    let trimmed = raw.trim();
-    let url = Url::parse(trimmed)
-        .map_err(|err| ChatError::invalid_request(format!("Invalid DSH URL '{trimmed}': {err}")))?;
+    let url = parse_http_url_raw(raw).map_err(ChatError::invalid_request)?;
     let scheme = url.scheme();
-
-    if scheme != "http" && scheme != "https" {
-        return Err(ChatError::invalid_request(format!(
-            "Unsupported DSH URL scheme: '{trimmed}'"
-        )));
-    }
-    let Some(host) = url.host_str() else {
-        return Err(ChatError::invalid_request(format!(
-            "DSH URL missing host: '{trimmed}'"
-        )));
-    };
-
+    let host = url
+        .host_str()
+        .ok_or_else(|| ChatError::invalid_request(format!("DSH URL missing host: '{raw}'")))?;
     let default_port = url.port_or_known_default().unwrap_or(80);
     let host_port = format!("{host}:{default_port}");
 

@@ -71,6 +71,104 @@ impl ViewSlots {
             .iter()
             .find(|prompt| prompt.blocks_turn())
     }
+
+    /// Applies `patch` in place and returns `true` when the corresponding field changed.
+    ///
+    /// When `collapse_empty_lists` is `true`, empty optional list slots normalize to `None` so
+    /// remote JSON snapshots omit empty arrays.
+    pub fn apply_patch(&mut self, patch: &ViewSlotPatch, collapse_empty_lists: bool) -> bool {
+        fn set_if_changed<T: PartialEq>(target: &mut T, next: T) -> bool {
+            if *target == next {
+                return false;
+            }
+            *target = next;
+            true
+        }
+
+        fn opt_list<T: Clone>(items: &[T], collapse_empty: bool) -> Option<Vec<T>> {
+            if collapse_empty && items.is_empty() {
+                None
+            } else {
+                Some(items.to_vec())
+            }
+        }
+
+        match patch {
+            ViewSlotPatch::Phase(value) => set_if_changed(&mut self.phase, *value),
+            ViewSlotPatch::Title(value) => set_if_changed(&mut self.title, value.clone()),
+            ViewSlotPatch::ConfigOptions(value) => {
+                set_if_changed(&mut self.config_options, value.clone())
+            }
+            ViewSlotPatch::Commands(value) => set_if_changed(&mut self.commands, value.clone()),
+            ViewSlotPatch::Plan(value) => set_if_changed(&mut self.plan, value.clone()),
+            ViewSlotPatch::PendingPermissions(value) => {
+                set_if_changed(&mut self.pending_permissions, value.clone())
+            }
+            ViewSlotPatch::PendingQuestions(value) => set_if_changed(
+                &mut self.pending_questions,
+                opt_list(value, collapse_empty_lists),
+            ),
+            ViewSlotPatch::PendingUrlElicitations(value) => set_if_changed(
+                &mut self.pending_url_elicitations,
+                opt_list(value, collapse_empty_lists),
+            ),
+            ViewSlotPatch::Usage(value) => set_if_changed(&mut self.usage, *value),
+            ViewSlotPatch::ContextComposition(value) => {
+                set_if_changed(&mut self.context_composition, value.clone())
+            }
+            ViewSlotPatch::SessionStats(value) => set_if_changed(&mut self.session_stats, *value),
+            ViewSlotPatch::TurnMetrics(value) => {
+                set_if_changed(&mut self.turn_metrics, value.clone())
+            }
+            ViewSlotPatch::LastError(value) => set_if_changed(&mut self.last_error, value.clone()),
+            ViewSlotPatch::SupportsImages(value) => {
+                set_if_changed(&mut self.supports_images, Some(*value))
+            }
+            ViewSlotPatch::QueuedPrompts(value) => set_if_changed(
+                &mut self.queued_prompts,
+                opt_list(value, collapse_empty_lists),
+            ),
+            ViewSlotPatch::QueuePausedReason(value) => {
+                set_if_changed(&mut self.queue_paused_reason, *value)
+            }
+            ViewSlotPatch::SteeringMode(value) => {
+                set_if_changed(&mut self.steering_mode, Some(*value))
+            }
+            ViewSlotPatch::ActiveTurnStartedAtMs(value) => {
+                set_if_changed(&mut self.active_turn_started_at_ms, *value)
+            }
+            ViewSlotPatch::LastModelActivityAtMs(value) => {
+                set_if_changed(&mut self.last_model_activity_at_ms, *value)
+            }
+            ViewSlotPatch::Subagents(value) => {
+                set_if_changed(&mut self.subagents, opt_list(value, collapse_empty_lists))
+            }
+            ViewSlotPatch::BackgroundTasks(value) => set_if_changed(
+                &mut self.background_tasks,
+                opt_list(value, collapse_empty_lists),
+            ),
+            ViewSlotPatch::LatestPlanArtifact(value) => {
+                set_if_changed(&mut self.latest_plan_artifact, value.clone())
+            }
+            ViewSlotPatch::CanBackgroundTools(value) => {
+                set_if_changed(&mut self.can_background_tools, Some(*value))
+            }
+            ViewSlotPatch::RewindCapabilities(value) => {
+                set_if_changed(&mut self.rewind_capabilities, Some(*value))
+            }
+        }
+    }
+}
+
+/// Returns the non-empty effective display title for a chat, preferring `custom_title`.
+pub fn effective_chat_title<'a>(custom_title: Option<&'a str>, title: &'a str) -> Option<&'a str> {
+    custom_title
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let trimmed = title.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

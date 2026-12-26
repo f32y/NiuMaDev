@@ -209,46 +209,7 @@ impl ChatViewReplica {
 }
 
 fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) {
-    match patch {
-        ViewSlotPatch::Phase(phase) => slots.phase = *phase,
-        ViewSlotPatch::Title(title) => slots.title = title.clone(),
-        ViewSlotPatch::ConfigOptions(options) => slots.config_options = options.clone(),
-        ViewSlotPatch::Commands(commands) => slots.commands = commands.clone(),
-        ViewSlotPatch::Plan(plan) => slots.plan = plan.clone(),
-        ViewSlotPatch::PendingPermissions(perms) => slots.pending_permissions = perms.clone(),
-        ViewSlotPatch::PendingQuestions(questions) => {
-            slots.pending_questions = (!questions.is_empty()).then(|| questions.clone());
-        }
-        ViewSlotPatch::PendingUrlElicitations(urls) => {
-            slots.pending_url_elicitations = (!urls.is_empty()).then(|| urls.clone());
-        }
-        ViewSlotPatch::Usage(usage) => slots.usage = *usage,
-        ViewSlotPatch::ContextComposition(composition) => {
-            slots.context_composition = composition.clone();
-        }
-        ViewSlotPatch::SessionStats(stats) => slots.session_stats = *stats,
-        ViewSlotPatch::TurnMetrics(metrics) => slots.turn_metrics = metrics.clone(),
-        ViewSlotPatch::LastError(err) => slots.last_error = err.clone(),
-        ViewSlotPatch::SupportsImages(supported) => slots.supports_images = Some(*supported),
-        ViewSlotPatch::QueuedPrompts(items) => {
-            slots.queued_prompts = (!items.is_empty()).then(|| items.clone());
-        }
-        ViewSlotPatch::QueuePausedReason(reason) => slots.queue_paused_reason = *reason,
-        ViewSlotPatch::SteeringMode(mode) => slots.steering_mode = Some(*mode),
-        ViewSlotPatch::ActiveTurnStartedAtMs(ts) => slots.active_turn_started_at_ms = *ts,
-        ViewSlotPatch::LastModelActivityAtMs(ts) => slots.last_model_activity_at_ms = *ts,
-        ViewSlotPatch::Subagents(subagents) => {
-            slots.subagents = (!subagents.is_empty()).then(|| subagents.clone());
-        }
-        ViewSlotPatch::BackgroundTasks(tasks) => {
-            slots.background_tasks = (!tasks.is_empty()).then(|| tasks.clone());
-        }
-        ViewSlotPatch::LatestPlanArtifact(artifact) => {
-            slots.latest_plan_artifact = artifact.clone();
-        }
-        ViewSlotPatch::CanBackgroundTools(can) => slots.can_background_tools = Some(*can),
-        ViewSlotPatch::RewindCapabilities(caps) => slots.rewind_capabilities = Some(*caps),
-    }
+    let _ = slots.apply_patch(patch, true);
 }
 
 #[cfg(test)]

@@ -50,10 +50,7 @@ impl StderrRingBuffer {
 
     pub fn push_line(&mut self, mut line: String) {
         if line.len() > self.max_bytes {
-            let mut cutoff = self.max_bytes;
-            while cutoff > 0 && !line.is_char_boundary(cutoff) {
-                cutoff -= 1;
-            }
+            let cutoff = line.floor_char_boundary(self.max_bytes);
             line.truncate(cutoff);
         }
 

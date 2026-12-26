@@ -1,6 +1,8 @@
 //! Shared loopback HTTP transport, Bearer auth, Host validation, and JSON-RPC 2.0 helpers
 //! used by both the built-in MCP server and the shared MCP gateway/proxy.
 
+pub(crate) use nmd_base::utils::constant_time_eq;
+
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::utils::is_loopback_host;
 use parking_lot::Mutex;
 use reqwest::Client as HttpClient;
 use serde_json::{Value, json};
@@ -207,9 +210,7 @@ pub(crate) fn parse_loopback_http_url(raw: &str) -> Result<Url, ChatError> {
         ));
     }
 
-    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-
-    if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
+    if !is_loopback_host(&parsed) {
         return Err(ChatError::invalid_request(
             "MCP endpoint URL must point to loopback host",
         ));
@@ -430,20 +431,6 @@ pub(crate) fn parse_bearer_header(value: &str) -> Option<&str> {
     } else {
         Some(trimmed)
     }
-}
-
-pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-
-    let mut diff = 0u8;
-
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-
-    diff == 0
 }
 
 pub(crate) fn is_allowed_host(headers: &HeaderMap, listening_port: u16) -> bool {

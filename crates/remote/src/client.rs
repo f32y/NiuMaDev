@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
+use nmd_base::now_ms;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
@@ -1435,8 +1436,4 @@ fn pick_higher_priority_error(
         Some(existing) if error_priority(&existing) >= error_priority(&candidate) => existing,
         _ => candidate,
     }
-}
-
-fn now_ms() -> u64 {
-    nmd_base::now_ms()
 }

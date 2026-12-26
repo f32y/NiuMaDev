@@ -11,5 +11,6 @@ pub mod heap_size;
 pub mod id;
 pub mod macros;
 pub mod path;
+pub mod text;
 pub mod time;
 pub mod utils;

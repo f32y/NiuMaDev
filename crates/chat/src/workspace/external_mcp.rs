@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::utils::parse_http_url;
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_storage::DbWrite;
 use nmd_storage::mcp::{
@@ -86,21 +87,14 @@ pub fn validate_mcp_http_url(raw_url: &str) -> Result<String, ChatError> {
         return Err(ChatError::invalid_request("MCP server URL is required"));
     }
 
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .ok_or_else(|| {
-            ChatError::invalid_request(format!(
-                "MCP server URL must use http:// or https:// (received '{trimmed}')"
-            ))
-        })?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-
-    if authority.is_empty() || authority.contains(char::is_whitespace) {
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err(ChatError::invalid_request(format!(
-            "Invalid MCP server URL: '{trimmed}'"
+            "MCP server URL must use http:// or https:// (received '{trimmed}')"
         )));
     }
+
+    parse_http_url(trimmed)
+        .map_err(|_| ChatError::invalid_request(format!("Invalid MCP server URL: '{trimmed}'")))?;
 
     Ok(trimmed.to_string())
 }

@@ -1,3 +1,5 @@
+pub use nmd_base::utils::sniff_image_media_type;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,23 +58,6 @@ pub fn normalize_image_media_type(raw: &str) -> String {
 
 pub fn is_supported_image_media_type(media_type: &str) -> bool {
     normalize_supported_image_media_type(media_type).is_some()
-}
-
-pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
-        return Some("image/png");
-    }
-    if bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff] {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
-        return Some("image/gif");
-    }
-
-    None
 }
 
 pub fn validate_blob_payload(bytes: &[u8], media_type: &str) -> Result<String, StorageError> {

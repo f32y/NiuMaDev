@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::format::resolve_active_or_settled_elapsed_ms;
 use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
@@ -151,22 +152,16 @@ pub fn format_background_task_elapsed(
     status: BackgroundTaskStatus,
     now_ms: u64,
 ) -> Option<SharedString> {
-    if is_background_task_active(status) {
-        if started_at_ms == 0 {
-            return None;
-        }
-        return Some(format_elapsed_duration(
-            now_ms.saturating_sub(started_at_ms),
-        ));
-    }
+    let elapsed = resolve_active_or_settled_elapsed_ms(
+        started_at_ms,
+        settled_at_ms,
+        duration_ms,
+        is_background_task_active(status),
+        now_ms,
+        100,
+    )?;
 
-    let elapsed = duration_ms.or_else(|| {
-        settled_at_ms
-            .filter(|&end| started_at_ms > 0 && end >= started_at_ms)
-            .map(|end| end.saturating_sub(started_at_ms))
-    })?;
-
-    (elapsed >= 100).then(|| format_elapsed_duration(elapsed))
+    Some(format_elapsed_duration(elapsed))
 }
 
 /// Renders frameless, quiet inline background task transcript rows (matching `WorkGroup` steps

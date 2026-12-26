@@ -2,9 +2,13 @@
 
 pub use nmd_chat_core::diff::DIFF_CONTEXT_LINES;
 
+use std::ops::ControlFlow;
+
 use nmd_base::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_base::path::normalize_local_path;
-use nmd_chat_core::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
+use nmd_chat_core::diff::{
+    DiffHunkLine, compute_histogram_hunks, infer_diff_change_kind, split_diff_lines,
+};
 use nmd_chat_core::normalize_update_focus_tool;
 use nmd_protocol::chat::{
     PrecomputedToolDiff, ToolDiff, ToolDiffChangeType, ToolDiffHunk, TranscriptItem,
@@ -242,78 +246,29 @@ fn compute_hunks(
         }
 
         let mut hunk_lines = Vec::new();
-        let mut old_cursor = group.old_start;
-        let mut new_cursor = group.new_start;
-        let mut budget_hit = false;
 
-        'group_body: {
-            for hunk in &group.changes {
-                while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
-                    if !push_prefixed_line(
-                        ' ',
-                        old_lines[old_cursor],
-                        &mut hunk_lines,
-                        &mut stored_lines,
-                        &mut stored_bytes,
-                        &mut truncated,
-                    ) {
-                        budget_hit = true;
-                        break 'group_body;
-                    }
+        let budget_hit = group
+            .for_each_line(old_lines, new_lines, |entry| {
+                let (prefix, text) = match entry {
+                    DiffHunkLine::Context { text, .. } => (' ', text),
+                    DiffHunkLine::Removed { text, .. } => ('-', text),
+                    DiffHunkLine::Added { text, .. } => ('+', text),
+                };
 
-                    old_cursor += 1;
-                    new_cursor += 1;
-                }
-
-                for idx in hunk.before.clone() {
-                    if !push_prefixed_line(
-                        '-',
-                        old_lines[idx],
-                        &mut hunk_lines,
-                        &mut stored_lines,
-                        &mut stored_bytes,
-                        &mut truncated,
-                    ) {
-                        budget_hit = true;
-                        break 'group_body;
-                    }
-                }
-
-                for idx in hunk.after.clone() {
-                    if !push_prefixed_line(
-                        '+',
-                        new_lines[idx],
-                        &mut hunk_lines,
-                        &mut stored_lines,
-                        &mut stored_bytes,
-                        &mut truncated,
-                    ) {
-                        budget_hit = true;
-                        break 'group_body;
-                    }
-                }
-
-                old_cursor = hunk.before.end;
-                new_cursor = hunk.after.end;
-            }
-
-            while old_cursor < group.old_end && new_cursor < group.new_end {
-                if !push_prefixed_line(
-                    ' ',
-                    old_lines[old_cursor],
+                if push_prefixed_line(
+                    prefix,
+                    text,
                     &mut hunk_lines,
                     &mut stored_lines,
                     &mut stored_bytes,
                     &mut truncated,
                 ) {
-                    budget_hit = true;
-                    break 'group_body;
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
                 }
-
-                old_cursor += 1;
-                new_cursor += 1;
-            }
-        }
+            })
+            .is_break();
 
         if !hunk_lines.is_empty() {
             hunks.push(ToolDiffHunk {
@@ -493,11 +448,7 @@ fn push_prefixed_line(
 
     let formatted = if text.len() > MAX_PRECOMPUTED_LINE_BYTES {
         *truncated = true;
-        let mut end = MAX_PRECOMPUTED_LINE_BYTES;
-
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(MAX_PRECOMPUTED_LINE_BYTES);
 
         let mut line = String::with_capacity(end + 4);
         line.push(prefix);

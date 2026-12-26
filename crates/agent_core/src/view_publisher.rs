@@ -505,68 +505,7 @@ impl ViewPublisher {
 }
 
 fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) -> bool {
-    match patch {
-        ViewSlotPatch::Phase(value) => update_field(&mut slots.phase, *value),
-        ViewSlotPatch::Title(value) => update_field(&mut slots.title, value.clone()),
-        ViewSlotPatch::ConfigOptions(value) => {
-            update_field(&mut slots.config_options, value.clone())
-        }
-        ViewSlotPatch::Commands(value) => update_field(&mut slots.commands, value.clone()),
-        ViewSlotPatch::Plan(value) => update_field(&mut slots.plan, value.clone()),
-        ViewSlotPatch::PendingPermissions(value) => {
-            update_field(&mut slots.pending_permissions, value.clone())
-        }
-        ViewSlotPatch::PendingQuestions(value) => {
-            update_field(&mut slots.pending_questions, Some(value.clone()))
-        }
-        ViewSlotPatch::PendingUrlElicitations(value) => {
-            update_field(&mut slots.pending_url_elicitations, Some(value.clone()))
-        }
-        ViewSlotPatch::Usage(value) => update_field(&mut slots.usage, *value),
-        ViewSlotPatch::ContextComposition(value) => {
-            update_field(&mut slots.context_composition, value.clone())
-        }
-        ViewSlotPatch::SessionStats(value) => update_field(&mut slots.session_stats, *value),
-        ViewSlotPatch::TurnMetrics(value) => update_field(&mut slots.turn_metrics, value.clone()),
-        ViewSlotPatch::LastError(value) => update_field(&mut slots.last_error, value.clone()),
-        ViewSlotPatch::SupportsImages(value) => {
-            update_field(&mut slots.supports_images, Some(*value))
-        }
-        ViewSlotPatch::QueuedPrompts(value) => {
-            update_field(&mut slots.queued_prompts, Some(value.clone()))
-        }
-        ViewSlotPatch::QueuePausedReason(value) => {
-            update_field(&mut slots.queue_paused_reason, *value)
-        }
-        ViewSlotPatch::SteeringMode(value) => update_field(&mut slots.steering_mode, Some(*value)),
-        ViewSlotPatch::ActiveTurnStartedAtMs(value) => {
-            update_field(&mut slots.active_turn_started_at_ms, *value)
-        }
-        ViewSlotPatch::LastModelActivityAtMs(value) => {
-            update_field(&mut slots.last_model_activity_at_ms, *value)
-        }
-        ViewSlotPatch::Subagents(value) => update_field(&mut slots.subagents, Some(value.clone())),
-        ViewSlotPatch::BackgroundTasks(value) => {
-            update_field(&mut slots.background_tasks, Some(value.clone()))
-        }
-        ViewSlotPatch::LatestPlanArtifact(value) => {
-            update_field(&mut slots.latest_plan_artifact, value.clone())
-        }
-        ViewSlotPatch::CanBackgroundTools(value) => {
-            update_field(&mut slots.can_background_tools, Some(*value))
-        }
-        ViewSlotPatch::RewindCapabilities(value) => {
-            update_field(&mut slots.rewind_capabilities, Some(*value))
-        }
-    }
-}
-
-fn update_field<T: PartialEq>(target: &mut T, next: T) -> bool {
-    if *target == next {
-        return false;
-    }
-    *target = next;
-    true
+    slots.apply_patch(patch, false)
 }
 
 fn estimate_patch_bytes(patch: &ChatPatch) -> usize {

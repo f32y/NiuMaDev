@@ -862,11 +862,7 @@ fn cap_code_line_text(text: &SharedString) -> SharedString {
     }
 
     let raw = text.as_ref();
-    let mut end = MAX_SHAPED_CODE_LINE_BYTES;
-
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = raw.floor_char_boundary(MAX_SHAPED_CODE_LINE_BYTES);
 
     SharedString::from(raw[..end].to_string())
 }

@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmd_base::path::{
     is_network_or_device_path, is_windows_drive_path, starts_with_ignore_ascii_case,
 };
+use nmd_base::utils::has_raster_image_extension;
 use nmd_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
 use nmd_storage::html_render_store::HTML_RENDER_MAX_ASSEMBLED_BYTES;
 
@@ -319,23 +320,11 @@ fn normalize_local_image_candidate(raw: &str, decode_html_entities: bool) -> Opt
 
     let normalized = unescape_windows_literal(&decoded);
 
-    if is_network_or_device_path(&normalized) || !has_local_raster_image_ext(&normalized) {
+    if is_network_or_device_path(&normalized) || !has_raster_image_extension(&normalized) {
         return None;
     }
 
     Some(normalized)
-}
-
-fn has_local_raster_image_ext(path: &str) -> bool {
-    let Some((_, ext)) = path.rsplit_once('.') else {
-        return false;
-    };
-
-    ext.eq_ignore_ascii_case("png")
-        || ext.eq_ignore_ascii_case("jpg")
-        || ext.eq_ignore_ascii_case("jpeg")
-        || ext.eq_ignore_ascii_case("gif")
-        || ext.eq_ignore_ascii_case("webp")
 }
 
 fn unescape_windows_literal(raw: &str) -> String {

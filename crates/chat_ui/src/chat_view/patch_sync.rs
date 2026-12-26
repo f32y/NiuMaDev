@@ -1893,176 +1893,66 @@ impl ChatView {
         summary: &mut PatchApplySummary,
         metrics_changed: &mut bool,
     ) {
+        if matches!(slot, ViewSlotPatch::Phase(_)) {
+            self.optimistic_previous_phase = None;
+        }
+
+        if !self.slots.apply_patch(slot, false) {
+            return;
+        }
+
         match slot {
             ViewSlotPatch::Phase(next_phase) => {
-                self.optimistic_previous_phase = None;
+                summary.phase_changed = true;
+                summary.composer_slots_changed = true;
+                let is_terminal_phase = matches!(
+                    *next_phase,
+                    ChatPhase::Error | ChatPhase::AuthRequired | ChatPhase::Closed
+                );
+                let is_idle_after_ack = matches!(*next_phase, ChatPhase::Idle | ChatPhase::Ready)
+                    && self.pending_user_messages.is_empty();
 
-                if self.slots.phase != *next_phase {
-                    self.slots.phase = *next_phase;
-                    summary.phase_changed = true;
-                    summary.composer_slots_changed = true;
-                    let is_terminal_phase = matches!(
-                        *next_phase,
-                        ChatPhase::Error | ChatPhase::AuthRequired | ChatPhase::Closed
-                    );
-                    let is_idle_after_ack =
-                        matches!(*next_phase, ChatPhase::Idle | ChatPhase::Ready)
-                            && self.pending_user_messages.is_empty();
-
-                    if is_terminal_phase || is_idle_after_ack {
-                        self.pending_status_label = None;
-                        self.optimistic_turn_started_at_ms = None;
-                    }
+                if is_terminal_phase || is_idle_after_ack {
+                    self.pending_status_label = None;
+                    self.optimistic_turn_started_at_ms = None;
                 }
             }
-            ViewSlotPatch::Title(next_title) => {
-                if self.slots.title != *next_title {
-                    self.slots.title = next_title.clone();
-                    summary.title_changed = true;
-                }
+            ViewSlotPatch::Title(_) => {
+                summary.title_changed = true;
             }
-            ViewSlotPatch::ConfigOptions(options) => {
-                if self.slots.config_options != *options {
-                    self.slots.config_options = options.clone();
-                    summary.composer_slots_changed = true;
-                }
+            ViewSlotPatch::Plan(_) => {
+                summary.items_changed = true;
+                summary.composer_slots_changed = true;
             }
-            ViewSlotPatch::Commands(commands) => {
-                if self.slots.commands != *commands {
-                    self.slots.commands = commands.clone();
-                    summary.composer_slots_changed = true;
-                }
+            ViewSlotPatch::PendingPermissions(_)
+            | ViewSlotPatch::PendingQuestions(_)
+            | ViewSlotPatch::PendingUrlElicitations(_) => {
+                self.rebuild_attention_subagents();
+                summary.items_changed = true;
+                summary.composer_slots_changed = true;
             }
-            ViewSlotPatch::Plan(plan) => {
-                if self.slots.plan != *plan {
-                    self.slots.plan = plan.clone();
-                    summary.items_changed = true;
-                    summary.composer_slots_changed = true;
-                }
+            ViewSlotPatch::TurnMetrics(_) => {
+                *metrics_changed = true;
             }
-            ViewSlotPatch::PendingPermissions(perms) => {
-                if self.slots.pending_permissions != *perms {
-                    self.slots.pending_permissions = perms.clone();
-                    self.rebuild_attention_subagents();
-                    summary.items_changed = true;
-                    summary.composer_slots_changed = true;
-                }
+            ViewSlotPatch::RewindCapabilities(_) => {
+                summary.items_changed = true;
             }
-            ViewSlotPatch::PendingQuestions(questions) => {
-                let next = Some(questions.clone());
-
-                if self.slots.pending_questions != next {
-                    self.slots.pending_questions = next;
-                    self.rebuild_attention_subagents();
-                    summary.items_changed = true;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::PendingUrlElicitations(urls) => {
-                let next = Some(urls.clone());
-
-                if self.slots.pending_url_elicitations != next {
-                    self.slots.pending_url_elicitations = next;
-                    self.rebuild_attention_subagents();
-                    summary.items_changed = true;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::Usage(usage) => {
-                if self.slots.usage != *usage {
-                    self.slots.usage = *usage;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::ContextComposition(composition) => {
-                if self.slots.context_composition != *composition {
-                    self.slots.context_composition = composition.clone();
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::SessionStats(stats) => {
-                if self.slots.session_stats != *stats {
-                    self.slots.session_stats = *stats;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::TurnMetrics(metrics) => {
-                if self.slots.turn_metrics != *metrics {
-                    self.slots.turn_metrics = metrics.clone();
-                    *metrics_changed = true;
-                }
-            }
-            ViewSlotPatch::LastError(err) => {
-                if self.slots.last_error != *err {
-                    self.slots.last_error = err.clone();
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::SupportsImages(supported) => {
-                let next = Some(*supported);
-                if self.slots.supports_images != next {
-                    self.slots.supports_images = next;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::QueuedPrompts(queued) => {
-                let next = Some(queued.clone());
-                if self.slots.queued_prompts != next {
-                    self.slots.queued_prompts = next;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::QueuePausedReason(reason) => {
-                if self.slots.queue_paused_reason != *reason {
-                    self.slots.queue_paused_reason = *reason;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::SteeringMode(mode) => {
-                let next = Some(*mode);
-                if self.slots.steering_mode != next {
-                    self.slots.steering_mode = next;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::ActiveTurnStartedAtMs(started_at) => {
-                self.slots.active_turn_started_at_ms = *started_at;
-            }
-            ViewSlotPatch::LastModelActivityAtMs(ts) => {
-                if self.slots.last_model_activity_at_ms != *ts {
-                    self.slots.last_model_activity_at_ms = *ts;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::Subagents(subagents) => {
-                let next = Some(subagents.clone());
-                if self.slots.subagents != next {
-                    self.slots.subagents = next;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::BackgroundTasks(tasks) => {
-                let next = Some(tasks.clone());
-                if self.slots.background_tasks != next {
-                    self.slots.background_tasks = next;
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::LatestPlanArtifact(artifact) => {
-                if self.slots.latest_plan_artifact != *artifact {
-                    self.slots.latest_plan_artifact = artifact.clone();
-                    summary.composer_slots_changed = true;
-                }
-            }
-            ViewSlotPatch::CanBackgroundTools(can_bg) => {
-                self.slots.can_background_tools = Some(*can_bg);
-            }
-            ViewSlotPatch::RewindCapabilities(caps) => {
-                let next = Some(*caps);
-                if self.slots.rewind_capabilities != next {
-                    self.slots.rewind_capabilities = next;
-                    summary.items_changed = true;
-                }
+            ViewSlotPatch::ActiveTurnStartedAtMs(_) | ViewSlotPatch::CanBackgroundTools(_) => {}
+            ViewSlotPatch::ConfigOptions(_)
+            | ViewSlotPatch::Commands(_)
+            | ViewSlotPatch::Usage(_)
+            | ViewSlotPatch::ContextComposition(_)
+            | ViewSlotPatch::SessionStats(_)
+            | ViewSlotPatch::LastError(_)
+            | ViewSlotPatch::SupportsImages(_)
+            | ViewSlotPatch::QueuedPrompts(_)
+            | ViewSlotPatch::QueuePausedReason(_)
+            | ViewSlotPatch::SteeringMode(_)
+            | ViewSlotPatch::LastModelActivityAtMs(_)
+            | ViewSlotPatch::Subagents(_)
+            | ViewSlotPatch::BackgroundTasks(_)
+            | ViewSlotPatch::LatestPlanArtifact(_) => {
+                summary.composer_slots_changed = true;
             }
         }
     }
