@@ -29,9 +29,9 @@ pub use crate::push::{
     seal_push_payload,
 };
 pub use crate::render_payload::{
-    ChatRenderPayload, DiffPayloadError, DiffResultPayload, active_turn_for_replica,
-    compute_diff_payload_json, group_replica_rows, normalize_view_slots, render_chat_payload_json,
-    render_subagent_rows_json,
+    ChatRenderPayload, DiffPayloadError, DiffResultPayload, SubagentRenderPayload,
+    active_turn_for_replica, compute_diff_payload_json, group_replica_rows, normalize_view_slots,
+    render_chat_payload_json, render_subagent_payload_json, render_subagent_rows_json,
 };
 pub use crate::replica::{
     ChatViewReplica, PagePrependRequest, PatchApplyOutcome, PrependOutcome, PrependRejectReason,
@@ -54,3 +54,4 @@ pub mod push;
 pub mod render_payload;
 pub mod replica;
 pub mod session_codec;
+pub mod sync;

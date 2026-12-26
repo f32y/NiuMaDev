@@ -1,0 +1,1016 @@
+//! Sans-I/O multi-host catalog and Task Feed sync engine.
+
+use std::collections::HashMap;
+
+use nmd_base::id::{ChatId, DeviceId};
+use nmd_protocol::quota::ProviderQuotaSnapshot;
+use nmd_protocol::workspace::ChatType;
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{
+    RemoteChatSummary, RemoteCommand, RemoteEvent, RemoteFeedEntry, RemoteHostInfo,
+    RemoteProviderSummary, RemoteWorkspaceSummary,
+};
+use crate::sync::connection::HOST_READY_FALLBACK_DELAY_MS;
+use crate::sync::{
+    ClientConnectionState, MergedFeedEntry, SyncRpcError, SyncRpcResult, is_remote_visible_chat,
+    is_remote_visible_feed_entry, merge_and_sort_feed_entries,
+};
+
+/// Serializable snapshot of one host's cached catalog and feed for local persistence.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedHostCatalog {
+    pub workspaces: Vec<RemoteWorkspaceSummary>,
+    pub providers: Vec<RemoteProviderSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_quotas: Vec<ProviderQuotaSnapshot>,
+    pub chats: Vec<RemoteChatSummary>,
+    pub feed: Vec<RemoteFeedEntry>,
+}
+
+/// Live in-memory catalog state for one paired host.
+#[derive(Clone, Debug, Default)]
+pub struct HostCatalogEntry {
+    pub workspaces: Vec<RemoteWorkspaceSummary>,
+    pub providers: Vec<RemoteProviderSummary>,
+    pub provider_quotas: Vec<ProviderQuotaSnapshot>,
+    pub chats: Vec<RemoteChatSummary>,
+    pub feed: Vec<RemoteFeedEntry>,
+    pub conn_state: ClientConnectionState,
+    pub has_synced: bool,
+    pub syncing: bool,
+    sync_generation: u64,
+    latest_info_req_id: Option<u64>,
+    latest_feed_req_id: Option<u64>,
+}
+
+impl HostCatalogEntry {
+    pub fn to_cached_catalog(&self) -> CachedHostCatalog {
+        CachedHostCatalog {
+            workspaces: self.workspaces.clone(),
+            providers: self.providers.clone(),
+            provider_quotas: self.provider_quotas.clone(),
+            chats: self.chats.clone(),
+            feed: self.feed.clone(),
+        }
+    }
+
+    pub fn is_syncing(&self) -> bool {
+        self.conn_state.is_online() && (self.syncing || !self.has_synced)
+    }
+}
+
+/// Inputs driving [`HostCatalogSyncEngine::step`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CatalogSyncInput {
+    #[serde(rename_all = "camelCase")]
+    RegisterHost {
+        host_id: DeviceId,
+    },
+    #[serde(rename_all = "camelCase")]
+    CacheLoaded {
+        host_id: DeviceId,
+        cached: Option<Box<CachedHostCatalog>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ConnectionStateChanged {
+        host_id: DeviceId,
+        state: ClientConnectionState,
+    },
+    #[serde(rename_all = "camelCase")]
+    HostReadyFallbackTimerFired {
+        host_id: DeviceId,
+        generation: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    IncomingEvent {
+        host_id: DeviceId,
+        event: Box<RemoteEvent>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HostInfoResponse {
+        host_id: DeviceId,
+        req_id: u64,
+        result: SyncRpcResult<Box<RemoteHostInfo>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    FeedSnapshotResponse {
+        host_id: DeviceId,
+        req_id: u64,
+        result: SyncRpcResult<Vec<RemoteFeedEntry>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UserRefreshHost {
+        host_id: DeviceId,
+    },
+    #[serde(rename_all = "camelCase")]
+    UserRefreshFeed {
+        host_id: DeviceId,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertChatSummary {
+        host_id: DeviceId,
+        summary: Box<RemoteChatSummary>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteChatLocal {
+        host_id: DeviceId,
+        chat_id: ChatId,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateProviderQuotas {
+        host_id: DeviceId,
+        quotas: Vec<ProviderQuotaSnapshot>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ForgetHost {
+        host_id: DeviceId,
+    },
+    EventBusLagged,
+}
+
+/// Effects emitted by [`HostCatalogSyncEngine::step`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CatalogSyncEffect {
+    #[serde(rename_all = "camelCase")]
+    ReadHostCache { host_id: DeviceId },
+    #[serde(rename_all = "camelCase")]
+    WriteHostCache {
+        host_id: DeviceId,
+        snapshot: Box<CachedHostCatalog>,
+    },
+    #[serde(rename_all = "camelCase")]
+    EvictHostCache { host_id: DeviceId },
+    #[serde(rename_all = "camelCase")]
+    EvictChatCache { host_id: DeviceId, chat_id: ChatId },
+    #[serde(rename_all = "camelCase")]
+    ScheduleHostReadyFallback {
+        host_id: DeviceId,
+        generation: u64,
+        delay_ms: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    SendRpc {
+        req_id: u64,
+        host_id: DeviceId,
+        command: Box<RemoteCommand>,
+    },
+    #[serde(rename_all = "camelCase")]
+    RetryConnection { host_id: DeviceId },
+    #[serde(rename_all = "camelCase")]
+    EmitCatalogChanged {
+        host_id: Option<DeviceId>,
+        hosts_changed: bool,
+        host_data_changed: bool,
+        feed_changed: bool,
+    },
+}
+
+/// Sans-I/O multi-host catalog and Task Feed state machine.
+#[derive(Clone, Debug, Default)]
+pub struct HostCatalogSyncEngine {
+    hosts: HashMap<DeviceId, HostCatalogEntry>,
+    next_req_id: u64,
+}
+
+impl HostCatalogSyncEngine {
+    pub fn new() -> Self {
+        Self {
+            hosts: HashMap::new(),
+            next_req_id: 1,
+        }
+    }
+
+    pub fn host(&self, host_id: &DeviceId) -> Option<&HostCatalogEntry> {
+        self.hosts.get(host_id)
+    }
+
+    pub fn hosts(&self) -> &HashMap<DeviceId, HostCatalogEntry> {
+        &self.hosts
+    }
+
+    pub fn is_host_syncing(&self, host_id: &DeviceId) -> bool {
+        self.hosts
+            .get(host_id)
+            .is_some_and(HostCatalogEntry::is_syncing)
+    }
+
+    pub fn is_chat_hibernated(&self, host_id: &DeviceId, chat_id: &ChatId) -> bool {
+        self.hosts
+            .get(host_id)
+            .and_then(|entry| entry.chats.iter().find(|c| c.chat_id == *chat_id))
+            .is_some_and(|summary| summary.is_hibernated)
+    }
+
+    pub fn merged_feed<'a>(
+        &'a self,
+        host_names: &'a HashMap<DeviceId, String>,
+    ) -> Vec<MergedFeedEntry<'a>> {
+        let sources = self.hosts.iter().map(|(host_id, entry)| {
+            let name = host_names
+                .get(host_id)
+                .map(String::as_str)
+                .unwrap_or(host_id.as_str());
+            (host_id, name, entry.feed.as_slice())
+        });
+
+        merge_and_sort_feed_entries(sources)
+    }
+
+    pub fn step(&mut self, input: CatalogSyncInput) -> Vec<CatalogSyncEffect> {
+        let mut effects = Vec::new();
+
+        match input {
+            CatalogSyncInput::RegisterHost { host_id } => {
+                self.hosts.entry(host_id.clone()).or_default();
+                effects.push(CatalogSyncEffect::ReadHostCache { host_id });
+            }
+            CatalogSyncInput::CacheLoaded { host_id, cached } => {
+                let Some(entry) = self.hosts.get_mut(&host_id) else {
+                    return effects;
+                };
+
+                if entry.has_synced {
+                    return effects;
+                }
+
+                if let Some(cached) = cached {
+                    entry.workspaces = cached.workspaces;
+                    entry.providers = cached.providers;
+                    entry.provider_quotas = cached.provider_quotas;
+
+                    entry.chats = cached
+                        .chats
+                        .into_iter()
+                        .filter(is_remote_visible_chat)
+                        .collect();
+
+                    entry.feed = cached
+                        .feed
+                        .into_iter()
+                        .filter(is_remote_visible_feed_entry)
+                        .collect();
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id),
+                        hosts_changed: false,
+                        host_data_changed: true,
+                        feed_changed: true,
+                    });
+                }
+            }
+            CatalogSyncInput::ConnectionStateChanged { host_id, state } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                entry.conn_state = state;
+
+                if entry.conn_state.is_online() {
+                    entry.syncing = true;
+                    entry.sync_generation = entry.sync_generation.wrapping_add(1);
+                    let generation = entry.sync_generation;
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id.clone()),
+                        hosts_changed: true,
+                        host_data_changed: false,
+                        feed_changed: false,
+                    });
+
+                    effects.push(CatalogSyncEffect::ScheduleHostReadyFallback {
+                        host_id,
+                        generation,
+                        delay_ms: HOST_READY_FALLBACK_DELAY_MS,
+                    });
+                } else {
+                    entry.syncing = false;
+                    entry.sync_generation = entry.sync_generation.wrapping_add(1);
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id),
+                        hosts_changed: true,
+                        host_data_changed: false,
+                        feed_changed: false,
+                    });
+                }
+            }
+            CatalogSyncInput::HostReadyFallbackTimerFired {
+                host_id,
+                generation,
+            } => {
+                let should_fetch = self.hosts.get(&host_id).is_some_and(|entry| {
+                    entry.conn_state.is_online()
+                        && entry.syncing
+                        && entry.sync_generation == generation
+                });
+
+                if should_fetch {
+                    self.emit_host_info_and_feed_rpcs(&host_id, &mut effects);
+                }
+            }
+            CatalogSyncInput::IncomingEvent { host_id, event } => {
+                self.handle_incoming_event(host_id, *event, &mut effects);
+            }
+            CatalogSyncInput::HostInfoResponse {
+                host_id,
+                req_id,
+                result,
+            } => {
+                self.handle_host_info_response(host_id, req_id, result.into_result(), &mut effects);
+            }
+            CatalogSyncInput::FeedSnapshotResponse {
+                host_id,
+                req_id,
+                result,
+            } => {
+                self.handle_feed_snapshot_response(
+                    host_id,
+                    req_id,
+                    result.into_result(),
+                    &mut effects,
+                );
+            }
+            CatalogSyncInput::UserRefreshHost { host_id } => {
+                let is_online = self
+                    .hosts
+                    .get(&host_id)
+                    .is_some_and(|entry| entry.conn_state.is_online());
+
+                if is_online {
+                    if let Some(entry) = self.hosts.get_mut(&host_id) {
+                        entry.syncing = true;
+                        entry.sync_generation = entry.sync_generation.wrapping_add(1);
+                    }
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id.clone()),
+                        hosts_changed: true,
+                        host_data_changed: false,
+                        feed_changed: false,
+                    });
+
+                    self.emit_host_info_and_feed_rpcs(&host_id, &mut effects);
+                } else {
+                    effects.push(CatalogSyncEffect::RetryConnection { host_id });
+                }
+            }
+            CatalogSyncInput::UserRefreshFeed { host_id } => {
+                if self
+                    .hosts
+                    .get(&host_id)
+                    .is_some_and(|entry| entry.conn_state.is_online())
+                {
+                    self.emit_feed_rpc(&host_id, &mut effects);
+                }
+            }
+            CatalogSyncInput::UpsertChatSummary { host_id, summary } => {
+                let (changed, feed_changed, snapshot) =
+                    self.upsert_chat_summary(&host_id, *summary);
+
+                if changed || feed_changed {
+                    effects.push(CatalogSyncEffect::WriteHostCache {
+                        host_id: host_id.clone(),
+                        snapshot: Box::new(snapshot),
+                    });
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id),
+                        hosts_changed: false,
+                        host_data_changed: changed,
+                        feed_changed,
+                    });
+                }
+            }
+            CatalogSyncInput::DeleteChatLocal { host_id, chat_id } => {
+                self.remove_chat(&host_id, &chat_id, &mut effects);
+            }
+            CatalogSyncInput::UpdateProviderQuotas { host_id, quotas } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                entry.provider_quotas = quotas;
+                let snapshot = entry.to_cached_catalog();
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: false,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
+            }
+            CatalogSyncInput::ForgetHost { host_id } => {
+                self.hosts.remove(&host_id);
+                effects.push(CatalogSyncEffect::EvictHostCache {
+                    host_id: host_id.clone(),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: true,
+                    host_data_changed: true,
+                    feed_changed: true,
+                });
+            }
+            CatalogSyncInput::EventBusLagged => {
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: None,
+                    hosts_changed: true,
+                    host_data_changed: false,
+                    feed_changed: true,
+                });
+            }
+        }
+
+        effects
+    }
+
+    fn alloc_req_id(&mut self) -> u64 {
+        let id = self.next_req_id;
+        self.next_req_id = self.next_req_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn emit_host_info_and_feed_rpcs(
+        &mut self,
+        host_id: &DeviceId,
+        effects: &mut Vec<CatalogSyncEffect>,
+    ) {
+        let info_req_id = self.alloc_req_id();
+        let feed_req_id = self.alloc_req_id();
+
+        let entry = self.hosts.entry(host_id.clone()).or_default();
+        entry.latest_info_req_id = Some(info_req_id);
+        entry.latest_feed_req_id = Some(feed_req_id);
+
+        effects.push(CatalogSyncEffect::SendRpc {
+            req_id: info_req_id,
+            host_id: host_id.clone(),
+            command: Box::new(RemoteCommand::HostInfo),
+        });
+
+        effects.push(CatalogSyncEffect::SendRpc {
+            req_id: feed_req_id,
+            host_id: host_id.clone(),
+            command: Box::new(RemoteCommand::FeedSnapshot),
+        });
+    }
+
+    fn emit_feed_rpc(&mut self, host_id: &DeviceId, effects: &mut Vec<CatalogSyncEffect>) {
+        let feed_req_id = self.alloc_req_id();
+        let entry = self.hosts.entry(host_id.clone()).or_default();
+        entry.latest_feed_req_id = Some(feed_req_id);
+
+        effects.push(CatalogSyncEffect::SendRpc {
+            req_id: feed_req_id,
+            host_id: host_id.clone(),
+            command: Box::new(RemoteCommand::FeedSnapshot),
+        });
+    }
+
+    fn apply_host_info(&mut self, host_id: &DeviceId, info: RemoteHostInfo) -> CachedHostCatalog {
+        let entry = self.hosts.entry(host_id.clone()).or_default();
+        entry.workspaces = info.workspaces;
+        entry.providers = info.providers;
+        entry.provider_quotas = info.provider_quotas;
+
+        entry.chats = info
+            .chats
+            .into_iter()
+            .filter(is_remote_visible_chat)
+            .collect();
+
+        entry.has_synced = true;
+        entry.syncing = false;
+        entry.sync_generation = entry.sync_generation.wrapping_add(1);
+        entry.latest_info_req_id = None;
+
+        entry.to_cached_catalog()
+    }
+
+    fn upsert_chat_summary(
+        &mut self,
+        host_id: &DeviceId,
+        summary: RemoteChatSummary,
+    ) -> (bool, bool, CachedHostCatalog) {
+        let entry = self.hosts.entry(host_id.clone()).or_default();
+
+        if !is_remote_visible_chat(&summary) {
+            let chats_before = entry.chats.len();
+            let feed_before = entry.feed.len();
+            entry.chats.retain(|c| c.chat_id != summary.chat_id);
+            entry.feed.retain(|f| f.chat.chat_id != summary.chat_id);
+
+            return (
+                entry.chats.len() != chats_before,
+                entry.feed.len() != feed_before,
+                entry.to_cached_catalog(),
+            );
+        }
+
+        if let Some(existing) = entry
+            .chats
+            .iter_mut()
+            .find(|c| c.chat_id == summary.chat_id)
+        {
+            *existing = summary;
+        } else {
+            entry.chats.insert(0, summary);
+        }
+
+        (true, false, entry.to_cached_catalog())
+    }
+
+    fn remove_chat(
+        &mut self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        effects: &mut Vec<CatalogSyncEffect>,
+    ) {
+        let snapshot = if let Some(entry) = self.hosts.get_mut(host_id) {
+            entry.chats.retain(|c| c.chat_id != *chat_id);
+            entry.feed.retain(|f| f.chat.chat_id != *chat_id);
+            Some(entry.to_cached_catalog())
+        } else {
+            None
+        };
+
+        effects.push(CatalogSyncEffect::EvictChatCache {
+            host_id: host_id.clone(),
+            chat_id: chat_id.clone(),
+        });
+
+        if let Some(snapshot) = snapshot {
+            effects.push(CatalogSyncEffect::WriteHostCache {
+                host_id: host_id.clone(),
+                snapshot: Box::new(snapshot),
+            });
+
+            effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                host_id: Some(host_id.clone()),
+                hosts_changed: false,
+                host_data_changed: true,
+                feed_changed: true,
+            });
+        }
+    }
+
+    fn handle_incoming_event(
+        &mut self,
+        host_id: DeviceId,
+        event: RemoteEvent,
+        effects: &mut Vec<CatalogSyncEffect>,
+    ) {
+        match event {
+            RemoteEvent::HostReady { info } => {
+                let snapshot = self.apply_host_info(&host_id, *info);
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id.clone()),
+                    hosts_changed: true,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
+
+                self.emit_feed_rpc(&host_id, effects);
+            }
+            RemoteEvent::HostRenamed { .. } => {
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: true,
+                    host_data_changed: false,
+                    feed_changed: false,
+                });
+            }
+            RemoteEvent::WorkspacesChanged { workspaces } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                entry.workspaces = workspaces;
+                let snapshot = entry.to_cached_catalog();
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: false,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
+            }
+            RemoteEvent::ProvidersChanged { providers } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                entry.providers = providers;
+                let snapshot = entry.to_cached_catalog();
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: false,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
+            }
+            RemoteEvent::ProviderQuotas { quotas } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                entry.provider_quotas = quotas;
+                let snapshot = entry.to_cached_catalog();
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: false,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
+            }
+            RemoteEvent::ChatSummaryChanged { summary } => {
+                let is_main = summary.chat_type == ChatType::Main;
+                let (changed, feed_changed, snapshot) =
+                    self.upsert_chat_summary(&host_id, *summary);
+
+                if changed || feed_changed {
+                    effects.push(CatalogSyncEffect::WriteHostCache {
+                        host_id: host_id.clone(),
+                        snapshot: Box::new(snapshot),
+                    });
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id.clone()),
+                        hosts_changed: false,
+                        host_data_changed: changed,
+                        feed_changed,
+                    });
+                }
+
+                if is_main
+                    && self
+                        .hosts
+                        .get(&host_id)
+                        .is_some_and(|entry| entry.conn_state.is_online())
+                {
+                    self.emit_feed_rpc(&host_id, effects);
+                }
+            }
+            RemoteEvent::ChatDeleted { chat_id } => {
+                self.remove_chat(&host_id, &chat_id, effects);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_host_info_response(
+        &mut self,
+        host_id: DeviceId,
+        req_id: u64,
+        result: Result<Box<RemoteHostInfo>, SyncRpcError>,
+        effects: &mut Vec<CatalogSyncEffect>,
+    ) {
+        let is_current = self
+            .hosts
+            .get(&host_id)
+            .is_some_and(|entry| entry.latest_info_req_id == Some(req_id));
+
+        if !is_current {
+            return;
+        }
+
+        match result {
+            Ok(info) => {
+                let snapshot = self.apply_host_info(&host_id, *info);
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: true,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
+            }
+            Err(_) => {
+                let was_syncing = if let Some(entry) = self.hosts.get_mut(&host_id) {
+                    let was = entry.syncing;
+                    entry.syncing = false;
+                    entry.latest_info_req_id = None;
+                    was
+                } else {
+                    false
+                };
+
+                if was_syncing {
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id),
+                        hosts_changed: true,
+                        host_data_changed: false,
+                        feed_changed: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_feed_snapshot_response(
+        &mut self,
+        host_id: DeviceId,
+        req_id: u64,
+        result: Result<Vec<RemoteFeedEntry>, SyncRpcError>,
+        effects: &mut Vec<CatalogSyncEffect>,
+    ) {
+        let is_current = self
+            .hosts
+            .get(&host_id)
+            .is_some_and(|entry| entry.latest_feed_req_id == Some(req_id));
+
+        if !is_current {
+            return;
+        }
+
+        if let Some(entry) = self.hosts.get_mut(&host_id) {
+            entry.latest_feed_req_id = None;
+        }
+
+        if let Ok(entries) = result {
+            let visible: Vec<RemoteFeedEntry> = entries
+                .into_iter()
+                .filter(is_remote_visible_feed_entry)
+                .collect();
+
+            if let Some(entry) = self.hosts.get_mut(&host_id) {
+                entry.feed = visible;
+                let snapshot = entry.to_cached_catalog();
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: false,
+                    host_data_changed: false,
+                    feed_changed: true,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{ProviderId, WorkspaceId};
+    use nmd_protocol::chat::ChatPhase;
+    use nmd_protocol::provider::ProviderType;
+    use nmd_protocol::quota::ProviderQuotaStatus;
+    use nmd_protocol::workspace::ChatLifecycle;
+
+    use super::*;
+    use crate::protocol::{RemoteConnectionPath, RemoteDevicePlatform};
+
+    fn make_host_info(host_id: &str, chats: Vec<RemoteChatSummary>) -> RemoteHostInfo {
+        RemoteHostInfo {
+            host_id: DeviceId::from(host_id),
+            host_name: "Studio".to_string(),
+            platform: RemoteDevicePlatform::Macos,
+            app_version: "3.0.0".to_string(),
+            protocol_version: 3,
+            lan_addresses: Vec::new(),
+            workspaces: Vec::new(),
+            providers: Vec::new(),
+            provider_quotas: Vec::new(),
+            chats,
+        }
+    }
+
+    fn make_chat(id: &str) -> RemoteChatSummary {
+        RemoteChatSummary {
+            chat_id: ChatId::from(id),
+            workspace_id: WorkspaceId::from("ws-1"),
+            provider_id: ProviderId::from("claude"),
+            title: id.to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            phase: ChatPhase::Ready,
+            is_hibernated: false,
+            has_pending_permission: false,
+            has_pending_question: false,
+            has_pending_url_elicitation: false,
+            has_artifact_review: false,
+            has_unread: false,
+            active_subagent_count: 0,
+            active_bg_task_count: 0,
+            latest_preview: None,
+            plan_completed: 0,
+            plan_total: 0,
+            changed_files_count: 0,
+            created_at_ms: 100,
+            updated_at_ms: 200,
+        }
+    }
+
+    #[test]
+    fn host_ready_cancels_fallback_timer_and_avoids_duplicate_host_info() {
+        let mut engine = HostCatalogSyncEngine::new();
+        let host_id = DeviceId::from("host-1");
+
+        let reg = engine.step(CatalogSyncInput::RegisterHost {
+            host_id: host_id.clone(),
+        });
+        assert!(matches!(
+            reg.as_slice(),
+            [CatalogSyncEffect::ReadHostCache { .. }]
+        ));
+
+        let online = engine.step(CatalogSyncInput::ConnectionStateChanged {
+            host_id: host_id.clone(),
+            state: ClientConnectionState::Online {
+                path: RemoteConnectionPath::Lan,
+            },
+        });
+
+        assert!(engine.is_host_syncing(&host_id));
+        assert!(
+            !online
+                .iter()
+                .any(|eff| matches!(eff, CatalogSyncEffect::SendRpc { .. })),
+            "online must wait for HostReady before sending HostInfo"
+        );
+
+        let generation = online
+            .iter()
+            .find_map(|eff| match eff {
+                CatalogSyncEffect::ScheduleHostReadyFallback {
+                    generation,
+                    delay_ms,
+                    ..
+                } => {
+                    assert_eq!(*delay_ms, HOST_READY_FALLBACK_DELAY_MS);
+                    Some(*generation)
+                }
+                _ => None,
+            })
+            .expect("should schedule 2s fallback timer");
+
+        // HostReady arrives before the 2s timer fires: applies info and requests ONLY FeedSnapshot.
+        let ready = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::HostReady {
+                info: Box::new(make_host_info("host-1", vec![make_chat("c1")])),
+            }),
+        });
+
+        assert!(!engine.is_host_syncing(&host_id));
+
+        let rpcs: Vec<&RemoteCommand> = ready
+            .iter()
+            .filter_map(|eff| match eff {
+                CatalogSyncEffect::SendRpc { command, .. } => Some(command.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rpcs, vec![&RemoteCommand::FeedSnapshot]);
+
+        // When the stale 2s timer later fires, it is a no-op!
+        assert!(
+            engine
+                .step(CatalogSyncInput::HostReadyFallbackTimerFired {
+                    host_id,
+                    generation,
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn fallback_timer_fetches_host_info_and_feed_when_host_ready_never_arrives() {
+        let mut engine = HostCatalogSyncEngine::new();
+        let host_id = DeviceId::from("host-1");
+        let _ = engine.step(CatalogSyncInput::RegisterHost {
+            host_id: host_id.clone(),
+        });
+
+        let online = engine.step(CatalogSyncInput::ConnectionStateChanged {
+            host_id: host_id.clone(),
+            state: ClientConnectionState::Online {
+                path: RemoteConnectionPath::Relay,
+            },
+        });
+
+        let generation = online
+            .iter()
+            .find_map(|eff| match eff {
+                CatalogSyncEffect::ScheduleHostReadyFallback { generation, .. } => {
+                    Some(*generation)
+                }
+                _ => None,
+            })
+            .unwrap();
+
+        let fallback = engine.step(CatalogSyncInput::HostReadyFallbackTimerFired {
+            host_id,
+            generation,
+        });
+
+        let rpcs: Vec<&RemoteCommand> = fallback
+            .iter()
+            .filter_map(|eff| match eff {
+                CatalogSyncEffect::SendRpc { command, .. } => Some(command.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            rpcs,
+            vec![&RemoteCommand::HostInfo, &RemoteCommand::FeedSnapshot]
+        );
+    }
+
+    #[test]
+    fn provider_quotas_chat_deleted_and_forget_host_update_and_evict_caches() {
+        let mut engine = HostCatalogSyncEngine::new();
+        let host_id = DeviceId::from("host-1");
+        let _ = engine.step(CatalogSyncInput::RegisterHost {
+            host_id: host_id.clone(),
+        });
+
+        let _ = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::HostReady {
+                info: Box::new(make_host_info("host-1", vec![make_chat("c1")])),
+            }),
+        });
+
+        let quota = ProviderQuotaSnapshot {
+            provider_id: ProviderId::from("claude"),
+            provider_type: ProviderType::Claude,
+            status: ProviderQuotaStatus::Ok,
+            source: None,
+            plan_type: Some("pro".to_string()),
+            email: None,
+            windows: Vec::new(),
+            extra_usage: None,
+            checked_at_ms: 100,
+            updated_at_ms: Some(100),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        };
+
+        let q_effs = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::ProviderQuotas {
+                quotas: vec![quota],
+            }),
+        });
+
+        assert_eq!(engine.host(&host_id).unwrap().provider_quotas.len(), 1);
+        assert!(
+            q_effs
+                .iter()
+                .any(|eff| matches!(eff, CatalogSyncEffect::WriteHostCache { .. }))
+        );
+
+        let del_effs = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::ChatDeleted {
+                chat_id: ChatId::from("c1"),
+            }),
+        });
+
+        assert!(engine.host(&host_id).unwrap().chats.is_empty());
+        assert!(del_effs.iter().any(|eff| matches!(
+            eff,
+            CatalogSyncEffect::EvictChatCache { chat_id, .. } if chat_id.as_str() == "c1"
+        )));
+
+        let forget_effs = engine.step(CatalogSyncInput::ForgetHost {
+            host_id: host_id.clone(),
+        });
+        assert!(engine.host(&host_id).is_none());
+        assert!(forget_effs.iter().any(|eff| matches!(
+            eff,
+            CatalogSyncEffect::EvictHostCache { host_id: hid } if hid == &host_id
+        )));
+    }
+}

@@ -8,6 +8,8 @@ import {
   type FileReference,
   type NetworkPreference,
   type PairedHostRecord,
+  type ProviderQuotaSnapshot,
+  REMOTE_PROTOCOL_MAJOR,
   type RemoteAttachResult,
   type RemoteChatSummary,
   type RemoteEvent,
@@ -33,6 +35,7 @@ import {
   saveCachedChatSnapshot,
   saveCachedHostData,
 } from "../storage/snapshotCache";
+import { STORE_SNAPSHOTS, idbAllEntries, idbDelete } from "../storage/vault";
 import {
   type LocalNetworkPermissionState,
   queryLocalNetworkPermission,
@@ -49,6 +52,7 @@ import {
   unsubscribeBrowserPush,
 } from "../transport/webPush";
 import { WasmChatReplica, ensureWasmReady } from "../wasm/loader";
+import * as wasmModule from "../wasm/loader";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type MainTab = "feed" | "hosts" | "settings";
@@ -56,6 +60,7 @@ export type MainTab = "feed" | "hosts" | "settings";
 export interface HostCache {
   workspaces: RemoteWorkspaceSummary[];
   providers: RemoteProviderSummary[];
+  providerQuotas: ProviderQuotaSnapshot[];
   chats: RemoteChatSummary[];
   feed: RemoteFeedEntry[];
 }
@@ -173,7 +178,7 @@ interface AppStoreState {
   selectChat: (hostId: string, chatId: string, isHibernated?: boolean) => Promise<void>;
   closeSelectedChat: () => void;
   loadOlderChatPage: () => Promise<void>;
-  wakeHibernatedChat: () => Promise<void>;
+  wakeHibernatedChat: () => Promise<boolean>;
 
   createChat: (
     hostId: string,
@@ -225,7 +230,13 @@ interface AppStoreState {
     extra?: Record<string, unknown>,
   ) => Promise<void>;
   chatLifecycleAction: (
-    op: "chat_rename" | "chat_hibernate" | "chat_archive" | "chat_delete" | "chat_fork" | "chat_rewind",
+    op:
+      | "chat_rename"
+      | "chat_hibernate"
+      | "chat_archive"
+      | "chat_delete"
+      | "chat_fork"
+      | "chat_rewind",
     extra?: Record<string, unknown>,
   ) => Promise<void>;
 
@@ -249,6 +260,63 @@ interface AppStoreState {
 type StoreSet = (fn: (s: AppStoreState) => Partial<AppStoreState>) => void;
 type StoreGet = () => AppStoreState;
 
+const WEB_PAGE_SIZE = 80;
+const HOST_READY_FALLBACK_DELAY_MS = 2_000;
+const IDLE_HIDDEN_DETACH_MS = 5 * 60 * 1_000;
+
+interface SyncRpcErrorDto {
+  message: string;
+  channelClosed?: boolean;
+}
+
+type SyncRpcResultDto<T> =
+  | { status: "ok"; data: T }
+  | { status: "err"; error: SyncRpcErrorDto };
+
+type ChatSyncEffectDto =
+  | { kind: "read_chat_cache"; epoch: number; hostId: string; chatId: string }
+  | {
+      kind: "write_chat_cache";
+      hostId: string;
+      chatId: string;
+      snapshot: Record<string, unknown>;
+      debounced: boolean;
+    }
+  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
+  | { kind: "send_fire_and_forget"; hostId: string; command: Record<string, unknown> }
+  | { kind: "emit_render_state"; immediate: boolean }
+  | { kind: "retry_connection"; hostId: string }
+  | { kind: "request_host_refresh"; hostId: string }
+  | { kind: "notify_error"; message: string }
+  | { kind: "prompt_submit_aborted"; message: string };
+
+type SubagentSyncEffectDto =
+  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
+  | { kind: "send_fire_and_forget"; hostId: string; command: Record<string, unknown> }
+  | { kind: "emit_render_state" }
+  | { kind: "notify_error"; message: string };
+
+type BgTaskSyncEffectDto =
+  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
+  | { kind: "send_fire_and_forget"; hostId: string; command: Record<string, unknown> }
+  | { kind: "emit_render_state" };
+
+type CatalogSyncEffectDto =
+  | { kind: "read_host_cache"; hostId: string }
+  | { kind: "write_host_cache"; hostId: string; snapshot: HostCache }
+  | { kind: "evict_host_cache"; hostId: string }
+  | { kind: "evict_chat_cache"; hostId: string; chatId: string }
+  | { kind: "schedule_host_ready_fallback"; hostId: string; generation: number; delayMs: number }
+  | { kind: "send_rpc"; reqId: number; hostId: string; command: Record<string, unknown> }
+  | { kind: "retry_connection"; hostId: string }
+  | {
+      kind: "emit_catalog_changed";
+      hostId: string | null;
+      hostsChanged: boolean;
+      hostDataChanged: boolean;
+      feedChanged: boolean;
+    };
+
 type WasmChatReplicaExt = WasmChatReplica & {
   epoch?: () => number;
   rebindSubagent?: (from: string, to: string) => boolean;
@@ -263,30 +331,77 @@ type WasmChatReplicaCtorExt = typeof WasmChatReplica & {
   fromSubagentSnapshotJson?: (subagentId: string, json: string) => WasmChatReplica;
 };
 
-// Active WASM replicas live outside Zustand state to prevent immer/serialization overhead.
-let activeChatReplica: WasmChatReplica | null = null;
-let activeChatHibernated = false;
-let activeChatRaf: number | null = null;
-let chatSelectionGeneration = 0;
-let olderChatLoadInFlight: number | null = null;
-let chatGapResyncInFlight: { generation: number; promise: Promise<void> } | null = null;
+interface WasmChatSyncHandle {
+  stepJson(inputJson: string): string;
+  renderPayloadJson(): string;
+  isHibernatedPreview(): boolean;
+  isLoading(): boolean;
+  hasOlderItems(): boolean;
+  free(): void;
+}
 
-let activeSubagentReplica: WasmChatReplica | null = null;
-let subagentGeneration = 0;
-let olderSubagentLoadInFlight: number | null = null;
-let subagentReattachInFlight: { generation: number; promise: Promise<void> } | null = null;
+interface WasmSubagentSyncHandle {
+  stepJson(inputJson: string): string;
+  renderPayloadJson(): string;
+  hasOlderItems(): boolean;
+  free(): void;
+}
 
-let nextLoadToken = 0;
-let bgIdleDetachTimer: ReturnType<typeof setTimeout> | null = null;
-let swMessageBound = false;
-const notifiedNeedsYouIds = new Set<string>();
+interface WasmBgTaskSyncHandle {
+  stepJson(inputJson: string): string;
+  snapshotJson(): string;
+  isLoading(): boolean;
+  errorMessage(): string | undefined;
+  free(): void;
+}
 
-function readStorageItem(key: string): string | null {
+interface WasmCatalogSyncHandle {
+  stepJson(inputJson: string): string;
+  hostDataJson(hostId: string): string | undefined;
+  isChatHibernated(hostId: string, chatId: string): boolean;
+  free(): void;
+}
+
+interface WasmSyncExports {
+  WasmChatSyncEngine?: new (initialPageSize: number, olderPageSize: number) => WasmChatSyncHandle;
+  WasmSubagentSyncEngine?: new (
+    initialPageSize: number,
+    olderPageSize: number,
+  ) => WasmSubagentSyncHandle;
+  WasmBackgroundTaskSyncEngine?: new () => WasmBgTaskSyncHandle;
+  WasmHostCatalogSyncEngine?: new () => WasmCatalogSyncHandle;
+}
+
+function readOptionalWasmExport<K extends keyof WasmSyncExports>(key: K): WasmSyncExports[K] {
   try {
-    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+    return (wasmModule as unknown as WasmSyncExports)[key];
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+function connectionStateErrorMessage(state: HostConnectionState): string | null {
+  switch (state.status) {
+    case "offline":
+      return "Host is currently offline.";
+    case "refused":
+      return "This device was revoked on the host. Forget and pair again.";
+    case "version_mismatch":
+      return `Host uses incompatible protocol v${state.hostMajor}.`;
+    case "unreachable":
+      return state.message;
+    default:
+      return null;
+  }
+}
+
+function isTerminalOrOffline(state: HostConnectionState): boolean {
+  return (
+    state.status === "offline" ||
+    state.status === "refused" ||
+    state.status === "version_mismatch" ||
+    state.status === "unreachable"
+  );
 }
 
 function createSubagentReplica(subagentId: string, snapshotJson: string): WasmChatReplica {
@@ -332,23 +447,1867 @@ function prependOlderPageChecked(
   return replica.hasOlderItems() ? "rejected" : "reached_start";
 }
 
-function isChatSelected(state: AppStoreState, hostId: string, chatId: string): boolean {
-  return state.selectedChat?.hostId === hostId && state.selectedChat?.chatId === chatId;
+function createEmptyHostCache(): HostCache {
+  return { workspaces: [], providers: [], providerQuotas: [], chats: [], feed: [] };
 }
 
-function isSubagentDrawerOpen(
-  state: AppStoreState,
-  hostId: string,
-  chatId: string,
-  subagentId: string,
-): boolean {
-  const drawer = state.subagentDrawer;
-  return (
-    drawer !== null &&
-    drawer.hostId === hostId &&
-    drawer.chatId === chatId &&
-    drawer.subagentId === subagentId
-  );
+/**
+ * Fallback chat sync engine mirroring `nmd_remote_core::sync::chat::ChatSyncEngine`
+ * when `web/src/wasm/` has not been rebuilt with `WasmChatSyncEngine`.
+ */
+class FallbackChatSyncEngine {
+  private epoch = 0;
+  private replicaGeneration = 0;
+  private nextReqId = 1;
+  private active: ActiveChatSelection | null = null;
+  private connState: HostConnectionState = { status: "disconnected" };
+  private cacheLoaded = false;
+  private syncedFromHost = false;
+  private markedRead = false;
+  private replica: WasmChatReplica | null = null;
+  private isHibernated = false;
+  private loading = false;
+  private errorMessage: string | null = null;
+  private inFlightAttach: {
+    reqId: number;
+    kind: "live" | "cached_view";
+    requestedSinceRevision?: number;
+    replicaGenerationAtStart: number;
+    replicaEpochAtStart: number | null;
+  } | null = null;
+  private inFlightPage: {
+    reqId: number;
+    requestEpoch: number;
+    expectedBeforeSeq: number;
+  } | null = null;
+  private inFlightWake: number | null = null;
+  private pendingPrompt: {
+    text: string;
+    attachments: BlobRef[];
+    references: FileReference[];
+    intent: "auto" | "queue" | "steer";
+  } | null = null;
+
+  private allocReqId(): number {
+    return this.nextReqId++;
+  }
+
+  private currentRevision(): number | undefined {
+    return this.replica ? this.replica.revision() : undefined;
+  }
+
+  private replaceReplica(snapshotJson: string): void {
+    this.replica?.free();
+    this.replica = WasmChatReplica.fromSnapshotJson(snapshotJson);
+    this.replicaGeneration += 1;
+    this.inFlightPage = null;
+  }
+
+  private emitDetachPrior(prior: ActiveChatSelection, effects: ChatSyncEffectDto[]): void {
+    effects.push({
+      kind: "send_fire_and_forget",
+      hostId: prior.hostId,
+      command: { op: "queue_set_editing", chatId: prior.chatId, itemId: null },
+    });
+    effects.push({
+      kind: "send_fire_and_forget",
+      hostId: prior.hostId,
+      command: { op: "chat_detach", chatId: prior.chatId },
+    });
+  }
+
+  private startLiveAttach(
+    active: ActiveChatSelection,
+    sinceRevision: number | undefined,
+    effects: ChatSyncEffectDto[],
+  ): void {
+    const reqId = this.allocReqId();
+    this.inFlightAttach = {
+      reqId,
+      kind: "live",
+      requestedSinceRevision: sinceRevision,
+      replicaGenerationAtStart: this.replicaGeneration,
+      replicaEpochAtStart: this.replica ? replicaEpoch(this.replica) : null,
+    };
+    effects.push({
+      kind: "send_rpc",
+      reqId,
+      hostId: active.hostId,
+      command: {
+        op: "chat_attach",
+        chatId: active.chatId,
+        sinceRevision,
+        pageSize: WEB_PAGE_SIZE,
+      },
+    });
+  }
+
+  private startCachedViewFetch(active: ActiveChatSelection, effects: ChatSyncEffectDto[]): void {
+    const reqId = this.allocReqId();
+    this.inFlightAttach = {
+      reqId,
+      kind: "cached_view",
+      replicaGenerationAtStart: this.replicaGeneration,
+      replicaEpochAtStart: null,
+    };
+    effects.push({
+      kind: "send_rpc",
+      reqId,
+      hostId: active.hostId,
+      command: {
+        op: "chat_get_cached_view",
+        chatId: active.chatId,
+        pageSize: WEB_PAGE_SIZE,
+      },
+    });
+  }
+
+  private emitMarkReadOnce(active: ActiveChatSelection, effects: ChatSyncEffectDto[]): void {
+    if (this.markedRead) return;
+    this.markedRead = true;
+    effects.push({
+      kind: "send_fire_and_forget",
+      hostId: active.hostId,
+      command: { op: "chat_mark_read", chatId: active.chatId },
+    });
+  }
+
+  private flushPendingPrompt(active: ActiveChatSelection, effects: ChatSyncEffectDto[]): void {
+    const prompt = this.pendingPrompt;
+    if (!prompt) return;
+    this.pendingPrompt = null;
+    effects.push({
+      kind: "send_rpc",
+      reqId: this.allocReqId(),
+      hostId: active.hostId,
+      command: {
+        op: "prompt_submit",
+        chatId: active.chatId,
+        text: prompt.text,
+        attachments: prompt.attachments,
+        references: prompt.references,
+        intent: prompt.intent,
+      },
+    });
+  }
+
+  step(input: Record<string, unknown>): ChatSyncEffectDto[] {
+    const effects: ChatSyncEffectDto[] = [];
+    const kind = String(input.kind ?? "");
+
+    switch (kind) {
+      case "open": {
+        const hostId = String(input.hostId);
+        const chatId = String(input.chatId);
+        const isHibernatedHint = Boolean(input.isHibernatedHint);
+        const connState = input.connState as HostConnectionState;
+
+        if (this.active && (this.active.hostId !== hostId || this.active.chatId !== chatId)) {
+          this.emitDetachPrior(this.active, effects);
+        }
+
+        this.epoch += 1;
+        this.replicaGeneration += 1;
+        this.replica?.free();
+        this.replica = null;
+        this.active = { hostId, chatId };
+        this.connState = connState;
+        this.cacheLoaded = false;
+        this.syncedFromHost = false;
+        this.markedRead = false;
+        this.isHibernated = isHibernatedHint;
+        this.loading = true;
+        this.errorMessage = null;
+        this.inFlightAttach = null;
+        this.inFlightPage = null;
+        this.inFlightWake = null;
+        this.pendingPrompt = null;
+
+        effects.push({ kind: "read_chat_cache", epoch: this.epoch, hostId, chatId });
+        effects.push({ kind: "emit_render_state", immediate: true });
+        break;
+      }
+
+      case "cache_loaded": {
+        const epoch = Number(input.epoch);
+        const snapshot = input.snapshot as Record<string, unknown> | null;
+        if (epoch !== this.epoch || this.cacheLoaded || !this.active) break;
+
+        this.cacheLoaded = true;
+        if (this.syncedFromHost || this.replica) break;
+
+        let hydrated = false;
+        if (snapshot && String(snapshot.sessionId ?? "") === this.active.chatId) {
+          try {
+            this.replaceReplica(JSON.stringify(snapshot));
+            hydrated = true;
+          } catch {
+            this.replica = null;
+          }
+        }
+
+        if (this.connState.status === "online") {
+          if (hydrated) {
+            effects.push({ kind: "emit_render_state", immediate: true });
+          }
+          if (this.isHibernated) {
+            this.startCachedViewFetch(this.active, effects);
+          } else {
+            this.startLiveAttach(this.active, this.currentRevision(), effects);
+            this.emitMarkReadOnce(this.active, effects);
+          }
+        } else if (isTerminalOrOffline(this.connState)) {
+          this.loading = false;
+          if (!this.replica) {
+            this.errorMessage = connectionStateErrorMessage(this.connState);
+          }
+          effects.push({ kind: "emit_render_state", immediate: true });
+        } else if (hydrated) {
+          effects.push({ kind: "emit_render_state", immediate: true });
+        }
+        break;
+      }
+
+      case "connection_state_changed": {
+        this.connState = input.state as HostConnectionState;
+        if (!this.active || !this.cacheLoaded) break;
+
+        if (this.connState.status === "online") {
+          if (this.isHibernated) {
+            if (!this.replica || !this.syncedFromHost) {
+              if (!this.replica && (!this.loading || this.errorMessage !== null)) {
+                this.loading = true;
+                this.errorMessage = null;
+                effects.push({ kind: "emit_render_state", immediate: true });
+              }
+              this.startCachedViewFetch(this.active, effects);
+            }
+          } else {
+            if (!this.replica && (!this.loading || this.errorMessage !== null)) {
+              this.loading = true;
+              this.errorMessage = null;
+              effects.push({ kind: "emit_render_state", immediate: true });
+            }
+            this.startLiveAttach(this.active, this.replica?.revision(), effects);
+            this.emitMarkReadOnce(this.active, effects);
+          }
+        } else if (
+          this.connState.status === "connecting" ||
+          this.connState.status === "reconnecting"
+        ) {
+          if (!this.replica && (!this.loading || this.errorMessage !== null)) {
+            this.loading = true;
+            this.errorMessage = null;
+            effects.push({ kind: "emit_render_state", immediate: true });
+          }
+        } else if (isTerminalOrOffline(this.connState)) {
+          if (!this.replica) {
+            this.loading = false;
+            this.errorMessage = connectionStateErrorMessage(this.connState);
+            effects.push({ kind: "emit_render_state", immediate: true });
+          } else if (this.loading) {
+            this.loading = false;
+            effects.push({ kind: "emit_render_state", immediate: true });
+          }
+        }
+        break;
+      }
+
+      case "incoming_event": {
+        if (!this.active) break;
+        const event = input.event as RemoteEvent;
+        if (event.type === "chat_patch") {
+          const patchChatId = String(event.patch.sessionId ?? "");
+          if (patchChatId === this.active.chatId && this.replica) {
+            const outcome = this.replica.applyPatchJson(JSON.stringify(event.patch));
+            if (outcome === "applied") {
+              effects.push({
+                kind: "write_chat_cache",
+                hostId: this.active.hostId,
+                chatId: this.active.chatId,
+                snapshot: JSON.parse(this.replica.snapshotJson()) as Record<string, unknown>,
+                debounced: true,
+              });
+              effects.push({ kind: "emit_render_state", immediate: false });
+            } else if (
+              outcome === "gap" &&
+              !this.inFlightAttach &&
+              this.connState.status === "online"
+            ) {
+              this.startLiveAttach(this.active, undefined, effects);
+            }
+          }
+        } else if (event.type === "chat_snapshot") {
+          const snapChatId = String(event.snapshot.sessionId ?? "");
+          if (snapChatId === this.active.chatId) {
+            this.replaceReplica(JSON.stringify(event.snapshot));
+            this.isHibernated = false;
+            this.loading = false;
+            this.errorMessage = null;
+            this.syncedFromHost = true;
+            effects.push({
+              kind: "write_chat_cache",
+              hostId: this.active.hostId,
+              chatId: this.active.chatId,
+              snapshot: JSON.parse(this.replica!.snapshotJson()) as Record<string, unknown>,
+              debounced: false,
+            });
+            effects.push({ kind: "emit_render_state", immediate: true });
+          }
+        } else if (
+          event.type === "chat_summary_changed" &&
+          event.summary.chatId === this.active.chatId
+        ) {
+          if (event.summary.isHibernated && !this.isHibernated) {
+            this.isHibernated = true;
+            effects.push({ kind: "emit_render_state", immediate: true });
+          } else if (!event.summary.isHibernated && this.isHibernated && this.inFlightWake === null) {
+            this.isHibernated = false;
+            effects.push({ kind: "emit_render_state", immediate: true });
+            if (this.connState.status === "online" && !this.inFlightAttach) {
+              this.startLiveAttach(this.active, this.replica?.revision(), effects);
+            }
+          }
+        }
+        break;
+      }
+
+      case "attach_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<RemoteAttachResult>;
+        if (!this.inFlightAttach || this.inFlightAttach.reqId !== reqId || this.inFlightAttach.kind !== "live") {
+          break;
+        }
+        const pending = this.inFlightAttach;
+        this.inFlightAttach = null;
+        if (!this.active) break;
+
+        if (result.status === "ok") {
+          const res = result.data;
+          if (res.mode === "snapshot") {
+            this.replaceReplica(JSON.stringify(res.snapshot));
+            this.isHibernated = false;
+            this.loading = false;
+            this.errorMessage = null;
+            this.syncedFromHost = true;
+            effects.push({
+              kind: "write_chat_cache",
+              hostId: this.active.hostId,
+              chatId: this.active.chatId,
+              snapshot: JSON.parse(this.replica!.snapshotJson()) as Record<string, unknown>,
+              debounced: false,
+            });
+            effects.push({ kind: "emit_render_state", immediate: true });
+            this.flushPendingPrompt(this.active, effects);
+          } else if (res.mode === "catchup") {
+            let needsFull = false;
+            if (this.replica) {
+              const sameReplica =
+                this.replicaGeneration === pending.replicaGenerationAtStart &&
+                pending.replicaEpochAtStart === replicaEpoch(this.replica);
+              if (!sameReplica && this.replica.revision() !== res.currentRevision) {
+                needsFull = true;
+              } else {
+                for (const patch of res.patches) {
+                  if (this.replica.applyPatchJson(JSON.stringify(patch)) === "gap") {
+                    needsFull = true;
+                    break;
+                  }
+                }
+                if (!needsFull && this.replica.revision() !== res.currentRevision) {
+                  needsFull = true;
+                }
+              }
+            } else {
+              needsFull = true;
+            }
+
+            if (needsFull && pending.requestedSinceRevision !== undefined) {
+              this.startLiveAttach(this.active, undefined, effects);
+              break;
+            }
+
+            if (needsFull) {
+              this.loading = false;
+              this.errorMessage = "Failed to synchronize chat revision.";
+              if (this.pendingPrompt) {
+                this.pendingPrompt = null;
+                effects.push({
+                  kind: "prompt_submit_aborted",
+                  message: this.errorMessage,
+                });
+              }
+              effects.push({ kind: "emit_render_state", immediate: true });
+              break;
+            }
+
+            this.isHibernated = false;
+            this.loading = false;
+            this.errorMessage = null;
+            this.syncedFromHost = true;
+            effects.push({
+              kind: "write_chat_cache",
+              hostId: this.active.hostId,
+              chatId: this.active.chatId,
+              snapshot: JSON.parse(this.replica!.snapshotJson()) as Record<string, unknown>,
+              debounced: false,
+            });
+            effects.push({ kind: "emit_render_state", immediate: true });
+            this.flushPendingPrompt(this.active, effects);
+          }
+        } else {
+          if (this.pendingPrompt) {
+            this.pendingPrompt = null;
+            effects.push({ kind: "prompt_submit_aborted", message: result.error.message });
+          }
+          this.loading = false;
+          this.errorMessage = result.error.message;
+          effects.push({ kind: "emit_render_state", immediate: true });
+        }
+        break;
+      }
+
+      case "cached_view_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<Record<string, unknown>>;
+        if (
+          !this.inFlightAttach ||
+          this.inFlightAttach.reqId !== reqId ||
+          this.inFlightAttach.kind !== "cached_view"
+        ) {
+          break;
+        }
+        this.inFlightAttach = null;
+        if (!this.active) break;
+
+        if (result.status === "ok") {
+          this.replaceReplica(JSON.stringify(result.data));
+          this.isHibernated = true;
+          this.loading = false;
+          this.errorMessage = null;
+          this.syncedFromHost = true;
+          effects.push({
+            kind: "write_chat_cache",
+            hostId: this.active.hostId,
+            chatId: this.active.chatId,
+            snapshot: JSON.parse(this.replica!.snapshotJson()) as Record<string, unknown>,
+            debounced: false,
+          });
+          effects.push({ kind: "emit_render_state", immediate: true });
+        } else {
+          this.loading = false;
+          this.errorMessage = result.error.message;
+          effects.push({ kind: "emit_render_state", immediate: true });
+        }
+        break;
+      }
+
+      case "user_load_older": {
+        if (!this.active || !this.replica || !this.replica.hasOlderItems() || this.inFlightPage) {
+          break;
+        }
+        if (this.connState.status !== "online") break;
+
+        const reqId = this.allocReqId();
+        const requestEpoch = replicaEpoch(this.replica);
+        const expectedBeforeSeq = this.replica.startIndex();
+        this.inFlightPage = { reqId, requestEpoch, expectedBeforeSeq };
+        effects.push({
+          kind: "send_rpc",
+          reqId,
+          hostId: this.active.hostId,
+          command: {
+            op: "chat_load_page",
+            chatId: this.active.chatId,
+            beforeIndex: expectedBeforeSeq,
+            pageSize: WEB_PAGE_SIZE,
+          },
+        });
+        break;
+      }
+
+      case "load_page_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<Record<string, unknown>>;
+        if (!this.inFlightPage || this.inFlightPage.reqId !== reqId) break;
+        const pending = this.inFlightPage;
+        this.inFlightPage = null;
+        if (!this.active) break;
+
+        if (result.status === "ok") {
+          if (!this.replica) break;
+          const outcome = prependOlderPageChecked(
+            this.replica,
+            JSON.stringify(result.data),
+            pending.requestEpoch,
+            pending.expectedBeforeSeq,
+          );
+          if (outcome === "prepended" || outcome === "reached_start") {
+            effects.push({
+              kind: "write_chat_cache",
+              hostId: this.active.hostId,
+              chatId: this.active.chatId,
+              snapshot: JSON.parse(this.replica.snapshotJson()) as Record<string, unknown>,
+              debounced: false,
+            });
+            effects.push({ kind: "emit_render_state", immediate: true });
+          }
+        } else {
+          effects.push({ kind: "notify_error", message: result.error.message });
+        }
+        break;
+      }
+
+      case "user_wake": {
+        if (!this.active || this.inFlightWake !== null) break;
+        if (this.connState.status !== "online") {
+          this.loading = false;
+          this.errorMessage = connectionStateErrorMessage(this.connState) ?? "Host is not connected.";
+          effects.push({ kind: "emit_render_state", immediate: true });
+          break;
+        }
+        this.loading = true;
+        this.errorMessage = null;
+        const reqId = this.allocReqId();
+        this.inFlightWake = reqId;
+        effects.push({ kind: "emit_render_state", immediate: true });
+        effects.push({
+          kind: "send_rpc",
+          reqId,
+          hostId: this.active.hostId,
+          command: { op: "chat_load", chatId: this.active.chatId },
+        });
+        break;
+      }
+
+      case "wake_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<null>;
+        if (this.inFlightWake !== reqId) break;
+        this.inFlightWake = null;
+        if (!this.active) break;
+
+        if (result.status === "ok") {
+          this.isHibernated = false;
+          this.startLiveAttach(this.active, undefined, effects);
+          effects.push({ kind: "request_host_refresh", hostId: this.active.hostId });
+        } else {
+          this.loading = false;
+          this.errorMessage = result.error.message;
+          if (this.pendingPrompt) {
+            this.pendingPrompt = null;
+            effects.push({ kind: "prompt_submit_aborted", message: result.error.message });
+          }
+          effects.push({ kind: "emit_render_state", immediate: true });
+        }
+        break;
+      }
+
+      case "user_submit_prompt": {
+        if (!this.active) break;
+        if (this.connState.status !== "online") {
+          effects.push({
+            kind: "prompt_submit_aborted",
+            message: connectionStateErrorMessage(this.connState) ?? "Host is not connected.",
+          });
+          break;
+        }
+
+        const prompt = {
+          text: String(input.text ?? ""),
+          attachments: (input.attachments as BlobRef[]) ?? [],
+          references: (input.references as FileReference[]) ?? [],
+          intent: (input.intent as "auto" | "queue" | "steer") ?? "auto",
+        };
+
+        if (this.isHibernated) {
+          this.pendingPrompt = prompt;
+          if (this.inFlightWake === null) {
+            this.loading = true;
+            this.errorMessage = null;
+            const reqId = this.allocReqId();
+            this.inFlightWake = reqId;
+            effects.push({ kind: "emit_render_state", immediate: true });
+            effects.push({
+              kind: "send_rpc",
+              reqId,
+              hostId: this.active.hostId,
+              command: { op: "chat_load", chatId: this.active.chatId },
+            });
+          }
+          break;
+        }
+
+        effects.push({
+          kind: "send_rpc",
+          reqId: this.allocReqId(),
+          hostId: this.active.hostId,
+          command: {
+            op: "prompt_submit",
+            chatId: this.active.chatId,
+            text: prompt.text,
+            attachments: prompt.attachments,
+            references: prompt.references,
+            intent: prompt.intent,
+          },
+        });
+        break;
+      }
+
+      case "idle_hidden_timeout": {
+        if (!this.active || this.isHibernated || !this.replica) break;
+        const payload = JSON.parse(
+          this.replica.renderPayloadJson(false, false, undefined),
+        ) as ChatRenderPayload;
+        if (
+          payload.slots.phase !== "prompting" &&
+          payload.slots.phase !== "awaiting_permission"
+        ) {
+          effects.push({
+            kind: "send_fire_and_forget",
+            hostId: this.active.hostId,
+            command: { op: "chat_detach", chatId: this.active.chatId },
+          });
+        }
+        break;
+      }
+
+      case "visible_resumed": {
+        if (
+          this.active &&
+          !this.isHibernated &&
+          this.connState.status === "online" &&
+          this.cacheLoaded &&
+          !this.inFlightAttach
+        ) {
+          this.startLiveAttach(this.active, this.replica?.revision(), effects);
+        }
+        break;
+      }
+
+      case "close": {
+        if (!this.active) break;
+        const prior = this.active;
+        this.active = null;
+        this.epoch += 1;
+        this.replicaGeneration += 1;
+        this.cacheLoaded = false;
+        this.syncedFromHost = false;
+        this.markedRead = false;
+        this.replica?.free();
+        this.replica = null;
+        this.isHibernated = false;
+        this.loading = false;
+        this.errorMessage = null;
+        this.inFlightAttach = null;
+        this.inFlightPage = null;
+        this.inFlightWake = null;
+        this.pendingPrompt = null;
+
+        this.emitDetachPrior(prior, effects);
+        effects.push({ kind: "emit_render_state", immediate: true });
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    return effects;
+  }
+
+  renderPayload(): ChatRenderPayload | null {
+    if (!this.active || !this.replica) return null;
+    return JSON.parse(
+      this.replica.renderPayloadJson(this.isHibernated, this.loading, this.errorMessage),
+    ) as ChatRenderPayload;
+  }
+
+  isLoading(): boolean {
+    return this.loading;
+  }
+
+  getErrorMessage(): string | null {
+    return this.errorMessage;
+  }
+
+  hasActive(): boolean {
+    return this.active !== null;
+  }
+
+  free(): void {
+    this.replica?.free();
+    this.replica = null;
+  }
+}
+
+class ChatSyncAdapter {
+  private wasm: WasmChatSyncHandle | null = null;
+  private fallback: FallbackChatSyncEngine | null = null;
+
+  private ensureEngine(): void {
+    if (this.wasm || this.fallback) return;
+    const ctor = readOptionalWasmExport("WasmChatSyncEngine");
+    if (typeof ctor === "function") {
+      try {
+        this.wasm = new ctor(WEB_PAGE_SIZE, WEB_PAGE_SIZE);
+        return;
+      } catch {
+        this.wasm = null;
+      }
+    }
+    this.fallback = new FallbackChatSyncEngine();
+  }
+
+  step(input: Record<string, unknown>): ChatSyncEffectDto[] {
+    this.ensureEngine();
+    if (this.wasm) {
+      return JSON.parse(this.wasm.stepJson(JSON.stringify(input))) as ChatSyncEffectDto[];
+    }
+    return this.fallback!.step(input);
+  }
+
+  readRenderState(): { render: ChatRenderPayload | null; loading: boolean; error: string | null } {
+    this.ensureEngine();
+    if (this.wasm) {
+      const payload = JSON.parse(this.wasm.renderPayloadJson()) as ChatRenderPayload;
+      const hasReplica = payload.revision > 0 || payload.rows.length > 0 || payload.totalItems > 0;
+      return {
+        render: payload.chatId && hasReplica ? payload : null,
+        loading: payload.isLoading,
+        error: payload.errorMessage ?? null,
+      };
+    }
+
+    return {
+      render: this.fallback!.renderPayload(),
+      loading: this.fallback!.isLoading(),
+      error: this.fallback!.getErrorMessage(),
+    };
+  }
+
+  reset(): void {
+    this.wasm?.free();
+    this.wasm = null;
+    this.fallback?.free();
+    this.fallback = null;
+  }
+}
+
+/**
+ * Fallback subagent sync engine mirroring `nmd_remote_core::sync::streams::SubagentSyncEngine`.
+ */
+class FallbackSubagentSyncEngine {
+  private nextReqId = 1;
+  private active: { hostId: string; chatId: string; subagentId: string } | null = null;
+  private connState: HostConnectionState = { status: "disconnected" };
+  private summary: SubagentSummary | null = null;
+  private replica: WasmChatReplica | null = null;
+  private loading = false;
+  private errorMessage: string | null = null;
+  private inFlightAttach: number | null = null;
+  private inFlightPage: {
+    reqId: number;
+    requestEpoch: number;
+    expectedBeforeSeq: number;
+  } | null = null;
+
+  private startAttach(
+    target: { hostId: string; chatId: string; subagentId: string },
+    effects: SubagentSyncEffectDto[],
+  ): void {
+    const reqId = this.nextReqId++;
+    this.inFlightAttach = reqId;
+    effects.push({
+      kind: "send_rpc",
+      reqId,
+      hostId: target.hostId,
+      command: {
+        op: "subagent_attach",
+        chatId: target.chatId,
+        subagentId: target.subagentId,
+        pageSize: WEB_PAGE_SIZE,
+      },
+    });
+  }
+
+  step(input: Record<string, unknown>): SubagentSyncEffectDto[] {
+    const effects: SubagentSyncEffectDto[] = [];
+    const kind = String(input.kind ?? "");
+
+    switch (kind) {
+      case "open": {
+        const hostId = String(input.hostId);
+        const chatId = String(input.chatId);
+        const subagentId = String(input.subagentId);
+        const connState = input.connState as HostConnectionState;
+
+        if (
+          this.active &&
+          (this.active.hostId !== hostId ||
+            this.active.chatId !== chatId ||
+            this.active.subagentId !== subagentId)
+        ) {
+          effects.push({
+            kind: "send_fire_and_forget",
+            hostId: this.active.hostId,
+            command: {
+              op: "subagent_detach",
+              chatId: this.active.chatId,
+              subagentId: this.active.subagentId,
+            },
+          });
+        }
+
+        this.active = { hostId, chatId, subagentId };
+        this.connState = connState;
+        this.summary = null;
+        this.replica?.free();
+        this.replica = null;
+        this.loading = true;
+        this.errorMessage = null;
+        this.inFlightAttach = null;
+        this.inFlightPage = null;
+
+        if (connState.status === "online") {
+          this.startAttach(this.active, effects);
+        } else if (isTerminalOrOffline(connState)) {
+          this.loading = false;
+          this.errorMessage = connectionStateErrorMessage(connState);
+        }
+        effects.push({ kind: "emit_render_state" });
+        break;
+      }
+
+      case "connection_state_changed": {
+        this.connState = input.state as HostConnectionState;
+        if (!this.active) break;
+
+        if (this.connState.status === "online") {
+          if (!this.replica && (!this.loading || this.errorMessage !== null)) {
+            this.loading = true;
+            this.errorMessage = null;
+            effects.push({ kind: "emit_render_state" });
+          }
+          this.startAttach(this.active, effects);
+        } else if (isTerminalOrOffline(this.connState) && !this.replica) {
+          this.loading = false;
+          this.errorMessage = connectionStateErrorMessage(this.connState);
+          effects.push({ kind: "emit_render_state" });
+        }
+        break;
+      }
+
+      case "incoming_event": {
+        if (!this.active) break;
+        const event = input.event as RemoteEvent;
+        if (
+          event.type === "subagent_patch" &&
+          event.chatId === this.active.chatId &&
+          event.subagentId === this.active.subagentId &&
+          this.replica
+        ) {
+          const outcome = this.replica.applyPatchJson(JSON.stringify(event.patch));
+          if (outcome === "applied") {
+            effects.push({ kind: "emit_render_state" });
+          } else if (
+            outcome === "gap" &&
+            this.inFlightAttach === null &&
+            this.connState.status === "online"
+          ) {
+            this.startAttach(this.active, effects);
+          }
+        } else if (
+          event.type === "subagent_summary_updated" &&
+          event.chatId === this.active.chatId &&
+          event.summary.subagentId === this.active.subagentId
+        ) {
+          this.summary = event.summary;
+          effects.push({ kind: "emit_render_state" });
+        } else if (
+          event.type === "subagent_rebound" &&
+          event.chatId === this.active.chatId &&
+          event.oldId === this.active.subagentId
+        ) {
+          this.active = { ...this.active, subagentId: event.newId };
+          if (this.replica) {
+            rebindSubagentReplica(this.replica, event.oldId, event.newId);
+          }
+          if (this.summary) {
+            this.summary = { ...this.summary, subagentId: event.newId };
+          }
+          effects.push({ kind: "emit_render_state" });
+        }
+        break;
+      }
+
+      case "attach_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<{
+          subagentId: string;
+          summary: SubagentSummary;
+          view: Record<string, unknown>;
+        }>;
+        if (this.inFlightAttach !== reqId) break;
+        this.inFlightAttach = null;
+        if (!this.active) break;
+
+        if (result.status === "ok") {
+          const snap = result.data;
+          this.active = { ...this.active, subagentId: snap.subagentId };
+          this.summary = snap.summary;
+          this.replica?.free();
+          this.replica = createSubagentReplica(snap.subagentId, JSON.stringify(snap.view));
+          this.loading = false;
+          this.errorMessage = null;
+          this.inFlightPage = null;
+        } else {
+          this.loading = false;
+          if (!this.replica) {
+            this.errorMessage = result.error.message;
+          }
+        }
+        effects.push({ kind: "emit_render_state" });
+        break;
+      }
+
+      case "user_load_older": {
+        if (!this.active || !this.replica || !this.replica.hasOlderItems() || this.inFlightPage) {
+          break;
+        }
+        if (this.connState.status !== "online") break;
+
+        const reqId = this.nextReqId++;
+        const requestEpoch = replicaEpoch(this.replica);
+        const expectedBeforeSeq = this.replica.startIndex();
+        this.inFlightPage = { reqId, requestEpoch, expectedBeforeSeq };
+        effects.push({
+          kind: "send_rpc",
+          reqId,
+          hostId: this.active.hostId,
+          command: {
+            op: "subagent_load_page",
+            chatId: this.active.chatId,
+            subagentId: this.active.subagentId,
+            beforeIndex: expectedBeforeSeq,
+            pageSize: WEB_PAGE_SIZE,
+          },
+        });
+        break;
+      }
+
+      case "load_page_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<Record<string, unknown>>;
+        if (!this.inFlightPage || this.inFlightPage.reqId !== reqId) break;
+        const pending = this.inFlightPage;
+        this.inFlightPage = null;
+
+        if (result.status === "ok" && this.replica) {
+          const outcome = prependOlderPageChecked(
+            this.replica,
+            JSON.stringify(result.data),
+            pending.requestEpoch,
+            pending.expectedBeforeSeq,
+          );
+          if (outcome === "prepended" || outcome === "reached_start") {
+            effects.push({ kind: "emit_render_state" });
+          }
+        } else if (result.status === "err") {
+          effects.push({ kind: "notify_error", message: result.error.message });
+        }
+        break;
+      }
+
+      case "close": {
+        if (!this.active) break;
+        const prior = this.active;
+        this.active = null;
+        this.summary = null;
+        this.replica?.free();
+        this.replica = null;
+        this.loading = false;
+        this.errorMessage = null;
+        this.inFlightAttach = null;
+        this.inFlightPage = null;
+        effects.push({
+          kind: "send_fire_and_forget",
+          hostId: prior.hostId,
+          command: {
+            op: "subagent_detach",
+            chatId: prior.chatId,
+            subagentId: prior.subagentId,
+          },
+        });
+        effects.push({ kind: "emit_render_state" });
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    return effects;
+  }
+
+  toDrawerState(): SubagentDrawerState | null {
+    if (!this.active) return null;
+    return {
+      hostId: this.active.hostId,
+      chatId: this.active.chatId,
+      subagentId: this.active.subagentId,
+      summary: this.summary,
+      rowsJson: this.replica ? this.replica.renderSubagentRowsJson() : null,
+      hasOlder: this.replica ? this.replica.hasOlderItems() : false,
+      isLoading: this.loading,
+      error: this.errorMessage,
+    };
+  }
+
+  free(): void {
+    this.replica?.free();
+    this.replica = null;
+  }
+}
+
+class SubagentSyncAdapter {
+  private wasm: WasmSubagentSyncHandle | null = null;
+  private fallback: FallbackSubagentSyncEngine | null = null;
+  private activeHostId: string | null = null;
+  private activeChatId: string | null = null;
+
+  private ensureEngine(): void {
+    if (this.wasm || this.fallback) return;
+    const ctor = readOptionalWasmExport("WasmSubagentSyncEngine");
+    if (typeof ctor === "function") {
+      try {
+        this.wasm = new ctor(WEB_PAGE_SIZE, WEB_PAGE_SIZE);
+        return;
+      } catch {
+        this.wasm = null;
+      }
+    }
+    this.fallback = new FallbackSubagentSyncEngine();
+  }
+
+  step(input: Record<string, unknown>): SubagentSyncEffectDto[] {
+    this.ensureEngine();
+    if (input.kind === "open") {
+      this.activeHostId = String(input.hostId);
+      this.activeChatId = String(input.chatId);
+    } else if (input.kind === "close") {
+      this.activeHostId = null;
+      this.activeChatId = null;
+    }
+
+    if (this.wasm) {
+      return JSON.parse(this.wasm.stepJson(JSON.stringify(input))) as SubagentSyncEffectDto[];
+    }
+    return this.fallback!.step(input);
+  }
+
+  toDrawerState(): SubagentDrawerState | null {
+    this.ensureEngine();
+    if (this.wasm) {
+      if (!this.activeHostId || !this.activeChatId) return null;
+      const raw = this.wasm.renderPayloadJson();
+      const parsed = JSON.parse(raw) as {
+        subagentId: string;
+        summary: SubagentSummary | null;
+        revision: number;
+        totalItems: number;
+        rows: unknown[];
+        hasOlder: boolean;
+        isLoading: boolean;
+        errorMessage?: string | null;
+      };
+      const hasReplica = parsed.revision > 0 || parsed.rows.length > 0 || parsed.totalItems > 0;
+      return {
+        hostId: this.activeHostId,
+        chatId: this.activeChatId,
+        subagentId: parsed.subagentId,
+        summary: parsed.summary ?? null,
+        rowsJson: hasReplica ? raw : null,
+        hasOlder: parsed.hasOlder,
+        isLoading: parsed.isLoading,
+        error: parsed.errorMessage ?? null,
+      };
+    }
+
+    return this.fallback!.toDrawerState();
+  }
+
+  reset(): void {
+    this.activeHostId = null;
+    this.activeChatId = null;
+    this.wasm?.free();
+    this.wasm = null;
+    this.fallback?.free();
+    this.fallback = null;
+  }
+}
+
+/**
+ * Fallback background task sync engine mirroring `nmd_remote_core::sync::streams::BackgroundTaskSyncEngine`.
+ */
+class FallbackBgTaskSyncEngine {
+  private nextReqId = 1;
+  private active: { hostId: string; chatId: string; taskId: string } | null = null;
+  private connState: HostConnectionState = { status: "disconnected" };
+  private snapshot: BackgroundTaskOutputSnapshot | null = null;
+  private loading = false;
+  private errorMessage: string | null = null;
+  private inFlightAttach: number | null = null;
+
+  private startAttach(
+    target: { hostId: string; chatId: string; taskId: string },
+    effects: BgTaskSyncEffectDto[],
+  ): void {
+    const reqId = this.nextReqId++;
+    this.inFlightAttach = reqId;
+    effects.push({
+      kind: "send_rpc",
+      reqId,
+      hostId: target.hostId,
+      command: {
+        op: "background_task_attach",
+        chatId: target.chatId,
+        taskId: target.taskId,
+      },
+    });
+  }
+
+  step(input: Record<string, unknown>): BgTaskSyncEffectDto[] {
+    const effects: BgTaskSyncEffectDto[] = [];
+    const kind = String(input.kind ?? "");
+
+    switch (kind) {
+      case "open": {
+        const hostId = String(input.hostId);
+        const chatId = String(input.chatId);
+        const taskId = String(input.taskId);
+        const connState = input.connState as HostConnectionState;
+
+        if (
+          this.active &&
+          (this.active.hostId !== hostId ||
+            this.active.chatId !== chatId ||
+            this.active.taskId !== taskId)
+        ) {
+          effects.push({
+            kind: "send_fire_and_forget",
+            hostId: this.active.hostId,
+            command: {
+              op: "background_task_detach",
+              chatId: this.active.chatId,
+              taskId: this.active.taskId,
+            },
+          });
+        }
+
+        this.active = { hostId, chatId, taskId };
+        this.connState = connState;
+        this.snapshot = null;
+        this.loading = true;
+        this.errorMessage = null;
+        this.inFlightAttach = null;
+
+        if (connState.status === "online") {
+          this.startAttach(this.active, effects);
+        } else if (isTerminalOrOffline(connState)) {
+          this.loading = false;
+          this.errorMessage = connectionStateErrorMessage(connState);
+        }
+        effects.push({ kind: "emit_render_state" });
+        break;
+      }
+
+      case "connection_state_changed": {
+        this.connState = input.state as HostConnectionState;
+        if (!this.active) break;
+
+        if (this.connState.status === "online") {
+          if (!this.snapshot && (!this.loading || this.errorMessage !== null)) {
+            this.loading = true;
+            this.errorMessage = null;
+            effects.push({ kind: "emit_render_state" });
+          }
+          this.startAttach(this.active, effects);
+        } else if (isTerminalOrOffline(this.connState) && !this.snapshot) {
+          this.loading = false;
+          this.errorMessage = connectionStateErrorMessage(this.connState);
+          effects.push({ kind: "emit_render_state" });
+        }
+        break;
+      }
+
+      case "incoming_event": {
+        if (!this.active) break;
+        const event = input.event as RemoteEvent;
+        if (
+          event.type === "background_task_output" &&
+          event.chatId === this.active.chatId &&
+          event.delta.taskId === this.active.taskId &&
+          this.snapshot
+        ) {
+          this.snapshot = {
+            ...this.snapshot,
+            summary: event.delta.summary ?? this.snapshot.summary,
+            chunks: event.delta.replace
+              ? event.delta.chunks
+              : [...this.snapshot.chunks, ...event.delta.chunks],
+            truncated: event.delta.truncated ?? this.snapshot.truncated,
+            streaming: event.delta.streaming ?? this.snapshot.streaming,
+          };
+          effects.push({ kind: "emit_render_state" });
+        }
+        break;
+      }
+
+      case "attach_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<BackgroundTaskOutputSnapshot>;
+        if (this.inFlightAttach !== reqId) break;
+        this.inFlightAttach = null;
+        if (!this.active) break;
+
+        if (result.status === "ok") {
+          this.snapshot = result.data;
+          this.loading = false;
+          this.errorMessage = null;
+        } else {
+          this.loading = false;
+          if (!this.snapshot) {
+            this.errorMessage = result.error.message;
+          }
+        }
+        effects.push({ kind: "emit_render_state" });
+        break;
+      }
+
+      case "close": {
+        if (!this.active) break;
+        const prior = this.active;
+        this.active = null;
+        this.snapshot = null;
+        this.loading = false;
+        this.errorMessage = null;
+        this.inFlightAttach = null;
+        effects.push({
+          kind: "send_fire_and_forget",
+          hostId: prior.hostId,
+          command: {
+            op: "background_task_detach",
+            chatId: prior.chatId,
+            taskId: prior.taskId,
+          },
+        });
+        effects.push({ kind: "emit_render_state" });
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    return effects;
+  }
+
+  toDrawerState(): BgTaskDrawerState | null {
+    if (!this.active) return null;
+    return {
+      hostId: this.active.hostId,
+      chatId: this.active.chatId,
+      taskId: this.active.taskId,
+      snapshot: this.snapshot,
+      isLoading: this.loading,
+      error: this.errorMessage,
+    };
+  }
+}
+
+class BgTaskSyncAdapter {
+  private wasm: WasmBgTaskSyncHandle | null = null;
+  private fallback: FallbackBgTaskSyncEngine | null = null;
+  private active: { hostId: string; chatId: string; taskId: string } | null = null;
+
+  private ensureEngine(): void {
+    if (this.wasm || this.fallback) return;
+    const ctor = readOptionalWasmExport("WasmBackgroundTaskSyncEngine");
+    if (typeof ctor === "function") {
+      try {
+        this.wasm = new ctor();
+        return;
+      } catch {
+        this.wasm = null;
+      }
+    }
+    this.fallback = new FallbackBgTaskSyncEngine();
+  }
+
+  step(input: Record<string, unknown>): BgTaskSyncEffectDto[] {
+    this.ensureEngine();
+    if (input.kind === "open") {
+      this.active = {
+        hostId: String(input.hostId),
+        chatId: String(input.chatId),
+        taskId: String(input.taskId),
+      };
+    } else if (input.kind === "close") {
+      this.active = null;
+    }
+
+    if (this.wasm) {
+      return JSON.parse(this.wasm.stepJson(JSON.stringify(input))) as BgTaskSyncEffectDto[];
+    }
+    return this.fallback!.step(input);
+  }
+
+  toDrawerState(): BgTaskDrawerState | null {
+    this.ensureEngine();
+    if (this.wasm) {
+      if (!this.active) return null;
+      const raw = this.wasm.snapshotJson();
+      const parsed = raw !== "{}" ? (JSON.parse(raw) as BackgroundTaskOutputSnapshot) : null;
+      return {
+        hostId: this.active.hostId,
+        chatId: this.active.chatId,
+        taskId: this.active.taskId,
+        snapshot: parsed,
+        isLoading: this.wasm.isLoading(),
+        error: this.wasm.errorMessage() ?? null,
+      };
+    }
+    return this.fallback!.toDrawerState();
+  }
+
+  reset(): void {
+    this.active = null;
+    this.wasm?.free();
+    this.wasm = null;
+    this.fallback = null;
+  }
+}
+
+interface CatalogHostEntry {
+  cache: HostCache;
+  connState: HostConnectionState;
+  hasSynced: boolean;
+  syncing: boolean;
+  syncGeneration: number;
+  latestInfoReqId: number | null;
+  latestFeedReqId: number | null;
+}
+
+/**
+ * Fallback multi-host catalog sync engine mirroring `nmd_remote_core::sync::catalog::HostCatalogSyncEngine`.
+ */
+class FallbackCatalogSyncEngine {
+  private hosts = new Map<string, CatalogHostEntry>();
+  private nextReqId = 1;
+
+  private ensureEntry(hostId: string): CatalogHostEntry {
+    let entry = this.hosts.get(hostId);
+    if (!entry) {
+      entry = {
+        cache: createEmptyHostCache(),
+        connState: { status: "disconnected" },
+        hasSynced: false,
+        syncing: false,
+        syncGeneration: 0,
+        latestInfoReqId: null,
+        latestFeedReqId: null,
+      };
+      this.hosts.set(hostId, entry);
+    }
+    return entry;
+  }
+
+  private cloneCache(cache: HostCache): HostCache {
+    return {
+      workspaces: [...cache.workspaces],
+      providers: [...cache.providers],
+      providerQuotas: [...cache.providerQuotas],
+      chats: [...cache.chats],
+      feed: [...cache.feed],
+    };
+  }
+
+  private emitHostInfoAndFeed(hostId: string, effects: CatalogSyncEffectDto[]): void {
+    const entry = this.ensureEntry(hostId);
+    const infoReqId = this.nextReqId++;
+    const feedReqId = this.nextReqId++;
+    entry.latestInfoReqId = infoReqId;
+    entry.latestFeedReqId = feedReqId;
+    effects.push({ kind: "send_rpc", reqId: infoReqId, hostId, command: { op: "host_info" } });
+    effects.push({ kind: "send_rpc", reqId: feedReqId, hostId, command: { op: "feed_snapshot" } });
+  }
+
+  private emitFeed(hostId: string, effects: CatalogSyncEffectDto[]): void {
+    const entry = this.ensureEntry(hostId);
+    const feedReqId = this.nextReqId++;
+    entry.latestFeedReqId = feedReqId;
+    effects.push({ kind: "send_rpc", reqId: feedReqId, hostId, command: { op: "feed_snapshot" } });
+  }
+
+  private applyHostInfo(hostId: string, info: RemoteHostInfo): HostCache {
+    const entry = this.ensureEntry(hostId);
+    entry.cache = {
+      workspaces: info.workspaces,
+      providers: info.providers,
+      providerQuotas: info.providerQuotas ?? [],
+      chats: info.chats.filter(isRemoteVisibleChat),
+      feed: entry.cache.feed,
+    };
+    entry.hasSynced = true;
+    entry.syncing = false;
+    entry.syncGeneration += 1;
+    entry.latestInfoReqId = null;
+    return this.cloneCache(entry.cache);
+  }
+
+  step(input: Record<string, unknown>): CatalogSyncEffectDto[] {
+    const effects: CatalogSyncEffectDto[] = [];
+    const kind = String(input.kind ?? "");
+    const hostId = input.hostId ? String(input.hostId) : "";
+
+    switch (kind) {
+      case "register_host": {
+        this.ensureEntry(hostId);
+        effects.push({ kind: "read_host_cache", hostId });
+        break;
+      }
+
+      case "cache_loaded": {
+        const entry = this.hosts.get(hostId);
+        const cached = input.cached as HostCache | null;
+        if (!entry || entry.hasSynced || !cached) break;
+
+        entry.cache = {
+          workspaces: cached.workspaces,
+          providers: cached.providers,
+          providerQuotas: cached.providerQuotas ?? [],
+          chats: cached.chats.filter(isRemoteVisibleChat),
+          feed: cached.feed.filter(isRemoteVisibleFeedEntry),
+        };
+        effects.push({
+          kind: "emit_catalog_changed",
+          hostId,
+          hostsChanged: false,
+          hostDataChanged: true,
+          feedChanged: true,
+        });
+        break;
+      }
+
+      case "connection_state_changed": {
+        const entry = this.ensureEntry(hostId);
+        const state = input.state as HostConnectionState;
+        entry.connState = state;
+        entry.syncGeneration += 1;
+
+        if (state.status === "online") {
+          entry.syncing = true;
+          effects.push({
+            kind: "emit_catalog_changed",
+            hostId,
+            hostsChanged: true,
+            hostDataChanged: false,
+            feedChanged: false,
+          });
+          effects.push({
+            kind: "schedule_host_ready_fallback",
+            hostId,
+            generation: entry.syncGeneration,
+            delayMs: HOST_READY_FALLBACK_DELAY_MS,
+          });
+        } else {
+          entry.syncing = false;
+          effects.push({
+            kind: "emit_catalog_changed",
+            hostId,
+            hostsChanged: true,
+            hostDataChanged: false,
+            feedChanged: false,
+          });
+        }
+        break;
+      }
+
+      case "host_ready_fallback_timer_fired": {
+        const generation = Number(input.generation);
+        const entry = this.hosts.get(hostId);
+        if (
+          entry &&
+          entry.connState.status === "online" &&
+          entry.syncing &&
+          entry.syncGeneration === generation
+        ) {
+          this.emitHostInfoAndFeed(hostId, effects);
+        }
+        break;
+      }
+
+      case "incoming_event": {
+        const event = input.event as RemoteEvent;
+        switch (event.type) {
+          case "host_ready": {
+            const snapshot = this.applyHostInfo(hostId, event.info);
+            effects.push({ kind: "write_host_cache", hostId, snapshot });
+            effects.push({
+              kind: "emit_catalog_changed",
+              hostId,
+              hostsChanged: true,
+              hostDataChanged: true,
+              feedChanged: false,
+            });
+            this.emitFeed(hostId, effects);
+            break;
+          }
+          case "workspaces_changed": {
+            const entry = this.ensureEntry(hostId);
+            entry.cache = { ...entry.cache, workspaces: event.workspaces };
+            effects.push({
+              kind: "write_host_cache",
+              hostId,
+              snapshot: this.cloneCache(entry.cache),
+            });
+            effects.push({
+              kind: "emit_catalog_changed",
+              hostId,
+              hostsChanged: false,
+              hostDataChanged: true,
+              feedChanged: false,
+            });
+            break;
+          }
+          case "providers_changed": {
+            const entry = this.ensureEntry(hostId);
+            entry.cache = { ...entry.cache, providers: event.providers };
+            effects.push({
+              kind: "write_host_cache",
+              hostId,
+              snapshot: this.cloneCache(entry.cache),
+            });
+            effects.push({
+              kind: "emit_catalog_changed",
+              hostId,
+              hostsChanged: false,
+              hostDataChanged: true,
+              feedChanged: false,
+            });
+            break;
+          }
+          case "provider_quotas": {
+            const entry = this.ensureEntry(hostId);
+            entry.cache = { ...entry.cache, providerQuotas: event.quotas };
+            effects.push({
+              kind: "write_host_cache",
+              hostId,
+              snapshot: this.cloneCache(entry.cache),
+            });
+            effects.push({
+              kind: "emit_catalog_changed",
+              hostId,
+              hostsChanged: false,
+              hostDataChanged: true,
+              feedChanged: false,
+            });
+            break;
+          }
+          case "chat_summary_changed": {
+            const entry = this.ensureEntry(hostId);
+            let dataChanged = false;
+            let feedChanged = false;
+            if (!isRemoteVisibleChat(event.summary)) {
+              const nextChats = entry.cache.chats.filter((c) => c.chatId !== event.summary.chatId);
+              const nextFeed = entry.cache.feed.filter(
+                (f) => f.chat.chatId !== event.summary.chatId,
+              );
+              dataChanged = nextChats.length !== entry.cache.chats.length;
+              feedChanged = nextFeed.length !== entry.cache.feed.length;
+              entry.cache = { ...entry.cache, chats: nextChats, feed: nextFeed };
+            } else {
+              const exists = entry.cache.chats.some((c) => c.chatId === event.summary.chatId);
+              const nextChats = exists
+                ? entry.cache.chats.map((c) =>
+                    c.chatId === event.summary.chatId ? event.summary : c,
+                  )
+                : [event.summary, ...entry.cache.chats];
+              entry.cache = { ...entry.cache, chats: nextChats };
+              dataChanged = true;
+            }
+
+            if (dataChanged || feedChanged) {
+              effects.push({
+                kind: "write_host_cache",
+                hostId,
+                snapshot: this.cloneCache(entry.cache),
+              });
+              effects.push({
+                kind: "emit_catalog_changed",
+                hostId,
+                hostsChanged: false,
+                hostDataChanged: dataChanged,
+                feedChanged,
+              });
+            }
+
+            if (event.summary.chatType !== "side" && entry.connState.status === "online") {
+              this.emitFeed(hostId, effects);
+            }
+            break;
+          }
+          case "chat_deleted": {
+            const entry = this.hosts.get(hostId);
+            effects.push({ kind: "evict_chat_cache", hostId, chatId: event.chatId });
+            if (entry) {
+              entry.cache = {
+                ...entry.cache,
+                chats: entry.cache.chats.filter((c) => c.chatId !== event.chatId),
+                feed: entry.cache.feed.filter((f) => f.chat.chatId !== event.chatId),
+              };
+              effects.push({
+                kind: "write_host_cache",
+                hostId,
+                snapshot: this.cloneCache(entry.cache),
+              });
+              effects.push({
+                kind: "emit_catalog_changed",
+                hostId,
+                hostsChanged: false,
+                hostDataChanged: true,
+                feedChanged: true,
+              });
+            }
+            break;
+          }
+          default:
+            break;
+        }
+        break;
+      }
+
+      case "host_info_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<RemoteHostInfo>;
+        const entry = this.hosts.get(hostId);
+        if (!entry || entry.latestInfoReqId !== reqId) break;
+
+        if (result.status === "ok") {
+          const snapshot = this.applyHostInfo(hostId, result.data);
+          effects.push({ kind: "write_host_cache", hostId, snapshot });
+          effects.push({
+            kind: "emit_catalog_changed",
+            hostId,
+            hostsChanged: true,
+            hostDataChanged: true,
+            feedChanged: false,
+          });
+        } else {
+          const wasSyncing = entry.syncing;
+          entry.syncing = false;
+          entry.latestInfoReqId = null;
+          if (wasSyncing) {
+            effects.push({
+              kind: "emit_catalog_changed",
+              hostId,
+              hostsChanged: true,
+              hostDataChanged: false,
+              feedChanged: false,
+            });
+          }
+        }
+        break;
+      }
+
+      case "feed_snapshot_response": {
+        const reqId = Number(input.reqId);
+        const result = input.result as SyncRpcResultDto<RemoteFeedEntry[]>;
+        const entry = this.hosts.get(hostId);
+        if (!entry || entry.latestFeedReqId !== reqId) break;
+        entry.latestFeedReqId = null;
+
+        if (result.status === "ok" && Array.isArray(result.data)) {
+          entry.cache = {
+            ...entry.cache,
+            feed: result.data.filter(isRemoteVisibleFeedEntry),
+          };
+          effects.push({
+            kind: "write_host_cache",
+            hostId,
+            snapshot: this.cloneCache(entry.cache),
+          });
+          effects.push({
+            kind: "emit_catalog_changed",
+            hostId,
+            hostsChanged: false,
+            hostDataChanged: false,
+            feedChanged: true,
+          });
+        }
+        break;
+      }
+
+      case "user_refresh_host": {
+        const entry = this.ensureEntry(hostId);
+        if (entry.connState.status === "online") {
+          entry.syncing = true;
+          entry.syncGeneration += 1;
+          effects.push({
+            kind: "emit_catalog_changed",
+            hostId,
+            hostsChanged: true,
+            hostDataChanged: false,
+            feedChanged: false,
+          });
+          this.emitHostInfoAndFeed(hostId, effects);
+        } else {
+          effects.push({ kind: "retry_connection", hostId });
+        }
+        break;
+      }
+
+      case "user_refresh_feed": {
+        const entry = this.hosts.get(hostId);
+        if (entry && entry.connState.status === "online") {
+          this.emitFeed(hostId, effects);
+        }
+        break;
+      }
+
+      case "delete_chat_local": {
+        const chatId = String(input.chatId);
+        const entry = this.hosts.get(hostId);
+        effects.push({ kind: "evict_chat_cache", hostId, chatId });
+        if (entry) {
+          entry.cache = {
+            ...entry.cache,
+            chats: entry.cache.chats.filter((c) => c.chatId !== chatId),
+            feed: entry.cache.feed.filter((f) => f.chat.chatId !== chatId),
+          };
+          effects.push({
+            kind: "write_host_cache",
+            hostId,
+            snapshot: this.cloneCache(entry.cache),
+          });
+          effects.push({
+            kind: "emit_catalog_changed",
+            hostId,
+            hostsChanged: false,
+            hostDataChanged: true,
+            feedChanged: true,
+          });
+        }
+        break;
+      }
+
+      case "forget_host": {
+        this.hosts.delete(hostId);
+        effects.push({ kind: "evict_host_cache", hostId });
+        effects.push({
+          kind: "emit_catalog_changed",
+          hostId,
+          hostsChanged: true,
+          hostDataChanged: true,
+          feedChanged: true,
+        });
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    return effects;
+  }
+
+  hostData(hostId: string): HostCache | null {
+    const entry = this.hosts.get(hostId);
+    return entry ? this.cloneCache(entry.cache) : null;
+  }
+
+  isChatHibernated(hostId: string, chatId: string): boolean {
+    const entry = this.hosts.get(hostId);
+    return entry?.cache.chats.find((c) => c.chatId === chatId)?.isHibernated ?? false;
+  }
+}
+
+class CatalogSyncAdapter {
+  private wasm: WasmCatalogSyncHandle | null = null;
+  private fallback: FallbackCatalogSyncEngine | null = null;
+
+  private ensureEngine(): void {
+    if (this.wasm || this.fallback) return;
+    const ctor = readOptionalWasmExport("WasmHostCatalogSyncEngine");
+    if (typeof ctor === "function") {
+      try {
+        this.wasm = new ctor();
+        return;
+      } catch {
+        this.wasm = null;
+      }
+    }
+    this.fallback = new FallbackCatalogSyncEngine();
+  }
+
+  step(input: Record<string, unknown>): CatalogSyncEffectDto[] {
+    this.ensureEngine();
+    if (this.wasm) {
+      return JSON.parse(this.wasm.stepJson(JSON.stringify(input))) as CatalogSyncEffectDto[];
+    }
+    return this.fallback!.step(input);
+  }
+
+  hostData(hostId: string): HostCache | null {
+    this.ensureEngine();
+    if (this.wasm) {
+      const raw = this.wasm.hostDataJson(hostId);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<HostCache>;
+      return {
+        workspaces: parsed.workspaces ?? [],
+        providers: parsed.providers ?? [],
+        providerQuotas: parsed.providerQuotas ?? [],
+        chats: parsed.chats ?? [],
+        feed: parsed.feed ?? [],
+      };
+    }
+    return this.fallback!.hostData(hostId);
+  }
+
+  isChatHibernated(hostId: string, chatId: string): boolean {
+    this.ensureEngine();
+    if (this.wasm) {
+      return this.wasm.isChatHibernated(hostId, chatId);
+    }
+    return this.fallback!.isChatHibernated(hostId, chatId);
+  }
+
+  reset(): void {
+    this.wasm?.free();
+    this.wasm = null;
+    this.fallback = null;
+  }
+}
+
+const chatSync = new ChatSyncAdapter();
+const subagentSync = new SubagentSyncAdapter();
+const bgTaskSync = new BgTaskSyncAdapter();
+const catalogSync = new CatalogSyncAdapter();
+
+let activeChatRaf: number | null = null;
+let bgIdleDetachTimer: ReturnType<typeof setTimeout> | null = null;
+const hostFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let swMessageBound = false;
+const notifiedNeedsYouIds = new Set<string>();
+
+function readStorageItem(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
 }
 
 function cancelActiveChatRaf(): void {
@@ -357,6 +2316,504 @@ function cancelActiveChatRaf(): void {
       cancelAnimationFrame(activeChatRaf);
     }
     activeChatRaf = null;
+  }
+}
+
+function clearHostFallbackTimer(hostId: string): void {
+  const timer = hostFallbackTimers.get(hostId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    hostFallbackTimers.delete(hostId);
+  }
+}
+
+function clearAllHostFallbackTimers(): void {
+  for (const timer of hostFallbackTimers.values()) {
+    clearTimeout(timer);
+  }
+  hostFallbackTimers.clear();
+}
+
+function getHostConnState(hostId: string, state: AppStoreState): HostConnectionState {
+  const client = remoteManager.getClient(hostId);
+  if (client) return client.getState();
+  return state.hostStates[hostId] ?? { status: "offline" };
+}
+
+async function evictCachedChatSnapshot(hostId: string, chatId: string): Promise<void> {
+  try {
+    await idbDelete(STORE_SNAPSHOTS, `chat:${hostId}:${chatId}`);
+  } catch {
+    // Ignore eviction errors when IndexedDB is unavailable.
+  }
+}
+
+async function evictCachedHostSnapshots(hostId: string): Promise<void> {
+  try {
+    await idbDelete(STORE_SNAPSHOTS, `host:${hostId}`);
+    const entries = await idbAllEntries<unknown>(STORE_SNAPSHOTS);
+    const prefix = `chat:${hostId}:`;
+    for (const entry of entries) {
+      if (entry.key.startsWith(prefix)) {
+        await idbDelete(STORE_SNAPSHOTS, entry.key);
+      }
+    }
+  } catch {
+    // Ignore eviction errors when IndexedDB is unavailable.
+  }
+}
+
+function buildPersistableHostInfo(
+  hostId: string,
+  cache: HostCache,
+  state: AppStoreState,
+): RemoteHostInfo {
+  const rec = state.hosts.find((h) => h.hostId === hostId);
+  return {
+    hostId,
+    hostName: rec?.hostName ?? hostId,
+    platform: rec?.platform ?? "other",
+    appVersion: rec?.appVersion ?? "",
+    protocolVersion: REMOTE_PROTOCOL_MAJOR,
+    lanAddresses: rec?.lanAddresses ?? [],
+    workspaces: cache.workspaces,
+    providers: cache.providers,
+    providerQuotas: cache.providerQuotas,
+    chats: cache.chats,
+  };
+}
+
+function flushChatRenderState(set: StoreSet, immediate: boolean): void {
+  if (immediate) {
+    cancelActiveChatRaf();
+    const snap = chatSync.readRenderState();
+    set(() => ({ chatRender: snap.render, chatLoading: snap.loading, chatError: snap.error }));
+    return;
+  }
+
+  if (activeChatRaf !== null) return;
+
+  activeChatRaf = requestAnimationFrame(() => {
+    activeChatRaf = null;
+    const snap = chatSync.readRenderState();
+    set(() => ({ chatRender: snap.render, chatLoading: snap.loading, chatError: snap.error }));
+  });
+}
+
+async function executeChatEffects(
+  effects: ChatSyncEffectDto[],
+  set: StoreSet,
+  get: StoreGet,
+  throwOnPromptAbort = false,
+): Promise<void> {
+  const pending: Promise<void>[] = [];
+
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case "read_chat_cache": {
+        pending.push(
+          (async () => {
+            await ensureWasmReady();
+            const cached = await loadCachedChatSnapshot(eff.hostId, eff.chatId);
+            let snapshotObj: Record<string, unknown> | null = null;
+            if (cached?.snapshotJson) {
+              try {
+                snapshotObj = JSON.parse(cached.snapshotJson) as Record<string, unknown>;
+              } catch {
+                snapshotObj = null;
+              }
+            }
+            const next = chatSync.step({
+              kind: "cache_loaded",
+              epoch: eff.epoch,
+              snapshot: snapshotObj,
+            });
+            await executeChatEffects(next, set, get, throwOnPromptAbort);
+          })(),
+        );
+        break;
+      }
+
+      case "write_chat_cache": {
+        const snapJson = JSON.stringify(eff.snapshot);
+        const cursor = eff.snapshot.cursor as { revision?: number } | undefined;
+        const revision = Number(cursor?.revision ?? 0);
+        void saveCachedChatSnapshot(eff.hostId, eff.chatId, snapJson, revision);
+        break;
+      }
+
+      case "send_fire_and_forget": {
+        const client = remoteManager.getClient(eff.hostId);
+        void client?.request(eff.command).catch(() => undefined);
+        break;
+      }
+
+      case "emit_render_state": {
+        flushChatRenderState(set, eff.immediate);
+        break;
+      }
+
+      case "retry_connection": {
+        remoteManager.retryHost(eff.hostId);
+        break;
+      }
+
+      case "request_host_refresh": {
+        void get().refreshHost(eff.hostId);
+        break;
+      }
+
+      case "notify_error": {
+        get().showToast("error", eff.message);
+        break;
+      }
+
+      case "prompt_submit_aborted": {
+        if (throwOnPromptAbort) {
+          throw new Error(eff.message);
+        }
+        break;
+      }
+
+      case "send_rpc": {
+        const op = String(eff.command.op ?? "");
+        const client = remoteManager.getClient(eff.hostId);
+
+        if (op === "prompt_submit") {
+          pending.push(
+            (async () => {
+              if (!client) throw new Error("Host is offline");
+              await client.request(eff.command);
+            })(),
+          );
+          break;
+        }
+
+        const runRpc = async (): Promise<void> => {
+          let result: SyncRpcResultDto<unknown>;
+          try {
+            if (!client) throw new Error("Host is offline");
+            const data = await client.request(eff.command);
+            await ensureWasmReady();
+            result = { status: "ok", data };
+          } catch (err) {
+            result = {
+              status: "err",
+              error: {
+                message: err instanceof Error ? err.message : String(err),
+                channelClosed: false,
+              },
+            };
+          }
+
+          const responseKind =
+            op === "chat_attach"
+              ? "attach_response"
+              : op === "chat_get_cached_view"
+                ? "cached_view_response"
+                : op === "chat_load_page"
+                  ? "load_page_response"
+                  : op === "chat_load"
+                    ? "wake_response"
+                    : null;
+
+          if (!responseKind) return;
+
+          const payload =
+            responseKind === "wake_response" && result.status === "ok"
+              ? { status: "ok", data: null }
+              : result;
+
+          const next = chatSync.step({
+            kind: responseKind,
+            reqId: eff.reqId,
+            result: payload,
+          });
+          await executeChatEffects(next, set, get, throwOnPromptAbort);
+        };
+
+        pending.push(runRpc());
+        break;
+      }
+    }
+  }
+
+  if (pending.length > 0) {
+    await Promise.all(pending);
+  }
+}
+
+async function executeSubagentEffects(
+  effects: SubagentSyncEffectDto[],
+  set: StoreSet,
+  get: StoreGet,
+): Promise<void> {
+  const pending: Promise<void>[] = [];
+
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case "send_fire_and_forget": {
+        const client = remoteManager.getClient(eff.hostId);
+        void client?.request(eff.command).catch(() => undefined);
+        break;
+      }
+      case "emit_render_state": {
+        set(() => ({ subagentDrawer: subagentSync.toDrawerState() }));
+        break;
+      }
+      case "notify_error": {
+        get().showToast("error", eff.message);
+        break;
+      }
+      case "send_rpc": {
+        const op = String(eff.command.op ?? "");
+        const client = remoteManager.getClient(eff.hostId);
+
+        pending.push(
+          (async () => {
+            let result: SyncRpcResultDto<unknown>;
+            try {
+              if (!client) throw new Error("Host offline");
+              const data = await client.request(eff.command);
+              await ensureWasmReady();
+              result = { status: "ok", data };
+            } catch (err) {
+              result = {
+                status: "err",
+                error: {
+                  message: err instanceof Error ? err.message : String(err),
+                  channelClosed: false,
+                },
+              };
+            }
+
+            const responseKind =
+              op === "subagent_attach"
+                ? "attach_response"
+                : op === "subagent_load_page"
+                  ? "load_page_response"
+                  : null;
+            if (!responseKind) return;
+
+            const next = subagentSync.step({
+              kind: responseKind,
+              reqId: eff.reqId,
+              result,
+            });
+            await executeSubagentEffects(next, set, get);
+          })(),
+        );
+        break;
+      }
+    }
+  }
+
+  if (pending.length > 0) {
+    await Promise.all(pending);
+  }
+}
+
+async function executeBgTaskEffects(
+  effects: BgTaskSyncEffectDto[],
+  set: StoreSet,
+): Promise<void> {
+  const pending: Promise<void>[] = [];
+
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case "send_fire_and_forget": {
+        const client = remoteManager.getClient(eff.hostId);
+        void client?.request(eff.command).catch(() => undefined);
+        break;
+      }
+      case "emit_render_state": {
+        set(() => ({ bgTaskDrawer: bgTaskSync.toDrawerState() }));
+        break;
+      }
+      case "send_rpc": {
+        const client = remoteManager.getClient(eff.hostId);
+        pending.push(
+          (async () => {
+            let result: SyncRpcResultDto<unknown>;
+            try {
+              if (!client) throw new Error("Host offline");
+              const data = await client.request(eff.command);
+              result = { status: "ok", data };
+            } catch (err) {
+              result = {
+                status: "err",
+                error: {
+                  message: err instanceof Error ? err.message : String(err),
+                  channelClosed: false,
+                },
+              };
+            }
+
+            const next = bgTaskSync.step({
+              kind: "attach_response",
+              reqId: eff.reqId,
+              result,
+            });
+            await executeBgTaskEffects(next, set);
+          })(),
+        );
+        break;
+      }
+    }
+  }
+
+  if (pending.length > 0) {
+    await Promise.all(pending);
+  }
+}
+
+async function executeCatalogEffects(
+  effects: CatalogSyncEffectDto[],
+  set: StoreSet,
+  get: StoreGet,
+): Promise<void> {
+  const pending: Promise<void>[] = [];
+
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case "read_host_cache": {
+        pending.push(
+          (async () => {
+            const cached = await loadCachedHostData(eff.hostId);
+            const mapped: HostCache | null = cached
+              ? {
+                  workspaces: cached.info.workspaces,
+                  providers: cached.info.providers,
+                  providerQuotas: cached.info.providerQuotas ?? [],
+                  chats: cached.info.chats.filter(isRemoteVisibleChat),
+                  feed: cached.feed.filter(isRemoteVisibleFeedEntry),
+                }
+              : null;
+
+            const next = catalogSync.step({
+              kind: "cache_loaded",
+              hostId: eff.hostId,
+              cached: mapped,
+            });
+            await executeCatalogEffects(next, set, get);
+          })(),
+        );
+        break;
+      }
+
+      case "write_host_cache": {
+        const info = buildPersistableHostInfo(eff.hostId, eff.snapshot, get());
+        void saveCachedHostData(eff.hostId, info, eff.snapshot.feed);
+        break;
+      }
+
+      case "evict_host_cache": {
+        clearHostFallbackTimer(eff.hostId);
+        pending.push(evictCachedHostSnapshots(eff.hostId));
+        break;
+      }
+
+      case "evict_chat_cache": {
+        pending.push(evictCachedChatSnapshot(eff.hostId, eff.chatId));
+        break;
+      }
+
+      case "schedule_host_ready_fallback": {
+        clearHostFallbackTimer(eff.hostId);
+        const timer = setTimeout(() => {
+          hostFallbackTimers.delete(eff.hostId);
+          const next = catalogSync.step({
+            kind: "host_ready_fallback_timer_fired",
+            hostId: eff.hostId,
+            generation: eff.generation,
+          });
+          void executeCatalogEffects(next, set, get);
+        }, eff.delayMs);
+        hostFallbackTimers.set(eff.hostId, timer);
+        break;
+      }
+
+      case "retry_connection": {
+        remoteManager.retryHost(eff.hostId);
+        break;
+      }
+
+      case "emit_catalog_changed": {
+        if (eff.hostId && (eff.hostDataChanged || eff.feedChanged)) {
+          const updated = catalogSync.hostData(eff.hostId);
+          set((s) => {
+            const nextData = { ...s.hostData };
+            if (updated) {
+              nextData[eff.hostId!] = updated;
+            } else {
+              delete nextData[eff.hostId!];
+            }
+            return { hostData: nextData };
+          });
+        }
+        if (eff.feedChanged) {
+          updateDocumentBadgeAndNotify(get());
+        }
+        break;
+      }
+
+      case "send_rpc": {
+        const op = String(eff.command.op ?? "");
+        const client = remoteManager.getClient(eff.hostId);
+
+        pending.push(
+          (async () => {
+            let result: SyncRpcResultDto<unknown>;
+            try {
+              if (!client || client.getState().status !== "online") {
+                throw new Error("Host is not connected");
+              }
+              const data = await client.request(eff.command);
+              if (op === "feed_snapshot" && !Array.isArray(data)) {
+                throw new Error("Invalid feed_snapshot response");
+              }
+              if (
+                op === "host_info" &&
+                (!data || typeof data !== "object" || !Array.isArray((data as RemoteHostInfo).chats))
+              ) {
+                throw new Error("Invalid host_info response");
+              }
+              result = { status: "ok", data };
+            } catch (err) {
+              logDiagnostic("warn", "refresh", `Failed ${op} for ${eff.hostId}: ${String(err)}`);
+              result = {
+                status: "err",
+                error: {
+                  message: err instanceof Error ? err.message : String(err),
+                  channelClosed: false,
+                },
+              };
+            }
+
+            const responseKind =
+              op === "host_info"
+                ? "host_info_response"
+                : op === "feed_snapshot"
+                  ? "feed_snapshot_response"
+                  : null;
+            if (!responseKind) return;
+
+            const next = catalogSync.step({
+              kind: responseKind,
+              hostId: eff.hostId,
+              reqId: eff.reqId,
+              result,
+            });
+            await executeCatalogEffects(next, set, get);
+          })(),
+        );
+        break;
+      }
+    }
+  }
+
+  if (pending.length > 0) {
+    await Promise.all(pending);
   }
 }
 
@@ -419,30 +2876,6 @@ function extractHashPairingUri(): string | null {
   return fullUrl;
 }
 
-function scheduleChatRenderFlush(set: StoreSet): void {
-  if (activeChatRaf !== null) return;
-
-  const scheduledGeneration = chatSelectionGeneration;
-  const scheduledReplica = activeChatReplica;
-
-  activeChatRaf = requestAnimationFrame(() => {
-    activeChatRaf = null;
-
-    if (
-      scheduledGeneration !== chatSelectionGeneration ||
-      !activeChatReplica ||
-      activeChatReplica !== scheduledReplica
-    ) {
-      return;
-    }
-
-    const json = activeChatReplica.renderPayloadJson(activeChatHibernated, false, undefined);
-    const parsed = JSON.parse(json) as ChatRenderPayload;
-
-    set(() => ({ chatRender: parsed, chatLoading: false, chatError: null }));
-  });
-}
-
 function updateDocumentBadgeAndNotify(state: AppStoreState): void {
   const needsYou: CrossHostFeedEntry[] = [];
 
@@ -477,17 +2910,20 @@ function updateDocumentBadgeAndNotify(state: AppStoreState): void {
     notifiedNeedsYouIds.add(key);
 
     try {
-      new Notification(`${item.hostName} · ${item.chat.customTitle || item.chat.title || "Agent"}`, {
-        body:
-          item.blocker?.kind === "permission"
-            ? `Approval needed: ${item.blocker.title}`
-            : item.blocker?.kind === "question"
-              ? `Question: ${item.blocker.title}`
-              : item.blocker?.kind === "artifact_review"
-                ? `Review needed: ${item.blocker.title}`
-                : "Agent needs your attention",
-        tag: key,
-      });
+      new Notification(
+        `${item.hostName} · ${item.chat.customTitle || item.chat.title || "Agent"}`,
+        {
+          body:
+            item.blocker?.kind === "permission"
+              ? `Approval needed: ${item.blocker.title}`
+              : item.blocker?.kind === "question"
+                ? `Question: ${item.blocker.title}`
+                : item.blocker?.kind === "artifact_review"
+                  ? `Review needed: ${item.blocker.title}`
+                  : "Agent needs your attention",
+          tag: key,
+        },
+      );
     } catch {
       // Ignore notification construction failure on unsupported platforms.
     }
@@ -545,31 +2981,42 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             hostStates: { ...s.hostStates, [hostId]: nextState },
           }));
 
-          if (nextState.status === "online") {
-            void get().refreshHost(hostId);
+          const catalogEffects = catalogSync.step({
+            kind: "connection_state_changed",
+            hostId,
+            state: nextState,
+          });
+          void executeCatalogEffects(catalogEffects, set, get);
 
-            if (get().webPushEnabled && !get().guestMode) {
-              void get().syncWebPushForHost(hostId);
-            }
+          if (nextState.status === "online" && get().webPushEnabled && !get().guestMode) {
+            void get().syncWebPushForHost(hostId);
+          }
 
-            // Re-attach active chat on reconnect or Relay -> LAN upgrade.
-            const sel = get().selectedChat;
-            if (sel && sel.hostId === hostId && !activeChatHibernated) {
-              const rev = activeChatReplica ? activeChatReplica.revision() : undefined;
-              void attachLiveChat(hostId, sel.chatId, rev, chatSelectionGeneration, set, get);
-            }
+          const sel = get().selectedChat;
+          if (sel && sel.hostId === hostId) {
+            const chatEffects = chatSync.step({
+              kind: "connection_state_changed",
+              state: nextState,
+            });
+            void executeChatEffects(chatEffects, set, get);
+          }
 
-            const drawer = get().subagentDrawer;
-            if (drawer && drawer.hostId === hostId) {
-              void triggerSubagentResync(
-                drawer.hostId,
-                drawer.chatId,
-                drawer.subagentId,
-                subagentGeneration,
-                set,
-                get,
-              );
-            }
+          const subDrawer = get().subagentDrawer;
+          if (subDrawer && subDrawer.hostId === hostId) {
+            const subEffects = subagentSync.step({
+              kind: "connection_state_changed",
+              state: nextState,
+            });
+            void executeSubagentEffects(subEffects, set, get);
+          }
+
+          const bgDrawer = get().bgTaskDrawer;
+          if (bgDrawer && bgDrawer.hostId === hostId) {
+            const bgEffects = bgTaskSync.step({
+              kind: "connection_state_changed",
+              state: nextState,
+            });
+            void executeBgTaskEffects(bgEffects, set);
           }
         },
         onHostUpdated: (record) => {
@@ -587,21 +3034,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().guestMode,
     );
 
-    // Hydrate cached host data immediately for 0ms cold-start UI rendering.
-    const cachedData: Record<string, HostCache> = {};
-
-    for (const host of init.hosts) {
-      const cached = await loadCachedHostData(host.hostId);
-      if (cached) {
-        cachedData[host.hostId] = {
-          workspaces: cached.info.workspaces,
-          providers: cached.info.providers,
-          chats: cached.info.chats.filter(isRemoteVisibleChat),
-          feed: cached.feed.filter(isRemoteVisibleFeedEntry),
-        };
-      }
-    }
-
     const existingPushSub = get().guestMode ? null : await getExistingPushSubscription();
     const activeWebPush =
       !get().guestMode &&
@@ -615,12 +3047,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       deviceId: init.deviceId,
       formattedDeviceId: init.formattedDeviceId,
       hosts: init.hosts,
-      hostData: cachedData,
+      hostData: {},
       lnaPermission: lna,
       webPushEnabled: activeWebPush,
       pairingModalOpen: Boolean(hashPair),
       pendingPairUri: hashPair,
     });
+
+    // Hydrate cached host catalogs immediately for 0ms cold-start UI rendering.
+    await Promise.all(
+      init.hosts.map((host) => {
+        const effects = catalogSync.step({ kind: "register_host", hostId: host.hostId });
+        return executeCatalogEffects(effects, set, get);
+      }),
+    );
 
     if (hashChat && init.hosts.some((h) => h.hostId === hashChat.hostId)) {
       void get().selectChat(hashChat.hostId, hashChat.chatId);
@@ -642,25 +3082,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (bgIdleDetachTimer) clearTimeout(bgIdleDetachTimer);
 
         bgIdleDetachTimer = setTimeout(() => {
-          const sel = get().selectedChat;
-          const phase = get().chatRender?.slots.phase;
-
-          if (sel && phase && phase !== "prompting" && phase !== "awaiting_permission") {
-            const client = remoteManager.getClient(sel.hostId);
-            void client?.request({ op: "chat_detach", chatId: sel.chatId }).catch(() => undefined);
-          }
-        }, 5 * 60 * 1000);
+          const effects = chatSync.step({ kind: "idle_hidden_timeout" });
+          void executeChatEffects(effects, set, get);
+        }, IDLE_HIDDEN_DETACH_MS);
       } else {
         if (bgIdleDetachTimer) {
           clearTimeout(bgIdleDetachTimer);
           bgIdleDetachTimer = null;
         }
 
-        const sel = get().selectedChat;
-        if (sel && !activeChatHibernated && get().hostStates[sel.hostId]?.status === "online") {
-          const rev = activeChatReplica ? activeChatReplica.revision() : undefined;
-          void attachLiveChat(sel.hostId, sel.chatId, rev, chatSelectionGeneration, set, get);
-        }
+        const effects = chatSync.step({ kind: "visible_resumed" });
+        void executeChatEffects(effects, set, get);
       }
     });
   },
@@ -686,18 +3118,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setGuestMode: async (enabled) => {
     remoteManager.shutdownAll();
-    chatSelectionGeneration += 1;
-    olderChatLoadInFlight = null;
-    chatGapResyncInFlight = null;
+    clearAllHostFallbackTimers();
     cancelActiveChatRaf();
-    activeChatReplica?.free();
-    activeChatReplica = null;
-
-    subagentGeneration += 1;
-    olderSubagentLoadInFlight = null;
-    subagentReattachInFlight = null;
-    activeSubagentReplica?.free();
-    activeSubagentReplica = null;
+    chatSync.reset();
+    subagentSync.reset();
+    bgTaskSync.reset();
+    catalogSync.reset();
 
     set({
       initialized: false,
@@ -707,7 +3133,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       hostData: {},
       selectedChat: null,
       chatRender: null,
+      chatLoading: false,
+      chatError: null,
       subagentDrawer: null,
+      bgTaskDrawer: null,
+      outlineDrawer: null,
     });
     await get().bootstrap();
   },
@@ -791,7 +3221,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           });
 
           registeredCount += 1;
-          logDiagnostic("info", "webpush", `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`);
+          logDiagnostic(
+            "info",
+            "webpush",
+            `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`,
+          );
         } catch (err) {
           logDiagnostic("warn", "webpush", `push_register failed for ${host.hostId}: ${String(err)}`);
         }
@@ -848,7 +3282,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const keyB64 = await getOrCreateHostPushKeyB64(host.hostId);
       const keyBytes = standardBase64ToBytes(keyB64);
 
-      // Re-sync desktop push_register if this host is currently online.
       const client = remoteManager.getClient(host.hostId);
       if (client && client.getState().status === "online") {
         await client.request({
@@ -956,7 +3389,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
       });
 
-      logDiagnostic("info", "webpush", `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`);
+      logDiagnostic(
+        "info",
+        "webpush",
+        `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`,
+      );
     } catch (err) {
       logDiagnostic("warn", "webpush", `Failed syncing Web Push on ${hostId}: ${String(err)}`);
     }
@@ -977,6 +3414,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   pairWithUri: async (uri) => {
     const record = await remoteManager.pair(uri);
     const lna = await queryLocalNetworkPermission();
+
+    const regEffects = catalogSync.step({ kind: "register_host", hostId: record.hostId });
+    void executeCatalogEffects(regEffects, set, get);
 
     set((s) => ({
       hosts: s.hosts.some((h) => h.hostId === record.hostId)
@@ -999,30 +3439,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const remaining = await remoteManager.forgetHost(hostId);
 
+    const clearSel = get().selectedChat?.hostId === hostId;
+    if (clearSel) {
+      cancelActiveChatRaf();
+      chatSync.reset();
+    }
+
+    const clearSubagent = get().subagentDrawer?.hostId === hostId;
+    if (clearSubagent) {
+      subagentSync.reset();
+    }
+
+    const clearBgTask = get().bgTaskDrawer?.hostId === hostId;
+    if (clearBgTask) {
+      bgTaskSync.reset();
+    }
+
+    const forgetEffects = catalogSync.step({ kind: "forget_host", hostId });
+    await executeCatalogEffects(forgetEffects, set, get);
+
     set((s) => {
       const nextStates = { ...s.hostStates };
       const nextData = { ...s.hostData };
       delete nextStates[hostId];
       delete nextData[hostId];
-
-      const clearSel = s.selectedChat?.hostId === hostId;
-      if (clearSel) {
-        chatSelectionGeneration += 1;
-        olderChatLoadInFlight = null;
-        chatGapResyncInFlight = null;
-        cancelActiveChatRaf();
-        activeChatReplica?.free();
-        activeChatReplica = null;
-      }
-
-      const clearSubagent = s.subagentDrawer?.hostId === hostId;
-      if (clearSubagent) {
-        subagentGeneration += 1;
-        olderSubagentLoadInFlight = null;
-        subagentReattachInFlight = null;
-        activeSubagentReplica?.free();
-        activeSubagentReplica = null;
-      }
 
       return {
         hosts: remaining,
@@ -1030,7 +3470,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         hostData: nextData,
         selectedChat: clearSel ? null : s.selectedChat,
         chatRender: clearSel ? null : s.chatRender,
+        chatLoading: clearSel ? false : s.chatLoading,
+        chatError: clearSel ? null : s.chatError,
         subagentDrawer: clearSubagent ? null : s.subagentDrawer,
+        bgTaskDrawer: clearBgTask ? null : s.bgTaskDrawer,
       };
     });
   },
@@ -1061,52 +3504,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const client = remoteManager.getClient(hostId);
     if (!client || client.getState().status !== "online") return;
 
-    try {
-      const [info, feed] = await Promise.all([
-        client.request<RemoteHostInfo>({ op: "host_info" }),
-        client.request<RemoteFeedEntry[]>({ op: "feed_snapshot" }),
-      ]);
-
-      const visibleChats = info.chats.filter(isRemoteVisibleChat);
-      const visibleFeed = feed.filter(isRemoteVisibleFeedEntry);
-
-      set((s) => ({
-        hostData: {
-          ...s.hostData,
-          [hostId]: {
-            workspaces: info.workspaces,
-            providers: info.providers,
-            chats: visibleChats,
-            feed: visibleFeed,
-          },
-        },
-      }));
-
-      void saveCachedHostData(hostId, { ...info, chats: visibleChats }, visibleFeed);
-      updateDocumentBadgeAndNotify(get());
-    } catch (err) {
-      logDiagnostic("warn", "refresh", `Failed refreshing host ${hostId}: ${String(err)}`);
+    const connState = client.getState();
+    // Ensure catalog engine tracks current online state even if refreshHost is called directly in tests.
+    if (catalogSync.hostData(hostId) === null) {
+      catalogSync.step({ kind: "register_host", hostId });
+      catalogSync.step({ kind: "connection_state_changed", hostId, state: connState });
+      clearHostFallbackTimer(hostId);
     }
+
+    const effects = catalogSync.step({ kind: "user_refresh_host", hostId });
+    await executeCatalogEffects(effects, set, get);
   },
 
   selectChat: async (hostId, chatId, isHibernatedHint) => {
-    const prev = get().selectedChat;
-
-    if (prev && (prev.hostId !== hostId || prev.chatId !== chatId)) {
-      const prevClient = remoteManager.getClient(prev.hostId);
-      void prevClient?.request({ op: "chat_detach", chatId: prev.chatId }).catch(() => undefined);
-    }
-
-    const generation = ++chatSelectionGeneration;
-    olderChatLoadInFlight = null;
-    chatGapResyncInFlight = null;
-    cancelActiveChatRaf();
-    activeChatReplica?.free();
-    activeChatReplica = null;
-
     const summary = get().hostData[hostId]?.chats.find((c) => c.chatId === chatId);
-    const isHibernated = isHibernatedHint ?? summary?.isHibernated ?? false;
-    activeChatHibernated = isHibernated;
+    const isHibernated =
+      isHibernatedHint ?? summary?.isHibernated ?? catalogSync.isChatHibernated(hostId, chatId);
+    const connState = getHostConnState(hostId, get());
 
     set({
       selectedChat: { hostId, chatId },
@@ -1116,174 +3530,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       outlineDrawer: null,
     });
 
-    // Hydrate cached chat snapshot for instant 0ms paint while live attach runs.
-    await ensureWasmReady();
-    const cached = await loadCachedChatSnapshot(hostId, chatId);
+    const effects = chatSync.step({
+      kind: "open",
+      hostId,
+      chatId,
+      isHibernatedHint: isHibernated,
+      connState,
+    });
 
-    if (generation !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
-      return;
-    }
-
-    let cachedRevision: number | undefined;
-
-    if (cached) {
-      try {
-        activeChatReplica = WasmChatReplica.fromSnapshotJson(cached.snapshotJson);
-        cachedRevision = cached.revision;
-        const parsed = JSON.parse(
-          activeChatReplica.renderPayloadJson(isHibernated, true, undefined),
-        ) as ChatRenderPayload;
-        set({ chatRender: parsed });
-      } catch {
-        activeChatReplica = null;
-      }
-    }
-
-    const client = remoteManager.getClient(hostId);
-    if (!client || client.getState().status !== "online") {
-      if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
-        set({ chatLoading: false });
-      }
-      return;
-    }
-
-    if (isHibernated) {
-      try {
-        const snap = await client.request<Record<string, unknown>>({
-          op: "chat_get_cached_view",
-          chatId,
-          pageSize: 80,
-        });
-
-        if (generation !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
-          return;
-        }
-
-        const snapJson = JSON.stringify(snap);
-        cancelActiveChatRaf();
-        activeChatReplica?.free();
-        activeChatReplica = WasmChatReplica.fromSnapshotJson(snapJson);
-        const parsed = JSON.parse(
-          activeChatReplica.renderPayloadJson(true, false, undefined),
-        ) as ChatRenderPayload;
-
-        set({ chatRender: parsed, chatLoading: false, chatError: null });
-        void saveCachedChatSnapshot(hostId, chatId, snapJson, activeChatReplica.revision());
-      } catch (err) {
-        if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
-          set({ chatLoading: false, chatError: String(err) });
-        }
-      }
-
-      return;
-    }
-
-    await attachLiveChat(hostId, chatId, cachedRevision, generation, set, get);
-
-    if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
-      void client.request({ op: "chat_mark_read", chatId }).catch(() => undefined);
-    }
+    await executeChatEffects(effects, set, get);
   },
 
   closeSelectedChat: () => {
-    const prev = get().selectedChat;
-
-    if (prev) {
-      const client = remoteManager.getClient(prev.hostId);
-      void client?.request({ op: "chat_detach", chatId: prev.chatId }).catch(() => undefined);
-    }
-
-    chatSelectionGeneration += 1;
-    olderChatLoadInFlight = null;
-    chatGapResyncInFlight = null;
-    cancelActiveChatRaf();
-    activeChatReplica?.free();
-    activeChatReplica = null;
+    const effects = chatSync.step({ kind: "close" });
+    void executeChatEffects(effects, set, get);
     set({ selectedChat: null, chatRender: null, chatLoading: false, chatError: null });
   },
 
   loadOlderChatPage: async () => {
-    const sel = get().selectedChat;
-    const replica = activeChatReplica;
-    if (!sel || !replica || !replica.hasOlderItems() || olderChatLoadInFlight !== null) {
-      return;
-    }
-
-    const client = remoteManager.getClient(sel.hostId);
-    if (!client) return;
-
-    const { hostId, chatId } = sel;
-    const generation = chatSelectionGeneration;
-    const requestEpoch = replicaEpoch(replica);
-    const expectedBeforeSeq = replica.startIndex();
-    const token = ++nextLoadToken;
-    olderChatLoadInFlight = token;
-
-    try {
-      const page = await client.request<Record<string, unknown>>({
-        op: "chat_load_page",
-        chatId,
-        beforeIndex: expectedBeforeSeq,
-        pageSize: 80,
-      });
-
-      if (
-        generation !== chatSelectionGeneration ||
-        !isChatSelected(get(), hostId, chatId) ||
-        activeChatReplica !== replica
-      ) {
-        return;
-      }
-
-      const outcome = prependOlderPageChecked(
-        replica,
-        JSON.stringify(page),
-        requestEpoch,
-        expectedBeforeSeq,
-      );
-
-      if (outcome === "prepended" || outcome === "reached_start") {
-        const parsed = JSON.parse(
-          replica.renderPayloadJson(activeChatHibernated, false, undefined),
-        ) as ChatRenderPayload;
-        set({ chatRender: parsed });
-      }
-    } catch (err) {
-      if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
-        get().showToast("error", String(err));
-      }
-    } finally {
-      if (olderChatLoadInFlight === token) {
-        olderChatLoadInFlight = null;
-      }
-    }
+    const effects = chatSync.step({ kind: "user_load_older" });
+    await executeChatEffects(effects, set, get);
   },
 
   wakeHibernatedChat: async () => {
     const sel = get().selectedChat;
-    if (!sel) return;
+    if (!sel) return false;
 
-    const client = remoteManager.getClient(sel.hostId);
-    if (!client) return;
-
-    const { hostId, chatId } = sel;
-    const generation = chatSelectionGeneration;
-    set({ chatLoading: true, chatError: null });
-
-    try {
-      await client.request({ op: "chat_load", chatId });
-      if (generation !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
-        return;
-      }
-
-      activeChatHibernated = false;
-      await attachLiveChat(hostId, chatId, undefined, generation, set, get);
-      void get().refreshHost(hostId);
-    } catch (err) {
-      if (generation === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
-        set({ chatLoading: false, chatError: String(err) });
-      }
-    }
+    const effects = chatSync.step({ kind: "user_wake" });
+    await executeChatEffects(effects, set, get);
+    return get().chatError === null && get().selectedChat?.chatId === sel.chatId;
   },
 
   createChat: async (hostId, workspaceId, providerId, title) => {
@@ -1305,21 +3580,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const sel = get().selectedChat;
     if (!sel) return;
 
-    const client = remoteManager.getClient(sel.hostId);
-    if (!client) throw new Error("Host is offline");
-
-    if (activeChatHibernated) {
-      await get().wakeHibernatedChat();
-    }
-
-    await client.request({
-      op: "prompt_submit",
-      chatId: sel.chatId,
+    const effects = chatSync.step({
+      kind: "user_submit_prompt",
       text,
       attachments,
       references,
       intent,
     });
+
+    await executeChatEffects(effects, set, get, true);
   },
 
   cancelTurn: async () => {
@@ -1341,7 +3610,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       optionId,
     });
 
-    void get().refreshHost(hostId);
+    const effects = catalogSync.step({ kind: "user_refresh_feed", hostId });
+    void executeCatalogEffects(effects, set, get);
   },
 
   respondQuestion: async (hostId, chatId, requestId, answers) => {
@@ -1355,7 +3625,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       answers,
     });
 
-    void get().refreshHost(hostId);
+    const effects = catalogSync.step({ kind: "user_refresh_feed", hostId });
+    void executeCatalogEffects(effects, set, get);
   },
 
   respondUrlElicitation: async (hostId, chatId, requestId, action) => {
@@ -1369,7 +3640,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       action,
     });
 
-    void get().refreshHost(hostId);
+    const effects = catalogSync.step({ kind: "user_refresh_feed", hostId });
+    void executeCatalogEffects(effects, set, get);
   },
 
   reviewArtifact: async (hostId, chatId, artifactId, action) => {
@@ -1383,7 +3655,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       action,
     });
 
-    void get().refreshHost(hostId);
+    const effects = catalogSync.step({ kind: "user_refresh_feed", hostId });
+    void executeCatalogEffects(effects, set, get);
   },
 
   setConfigOption: async (configId, value) => {
@@ -1414,6 +3687,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       chatId: sel.chatId,
       ...extra,
     });
+
+    if (op === "chat_delete") {
+      const delEffects = catalogSync.step({
+        kind: "delete_chat_local",
+        hostId: sel.hostId,
+        chatId: sel.chatId,
+      });
+      await executeCatalogEffects(delEffects, set, get);
+    }
 
     await get().refreshHost(sel.hostId);
 
@@ -1462,106 +3744,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   closeHtmlPreview: () => set({ htmlPreview: null }),
 
   openSubagent: async (hostId, chatId, subagentId) => {
-    const prev = get().subagentDrawer;
-    if (
-      prev &&
-      (prev.hostId !== hostId || prev.chatId !== chatId || prev.subagentId !== subagentId)
-    ) {
-      const prevClient = remoteManager.getClient(prev.hostId);
-      void prevClient
-        ?.request({
-          op: "subagent_detach",
-          chatId: prev.chatId,
-          subagentId: prev.subagentId,
-        })
-        .catch(() => undefined);
-    }
-
-    const generation = ++subagentGeneration;
-    olderSubagentLoadInFlight = null;
-    subagentReattachInFlight = null;
-    activeSubagentReplica?.free();
-    activeSubagentReplica = null;
-
-    set({
-      subagentDrawer: {
-        hostId,
-        chatId,
-        subagentId,
-        summary: null,
-        rowsJson: null,
-        hasOlder: false,
-        isLoading: true,
-        error: null,
-      },
+    const connState = getHostConnState(hostId, get());
+    const effects = subagentSync.step({
+      kind: "open",
+      hostId,
+      chatId,
+      subagentId,
+      connState,
     });
-
-    await attachSubagentStream(hostId, chatId, subagentId, generation, true, set, get);
+    await executeSubagentEffects(effects, set, get);
   },
 
   loadOlderSubagentPage: async () => {
-    const drawer = get().subagentDrawer;
-    const replica = activeSubagentReplica;
-    if (!drawer || !replica || !replica.hasOlderItems() || olderSubagentLoadInFlight !== null) {
-      return;
-    }
-
-    const client = remoteManager.getClient(drawer.hostId);
-    if (!client) return;
-
-    const { hostId, chatId, subagentId } = drawer;
-    const generation = subagentGeneration;
-    const requestEpoch = replicaEpoch(replica);
-    const expectedBeforeSeq = replica.startIndex();
-    const token = ++nextLoadToken;
-    olderSubagentLoadInFlight = token;
-
-    try {
-      const page = await client.request<Record<string, unknown>>({
-        op: "subagent_load_page",
-        chatId,
-        subagentId,
-        beforeIndex: expectedBeforeSeq,
-        pageSize: 80,
-      });
-
-      if (
-        generation !== subagentGeneration ||
-        !isSubagentDrawerOpen(get(), hostId, chatId, subagentId) ||
-        activeSubagentReplica !== replica
-      ) {
-        return;
-      }
-
-      const outcome = prependOlderPageChecked(
-        replica,
-        JSON.stringify(page),
-        requestEpoch,
-        expectedBeforeSeq,
-      );
-
-      if (outcome === "prepended" || outcome === "reached_start") {
-        const rowsJson = replica.renderSubagentRowsJson();
-        const hasOlder = replica.hasOlderItems();
-
-        set((s) => ({
-          subagentDrawer: s.subagentDrawer
-            ? { ...s.subagentDrawer, rowsJson, hasOlder }
-            : null,
-        }));
-      }
-    } catch (err) {
-      if (
-        generation === subagentGeneration &&
-        isSubagentDrawerOpen(get(), hostId, chatId, subagentId)
-      ) {
-        get().showToast("error", String(err));
-      }
-    } finally {
-      if (olderSubagentLoadInFlight === token) {
-        olderSubagentLoadInFlight = null;
-      }
-    }
+    const effects = subagentSync.step({ kind: "user_load_older" });
+    await executeSubagentEffects(effects, set, get);
   },
 
   stopSubagent: async () => {
@@ -1577,58 +3773,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   closeSubagent: () => {
-    const drawer = get().subagentDrawer;
-    if (drawer) {
-      const client = remoteManager.getClient(drawer.hostId);
-      void client
-        ?.request({
-          op: "subagent_detach",
-          chatId: drawer.chatId,
-          subagentId: drawer.subagentId,
-        })
-        .catch(() => undefined);
-    }
-
-    subagentGeneration += 1;
-    olderSubagentLoadInFlight = null;
-    subagentReattachInFlight = null;
-    activeSubagentReplica?.free();
-    activeSubagentReplica = null;
-    set({ subagentDrawer: null });
+    const effects = subagentSync.step({ kind: "close" });
+    void executeSubagentEffects(effects, set, get);
   },
 
   openBgTask: async (hostId, chatId, taskId) => {
-    set({
-      bgTaskDrawer: {
-        hostId,
-        chatId,
-        taskId,
-        snapshot: null,
-        isLoading: true,
-        error: null,
-      },
+    const connState = getHostConnState(hostId, get());
+    const effects = bgTaskSync.step({
+      kind: "open",
+      hostId,
+      chatId,
+      taskId,
+      connState,
     });
-
-    try {
-      const client = remoteManager.getClient(hostId);
-      if (!client) throw new Error("Host offline");
-
-      const snapshot = await client.request<BackgroundTaskOutputSnapshot>({
-        op: "background_task_attach",
-        chatId,
-        taskId,
-      });
-
-      set({
-        bgTaskDrawer: { hostId, chatId, taskId, snapshot, isLoading: false, error: null },
-      });
-    } catch (err) {
-      set((s) => ({
-        bgTaskDrawer: s.bgTaskDrawer
-          ? { ...s.bgTaskDrawer, isLoading: false, error: String(err) }
-          : null,
-      }));
-    }
+    await executeBgTaskEffects(effects, set);
   },
 
   stopBgTask: async () => {
@@ -1644,19 +3802,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   closeBgTask: () => {
-    const drawer = get().bgTaskDrawer;
-    if (drawer) {
-      const client = remoteManager.getClient(drawer.hostId);
-      void client
-        ?.request({
-          op: "background_task_detach",
-          chatId: drawer.chatId,
-          taskId: drawer.taskId,
-        })
-        .catch(() => undefined);
-    }
-
-    set({ bgTaskDrawer: null });
+    const effects = bgTaskSync.step({ kind: "close" });
+    void executeBgTaskEffects(effects, set);
   },
 
   openOutline: async () => {
@@ -1691,426 +3838,67 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   clearToast: () => set({ toast: null }),
 }));
 
-async function attachLiveChat(
-  hostId: string,
-  chatId: string,
-  sinceRevision: number | undefined,
-  expectedGeneration: number,
-  set: StoreSet,
-  get: StoreGet,
-): Promise<void> {
-  if (expectedGeneration !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
-    return;
-  }
-
-  const client = remoteManager.getClient(hostId);
-  if (!client || client.getState().status !== "online") return;
-
-  const replicaAtStart = activeChatReplica;
-  const epochAtStart = replicaAtStart ? replicaEpoch(replicaAtStart) : -1;
-
-  try {
-    const res = await client.request<RemoteAttachResult>({
-      op: "chat_attach",
-      chatId,
-      sinceRevision,
-      pageSize: 80,
-    });
-
-    if (expectedGeneration !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
-      return;
-    }
-
-    await ensureWasmReady();
-
-    if (expectedGeneration !== chatSelectionGeneration || !isChatSelected(get(), hostId, chatId)) {
-      return;
-    }
-
-    if (res.mode === "snapshot") {
-      const snapJson = JSON.stringify(res.snapshot);
-      cancelActiveChatRaf();
-      activeChatReplica?.free();
-      activeChatReplica = WasmChatReplica.fromSnapshotJson(snapJson);
-      activeChatHibernated = false;
-      const parsed = JSON.parse(
-        activeChatReplica.renderPayloadJson(false, false, undefined),
-      ) as ChatRenderPayload;
-
-      set(() => ({ chatRender: parsed, chatLoading: false, chatError: null }));
-      void saveCachedChatSnapshot(hostId, chatId, snapJson, activeChatReplica.revision());
-    } else if (res.mode === "catchup") {
-      let gap =
-        !activeChatReplica ||
-        activeChatReplica !== replicaAtStart ||
-        replicaEpoch(activeChatReplica) !== epochAtStart;
-
-      if (!gap && activeChatReplica) {
-        for (const patch of res.patches) {
-          const outcome = activeChatReplica.applyPatchJson(JSON.stringify(patch));
-          if (outcome === "gap") {
-            gap = true;
-            break;
-          }
-        }
-      }
-
-      if (gap) {
-        await attachLiveChat(hostId, chatId, undefined, expectedGeneration, set, get);
-        return;
-      }
-
-      if (activeChatReplica) {
-        const parsed = JSON.parse(
-          activeChatReplica.renderPayloadJson(false, false, undefined),
-        ) as ChatRenderPayload;
-        set(() => ({ chatRender: parsed, chatLoading: false, chatError: null }));
-        void saveCachedChatSnapshot(
-          hostId,
-          chatId,
-          activeChatReplica.snapshotJson(),
-          activeChatReplica.revision(),
-        );
-      }
-    }
-  } catch (err) {
-    if (expectedGeneration === chatSelectionGeneration && isChatSelected(get(), hostId, chatId)) {
-      set(() => ({ chatLoading: false, chatError: String(err) }));
-    }
-  }
-}
-
-function triggerChatGapResync(
-  hostId: string,
-  chatId: string,
-  generation: number,
-  set: StoreSet,
-  get: StoreGet,
-): Promise<void> {
-  if (chatGapResyncInFlight && chatGapResyncInFlight.generation === generation) {
-    return chatGapResyncInFlight.promise;
-  }
-
-  const promise = attachLiveChat(hostId, chatId, undefined, generation, set, get).finally(() => {
-    if (chatGapResyncInFlight?.promise === promise) {
-      chatGapResyncInFlight = null;
-    }
-  });
-
-  chatGapResyncInFlight = { generation, promise };
-  return promise;
-}
-
-async function attachSubagentStream(
-  hostId: string,
-  chatId: string,
-  subagentId: string,
-  expectedGeneration: number,
-  recordError: boolean,
-  set: StoreSet,
-  get: StoreGet,
-): Promise<void> {
-  if (expectedGeneration !== subagentGeneration) return;
-
-  try {
-    const client = remoteManager.getClient(hostId);
-    if (!client) throw new Error("Host offline");
-
-    const snap = await client.request<{
-      subagentId: string;
-      summary: SubagentSummary;
-      view: Record<string, unknown>;
-    }>({
-      op: "subagent_attach",
-      chatId,
-      subagentId,
-      pageSize: 80,
-    });
-
-    await ensureWasmReady();
-
-    const drawer = get().subagentDrawer;
-    if (
-      expectedGeneration !== subagentGeneration ||
-      !drawer ||
-      drawer.hostId !== hostId ||
-      drawer.chatId !== chatId ||
-      (drawer.subagentId !== subagentId && drawer.subagentId !== snap.subagentId)
-    ) {
-      return;
-    }
-
-    activeSubagentReplica?.free();
-    activeSubagentReplica = createSubagentReplica(snap.subagentId, JSON.stringify(snap.view));
-    const rowsJson = activeSubagentReplica.renderSubagentRowsJson();
-
-    set(() => ({
-      subagentDrawer: {
-        hostId,
-        chatId,
-        subagentId: snap.subagentId,
-        summary: snap.summary,
-        rowsJson,
-        hasOlder: activeSubagentReplica ? activeSubagentReplica.hasOlderItems() : false,
-        isLoading: false,
-        error: null,
-      },
-    }));
-  } catch (err) {
-    if (recordError && expectedGeneration === subagentGeneration) {
-      set((s) => ({
-        subagentDrawer: s.subagentDrawer
-          ? { ...s.subagentDrawer, isLoading: false, error: String(err) }
-          : null,
-      }));
-    }
-  }
-}
-
-function triggerSubagentResync(
-  hostId: string,
-  chatId: string,
-  subagentId: string,
-  generation: number,
-  set: StoreSet,
-  get: StoreGet,
-): Promise<void> {
-  if (subagentReattachInFlight && subagentReattachInFlight.generation === generation) {
-    return subagentReattachInFlight.promise;
-  }
-
-  const promise = attachSubagentStream(
-    hostId,
-    chatId,
-    subagentId,
-    generation,
-    false,
-    set,
-    get,
-  ).finally(() => {
-    if (subagentReattachInFlight?.promise === promise) {
-      subagentReattachInFlight = null;
-    }
-  });
-
-  subagentReattachInFlight = { generation, promise };
-  return promise;
-}
-
 function handleRemoteEvent(
   hostId: string,
   event: RemoteEvent,
-  set: (fn: (s: AppStoreState) => Partial<AppStoreState>) => void,
-  get: () => AppStoreState,
+  set: StoreSet,
+  get: StoreGet,
 ): void {
   switch (event.type) {
     case "host_ready": {
-      set((s) => ({
-        hostData: {
-          ...s.hostData,
-          [hostId]: {
-            workspaces: event.info.workspaces,
-            providers: event.info.providers,
-            chats: event.info.chats.filter(isRemoteVisibleChat),
-            feed: s.hostData[hostId]?.feed ?? [],
-          },
-        },
-      }));
-      void get().refreshHost(hostId);
+      clearHostFallbackTimer(hostId);
+      const effects = catalogSync.step({ kind: "incoming_event", hostId, event });
+      void executeCatalogEffects(effects, set, get);
       break;
     }
 
-    case "workspaces_changed": {
-      set((s) => {
-        const prev = s.hostData[hostId] ?? { workspaces: [], providers: [], chats: [], feed: [] };
-        return {
-          hostData: { ...s.hostData, [hostId]: { ...prev, workspaces: event.workspaces } },
-        };
-      });
-      break;
-    }
-
-    case "providers_changed": {
-      set((s) => {
-        const prev = s.hostData[hostId] ?? { workspaces: [], providers: [], chats: [], feed: [] };
-        return {
-          hostData: { ...s.hostData, [hostId]: { ...prev, providers: event.providers } },
-        };
-      });
+    case "workspaces_changed":
+    case "providers_changed":
+    case "provider_quotas":
+    case "chat_deleted": {
+      const effects = catalogSync.step({ kind: "incoming_event", hostId, event });
+      void executeCatalogEffects(effects, set, get);
       break;
     }
 
     case "chat_summary_changed": {
-      set((s) => {
-        const prev = s.hostData[hostId] ?? { workspaces: [], providers: [], chats: [], feed: [] };
+      const catalogEffects = catalogSync.step({ kind: "incoming_event", hostId, event });
+      void executeCatalogEffects(catalogEffects, set, get);
 
-        if (!isRemoteVisibleChat(event.summary)) {
-          const chats = prev.chats.filter((c) => c.chatId !== event.summary.chatId);
-          const feed = prev.feed.filter((f) => f.chat.chatId !== event.summary.chatId);
-
-          return {
-            hostData: { ...s.hostData, [hostId]: { ...prev, chats, feed } },
-          };
-        }
-
-        const exists = prev.chats.some((c) => c.chatId === event.summary.chatId);
-        const chats = exists
-          ? prev.chats.map((c) => (c.chatId === event.summary.chatId ? event.summary : c))
-          : [event.summary, ...prev.chats];
-
-        return {
-          hostData: { ...s.hostData, [hostId]: { ...prev, chats } },
-        };
-      });
-
-      if (event.summary.chatType !== "side") {
-        void get().refreshHost(hostId);
-      }
-      break;
-    }
-
-    case "chat_deleted": {
-      set((s) => {
-        const prev = s.hostData[hostId];
-        if (!prev) return {};
-        return {
-          hostData: {
-            ...s.hostData,
-            [hostId]: {
-              ...prev,
-              chats: prev.chats.filter((c) => c.chatId !== event.chatId),
-              feed: prev.feed.filter((f) => f.chat.chatId !== event.chatId),
-            },
-          },
-        };
-      });
-      break;
-    }
-
-    case "chat_snapshot": {
       const sel = get().selectedChat;
-      const snapChatId = String(event.snapshot.sessionId ?? "");
-
-      if (sel && sel.hostId === hostId && sel.chatId === snapChatId) {
-        const snapJson = JSON.stringify(event.snapshot);
-        cancelActiveChatRaf();
-        activeChatReplica?.free();
-        activeChatReplica = WasmChatReplica.fromSnapshotJson(snapJson);
-        activeChatHibernated = false;
-        scheduleChatRenderFlush(set);
-        void saveCachedChatSnapshot(hostId, snapChatId, snapJson, activeChatReplica.revision());
+      if (sel && sel.hostId === hostId && sel.chatId === event.summary.chatId) {
+        const chatEffects = chatSync.step({ kind: "incoming_event", event });
+        void executeChatEffects(chatEffects, set, get);
       }
       break;
     }
 
+    case "chat_snapshot":
     case "chat_patch": {
       const sel = get().selectedChat;
-      const patchChatId = String(event.patch.sessionId ?? "");
-
-      if (sel && sel.hostId === hostId && sel.chatId === patchChatId && activeChatReplica) {
-        const outcome = activeChatReplica.applyPatchJson(JSON.stringify(event.patch));
-
-        if (outcome === "gap") {
-          void triggerChatGapResync(hostId, patchChatId, chatSelectionGeneration, set, get);
-        } else if (outcome === "applied") {
-          scheduleChatRenderFlush(set);
-        }
+      if (sel && sel.hostId === hostId) {
+        const effects = chatSync.step({ kind: "incoming_event", event });
+        void executeChatEffects(effects, set, get);
       }
       break;
     }
 
-    case "subagent_patch": {
-      const drawer = get().subagentDrawer;
-      if (
-        drawer &&
-        drawer.hostId === hostId &&
-        drawer.chatId === event.chatId &&
-        drawer.subagentId === event.subagentId &&
-        activeSubagentReplica
-      ) {
-        const outcome = activeSubagentReplica.applyPatchJson(JSON.stringify(event.patch));
-        if (outcome === "applied") {
-          const rowsJson = activeSubagentReplica.renderSubagentRowsJson();
-          const hasOlder = activeSubagentReplica.hasOlderItems();
-          set((s) => ({
-            subagentDrawer: s.subagentDrawer
-              ? { ...s.subagentDrawer, rowsJson, hasOlder }
-              : null,
-          }));
-        } else if (outcome === "gap") {
-          void triggerSubagentResync(
-            drawer.hostId,
-            drawer.chatId,
-            drawer.subagentId,
-            subagentGeneration,
-            set,
-            get,
-          );
-        }
-      }
-      break;
-    }
-
-    case "subagent_summary_updated": {
-      const drawer = get().subagentDrawer;
-      if (
-        drawer &&
-        drawer.hostId === hostId &&
-        drawer.chatId === event.chatId &&
-        drawer.subagentId === event.summary.subagentId
-      ) {
-        set((s) => ({
-          subagentDrawer: s.subagentDrawer
-            ? { ...s.subagentDrawer, summary: event.summary }
-            : null,
-        }));
-      }
-      break;
-    }
-
+    case "subagent_patch":
+    case "subagent_summary_updated":
     case "subagent_rebound": {
       const drawer = get().subagentDrawer;
-      if (
-        drawer &&
-        drawer.hostId === hostId &&
-        drawer.chatId === event.chatId &&
-        drawer.subagentId === event.oldId
-      ) {
-        if (activeSubagentReplica) {
-          rebindSubagentReplica(activeSubagentReplica, event.oldId, event.newId);
-        }
-        set((s) => ({
-          subagentDrawer: s.subagentDrawer
-            ? { ...s.subagentDrawer, subagentId: event.newId }
-            : null,
-        }));
+      if (drawer && drawer.hostId === hostId) {
+        const effects = subagentSync.step({ kind: "incoming_event", event });
+        void executeSubagentEffects(effects, set, get);
       }
       break;
     }
 
     case "background_task_output": {
       const drawer = get().bgTaskDrawer;
-      if (
-        drawer &&
-        drawer.hostId === hostId &&
-        drawer.chatId === event.chatId &&
-        drawer.taskId === event.delta.taskId &&
-        drawer.snapshot
-      ) {
-        const existing = drawer.snapshot;
-        const nextSnap: BackgroundTaskOutputSnapshot = {
-          ...existing,
-          summary: event.delta.summary ?? existing.summary,
-          chunks: event.delta.replace
-            ? event.delta.chunks
-            : [...existing.chunks, ...event.delta.chunks],
-          truncated: event.delta.truncated ?? existing.truncated,
-          streaming: event.delta.streaming ?? existing.streaming,
-        };
-
-        set((s) => ({
-          bgTaskDrawer: s.bgTaskDrawer ? { ...s.bgTaskDrawer, snapshot: nextSnap } : null,
-        }));
+      if (drawer && drawer.hostId === hostId) {
+        const effects = bgTaskSync.step({ kind: "incoming_event", event });
+        void executeBgTaskEffects(effects, set);
       }
       break;
     }

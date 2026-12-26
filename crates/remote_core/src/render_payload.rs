@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::mem;
 
 use nmd_chat_core::fold_optional_freeform_fields;
-use nmd_protocol::chat::{ChatPhase, ToolDiff, ViewSlots};
+use nmd_protocol::chat::{ChatPhase, SubagentSummary, ToolDiff, ViewSlots};
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
@@ -40,6 +40,25 @@ pub struct ChatRenderPayload<'a> {
     pub is_loading: bool,
     pub error_message: Option<&'a str>,
     pub slots: &'a ViewSlots,
+    pub rows: Vec<GroupedRow>,
+}
+
+/// Unified JSON render snapshot projected for a subagent transcript stream.
+///
+/// Includes both iOS metadata (`subagentId`, `summary`, `isLoading`, `errorMessage`)
+/// and Web pagination metadata (`revision`, `startIndex`, `endIndex`, `totalItems`, `hasOlder`, `rows`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRenderPayload<'a> {
+    pub subagent_id: &'a str,
+    pub summary: Option<&'a SubagentSummary>,
+    pub revision: u64,
+    pub start_index: usize,
+    pub end_index: usize,
+    pub total_items: usize,
+    pub has_older: bool,
+    pub is_loading: bool,
+    pub error_message: Option<&'a str>,
     pub rows: Vec<GroupedRow>,
 }
 
@@ -132,6 +151,47 @@ pub fn render_chat_payload_json(
         is_loading,
         error_message,
         slots: slots.as_ref(),
+        rows,
+    };
+
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Projects a subagent [`ChatViewReplica`] into the unified JSON [`SubagentRenderPayload`].
+pub fn render_subagent_payload_json(
+    subagent_id: &str,
+    summary: Option<&SubagentSummary>,
+    replica: Option<&ChatViewReplica>,
+    is_loading: bool,
+    error_message: Option<&str>,
+) -> String {
+    let (revision, start_index, end_index, total_items, has_older, rows) =
+        if let Some(replica) = replica {
+            let cursor = replica.cursor();
+            let rows = group_replica_rows(replica, None);
+
+            (
+                cursor.revision,
+                cursor.start_index,
+                cursor.end_index,
+                cursor.total_items,
+                replica.has_older_items(),
+                rows,
+            )
+        } else {
+            (0, 0, 0, 0, false, Vec::new())
+        };
+
+    let payload = SubagentRenderPayload {
+        subagent_id,
+        summary,
+        revision,
+        start_index,
+        end_index,
+        total_items,
+        has_older,
+        is_loading,
+        error_message,
         rows,
     };
 

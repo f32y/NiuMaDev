@@ -1,5 +1,7 @@
 //! Mobile/client connection manager: pairing, Happy Eyeballs racing, Relay->LAN upgrade, and RPCs.
 
+pub use nmd_remote_core::sync::ClientConnectionState as HostConnectionState;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::mem;
@@ -16,6 +18,9 @@ use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
     RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteEvent,
     RemoteHostHello, RemoteRelayHint, RemoteResponseResult,
+};
+use nmd_remote_core::sync::connection::{
+    ConnectionRetryPolicy, DialFailureKind, LAN_UPGRADE_INTERVAL_SECS, ordered_relay_urls,
 };
 use nmd_remote_core::{DeviceKey, NoiseTransport, PairingUri};
 use parking_lot::Mutex;
@@ -47,9 +52,7 @@ const LAN_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(12);
 const RELAY_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
-const LAN_UPGRADE_INTERVAL: Duration = Duration::from_secs(120);
-const BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15, 30];
-const OFFLINE_BACKOFF_SECS: &[u64] = &[15, 20, 30];
+const LAN_UPGRADE_INTERVAL: Duration = Duration::from_secs(LAN_UPGRADE_INTERVAL_SECS);
 
 type RpcWaiter = oneshot::Sender<Result<Value, RemoteTransportError>>;
 
@@ -99,18 +102,6 @@ impl ClientIdentityMeta {
             hello_ms,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostConnectionState {
-    Disconnected,
-    Connecting,
-    Reconnecting,
-    Online { path: RemoteConnectionPath },
-    Offline,
-    Refused,
-    VersionMismatch { host_major: u8 },
-    Unreachable { message: String },
 }
 
 #[derive(Clone, Debug)]
@@ -539,8 +530,7 @@ impl RemoteHostClient {
         let wake_notify = Arc::clone(&self.inner.wake_notify);
 
         tokio::spawn(async move {
-            let mut attempt: usize = 0;
-            let mut consecutive_preface_drops: u32 = 0;
+            let mut retry_policy = ConnectionRetryPolicy::new();
 
             loop {
                 if *shutdown_rx.borrow() {
@@ -575,11 +565,7 @@ impl RemoteHostClient {
                     break;
                 };
 
-                client.set_state(if attempt == 0 {
-                    HostConnectionState::Connecting
-                } else {
-                    HostConnectionState::Reconnecting
-                });
+                client.set_state(retry_policy.dial_state());
 
                 let Some(params) = client.build_handshake_params(host_pub).await else {
                     break;
@@ -591,7 +577,7 @@ impl RemoteHostClient {
 
                 info!(
                     host = %record.host_id.as_str(),
-                    attempt,
+                    attempt = retry_policy.attempt(),
                     ?pref,
                     lan_endpoints = record.lan_addresses.len(),
                     has_relay = record.relay.is_some(),
@@ -633,7 +619,7 @@ impl RemoteHostClient {
                             "restarting in-flight dial after network or mode change"
                         );
 
-                        attempt = 0;
+                        retry_policy.reset_attempt();
 
                         None
                     }
@@ -659,8 +645,7 @@ impl RemoteHostClient {
                             "connected to remote host"
                         );
 
-                        attempt = 0;
-                        consecutive_preface_drops = 0;
+                        retry_policy.on_connected();
                         client.apply_host_hello(host_hello).await;
 
                         let (channel, rx) = spawn_encrypted_channel(ws, transport);
@@ -680,76 +665,69 @@ impl RemoteHostClient {
                         let elapsed_ms = dial_started.elapsed().as_millis() as u64;
                         let host = record.host_id.as_str();
 
-                        let (next_state, delay) = match err {
+                        let failure = match &err {
                             RemoteTransportError::DeviceRevoked => {
                                 warn!(host, "remote host revoked this device");
-                                (Some(HostConnectionState::Refused), None)
+                                DialFailureKind::DeviceRevoked
                             }
                             RemoteTransportError::VersionMismatch { host_major } => {
                                 warn!(host, host_major, "remote protocol version mismatch");
-                                (
-                                    Some(HostConnectionState::VersionMismatch { host_major }),
-                                    None,
-                                )
+                                DialFailureKind::VersionMismatch {
+                                    host_major: *host_major,
+                                }
                             }
                             RemoteTransportError::ClosedAfterPreface => {
-                                consecutive_preface_drops += 1;
+                                DialFailureKind::ClosedAfterPreface
+                            }
+                            RemoteTransportError::HostOffline => DialFailureKind::HostOffline,
+                            other => DialFailureKind::Unreachable {
+                                message: other.to_string(),
+                            },
+                        };
 
+                        let decision = retry_policy.record_failure(failure);
+                        let delay = decision.retry_after_ms.map(Duration::from_millis);
+
+                        match err {
+                            RemoteTransportError::ClosedAfterPreface => {
                                 warn!(
                                     host,
-                                    consecutive_preface_drops,
+                                    consecutive_preface_drops = decision.consecutive_preface_drops,
+                                    escalated_refused = matches!(
+                                        decision.next_state,
+                                        Some(HostConnectionState::Refused)
+                                    ),
                                     elapsed_ms,
                                     "connection closed immediately after preface"
                                 );
-
-                                if consecutive_preface_drops >= 2 {
-                                    consecutive_preface_drops = 0;
-                                    (Some(HostConnectionState::Refused), None)
-                                } else {
-                                    (None, Some(backoff_delay(BACKOFF_SECS, attempt)))
-                                }
                             }
                             RemoteTransportError::HostOffline => {
-                                consecutive_preface_drops = 0;
-                                let delay = backoff_delay(OFFLINE_BACKOFF_SECS, attempt);
-
                                 warn!(
                                     host,
                                     elapsed_ms,
-                                    retry_in_secs = delay.as_secs(),
+                                    retry_in_secs = delay.map_or(0, |d| d.as_secs()),
                                     "remote host offline on relay"
                                 );
-
-                                (Some(HostConnectionState::Offline), Some(delay))
                             }
+                            RemoteTransportError::DeviceRevoked
+                            | RemoteTransportError::VersionMismatch { .. } => {}
                             other => {
-                                consecutive_preface_drops = 0;
-                                let delay = backoff_delay(BACKOFF_SECS, attempt);
-
                                 warn!(
                                     host,
                                     error = %other,
                                     elapsed_ms,
-                                    retry_in_secs = delay.as_secs(),
+                                    retry_in_secs = delay.map_or(0, |d| d.as_secs()),
                                     "remote dial failed"
                                 );
-
-                                (
-                                    Some(HostConnectionState::Unreachable {
-                                        message: other.to_string(),
-                                    }),
-                                    Some(delay),
-                                )
                             }
-                        };
+                        }
 
-                        if let Some(state) = next_state {
+                        if let Some(state) = decision.next_state {
                             client.set_state(state);
                         }
 
                         drop(client);
                         wait_for_retry(&wake_notify, delay, &mut shutdown_rx).await;
-                        attempt = delay.map_or(0, |_| attempt.saturating_add(1));
                     }
                 }
             }
@@ -1031,10 +1009,6 @@ async fn await_rpc_timeout<T>(
     }
 }
 
-fn backoff_delay(table: &[u64], attempt: usize) -> Duration {
-    Duration::from_secs(table[attempt.min(table.len() - 1)])
-}
-
 async fn wait_for_retry(
     wake_notify: &Notify,
     delay: Option<Duration>,
@@ -1059,24 +1033,6 @@ async fn wait_for_retry(
 enum CandidateResult {
     Lan(Result<HandshakenStream, RemoteTransportError>),
     Relay(Result<HandshakenStream, RemoteTransportError>),
-}
-
-fn ordered_relay_urls(relay: &RemoteRelayHint, preferred_url: Option<&str>) -> Vec<String> {
-    let mut urls: Vec<String> = relay
-        .all_urls()
-        .into_iter()
-        .map(ToString::to_string)
-        .collect();
-
-    if let Some(preferred) = preferred_url.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(pos) = urls.iter().position(|u| u == preferred)
-        && pos > 0
-    {
-        let chosen = urls.remove(pos);
-        urls.insert(0, chosen);
-    }
-
-    urls
 }
 
 /// Happy Eyeballs dialer: races all LAN endpoints immediately, then launches Relay candidates

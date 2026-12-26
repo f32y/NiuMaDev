@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteEvent } from "../protocol/types";
+import type { HostConnectionState } from "../transport/types";
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -310,13 +311,25 @@ function installBrowserStubs(): void {
 describe("appStore concurrency and pagination guards", () => {
   let useAppStore: typeof import("./appStore").useAppStore;
   let capturedOnRemoteEvent: ((hostId: string, event: RemoteEvent) => void) | null = null;
+  let capturedOnStateChange: ((hostId: string, state: HostConnectionState) => void) | null = null;
+  let clientState: HostConnectionState = {
+    status: "online",
+    path: "lan",
+    transport: "lan_wt",
+    endpoint: "127.0.0.1",
+  };
+  let cachedChatResponse:
+    | { snapshotJson: string; revision: number; savedAtMs: number }
+    | undefined = undefined;
   let requestHandler: (cmd: Record<string, unknown>) => Promise<unknown> = async () => ({
     ok: true,
   });
   const requestLog: Array<Record<string, unknown>> = [];
+  const deletedSnapshotKeys: string[] = [];
+  let storedSnapshotEntries: Array<{ key: string; value: unknown }> = [];
 
   const mockClient = {
-    getState: () => ({ status: "online" as const, path: "lan" as const }),
+    getState: () => clientState,
     request: vi.fn((cmd: Record<string, unknown>) => {
       requestLog.push(cmd);
       return requestHandler(cmd);
@@ -330,6 +343,14 @@ describe("appStore concurrency and pagination guards", () => {
     capturedOnRemoteEvent(hostId, event);
   }
 
+  function emitStateChange(hostId: string, state: HostConnectionState): void {
+    if (!capturedOnStateChange) {
+      throw new Error("bootstrap did not register onStateChange");
+    }
+    clientState = state;
+    capturedOnStateChange(hostId, state);
+  }
+
   beforeAll(async () => {
     installBrowserStubs();
 
@@ -339,10 +360,23 @@ describe("appStore concurrency and pagination guards", () => {
     }));
 
     vi.doMock("../storage/snapshotCache", () => ({
-      loadCachedChatSnapshot: vi.fn(async () => undefined),
+      loadCachedChatSnapshot: vi.fn(async () => cachedChatResponse),
       loadCachedHostData: vi.fn(async () => undefined),
       saveCachedChatSnapshot: vi.fn(async () => undefined),
       saveCachedHostData: vi.fn(async () => undefined),
+    }));
+
+    vi.doMock("../storage/vault", () => ({
+      STORE_SNAPSHOTS: "snapshots",
+      idbDelete: vi.fn(async (_store: string, key: string) => {
+        deletedSnapshotKeys.push(key);
+      }),
+      idbAllEntries: vi.fn(async () => storedSnapshotEntries),
+    }));
+
+    vi.doMock("../storage/pushVault", () => ({
+      deleteHostPushKey: vi.fn(async () => undefined),
+      getOrCreateHostPushKeyB64: vi.fn(async () => ""),
     }));
 
     vi.doMock("../transport/happyEyeballs", () => ({
@@ -363,8 +397,10 @@ describe("appStore concurrency and pagination guards", () => {
       remoteManager: {
         init: vi.fn(
           async (callbacks: {
+            onStateChange: (hostId: string, state: HostConnectionState) => void;
             onRemoteEvent: (hostId: string, event: RemoteEvent) => void;
           }) => {
+            capturedOnStateChange = callbacks.onStateChange;
             capturedOnRemoteEvent = callbacks.onRemoteEvent;
             return {
               deviceId: "dev-test",
@@ -374,6 +410,7 @@ describe("appStore concurrency and pagination guards", () => {
           },
         ),
         getClient: vi.fn((hostId: string) => (hostId === "host-1" ? mockClient : undefined)),
+        forgetHost: vi.fn(async () => []),
         shutdownAll: vi.fn(),
         setGlobalNetworkPreference: vi.fn(),
         retryHost: vi.fn(),
@@ -386,8 +423,19 @@ describe("appStore concurrency and pagination guards", () => {
   });
 
   beforeEach(() => {
+    vi.useRealTimers();
+    clientState = {
+      status: "online",
+      path: "lan",
+      transport: "lan_wt",
+      endpoint: "127.0.0.1",
+    };
+    cachedChatResponse = undefined;
+    storedSnapshotEntries = [];
+    deletedSnapshotKeys.length = 0;
     useAppStore.getState().closeSelectedChat();
     useAppStore.getState().closeSubagent();
+    useAppStore.getState().closeBgTask();
     requestLog.length = 0;
     FakeWasmChatReplica.subagentInitCalls.length = 0;
     FakeWasmChatReplica.created.length = 0;
@@ -625,5 +673,299 @@ describe("appStore concurrency and pagination guards", () => {
     };
     expect(rowsAfterRebind.startIndex).toBe(2);
     expect(rowsAfterRebind.rows).toHaveLength(4);
+  });
+
+  it("aborts prompt_submit when waking a hibernated chat fails and submits when wake succeeds", async () => {
+    let failWake = true;
+    requestHandler = async (cmd) => {
+      if (cmd.op === "chat_get_cached_view") {
+        return makeSnapshot("chat-hib", 2, 0, ["m-0"]);
+      }
+      if (cmd.op === "chat_load") {
+        if (failWake) throw new Error("provider unavailable");
+        return { ok: true };
+      }
+      if (cmd.op === "chat_attach") {
+        return { mode: "snapshot", snapshot: makeSnapshot("chat-hib", 2, 0, ["m-0"]) };
+      }
+      if (cmd.op === "host_info") {
+        return {
+          hostId: "host-1",
+          hostName: "Studio",
+          platform: "macos",
+          appVersion: "3.0.0",
+          protocolVersion: 3,
+          lanAddresses: [],
+          workspaces: [],
+          providers: [],
+          providerQuotas: [],
+          chats: [],
+        };
+      }
+      if (cmd.op === "feed_snapshot") {
+        return [];
+      }
+      return { ok: true };
+    };
+
+    await useAppStore.getState().selectChat("host-1", "chat-hib", true);
+    expect(useAppStore.getState().chatRender?.isHibernatedPreview).toBe(true);
+
+    requestLog.length = 0;
+    await expect(
+      useAppStore.getState().sendPrompt("Run build", [], [], "auto"),
+    ).rejects.toThrow("provider unavailable");
+
+    // Must NOT have sent prompt_submit after chat_load failed.
+    expect(requestLog.map((c) => c.op)).toEqual(["chat_load"]);
+
+    // When wake succeeds, chat_load -> chat_attach -> prompt_submit runs in order.
+    failWake = false;
+    requestLog.length = 0;
+    await useAppStore.getState().sendPrompt("Run build", [], [], "auto");
+    expect(requestLog.some((c) => c.op === "chat_load")).toBe(true);
+    expect(requestLog.some((c) => c.op === "chat_attach")).toBe(true);
+    expect(requestLog.some((c) => c.op === "prompt_submit")).toBe(true);
+  });
+
+  it("fetches chat_get_cached_view on reconnect for a hibernated chat opened offline", async () => {
+    clientState = { status: "offline" };
+    requestHandler = async (cmd) => {
+      if (cmd.op === "chat_get_cached_view") {
+        return makeSnapshot("chat-offline-hib", 4, 0, ["h-0", "h-1"]);
+      }
+      return { ok: true };
+    };
+
+    await useAppStore.getState().selectChat("host-1", "chat-offline-hib", true);
+    expect(useAppStore.getState().chatRender).toBeNull();
+    expect(useAppStore.getState().chatLoading).toBe(false);
+    expect(useAppStore.getState().chatError).toBe("Host is currently offline.");
+
+    emitStateChange("host-1", {
+      status: "online",
+      path: "lan",
+      transport: "lan_wt",
+      endpoint: "127.0.0.1",
+    });
+
+    await vi.waitFor(() => {
+      expect(useAppStore.getState().chatRender?.chatId).toBe("chat-offline-hib");
+    });
+    expect(useAppStore.getState().chatRender?.isHibernatedPreview).toBe(true);
+    expect(useAppStore.getState().chatError).toBeNull();
+    expect(requestLog.some((c) => c.op === "chat_get_cached_view")).toBe(true);
+  });
+
+  it("avoids double host_info on connect via HostReady and falls back after 2s when absent", async () => {
+    vi.useFakeTimers();
+    requestHandler = async (cmd) => {
+      if (cmd.op === "host_info") {
+        return {
+          hostId: "host-1",
+          hostName: "Studio",
+          platform: "macos",
+          appVersion: "3.0.0",
+          protocolVersion: 3,
+          lanAddresses: [],
+          workspaces: [],
+          providers: [],
+          providerQuotas: [],
+          chats: [],
+        };
+      }
+      if (cmd.op === "feed_snapshot") {
+        return [];
+      }
+      return { ok: true };
+    };
+
+    emitStateChange("host-1", {
+      status: "online",
+      path: "lan",
+      transport: "lan_wt",
+      endpoint: "127.0.0.1",
+    });
+
+    // No eager host_info / feed_snapshot RPCs immediately on online.
+    expect(requestLog).toHaveLength(0);
+
+    // HostReady cancels fallback and fetches ONLY feed_snapshot.
+    emitRemoteEvent("host-1", {
+      type: "host_ready",
+      info: {
+        hostId: "host-1",
+        hostName: "Studio",
+        platform: "macos",
+        appVersion: "3.0.0",
+        protocolVersion: 3,
+        lanAddresses: [],
+        workspaces: [],
+        providers: [],
+        providerQuotas: [],
+        chats: [],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(2_500);
+
+    expect(requestLog.filter((c) => c.op === "host_info")).toHaveLength(0);
+    expect(requestLog.filter((c) => c.op === "feed_snapshot")).toHaveLength(1);
+
+    // On a subsequent reconnect with NO HostReady, the 2s fallback fetches both.
+    requestLog.length = 0;
+    emitStateChange("host-1", {
+      status: "online",
+      path: "relay",
+      transport: "relay",
+      endpoint: "wss://relay.test",
+    });
+    expect(requestLog).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(requestLog.filter((c) => c.op === "host_info")).toHaveLength(1);
+    expect(requestLog.filter((c) => c.op === "feed_snapshot")).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
+  it("handles provider_quotas, verifies catchup currentRevision, and syncs remote hibernation", async () => {
+    const cachedSnap = makeSnapshot("chat-catchup", 5, 0, ["m-0"]);
+    cachedChatResponse = {
+      snapshotJson: JSON.stringify(cachedSnap),
+      revision: 5,
+      savedAtMs: 100,
+    };
+
+    let attachAttempt = 0;
+    requestHandler = async (cmd) => {
+      if (cmd.op === "chat_attach") {
+        attachAttempt += 1;
+        if (attachAttempt === 1) {
+          // Return mismatched currentRevision (9 != 5) to trigger single full-snapshot fallback.
+          return { mode: "catchup", patches: [], currentRevision: 9 };
+        }
+        return {
+          mode: "snapshot",
+          snapshot: makeSnapshot("chat-catchup", 9, 0, ["m-0", "m-1"]),
+        };
+      }
+      return { ok: true };
+    };
+
+    await useAppStore.getState().selectChat("host-1", "chat-catchup", false);
+    expect(attachAttempt).toBe(2);
+    expect(useAppStore.getState().chatRender?.revision).toBe(9);
+    expect(useAppStore.getState().chatRender?.rows).toHaveLength(2);
+
+    // Provider quotas event updates hostData.
+    emitRemoteEvent("host-1", {
+      type: "provider_quotas",
+      quotas: [
+        {
+          providerId: "claude",
+          providerType: "claude",
+          status: "ok",
+          windows: [],
+          checkedAtMs: 100,
+          updatedAtMs: 100,
+        },
+      ],
+    });
+    expect(useAppStore.getState().hostData["host-1"]?.providerQuotas).toHaveLength(1);
+
+    // Remote chat_summary_changed marking chat hibernated updates active chat preview flag.
+    emitRemoteEvent("host-1", {
+      type: "chat_summary_changed",
+      summary: {
+        chatId: "chat-catchup",
+        workspaceId: "ws-1",
+        providerId: "claude",
+        title: "Catchup",
+        lifecycle: "open",
+        chatType: "main",
+        phase: "idle",
+        isHibernated: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        hasPendingUrlElicitation: false,
+        hasArtifactReview: false,
+        hasUnread: false,
+        activeSubagentCount: 0,
+        activeBgTaskCount: 0,
+        planCompleted: 0,
+        planTotal: 0,
+        changedFilesCount: 0,
+        createdAtMs: 1,
+        updatedAtMs: 2,
+      },
+    });
+    expect(useAppStore.getState().chatRender?.isHibernatedPreview).toBe(true);
+
+    // Closing active chat sends queue_set_editing(null) before chat_detach.
+    requestLog.length = 0;
+    useAppStore.getState().closeSelectedChat();
+    expect(requestLog.map((c) => c.op)).toEqual(["queue_set_editing", "chat_detach"]);
+  });
+
+  it("recovers background task drawer on reconnect and evicts snapshot cache on delete/forget", async () => {
+    let bgAttachCalls = 0;
+    requestHandler = async (cmd) => {
+      if (cmd.op === "background_task_attach") {
+        bgAttachCalls += 1;
+        return {
+          sessionId: "chat-1",
+          taskId: "task-1",
+          summary: {
+            taskId: "task-1",
+            groupId: "g-1",
+            turn: 1,
+            taskType: "command",
+            label: "build",
+            status: "running",
+            startedAtMs: 100,
+          },
+          chunks: [{ text: `attempt-${bgAttachCalls}\n` }],
+          truncated: false,
+          streaming: true,
+        };
+      }
+      return { ok: true };
+    };
+
+    await useAppStore.getState().openBgTask("host-1", "chat-1", "task-1");
+    expect(bgAttachCalls).toBe(1);
+    expect(useAppStore.getState().bgTaskDrawer?.snapshot?.chunks[0]?.text).toBe("attempt-1\n");
+
+    emitStateChange("host-1", {
+      status: "online",
+      path: "lan",
+      transport: "lan_wt",
+      endpoint: "127.0.0.1",
+    });
+
+    await vi.waitFor(() => {
+      expect(bgAttachCalls).toBe(2);
+    });
+    expect(useAppStore.getState().bgTaskDrawer?.snapshot?.chunks[0]?.text).toBe("attempt-2\n");
+
+    // chat_deleted evicts chat snapshot cache.
+    emitRemoteEvent("host-1", { type: "chat_deleted", chatId: "chat-evict" });
+    await vi.waitFor(() => {
+      expect(deletedSnapshotKeys).toContain("chat:host-1:chat-evict");
+    });
+
+    // forgetHost evicts host catalog and all chat snapshots belonging to that host.
+    deletedSnapshotKeys.length = 0;
+    storedSnapshotEntries = [
+      { key: "host:host-1", value: {} },
+      { key: "chat:host-1:c1", value: {} },
+      { key: "chat:host-1:c2", value: {} },
+      { key: "chat:host-2:c1", value: {} },
+    ];
+    await useAppStore.getState().forgetHost("host-1");
+
+    expect(deletedSnapshotKeys).toContain("host:host-1");
+    expect(deletedSnapshotKeys).toContain("chat:host-1:c1");
+    expect(deletedSnapshotKeys).toContain("chat:host-1:c2");
+    expect(deletedSnapshotKeys).not.toContain("chat:host-2:c1");
   });
 });

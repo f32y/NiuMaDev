@@ -14,6 +14,7 @@ pub use crate::records::{
 
 #[macro_use]
 mod records;
+mod cache;
 mod chat;
 mod core;
 mod diagnostics;

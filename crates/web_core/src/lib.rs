@@ -1,14 +1,20 @@
 //! WebAssembly bridge exposing NiuMaDev v3 Noise cryptography, framing, pairing,
 //! chat replica state projection, and diff computation to the Cloudflare Pages SPA.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
-use nmd_base::id::{DeviceId, SubagentId};
+use nmd_base::id::{ChatId, DeviceId, SubagentId};
 use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
-use nmd_remote_core::protocol::{RemoteClientHello, RemoteRelayHint};
+use nmd_remote_core::protocol::{RemoteClientHello, RemoteFeedEntry, RemoteRelayHint};
+use nmd_remote_core::sync::{
+    BackgroundTaskSyncEngine, BackgroundTaskSyncInput, CatalogSyncInput, ChatSyncEngine,
+    ChatSyncInput, ConnectionRetryPolicy, DialFailureKind, HostCatalogSyncEngine,
+    SubagentSyncEngine, SubagentSyncInput, SyncPageConfig, ordered_relay_urls,
+};
 use nmd_remote_core::{
     ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeviceKey,
     EncryptedFrameCodec, FrameType, PagePrependRequest, PairingUri, PatchApplyOutcome,
@@ -539,10 +545,319 @@ impl WasmChatReplica {
     }
 }
 
+fn step_chat_sync_inner(engine: &mut ChatSyncEngine, input_json: &str) -> Result<String, String> {
+    let input: ChatSyncInput =
+        serde_json::from_str(input_json).map_err(|err| format!("invalid ChatSyncInput: {err}"))?;
+    let effects = engine.step(input);
+    serde_json::to_string(&effects).map_err(|err| err.to_string())
+}
+
+fn step_subagent_sync_inner(
+    engine: &mut SubagentSyncEngine,
+    input_json: &str,
+) -> Result<String, String> {
+    let input: SubagentSyncInput = serde_json::from_str(input_json)
+        .map_err(|err| format!("invalid SubagentSyncInput: {err}"))?;
+    let effects = engine.step(input);
+    serde_json::to_string(&effects).map_err(|err| err.to_string())
+}
+
+fn step_background_task_sync_inner(
+    engine: &mut BackgroundTaskSyncEngine,
+    input_json: &str,
+) -> Result<String, String> {
+    let input: BackgroundTaskSyncInput = serde_json::from_str(input_json)
+        .map_err(|err| format!("invalid BackgroundTaskSyncInput: {err}"))?;
+    let effects = engine.step(input);
+    serde_json::to_string(&effects).map_err(|err| err.to_string())
+}
+
+fn step_catalog_sync_inner(
+    engine: &mut HostCatalogSyncEngine,
+    input_json: &str,
+) -> Result<String, String> {
+    let input: CatalogSyncInput = serde_json::from_str(input_json)
+        .map_err(|err| format!("invalid CatalogSyncInput: {err}"))?;
+    let effects = engine.step(input);
+    serde_json::to_string(&effects).map_err(|err| err.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CrossHostFeedEntryDto<'a> {
+    host_id: &'a str,
+    host_name: &'a str,
+    #[serde(flatten)]
+    entry: &'a RemoteFeedEntry,
+}
+
+fn merged_feed_json_inner(
+    engine: &HostCatalogSyncEngine,
+    host_names_json: &str,
+) -> Result<String, String> {
+    let raw_names: HashMap<String, String> = serde_json::from_str(host_names_json)
+        .map_err(|err| format!("invalid hostNames JSON: {err}"))?;
+    let names: HashMap<DeviceId, String> = raw_names
+        .into_iter()
+        .map(|(k, v)| (DeviceId::from(k), v))
+        .collect();
+
+    let merged = engine.merged_feed(&names);
+
+    let dtos: Vec<CrossHostFeedEntryDto<'_>> = merged
+        .into_iter()
+        .map(|item| CrossHostFeedEntryDto {
+            host_id: item.host_id.as_str(),
+            host_name: item.host_name,
+            entry: item.entry,
+        })
+        .collect();
+
+    serde_json::to_string(&dtos).map_err(|err| err.to_string())
+}
+
+fn record_dial_failure_inner(
+    policy: &mut ConnectionRetryPolicy,
+    failure_json: &str,
+) -> Result<String, String> {
+    let failure: DialFailureKind = serde_json::from_str(failure_json)
+        .map_err(|err| format!("invalid DialFailureKind: {err}"))?;
+    let decision = policy.record_failure(failure);
+    serde_json::to_string(&decision).map_err(|err| err.to_string())
+}
+
+fn order_relay_urls_inner(relay_json: &str, preferred_url: Option<&str>) -> Result<String, String> {
+    let relay: RemoteRelayHint = serde_json::from_str(relay_json)
+        .map_err(|err| format!("invalid RemoteRelayHint: {err}"))?;
+    let ordered = ordered_relay_urls(&relay, preferred_url);
+    serde_json::to_string(&ordered).map_err(|err| err.to_string())
+}
+
+/// Sans-I/O single active chat sync engine exposed to the browser store via JSON effects.
+#[wasm_bindgen]
+pub struct WasmChatSyncEngine {
+    engine: ChatSyncEngine,
+}
+
+#[wasm_bindgen]
+impl WasmChatSyncEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new(initial_page_size: u32, older_page_size: u32) -> Self {
+        Self {
+            engine: ChatSyncEngine::new(SyncPageConfig {
+                initial_page_size,
+                older_page_size,
+            }),
+        }
+    }
+
+    #[wasm_bindgen(js_name = stepJson)]
+    pub fn step_json(&mut self, input_json: &str) -> Result<String, JsValue> {
+        step_chat_sync_inner(&mut self.engine, input_json).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = renderPayloadJson)]
+    pub fn render_payload_json(&self) -> String {
+        self.engine.render_payload_json()
+    }
+
+    #[wasm_bindgen(js_name = activeTargetJson)]
+    pub fn active_target_json(&self) -> Option<String> {
+        self.engine
+            .active_target()
+            .and_then(|target| serde_json::to_string(target).ok())
+    }
+
+    #[wasm_bindgen(js_name = isHibernatedPreview)]
+    pub fn is_hibernated_preview(&self) -> bool {
+        self.engine.is_hibernated_preview()
+    }
+
+    #[wasm_bindgen(js_name = isLoading)]
+    pub fn is_loading(&self) -> bool {
+        self.engine.is_loading()
+    }
+
+    #[wasm_bindgen(js_name = hasOlderItems)]
+    pub fn has_older_items(&self) -> bool {
+        self.engine
+            .replica()
+            .is_some_and(ChatViewReplica::has_older_items)
+    }
+
+    #[wasm_bindgen]
+    pub fn epoch(&self) -> f64 {
+        self.engine.epoch() as f64
+    }
+
+    #[wasm_bindgen]
+    pub fn revision(&self) -> Option<f64> {
+        self.engine.replica().map(|r| r.revision() as f64)
+    }
+}
+
+/// Sans-I/O subagent transcript sync engine exposed to the browser store via JSON effects.
+#[wasm_bindgen]
+pub struct WasmSubagentSyncEngine {
+    engine: SubagentSyncEngine,
+}
+
+#[wasm_bindgen]
+impl WasmSubagentSyncEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new(initial_page_size: u32, older_page_size: u32) -> Self {
+        Self {
+            engine: SubagentSyncEngine::new(SyncPageConfig {
+                initial_page_size,
+                older_page_size,
+            }),
+        }
+    }
+
+    #[wasm_bindgen(js_name = stepJson)]
+    pub fn step_json(&mut self, input_json: &str) -> Result<String, JsValue> {
+        step_subagent_sync_inner(&mut self.engine, input_json).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = renderPayloadJson)]
+    pub fn render_payload_json(&self) -> String {
+        self.engine.render_payload_json()
+    }
+
+    #[wasm_bindgen(js_name = hasOlderItems)]
+    pub fn has_older_items(&self) -> bool {
+        self.engine.has_older_items()
+    }
+}
+
+/// Sans-I/O background task output sync engine exposed to the browser store via JSON effects.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct WasmBackgroundTaskSyncEngine {
+    engine: BackgroundTaskSyncEngine,
+}
+
+#[wasm_bindgen]
+impl WasmBackgroundTaskSyncEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[wasm_bindgen(js_name = stepJson)]
+    pub fn step_json(&mut self, input_json: &str) -> Result<String, JsValue> {
+        step_background_task_sync_inner(&mut self.engine, input_json).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = snapshotJson)]
+    pub fn snapshot_json(&self) -> String {
+        self.engine.snapshot_json()
+    }
+
+    #[wasm_bindgen(js_name = isLoading)]
+    pub fn is_loading(&self) -> bool {
+        self.engine.is_loading()
+    }
+
+    #[wasm_bindgen(js_name = errorMessage)]
+    pub fn error_message(&self) -> Option<String> {
+        self.engine.error_message().map(str::to_string)
+    }
+}
+
+/// Sans-I/O multi-host catalog and Task Feed sync engine exposed via JSON effects.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct WasmHostCatalogSyncEngine {
+    engine: HostCatalogSyncEngine,
+}
+
+#[wasm_bindgen]
+impl WasmHostCatalogSyncEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[wasm_bindgen(js_name = stepJson)]
+    pub fn step_json(&mut self, input_json: &str) -> Result<String, JsValue> {
+        step_catalog_sync_inner(&mut self.engine, input_json).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = hostDataJson)]
+    pub fn host_data_json(&self, host_id: &str) -> Option<String> {
+        self.engine
+            .host(&DeviceId::from(host_id))
+            .and_then(|entry| serde_json::to_string(&entry.to_cached_catalog()).ok())
+    }
+
+    #[wasm_bindgen(js_name = isHostSyncing)]
+    pub fn is_host_syncing(&self, host_id: &str) -> bool {
+        self.engine.is_host_syncing(&DeviceId::from(host_id))
+    }
+
+    #[wasm_bindgen(js_name = isChatHibernated)]
+    pub fn is_chat_hibernated(&self, host_id: &str, chat_id: &str) -> bool {
+        self.engine
+            .is_chat_hibernated(&DeviceId::from(host_id), &ChatId::from(chat_id))
+    }
+
+    #[wasm_bindgen(js_name = mergedFeedJson)]
+    pub fn merged_feed_json(&self, host_names_json: &str) -> Result<String, JsValue> {
+        merged_feed_json_inner(&self.engine, host_names_json).map_err(js_err)
+    }
+}
+
+/// Shared reconnect backoff and preface-drop retry policy for browser host clients.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct WasmConnectionRetryPolicy {
+    policy: ConnectionRetryPolicy,
+}
+
+#[wasm_bindgen]
+impl WasmConnectionRetryPolicy {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[wasm_bindgen(js_name = dialStateJson)]
+    pub fn dial_state_json(&self) -> String {
+        serde_json::to_string(&self.policy.dial_state())
+            .unwrap_or_else(|_| r#"{"status":"connecting"}"#.to_string())
+    }
+
+    #[wasm_bindgen(js_name = onConnected)]
+    pub fn on_connected(&mut self) {
+        self.policy.on_connected();
+    }
+
+    #[wasm_bindgen(js_name = resetAttempt)]
+    pub fn reset_attempt(&mut self) {
+        self.policy.reset_attempt();
+    }
+
+    #[wasm_bindgen(js_name = recordFailureJson)]
+    pub fn record_failure_json(&mut self, failure_json: &str) -> Result<String, JsValue> {
+        record_dial_failure_inner(&mut self.policy, failure_json).map_err(js_err)
+    }
+}
+
+/// Deduplicates and orders relay URLs with optional sticky preferred URL first.
+#[wasm_bindgen(js_name = orderRelayUrlsJson)]
+pub fn order_relay_urls_json(
+    relay_json: &str,
+    preferred_url: Option<String>,
+) -> Result<String, JsValue> {
+    order_relay_urls_inner(relay_json, preferred_url.as_deref()).map_err(js_err)
+}
+
 #[cfg(test)]
 mod tests {
     use nmd_remote_core::protocol::{REMOTE_PROTOCOL_MAJOR, RemoteDevicePlatform, RemoteHostHello};
     use nmd_remote_core::{NoiseHandshake, Preface, build_noise_prologue, negotiate_preface};
+    use serde_json::Value;
 
     use super::*;
 
@@ -664,7 +979,7 @@ mod tests {
 
         let web_url = uri.to_web_url("https://nmd.f32.io").unwrap();
         let json_out = parse_pairing_uri_inner(&web_url).unwrap();
-        let val: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        let val: Value = serde_json::from_str(&json_out).unwrap();
 
         assert_eq!(val["hostId"], host_key.device_id().as_str());
         assert_eq!(val["lanWtCertHashes"][0], uri.lan_wt_cert_hashes[0]);
@@ -758,5 +1073,85 @@ mod tests {
             "reached_start"
         );
         assert!(!replica.has_older_items());
+    }
+
+    #[test]
+    fn wasm_sync_engine_json_bridges_roundtrip_effects() {
+        let mut chat = ChatSyncEngine::new(SyncPageConfig {
+            initial_page_size: 80,
+            older_page_size: 80,
+        });
+
+        let open_out = step_chat_sync_inner(
+            &mut chat,
+            r#"{"kind":"open","hostId":"h1","chatId":"c1","isHibernatedHint":false,"connState":{"status":"online","path":"lan","transport":"lan_wt","endpoint":"127.0.0.1"}}"#,
+        )
+        .unwrap();
+        let open_effects: Value = serde_json::from_str(&open_out).unwrap();
+        assert_eq!(open_effects[0]["kind"], "read_chat_cache");
+        assert_eq!(open_effects[1]["kind"], "emit_render_state");
+
+        let mut catalog = HostCatalogSyncEngine::new();
+        let reg_out =
+            step_catalog_sync_inner(&mut catalog, r#"{"kind":"register_host","hostId":"h1"}"#)
+                .unwrap();
+        let reg_effects: Value = serde_json::from_str(&reg_out).unwrap();
+        assert_eq!(reg_effects[0]["kind"], "read_host_cache");
+
+        let online_out = step_catalog_sync_inner(
+            &mut catalog,
+            r#"{"kind":"connection_state_changed","hostId":"h1","state":{"status":"online","path":"relay"}}"#,
+        )
+        .unwrap();
+        let online_effects: Value = serde_json::from_str(&online_out).unwrap();
+        assert_eq!(online_effects[1]["kind"], "schedule_host_ready_fallback");
+        assert_eq!(online_effects[1]["delayMs"], 2000);
+
+        let merged = merged_feed_json_inner(&catalog, r#"{"h1":"Studio"}"#).unwrap();
+        assert_eq!(merged, "[]");
+
+        let mut subagent = SubagentSyncEngine::new(SyncPageConfig {
+            initial_page_size: 80,
+            older_page_size: 80,
+        });
+
+        let sub_out = step_subagent_sync_inner(
+            &mut subagent,
+            r#"{"kind":"open","hostId":"h1","chatId":"c1","subagentId":"sub-1","connState":{"status":"online","path":"lan"}}"#,
+        )
+        .unwrap();
+        let sub_effects: Value = serde_json::from_str(&sub_out).unwrap();
+        assert_eq!(sub_effects[0]["kind"], "send_rpc");
+        assert_eq!(sub_effects[0]["command"]["op"], "subagent_attach");
+
+        let mut bg = BackgroundTaskSyncEngine::new();
+
+        let bg_out = step_background_task_sync_inner(
+            &mut bg,
+            r#"{"kind":"open","hostId":"h1","chatId":"c1","taskId":"t1","connState":{"status":"online","path":"lan"}}"#,
+        )
+        .unwrap();
+        let bg_effects: Value = serde_json::from_str(&bg_out).unwrap();
+        assert_eq!(bg_effects[0]["kind"], "send_rpc");
+        assert_eq!(bg_effects[0]["command"]["op"], "background_task_attach");
+
+        let mut policy = ConnectionRetryPolicy::new();
+        let first =
+            record_dial_failure_inner(&mut policy, r#"{"kind":"closed_after_preface"}"#).unwrap();
+        let first_val: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first_val["retryAfterMs"], 1000);
+
+        let second =
+            record_dial_failure_inner(&mut policy, r#"{"kind":"closed_after_preface"}"#).unwrap();
+        let second_val: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second_val["nextState"]["status"], "refused");
+        assert!(second_val["retryAfterMs"].is_null());
+
+        let ordered = order_relay_urls_inner(
+            r#"{"url":"https://a.test","accessKey":"k","fallbackUrls":["https://b.test"]}"#,
+            Some("https://b.test"),
+        )
+        .unwrap();
+        assert_eq!(ordered, r#"["https://b.test","https://a.test"]"#);
     }
 }

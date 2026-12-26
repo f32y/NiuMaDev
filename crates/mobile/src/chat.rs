@@ -1,33 +1,33 @@
-//! Live chat, subagent, and background task session handles backed by `RemoteHostClient`.
+//! Live chat, subagent, and background task session handles backed by `RemoteHostClient`
+//! and sans-I/O sync engines from `nmd_remote_core::sync`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BlobRef, ChatSnapshot, ConversationOutline, FileReference,
-    SubagentSummary, SubagentViewSnapshot,
+    SubagentViewSnapshot,
 };
-use nmd_remote::{ClientHostEvent, HostConnectionState, RemoteHostClient, RemoteTransportError};
-use nmd_remote_core::protocol::{
-    RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent,
+use nmd_remote::{ClientHostEvent, RemoteHostClient, RemoteTransportError};
+use nmd_remote_core::protocol::{RemoteAttachResult, RemoteChatSummary, RemoteCommand};
+use nmd_remote_core::sync::{
+    BackgroundTaskSyncEffect, BackgroundTaskSyncEngine, BackgroundTaskSyncInput, ChatSyncEffect,
+    ChatSyncEngine, ChatSyncInput, SubagentSyncEffect, SubagentSyncEngine, SubagentSyncInput,
+    SyncPageConfig, SyncRpcError, SyncRpcResult,
 };
-use nmd_remote_core::{
-    ChatViewReplica, DiffPayloadError, GroupedRow, PagePrependRequest, PatchApplyOutcome,
-    PrependOutcome, PrependRejectReason, TranscriptStreamKey, compute_diff_payload_json,
-    group_replica_rows, render_chat_payload_json,
-};
+use nmd_remote_core::{DiffPayloadError, compute_diff_payload_json};
 use parking_lot::Mutex;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::sleep;
 
+use crate::cache::DiskSnapshotCache;
 use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
     ArtifactAction, ChatSummaryRecord, PromptIntent, RewindScope, StateObserver, UrlAction,
@@ -36,11 +36,45 @@ use crate::records::{
 const INITIAL_PAGE_SIZE: u32 = 25;
 const OLDER_PAGE_SIZE: u32 = 40;
 const COALESCE_INTERVAL: Duration = Duration::from_millis(16);
+const CACHE_WRITE_DEBOUNCE: Duration = Duration::from_millis(400);
 const MAX_OUTLINE_JUMP_PAGES: usize = 50;
+
+const MOBILE_PAGE_CONFIG: SyncPageConfig = SyncPageConfig {
+    initial_page_size: INITIAL_PAGE_SIZE,
+    older_page_size: OLDER_PAGE_SIZE,
+};
+
+fn sync_err_from_transport(err: &RemoteTransportError) -> SyncRpcError {
+    SyncRpcError {
+        message: err.to_string(),
+        channel_closed: matches!(err, RemoteTransportError::ChannelClosed(_)),
+    }
+}
+
+fn decode_sync_rpc<T: DeserializeOwned>(
+    res: Result<Value, RemoteTransportError>,
+) -> (SyncRpcResult<T>, Option<MobileError>) {
+    match res {
+        Ok(val) => match serde_json::from_value::<T>(val) {
+            Ok(parsed) => (SyncRpcResult::ok(parsed), None),
+            Err(err) => {
+                let message = err.to_string();
+                (
+                    SyncRpcResult::err(SyncRpcError::new(message.clone())),
+                    Some(MobileError::Internal { message }),
+                )
+            }
+        },
+        Err(err) => (
+            SyncRpcResult::err(sync_err_from_transport(&err)),
+            Some(MobileError::from(err)),
+        ),
+    }
+}
 
 struct SessionBase {
     tokio: TokioHandle,
-    host_id: String,
+    host_id: DeviceId,
     chat_id: ChatId,
     client: RemoteHostClient,
     observer: Arc<dyn StateObserver>,
@@ -60,7 +94,7 @@ impl SessionBase {
         (
             Self {
                 tokio,
-                host_id,
+                host_id: DeviceId::from(host_id),
                 chat_id,
                 client,
                 observer: Arc::from(observer),
@@ -86,11 +120,8 @@ impl SessionBase {
         decode_json(self.request_value(command)?)
     }
 
-    fn detach_with(&self, command: RemoteCommand) {
-        self.shutdown();
-
+    fn spawn_fire_and_forget(&self, command: RemoteCommand) {
         let client = self.client.clone();
-
         self.tokio.spawn(async move {
             let _ = client.request(command).await;
         });
@@ -165,85 +196,67 @@ fn spawn_session_event_loop<H, Init, InitFut, OnEv, OnEvFut, OnLag, OnLagFut>(
     });
 }
 
-struct LoadingPageGuard<'a>(&'a AtomicBool);
-
-impl Drop for LoadingPageGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
+struct PendingCacheWrite {
+    host_id: DeviceId,
+    chat_id: ChatId,
+    snapshot: ChatSnapshot,
+    immediate: bool,
 }
 
-fn prepend_older_page_into(
-    base: &SessionBase,
-    command: RemoteCommand,
-    apply_page: impl FnOnce(ChatSnapshot) -> PrependOutcome,
-    notify: impl FnOnce(),
-) -> Result<bool, MobileError> {
-    let page: ChatSnapshot = base.request_decoded(command)?;
-    let outcome = apply_page(page);
-
-    match outcome {
-        PrependOutcome::Prepended { inserted_count, .. } => {
-            notify();
-            Ok(inserted_count > 0)
-        }
-        PrependOutcome::ReachedStart => {
-            notify();
-            Ok(false)
-        }
-        PrependOutcome::Rejected(_) => Ok(false),
-    }
-}
-
-struct ChatState {
-    replica: Option<Arc<ChatViewReplica>>,
-    is_hibernated_preview: bool,
-    is_loading: bool,
-    error_message: Option<String>,
-}
-
-/// Live handle to one remote Agent chat with automatic reconnect catch-up and 16ms coalescing.
+/// Live handle to one remote Agent chat with disk snapshot cache, automatic reconnect catch-up,
+/// non-blocking singleflight resync, and 16ms render coalescing.
 #[derive(uniffi::Object)]
 pub struct ChatSessionHandle {
     base: SessionBase,
-    state: Mutex<ChatState>,
-    loading_older_page: AtomicBool,
+    cache: Arc<DiskSnapshotCache>,
+    engine: Mutex<ChatSyncEngine>,
     dirty: Arc<AtomicBool>,
     dirty_notify: Arc<Notify>,
+    pending_cache_write: Arc<Mutex<Option<PendingCacheWrite>>>,
+    cache_write_notify: Arc<Notify>,
 }
 
 impl ChatSessionHandle {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
         tokio: TokioHandle,
         host_id: String,
         chat_id: ChatId,
         is_hibernated: bool,
         client: RemoteHostClient,
+        cache: Arc<DiskSnapshotCache>,
         events_rx: broadcast::Receiver<ClientHostEvent>,
         observer: Box<dyn StateObserver>,
     ) -> Arc<Self> {
+        let initial_conn_state = client.state();
         let (base, shutdown_rx) =
-            SessionBase::new(tokio.clone(), host_id, chat_id, client, observer);
+            SessionBase::new(tokio.clone(), host_id, chat_id.clone(), client, observer);
+
+        let mut engine = ChatSyncEngine::new(MOBILE_PAGE_CONFIG);
+
+        let open_effects = engine.step(ChatSyncInput::Open {
+            host_id: base.host_id.clone(),
+            chat_id,
+            is_hibernated_hint: is_hibernated,
+            conn_state: initial_conn_state,
+        });
 
         let handle = Arc::new(Self {
             base,
-            state: Mutex::new(ChatState {
-                replica: None,
-                is_hibernated_preview: is_hibernated,
-                is_loading: true,
-                error_message: None,
-            }),
-            loading_older_page: AtomicBool::new(false),
+            cache,
+            engine: Mutex::new(engine),
             dirty: Arc::new(AtomicBool::new(false)),
             dirty_notify: Arc::new(Notify::new()),
+            pending_cache_write: Arc::new(Mutex::new(None)),
+            cache_write_notify: Arc::new(Notify::new()),
         });
 
+        // Event-driven 16ms coalescing loop that stays parked while idle.
         let wake_dirty = Arc::clone(&handle.dirty);
         let wake_notify = Arc::clone(&handle.dirty_notify);
         let wake_observer = Arc::clone(&handle.base.observer);
         let mut wake_shutdown = handle.base.shutdown_tx.subscribe();
 
-        // Event-driven 16ms coalescing loop that stays parked while idle.
         tokio.spawn(async move {
             loop {
                 tokio::select! {
@@ -272,268 +285,323 @@ impl ChatSessionHandle {
             }
         });
 
+        // Debounced off-thread disk cache writer that flushes pending writes on shutdown.
+        let writer_cache = Arc::clone(&handle.cache);
+        let writer_pending = Arc::clone(&handle.pending_cache_write);
+        let writer_notify = Arc::clone(&handle.cache_write_notify);
+        let writer_tokio = tokio.clone();
+        let mut writer_shutdown = handle.base.shutdown_tx.subscribe();
+
+        tokio.spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = writer_shutdown.changed() => {
+                        if changed.is_err() || *writer_shutdown.borrow() {
+                            flush_pending_cache_write(&writer_cache, &writer_tokio, &writer_pending).await;
+                            break;
+                        }
+                    }
+
+                    _ = writer_notify.notified() => {
+                        let is_immediate = writer_pending
+                            .lock()
+                            .as_ref()
+                            .is_some_and(|pending| pending.immediate);
+
+                        if !is_immediate {
+                            tokio::select! {
+                                changed = writer_shutdown.changed() => {
+                                    if changed.is_err() || *writer_shutdown.borrow() {
+                                        flush_pending_cache_write(&writer_cache, &writer_tokio, &writer_pending).await;
+                                        break;
+                                    }
+                                }
+
+                                _ = sleep(CACHE_WRITE_DEBOUNCE) => {}
+                            }
+                        }
+
+                        flush_pending_cache_write(&writer_cache, &writer_tokio, &writer_pending).await;
+                    }
+                }
+            }
+        });
+
         spawn_session_event_loop(
             &tokio,
             Arc::downgrade(&handle),
             shutdown_rx,
             events_rx,
-            move |h| async move { h.initial_attach(is_hibernated).await },
-            |h, ev| async move { h.handle_host_event(ev).await },
+            move |h| async move {
+                h.dispatch_async_effects(open_effects);
+            },
+            |h, ev| async move {
+                h.handle_host_event(ev);
+            },
             |h| async move {
-                if matches!(h.base.client.state(), HostConnectionState::Online { .. }) {
-                    h.attach_after_online().await;
-                }
+                let effects = h.engine.lock().step(ChatSyncInput::EventBusLagged);
+                h.dispatch_async_effects(effects);
             },
         );
 
         handle
     }
 
-    async fn handle_host_event(&self, event: ClientHostEvent) {
-        match event {
-            ClientHostEvent::RemoteEvent { host_id, event }
-                if host_id.as_str() == self.base.host_id =>
-            {
-                match *event {
-                    RemoteEvent::ChatPatch { patch } if patch.chat_id == self.base.chat_id => {
-                        let outcome = {
-                            let mut st = self.state.lock();
+    fn handle_host_event(self: &Arc<Self>, event: ClientHostEvent) {
+        let input = match event {
+            ClientHostEvent::RemoteEvent { host_id, event } if host_id == self.base.host_id => {
+                ChatSyncInput::IncomingEvent { event }
+            }
+            ClientHostEvent::StateChanged { host_id, state } if host_id == self.base.host_id => {
+                ChatSyncInput::ConnectionStateChanged { state }
+            }
+            _ => return,
+        };
 
-                            st.replica
-                                .as_mut()
-                                .map(|replica| Arc::make_mut(replica).apply_patch(&patch))
+        let effects = self.engine.lock().step(input);
+        self.dispatch_async_effects(effects);
+    }
+
+    fn dispatch_async_effects(self: &Arc<Self>, effects: Vec<ChatSyncEffect>) {
+        for effect in effects {
+            match effect {
+                ChatSyncEffect::ReadChatCache {
+                    epoch,
+                    host_id,
+                    chat_id,
+                } => {
+                    let weak = Arc::downgrade(self);
+                    let cache = Arc::clone(&self.cache);
+                    let tokio = self.base.tokio.clone();
+
+                    self.base.tokio.spawn(async move {
+                        let snapshot = cache.load_chat_snapshot(&tokio, host_id, chat_id).await;
+
+                        let Some(handle) = weak.upgrade() else {
+                            return;
                         };
 
-                        match outcome {
-                            Some(PatchApplyOutcome::Applied) => self.mark_dirty(true),
-                            Some(PatchApplyOutcome::RevisionGap { .. }) => {
-                                self.attach_live(None).await;
+                        let next = handle.engine.lock().step(ChatSyncInput::CacheLoaded {
+                            epoch,
+                            snapshot: snapshot.map(Box::new),
+                        });
+                        handle.dispatch_async_effects(next);
+                    });
+                }
+                ChatSyncEffect::SendRpc {
+                    req_id,
+                    host_id: _,
+                    command,
+                } => {
+                    self.spawn_rpc_effect(req_id, *command);
+                }
+                other => {
+                    self.apply_local_effect(other);
+                }
+            }
+        }
+    }
+
+    fn spawn_rpc_effect(self: &Arc<Self>, req_id: u64, command: RemoteCommand) {
+        let weak = Arc::downgrade(self);
+        let client = self.base.client.clone();
+
+        self.base.tokio.spawn(async move {
+            let input = match command {
+                RemoteCommand::ChatAttach { .. } => {
+                    let (result, _) =
+                        decode_sync_rpc::<RemoteAttachResult>(client.request(command).await);
+                    Some(ChatSyncInput::AttachResponse { req_id, result })
+                }
+                RemoteCommand::ChatGetCachedView { .. } => {
+                    let (result, _) =
+                        decode_sync_rpc::<ChatSnapshot>(client.request(command).await);
+                    Some(ChatSyncInput::CachedViewResponse {
+                        req_id,
+                        result: map_boxed_result(result),
+                    })
+                }
+                RemoteCommand::ChatLoadPage { .. } => {
+                    let (result, _) =
+                        decode_sync_rpc::<ChatSnapshot>(client.request(command).await);
+                    Some(ChatSyncInput::LoadPageResponse {
+                        req_id,
+                        result: map_boxed_result(result),
+                    })
+                }
+                RemoteCommand::ChatLoad { .. } => {
+                    let result = match client.request(command).await {
+                        Ok(_) => SyncRpcResult::ok(()),
+                        Err(err) => SyncRpcResult::err(sync_err_from_transport(&err)),
+                    };
+
+                    Some(ChatSyncInput::WakeResponse { req_id, result })
+                }
+                other => {
+                    let _ = client.request(other).await;
+                    None
+                }
+            };
+
+            let Some(input) = input else {
+                return;
+            };
+            let Some(handle) = weak.upgrade() else {
+                return;
+            };
+
+            let next = handle.engine.lock().step(input);
+            handle.dispatch_async_effects(next);
+        });
+    }
+
+    fn apply_local_effect(&self, effect: ChatSyncEffect) {
+        match effect {
+            ChatSyncEffect::WriteChatCache {
+                host_id,
+                chat_id,
+                snapshot,
+                debounced,
+            } => {
+                let immediate = !debounced;
+
+                {
+                    let mut slot = self.pending_cache_write.lock();
+                    let was_immediate = slot.as_ref().is_some_and(|p| p.immediate);
+
+                    *slot = Some(PendingCacheWrite {
+                        host_id,
+                        chat_id,
+                        snapshot: *snapshot,
+                        immediate: immediate || was_immediate,
+                    });
+                }
+
+                self.cache_write_notify.notify_one();
+            }
+            ChatSyncEffect::SendFireAndForget {
+                host_id: _,
+                command,
+            } => {
+                self.base.spawn_fire_and_forget(*command);
+            }
+            ChatSyncEffect::EmitRenderState { immediate } => {
+                self.mark_dirty(!immediate);
+            }
+            ChatSyncEffect::RetryConnection { .. } => {
+                self.base.client.retry_now();
+            }
+            ChatSyncEffect::ReadChatCache { .. }
+            | ChatSyncEffect::SendRpc { .. }
+            | ChatSyncEffect::RequestHostRefresh { .. }
+            | ChatSyncEffect::NotifyError { .. }
+            | ChatSyncEffect::PromptSubmitAborted { .. } => {}
+        }
+    }
+
+    fn drive_sync_input(
+        &self,
+        input: ChatSyncInput,
+        propagate_rpc_errors: bool,
+    ) -> Result<bool, MobileError> {
+        let initial = self.engine.lock().step(input);
+
+        self.base.tokio.block_on(async {
+            let mut queue: VecDeque<ChatSyncEffect> = initial.into();
+            let mut sent_any_rpc = false;
+
+            while let Some(effect) = queue.pop_front() {
+                match effect {
+                    ChatSyncEffect::SendRpc {
+                        req_id,
+                        host_id: _,
+                        command,
+                    } => {
+                        sent_any_rpc = true;
+
+                        let (next_input, rpc_err) = match *command {
+                            cmd @ RemoteCommand::ChatAttach { .. } => {
+                                let (result, err) = decode_sync_rpc::<RemoteAttachResult>(
+                                    self.base.client.request(cmd).await,
+                                );
+                                (Some(ChatSyncInput::AttachResponse { req_id, result }), err)
                             }
-                            Some(PatchApplyOutcome::StaleIgnored) | None => {}
-                        }
-                    }
-                    RemoteEvent::ChatSnapshot { snapshot }
-                        if snapshot.chat_id == self.base.chat_id =>
-                    {
-                        self.replace_replica(*snapshot, None);
-                        self.notify_immediate();
-                    }
-                    _ => {}
-                }
-            }
-            ClientHostEvent::StateChanged { host_id, state }
-                if host_id.as_str() == self.base.host_id =>
-            {
-                self.handle_connection_state_changed(state).await;
-            }
-            _ => {}
-        }
-    }
+                            cmd @ RemoteCommand::ChatGetCachedView { .. } => {
+                                let (result, err) = decode_sync_rpc::<ChatSnapshot>(
+                                    self.base.client.request(cmd).await,
+                                );
 
-    async fn handle_connection_state_changed(&self, state: HostConnectionState) {
-        match state {
-            HostConnectionState::Online { .. } => {
-                self.attach_after_online().await;
-            }
-            HostConnectionState::Connecting | HostConnectionState::Reconnecting => {
-                let changed = {
-                    let mut st = self.state.lock();
+                                (
+                                    Some(ChatSyncInput::CachedViewResponse {
+                                        req_id,
+                                        result: map_boxed_result(result),
+                                    }),
+                                    err,
+                                )
+                            }
+                            cmd @ RemoteCommand::ChatLoadPage { .. } => {
+                                let (result, err) = decode_sync_rpc::<ChatSnapshot>(
+                                    self.base.client.request(cmd).await,
+                                );
 
-                    if st.replica.is_none() && (!st.is_loading || st.error_message.is_some()) {
-                        st.is_loading = true;
-                        st.error_message = None;
-                        true
-                    } else {
-                        false
-                    }
-                };
-
-                if changed {
-                    self.notify_immediate();
-                }
-            }
-            HostConnectionState::Offline
-            | HostConnectionState::Refused
-            | HostConnectionState::VersionMismatch { .. }
-            | HostConnectionState::Unreachable { .. } => {
-                if self.set_offline_error_if_empty(&state) {
-                    self.notify_immediate();
-                }
-            }
-            HostConnectionState::Disconnected => {}
-        }
-    }
-
-    async fn attach_after_online(&self) {
-        let (rev, hibernated_preview) = {
-            let st = self.state.lock();
-            (
-                st.replica.as_deref().map(ChatViewReplica::revision),
-                st.replica.is_none() && st.is_hibernated_preview,
-            )
-        };
-
-        if hibernated_preview {
-            self.initial_attach(true).await;
-        } else {
-            self.attach_live(rev).await;
-        }
-    }
-
-    async fn initial_attach(&self, is_hibernated: bool) {
-        match self.base.client.state() {
-            HostConnectionState::Online { .. } => {}
-            HostConnectionState::Disconnected
-            | HostConnectionState::Connecting
-            | HostConnectionState::Reconnecting => {
-                // Wait for `StateChanged(Online)` instead of failing immediately with
-                // "host is not connected" during cold start or background resume.
-                return;
-            }
-            state @ (HostConnectionState::Offline
-            | HostConnectionState::Refused
-            | HostConnectionState::VersionMismatch { .. }
-            | HostConnectionState::Unreachable { .. }) => {
-                let _ = self.set_offline_error_if_empty(&state);
-                self.notify_immediate();
-
-                return;
-            }
-        }
-
-        if is_hibernated {
-            match self
-                .base
-                .client
-                .request(RemoteCommand::ChatGetCachedView {
-                    chat_id: self.base.chat_id.clone(),
-                    page_size: Some(INITIAL_PAGE_SIZE),
-                })
-                .await
-            {
-                Ok(val) => {
-                    if let Ok(snapshot) = serde_json::from_value::<ChatSnapshot>(val) {
-                        self.replace_replica(snapshot, Some(true));
-                    }
-                }
-                Err(err) => self.record_attach_error(err),
-            }
-
-            self.notify_immediate();
-
-            return;
-        }
-
-        self.attach_live(None).await;
-    }
-
-    async fn attach_live(&self, since_revision: Option<u64>) {
-        let res = self
-            .base
-            .client
-            .request(RemoteCommand::ChatAttach {
-                chat_id: self.base.chat_id.clone(),
-                since_revision,
-                page_size: Some(INITIAL_PAGE_SIZE),
-            })
-            .await;
-
-        match res {
-            Ok(val) => match serde_json::from_value::<RemoteAttachResult>(val) {
-                Ok(RemoteAttachResult::Snapshot { snapshot }) => {
-                    self.replace_replica(*snapshot, Some(false));
-                }
-                Ok(RemoteAttachResult::Catchup { patches, .. }) => {
-                    let mut gap = false;
-
-                    {
-                        let mut st = self.state.lock();
-
-                        if let Some(replica) = st.replica.as_mut() {
-                            let replica = Arc::make_mut(replica);
-
-                            for patch in &patches {
-                                if matches!(
-                                    replica.apply_patch(patch),
-                                    PatchApplyOutcome::RevisionGap { .. }
-                                ) {
-                                    gap = true;
-                                    break;
+                                (
+                                    Some(ChatSyncInput::LoadPageResponse {
+                                        req_id,
+                                        result: map_boxed_result(result),
+                                    }),
+                                    err,
+                                )
+                            }
+                            cmd @ RemoteCommand::ChatLoad { .. } => {
+                                match self.base.client.request(cmd).await {
+                                    Ok(_) => (
+                                        Some(ChatSyncInput::WakeResponse {
+                                            req_id,
+                                            result: SyncRpcResult::ok(()),
+                                        }),
+                                        None,
+                                    ),
+                                    Err(err) => (
+                                        Some(ChatSyncInput::WakeResponse {
+                                            req_id,
+                                            result: SyncRpcResult::err(sync_err_from_transport(
+                                                &err,
+                                            )),
+                                        }),
+                                        Some(MobileError::from(err)),
+                                    ),
                                 }
                             }
-                        } else {
-                            gap = true;
+                            other => {
+                                self.base.client.request(other).await?;
+                                (None, None)
+                            }
+                        };
+
+                        if let Some(next_input) = next_input {
+                            let follow_ups = self.engine.lock().step(next_input);
+                            queue.extend(follow_ups);
                         }
 
-                        st.is_hibernated_preview = false;
-                        st.is_loading = false;
-                        st.error_message = None;
-                    }
+                        if propagate_rpc_errors && let Some(err) = rpc_err {
+                            while let Some(remaining) = queue.pop_front() {
+                                self.apply_local_effect(remaining);
+                            }
 
-                    if gap {
-                        Box::pin(self.attach_live(None)).await;
-                        return;
+                            return Err(err);
+                        }
+                    }
+                    ChatSyncEffect::PromptSubmitAborted { message } => {
+                        return Err(MobileError::NotConnected { message });
+                    }
+                    other => {
+                        self.apply_local_effect(other);
                     }
                 }
-                Err(err) => {
-                    let mut st = self.state.lock();
-                    st.is_loading = false;
-                    st.error_message = Some(err.to_string());
-                }
-            },
-            Err(err) => self.record_attach_error(err),
-        }
+            }
 
-        self.notify_immediate();
-    }
-
-    fn replace_replica(&self, snapshot: ChatSnapshot, hibernated_preview: Option<bool>) {
-        let next_replica = Arc::new(ChatViewReplica::from_snapshot(snapshot));
-
-        let previous = {
-            let mut st = self.state.lock();
-            let prev = st.replica.replace(next_replica);
-            st.is_hibernated_preview = hibernated_preview.unwrap_or(st.is_hibernated_preview);
-            st.is_loading = false;
-            st.error_message = None;
-
-            prev
-        };
-
-        drop(previous);
-    }
-
-    fn set_offline_error_if_empty(&self, state: &HostConnectionState) -> bool {
-        let mut st = self.state.lock();
-
-        if st.replica.is_none() {
-            st.is_loading = false;
-            st.error_message = Some(connection_state_error_message(state));
-            true
-        } else {
-            false
-        }
-    }
-
-    fn record_attach_error(&self, err: RemoteTransportError) {
-        let current_state = self.base.client.state();
-        let mut st = self.state.lock();
-
-        if st.replica.is_none()
-            && matches!(err, RemoteTransportError::ChannelClosed(_))
-            && matches!(
-                current_state,
-                HostConnectionState::Disconnected
-                    | HostConnectionState::Connecting
-                    | HostConnectionState::Reconnecting
-            )
-        {
-            st.is_loading = true;
-            st.error_message = None;
-        } else {
-            st.is_loading = false;
-            st.error_message = Some(err.to_string());
-        }
+            Ok(sent_any_rpc)
+        })
     }
 
     fn mark_dirty(&self, coalesced: bool) {
@@ -551,17 +619,26 @@ impl ChatSessionHandle {
     }
 }
 
-fn connection_state_error_message(state: &HostConnectionState) -> String {
-    match state {
-        HostConnectionState::Offline => "Host is currently offline.".to_string(),
-        HostConnectionState::Refused => {
-            "This device was revoked on the host. Forget and pair again.".to_string()
-        }
-        HostConnectionState::VersionMismatch { host_major } => {
-            format!("Host uses incompatible protocol v{host_major}.")
-        }
-        HostConnectionState::Unreachable { message } => message.clone(),
-        _ => "Host is not connected.".to_string(),
+async fn flush_pending_cache_write(
+    cache: &Arc<DiskSnapshotCache>,
+    tokio: &TokioHandle,
+    pending: &Mutex<Option<PendingCacheWrite>>,
+) {
+    let next = pending.lock().take();
+
+    if let Some(write) = next {
+        cache
+            .save_chat_snapshot(tokio, write.host_id, write.chat_id, write.snapshot)
+            .await;
+    }
+}
+
+fn map_boxed_result<T>(result: SyncRpcResult<T>) -> SyncRpcResult<Box<T>> {
+    match result {
+        SyncRpcResult::Ok { data } => SyncRpcResult::Ok {
+            data: Box::new(data),
+        },
+        SyncRpcResult::Err { error } => SyncRpcResult::Err { error },
     }
 }
 
@@ -579,123 +656,27 @@ fn parse_prompt_extras(
 impl ChatSessionHandle {
     /// Returns the full render-ready JSON payload (slots + grouped rows + paging cursor).
     pub fn render_state_json(&self) -> String {
-        let (replica, is_hibernated_preview, is_loading, error_message) = {
-            let st = self.state.lock();
-
-            (
-                st.replica.clone(),
-                st.is_hibernated_preview,
-                st.is_loading,
-                st.error_message.clone(),
-            )
-        };
-
-        render_chat_payload_json(
-            self.base.chat_id.as_str(),
-            replica.as_deref(),
-            is_hibernated_preview,
-            is_loading,
-            error_message.as_deref(),
-        )
+        self.engine.lock().render_payload_json()
     }
 
     pub fn reload(&self) -> Result<(), MobileError> {
-        if !matches!(self.base.client.state(), HostConnectionState::Online { .. }) {
-            {
-                let mut st = self.state.lock();
-                if st.replica.is_none() {
-                    st.is_loading = true;
-                    st.error_message = None;
-                }
-            }
-
-            self.notify_immediate();
-            self.base.client.retry_now();
-
-            return Ok(());
-        }
-
-        self.base.tokio.block_on(self.attach_live(None));
-
+        let _ = self.drive_sync_input(ChatSyncInput::UserReload, false)?;
         Ok(())
     }
 
     pub fn wake_and_attach(&self) -> Result<(), MobileError> {
-        self.base.tokio.block_on(async {
-            let _ = self
-                .base
-                .client
-                .request(RemoteCommand::ChatLoad {
-                    chat_id: self.base.chat_id.clone(),
-                })
-                .await?;
-
-            self.attach_live(None).await;
-
-            Ok::<(), MobileError>(())
-        })
+        let _ = self.drive_sync_input(ChatSyncInput::UserWake, true)?;
+        Ok(())
     }
 
     pub fn load_older_page(&self) -> Result<bool, MobileError> {
-        if self
-            .loading_older_page
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Ok(false);
-        }
-
-        let _loading_guard = LoadingPageGuard(&self.loading_older_page);
-
-        let (request_epoch, expected_before_seq) = {
-            let st = self.state.lock();
-
-            let Some(replica) = &st.replica else {
-                return Ok(false);
-            };
-            if !replica.has_older_items() {
-                return Ok(false);
-            }
-
-            (replica.epoch(), replica.cursor().start_index)
-        };
-
-        let before_index = u32::try_from(expected_before_seq).unwrap_or(u32::MAX);
-
-        prepend_older_page_into(
-            &self.base,
-            RemoteCommand::ChatLoadPage {
-                chat_id: self.base.chat_id.clone(),
-                before_index,
-                page_size: Some(OLDER_PAGE_SIZE),
-            },
-            |page| {
-                let req = PagePrependRequest::from_snapshot(
-                    TranscriptStreamKey::Main(page.chat_id.clone()),
-                    request_epoch,
-                    expected_before_seq,
-                    page,
-                );
-
-                self.state.lock().replica.as_mut().map_or(
-                    PrependOutcome::Rejected(PrependRejectReason::StaleEpoch),
-                    |replica| Arc::make_mut(replica).prepend_older_page_checked(req),
-                )
-            },
-            || self.notify_immediate(),
-        )
+        let sent = self.drive_sync_input(ChatSyncInput::UserLoadOlder, true)?;
+        Ok(sent && self.engine.lock().last_page_inserted() > 0)
     }
 
     pub fn load_history_until_item(&self, item_id: String) -> Result<bool, MobileError> {
         for _ in 0..MAX_OUTLINE_JUMP_PAGES {
-            let found = {
-                let st = self.state.lock();
-                st.replica
-                    .as_ref()
-                    .is_some_and(|r| r.items().iter().any(|item| item.id().as_str() == item_id))
-            };
-
-            if found {
+            if self.engine.lock().contains_item(&item_id) {
                 return Ok(true);
             }
             if !self.load_older_page()? {
@@ -723,32 +704,17 @@ impl ChatSessionHandle {
     ) -> Result<(), MobileError> {
         let (attachments, references) = parse_prompt_extras(&attachments_json, &references_json);
 
-        self.base.tokio.block_on(async {
-            if self.state.lock().is_hibernated_preview {
-                let _ = self
-                    .base
-                    .client
-                    .request(RemoteCommand::ChatLoad {
-                        chat_id: self.base.chat_id.clone(),
-                    })
-                    .await?;
+        let _ = self.drive_sync_input(
+            ChatSyncInput::UserSubmitPrompt {
+                text,
+                attachments,
+                references,
+                intent: intent.into(),
+            },
+            true,
+        )?;
 
-                self.attach_live(None).await;
-            }
-
-            self.base
-                .client
-                .request(RemoteCommand::PromptSubmit {
-                    chat_id: self.base.chat_id.clone(),
-                    text,
-                    attachments,
-                    references,
-                    intent: intent.into(),
-                })
-                .await?;
-
-            Ok::<(), MobileError>(())
-        })
+        Ok(())
     }
 
     pub fn save_draft(
@@ -798,7 +764,7 @@ impl ChatSessionHandle {
 
         Ok(ChatSummaryRecord::from_summary(
             &summary,
-            &self.base.host_id,
+            self.base.host_id.as_str(),
         ))
     }
 
@@ -820,21 +786,15 @@ impl ChatSessionHandle {
     }
 
     pub fn detach(&self) {
+        let effects = self.engine.lock().step(ChatSyncInput::Close);
+
+        for effect in effects {
+            if let ChatSyncEffect::SendFireAndForget { command, .. } = effect {
+                self.base.spawn_fire_and_forget(*command);
+            }
+        }
+
         self.base.shutdown();
-
-        let client = self.base.client.clone();
-        let chat_id = self.base.chat_id.clone();
-
-        self.base.tokio.spawn(async move {
-            let _ = client
-                .request(RemoteCommand::QueueSetEditing {
-                    chat_id: chat_id.clone(),
-                    item_id: None,
-                })
-                .await;
-
-            let _ = client.request(RemoteCommand::ChatDetach { chat_id }).await;
-        });
     }
 }
 
@@ -855,31 +815,11 @@ forward_remote_cmds!(session ChatSessionHandle => {
     review_artifact(artifact_id: String, action: ArtifactAction) => ArtifactReview { artifact_id, action: action.into() };
 });
 
-struct SubagentState {
-    summary: Option<SubagentSummary>,
-    replica: Option<Arc<ChatViewReplica>>,
-    subagent_id: SubagentId,
-    is_loading: bool,
-    error_message: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SubagentRenderPayload<'a> {
-    subagent_id: &'a str,
-    summary: Option<&'a SubagentSummary>,
-    has_older: bool,
-    is_loading: bool,
-    error_message: Option<&'a str>,
-    rows: Vec<GroupedRow>,
-}
-
-/// Live handle to a v3 Subagent transcript stream.
+/// Live handle to a v3 Subagent transcript stream backed by [`SubagentSyncEngine`].
 #[derive(uniffi::Object)]
 pub struct SubagentSessionHandle {
     base: SessionBase,
-    state: Mutex<SubagentState>,
-    loading_older_page: AtomicBool,
+    engine: Mutex<SubagentSyncEngine>,
 }
 
 impl SubagentSessionHandle {
@@ -892,19 +832,22 @@ impl SubagentSessionHandle {
         events_rx: broadcast::Receiver<ClientHostEvent>,
         observer: Box<dyn StateObserver>,
     ) -> Arc<Self> {
+        let initial_conn_state = client.state();
         let (base, shutdown_rx) =
-            SessionBase::new(tokio.clone(), host_id, chat_id, client, observer);
+            SessionBase::new(tokio.clone(), host_id, chat_id.clone(), client, observer);
+
+        let mut engine = SubagentSyncEngine::new(MOBILE_PAGE_CONFIG);
+
+        let open_effects = engine.step(SubagentSyncInput::Open {
+            host_id: base.host_id.clone(),
+            chat_id,
+            subagent_id,
+            conn_state: initial_conn_state,
+        });
 
         let handle = Arc::new(Self {
             base,
-            state: Mutex::new(SubagentState {
-                summary: None,
-                replica: None,
-                subagent_id: subagent_id.clone(),
-                is_loading: true,
-                error_message: None,
-            }),
-            loading_older_page: AtomicBool::new(false),
+            engine: Mutex::new(engine),
         });
 
         spawn_session_event_loop(
@@ -912,152 +855,92 @@ impl SubagentSessionHandle {
             Arc::downgrade(&handle),
             shutdown_rx,
             events_rx,
-            move |h| async move { h.initial_attach(subagent_id).await },
-            |h, ev| async move { h.handle_host_event(ev).await },
+            move |h| async move {
+                h.dispatch_async_effects(open_effects);
+            },
+            |h, ev| async move {
+                h.handle_host_event(ev);
+            },
             |h| async move {
-                if matches!(h.base.client.state(), HostConnectionState::Online { .. }) {
-                    h.resync_snapshot().await;
-                }
+                let effects = h.engine.lock().step(SubagentSyncInput::EventBusLagged);
+                h.dispatch_async_effects(effects);
             },
         );
 
         handle
     }
 
-    async fn resync_snapshot(&self) {
-        let subagent_id = self.state.lock().subagent_id.clone();
-        self.initial_attach(subagent_id).await;
+    fn handle_host_event(self: &Arc<Self>, event: ClientHostEvent) {
+        let input = match event {
+            ClientHostEvent::StateChanged { host_id, state } if host_id == self.base.host_id => {
+                SubagentSyncInput::ConnectionStateChanged { state }
+            }
+            ClientHostEvent::RemoteEvent { host_id, event } if host_id == self.base.host_id => {
+                SubagentSyncInput::IncomingEvent { event }
+            }
+            _ => return,
+        };
+
+        let effects = self.engine.lock().step(input);
+        self.dispatch_async_effects(effects);
     }
 
-    async fn initial_attach(&self, subagent_id: SubagentId) {
-        let res = self
-            .base
-            .client
-            .request(RemoteCommand::SubagentAttach {
-                chat_id: self.base.chat_id.clone(),
-                subagent_id,
-                page_size: Some(INITIAL_PAGE_SIZE),
-            })
-            .await;
+    fn dispatch_async_effects(self: &Arc<Self>, effects: Vec<SubagentSyncEffect>) {
+        for effect in effects {
+            match effect {
+                SubagentSyncEffect::SendRpc {
+                    req_id,
+                    host_id: _,
+                    command,
+                } => {
+                    let weak = Arc::downgrade(self);
+                    let client = self.base.client.clone();
 
-        match res.and_then(|val| {
-            serde_json::from_value::<SubagentViewSnapshot>(val)
-                .map_err(|err| RemoteTransportError::Core(err.into()))
-        }) {
-            Ok(snap) => {
-                let next_replica = Arc::new(ChatViewReplica::from_subagent_snapshot(
-                    snap.subagent_id.clone(),
-                    snap.view,
-                ));
+                    self.base.tokio.spawn(async move {
+                        let input = match *command {
+                            cmd @ RemoteCommand::SubagentAttach { .. } => {
+                                let (result, _) = decode_sync_rpc::<SubagentViewSnapshot>(
+                                    client.request(cmd).await,
+                                );
 
-                let previous = {
-                    let mut st = self.state.lock();
-                    st.subagent_id = snap.subagent_id;
-                    st.summary = Some(snap.summary);
-                    let prev = st.replica.replace(next_replica);
-                    st.is_loading = false;
-                    st.error_message = None;
-
-                    prev
-                };
-
-                drop(previous);
-            }
-            Err(err) => {
-                let mut st = self.state.lock();
-                st.is_loading = false;
-                st.error_message = Some(err.to_string());
-            }
-        }
-
-        self.base.observer.changed();
-    }
-
-    async fn handle_host_event(&self, event: ClientHostEvent) {
-        match event {
-            ClientHostEvent::StateChanged { host_id, state }
-                if host_id.as_str() == self.base.host_id =>
-            {
-                if matches!(state, HostConnectionState::Online { .. }) {
-                    self.resync_snapshot().await;
-                }
-            }
-            ClientHostEvent::RemoteEvent { host_id, event }
-                if host_id.as_str() == self.base.host_id =>
-            {
-                match *event {
-                    RemoteEvent::SubagentPatch {
-                        chat_id,
-                        subagent_id,
-                        patch,
-                    } if chat_id == self.base.chat_id => {
-                        let outcome = {
-                            let mut st = self.state.lock();
-
-                            if st.subagent_id == subagent_id {
-                                st.replica
-                                    .as_mut()
-                                    .map(|replica| Arc::make_mut(replica).apply_patch(&patch))
-                            } else {
+                                Some(SubagentSyncInput::AttachResponse {
+                                    req_id,
+                                    result: map_boxed_result(result),
+                                })
+                            }
+                            cmd @ RemoteCommand::SubagentLoadPage { .. } => {
+                                let (result, _) =
+                                    decode_sync_rpc::<ChatSnapshot>(client.request(cmd).await);
+                                Some(SubagentSyncInput::LoadPageResponse {
+                                    req_id,
+                                    result: map_boxed_result(result),
+                                })
+                            }
+                            other => {
+                                let _ = client.request(other).await;
                                 None
                             }
                         };
 
-                        match outcome {
-                            Some(PatchApplyOutcome::Applied) => self.base.observer.changed(),
-                            Some(PatchApplyOutcome::RevisionGap { .. }) => {
-                                self.resync_snapshot().await;
-                            }
-                            Some(PatchApplyOutcome::StaleIgnored) | None => {}
-                        }
-                    }
-                    RemoteEvent::SubagentSummaryUpdated { chat_id, summary }
-                        if chat_id == self.base.chat_id =>
-                    {
-                        let changed = {
-                            let mut st = self.state.lock();
-
-                            if st.subagent_id == summary.subagent_id {
-                                st.summary = Some(*summary);
-                                true
-                            } else {
-                                false
-                            }
+                        let Some(input) = input else {
+                            return;
+                        };
+                        let Some(handle) = weak.upgrade() else {
+                            return;
                         };
 
-                        if changed {
-                            self.base.observer.changed();
-                        }
-                    }
-                    RemoteEvent::SubagentRebound {
-                        chat_id,
-                        old_id,
-                        new_id,
-                    } if chat_id == self.base.chat_id => {
-                        let changed = {
-                            let mut st = self.state.lock();
-
-                            if st.subagent_id == old_id {
-                                st.subagent_id = new_id.clone();
-
-                                if let Some(replica) = st.replica.as_mut() {
-                                    Arc::make_mut(replica).rebind_subagent(&old_id, new_id);
-                                }
-
-                                true
-                            } else {
-                                false
-                            }
-                        };
-
-                        if changed {
-                            self.base.observer.changed();
-                        }
-                    }
-                    _ => {}
+                        let next = handle.engine.lock().step(input);
+                        handle.dispatch_async_effects(next);
+                    });
                 }
+                SubagentSyncEffect::SendFireAndForget { command, .. } => {
+                    self.base.spawn_fire_and_forget(*command);
+                }
+                SubagentSyncEffect::EmitRenderState => {
+                    self.base.observer.changed();
+                }
+                SubagentSyncEffect::NotifyError { .. } => {}
             }
-            _ => {}
         }
     }
 }
@@ -1065,99 +948,51 @@ impl SubagentSessionHandle {
 #[uniffi::export]
 impl SubagentSessionHandle {
     pub fn render_state_json(&self) -> String {
-        let (subagent_id, summary, replica, is_loading, error_message) = {
-            let st = self.state.lock();
-
-            (
-                st.subagent_id.clone(),
-                st.summary.clone(),
-                st.replica.clone(),
-                st.is_loading,
-                st.error_message.clone(),
-            )
-        };
-
-        let (has_older, rows) = if let Some(replica) = replica.as_deref() {
-            (replica.has_older_items(), group_replica_rows(replica, None))
-        } else {
-            (false, Vec::new())
-        };
-
-        let payload = SubagentRenderPayload {
-            subagent_id: subagent_id.as_str(),
-            summary: summary.as_ref(),
-            has_older,
-            is_loading,
-            error_message: error_message.as_deref(),
-            rows,
-        };
-
-        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+        self.engine.lock().render_payload_json()
     }
 
     pub fn load_older_page(&self) -> Result<bool, MobileError> {
-        if self
-            .loading_older_page
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let effects = self.engine.lock().step(SubagentSyncInput::UserLoadOlder);
+
+        let rpc = effects.into_iter().find_map(|eff| match eff {
+            SubagentSyncEffect::SendRpc {
+                req_id, command, ..
+            } => Some((req_id, *command)),
+            _ => None,
+        });
+
+        let Some((req_id, command)) = rpc else {
             return Ok(false);
-        }
-
-        let _loading_guard = LoadingPageGuard(&self.loading_older_page);
-
-        let (sub_id, request_epoch, expected_before_seq) = {
-            let st = self.state.lock();
-
-            let Some(replica) = &st.replica else {
-                return Ok(false);
-            };
-            if !replica.has_older_items() {
-                return Ok(false);
-            }
-
-            (
-                st.subagent_id.clone(),
-                replica.epoch(),
-                replica.cursor().start_index,
-            )
         };
 
-        let before_index = u32::try_from(expected_before_seq).unwrap_or(u32::MAX);
-        let requested_sub_id = sub_id.clone();
+        let res = self.base.tokio.block_on(self.base.client.request(command));
+        let (sync_res, mobile_err) = decode_sync_rpc::<ChatSnapshot>(res);
 
-        prepend_older_page_into(
-            &self.base,
-            RemoteCommand::SubagentLoadPage {
-                chat_id: self.base.chat_id.clone(),
-                subagent_id: sub_id,
-                before_index,
-                page_size: Some(OLDER_PAGE_SIZE),
-            },
-            |page| {
-                let stream = TranscriptStreamKey::Subagent {
-                    chat_id: page.chat_id.clone(),
-                    subagent_id: requested_sub_id,
-                };
+        let follow_ups = self
+            .engine
+            .lock()
+            .step(SubagentSyncInput::LoadPageResponse {
+                req_id,
+                result: map_boxed_result(sync_res),
+            });
 
-                let req = PagePrependRequest::from_snapshot(
-                    stream,
-                    request_epoch,
-                    expected_before_seq,
-                    page,
-                );
+        for eff in follow_ups {
+            if matches!(eff, SubagentSyncEffect::EmitRenderState) {
+                self.base.observer.changed();
+            }
+        }
 
-                self.state.lock().replica.as_mut().map_or(
-                    PrependOutcome::Rejected(PrependRejectReason::StaleEpoch),
-                    |replica| Arc::make_mut(replica).prepend_older_page_checked(req),
-                )
-            },
-            || self.base.observer.changed(),
-        )
+        if let Some(err) = mobile_err {
+            return Err(err);
+        }
+
+        Ok(self.engine.lock().last_page_inserted() > 0)
     }
 
     pub fn stop(&self) -> Result<(), MobileError> {
-        let sub_id = self.state.lock().subagent_id.clone();
+        let Some(sub_id) = self.engine.lock().subagent_id().cloned() else {
+            return Ok(());
+        };
 
         self.base.send_unit(RemoteCommand::SubagentStop {
             chat_id: self.base.chat_id.clone(),
@@ -1166,21 +1001,24 @@ impl SubagentSessionHandle {
     }
 
     pub fn detach(&self) {
-        let sub_id = self.state.lock().subagent_id.clone();
+        let effects = self.engine.lock().step(SubagentSyncInput::Close);
 
-        self.base.detach_with(RemoteCommand::SubagentDetach {
-            chat_id: self.base.chat_id.clone(),
-            subagent_id: sub_id,
-        });
+        for effect in effects {
+            if let SubagentSyncEffect::SendFireAndForget { command, .. } = effect {
+                self.base.spawn_fire_and_forget(*command);
+            }
+        }
+
+        self.base.shutdown();
     }
 }
 
-/// Live handle to a v3 Background Task output stream.
+/// Live handle to a v3 Background Task output stream backed by [`BackgroundTaskSyncEngine`].
 #[derive(uniffi::Object)]
 pub struct BackgroundTaskHandle {
     base: SessionBase,
     task_id: BackgroundTaskId,
-    snapshot: Mutex<Option<Arc<BackgroundTaskOutputSnapshot>>>,
+    engine: Mutex<BackgroundTaskSyncEngine>,
 }
 
 impl BackgroundTaskHandle {
@@ -1193,13 +1031,23 @@ impl BackgroundTaskHandle {
         events_rx: broadcast::Receiver<ClientHostEvent>,
         observer: Box<dyn StateObserver>,
     ) -> Arc<Self> {
+        let initial_conn_state = client.state();
         let (base, shutdown_rx) =
-            SessionBase::new(tokio.clone(), host_id, chat_id, client, observer);
+            SessionBase::new(tokio.clone(), host_id, chat_id.clone(), client, observer);
+
+        let mut engine = BackgroundTaskSyncEngine::new();
+
+        let open_effects = engine.step(BackgroundTaskSyncInput::Open {
+            host_id: base.host_id.clone(),
+            chat_id,
+            task_id: task_id.clone(),
+            conn_state: initial_conn_state,
+        });
 
         let handle = Arc::new(Self {
             base,
             task_id,
-            snapshot: Mutex::new(None),
+            engine: Mutex::new(engine),
         });
 
         spawn_session_event_loop(
@@ -1207,88 +1055,128 @@ impl BackgroundTaskHandle {
             Arc::downgrade(&handle),
             shutdown_rx,
             events_rx,
-            |h| async move {
-                let _ = h.fetch_snapshot().await;
+            move |h| async move {
+                h.dispatch_async_effects(open_effects);
             },
-            |h, ev| async move { h.handle_host_event(ev) },
-            |_| async {},
+            |h, ev| async move {
+                h.handle_host_event(ev);
+            },
+            |h| async move {
+                let effects = h
+                    .engine
+                    .lock()
+                    .step(BackgroundTaskSyncInput::EventBusLagged);
+                h.dispatch_async_effects(effects);
+            },
         );
 
         handle
     }
 
-    fn handle_host_event(&self, event: ClientHostEvent) {
-        let ClientHostEvent::RemoteEvent { host_id, event } = event else {
-            return;
-        };
-        if host_id.as_str() != self.base.host_id {
-            return;
-        }
-
-        if let RemoteEvent::BackgroundTaskOutput { chat_id, delta } = *event
-            && chat_id == self.base.chat_id
-            && delta.task_id == self.task_id
-        {
-            {
-                let mut slot = self.snapshot.lock();
-
-                if let Some(existing) = slot.as_mut() {
-                    let existing = Arc::make_mut(existing);
-
-                    if let Some(summary) = delta.summary {
-                        existing.summary = summary;
-                    }
-
-                    if delta.replace == Some(true) {
-                        existing.chunks = delta.chunks;
-                    } else {
-                        existing.chunks.extend(delta.chunks);
-                    }
-
-                    if let Some(truncated) = delta.truncated {
-                        existing.truncated = truncated;
-                    }
-                    if let Some(streaming) = delta.streaming {
-                        existing.streaming = streaming;
-                    }
-                }
+    fn handle_host_event(self: &Arc<Self>, event: ClientHostEvent) {
+        let input = match event {
+            ClientHostEvent::StateChanged { host_id, state } if host_id == self.base.host_id => {
+                BackgroundTaskSyncInput::ConnectionStateChanged { state }
             }
+            ClientHostEvent::RemoteEvent { host_id, event } if host_id == self.base.host_id => {
+                BackgroundTaskSyncInput::IncomingEvent { event }
+            }
+            _ => return,
+        };
 
-            self.base.observer.changed();
-        }
+        let effects = self.engine.lock().step(input);
+        self.dispatch_async_effects(effects);
     }
 
-    async fn fetch_snapshot(&self) -> Result<(), MobileError> {
-        let val = self
-            .base
-            .client
-            .request(RemoteCommand::BackgroundTaskAttach {
-                chat_id: self.base.chat_id.clone(),
-                task_id: self.task_id.clone(),
-            })
-            .await?;
-        let snap: BackgroundTaskOutputSnapshot = decode_json(val)?;
-        let previous = self.snapshot.lock().replace(Arc::new(snap));
-        drop(previous);
-        self.base.observer.changed();
+    fn dispatch_async_effects(self: &Arc<Self>, effects: Vec<BackgroundTaskSyncEffect>) {
+        for effect in effects {
+            match effect {
+                BackgroundTaskSyncEffect::SendRpc {
+                    req_id,
+                    host_id: _,
+                    command,
+                } => {
+                    let weak = Arc::downgrade(self);
+                    let client = self.base.client.clone();
 
-        Ok(())
+                    self.base.tokio.spawn(async move {
+                        let (result, _) = decode_sync_rpc::<BackgroundTaskOutputSnapshot>(
+                            client.request(*command).await,
+                        );
+
+                        let Some(handle) = weak.upgrade() else {
+                            return;
+                        };
+
+                        let next =
+                            handle
+                                .engine
+                                .lock()
+                                .step(BackgroundTaskSyncInput::AttachResponse {
+                                    req_id,
+                                    result: map_boxed_result(result),
+                                });
+                        handle.dispatch_async_effects(next);
+                    });
+                }
+                BackgroundTaskSyncEffect::SendFireAndForget { command, .. } => {
+                    self.base.spawn_fire_and_forget(*command);
+                }
+                BackgroundTaskSyncEffect::EmitRenderState => {
+                    self.base.observer.changed();
+                }
+            }
+        }
     }
 }
 
 #[uniffi::export]
 impl BackgroundTaskHandle {
     pub fn snapshot_json(&self) -> String {
-        let snapshot = self.snapshot.lock().clone();
-
-        match snapshot.as_deref() {
-            Some(snap) => serde_json::to_string(snap).unwrap_or_else(|_| "{}".to_string()),
-            None => "{}".to_string(),
-        }
+        self.engine.lock().snapshot_json()
     }
 
     pub fn refresh(&self) -> Result<(), MobileError> {
-        self.base.tokio.block_on(self.fetch_snapshot())
+        let effects = self
+            .engine
+            .lock()
+            .step(BackgroundTaskSyncInput::UserRefresh);
+
+        let rpc = effects.into_iter().find_map(|eff| match eff {
+            BackgroundTaskSyncEffect::SendRpc {
+                req_id, command, ..
+            } => Some((req_id, *command)),
+            _ => None,
+        });
+
+        let Some((req_id, command)) = rpc else {
+            return Err(MobileError::NotConnected {
+                message: "Host is not connected.".to_string(),
+            });
+        };
+
+        let res = self.base.tokio.block_on(self.base.client.request(command));
+        let (sync_res, mobile_err) = decode_sync_rpc::<BackgroundTaskOutputSnapshot>(res);
+
+        let follow_ups = self
+            .engine
+            .lock()
+            .step(BackgroundTaskSyncInput::AttachResponse {
+                req_id,
+                result: map_boxed_result(sync_res),
+            });
+
+        for eff in follow_ups {
+            if matches!(eff, BackgroundTaskSyncEffect::EmitRenderState) {
+                self.base.observer.changed();
+            }
+        }
+
+        if let Some(err) = mobile_err {
+            return Err(err);
+        }
+
+        Ok(())
     }
 
     pub fn stop(&self) -> Result<(), MobileError> {
@@ -1299,10 +1187,15 @@ impl BackgroundTaskHandle {
     }
 
     pub fn detach(&self) {
-        self.base.detach_with(RemoteCommand::BackgroundTaskDetach {
-            chat_id: self.base.chat_id.clone(),
-            task_id: self.task_id.clone(),
-        });
+        let effects = self.engine.lock().step(BackgroundTaskSyncInput::Close);
+
+        for effect in effects {
+            if let BackgroundTaskSyncEffect::SendFireAndForget { command, .. } = effect {
+                self.base.spawn_fire_and_forget(*command);
+            }
+        }
+
+        self.base.shutdown();
     }
 }
 
