@@ -24,6 +24,7 @@ import {
   type WebGroupedRow,
   isBackgroundTaskActive,
 } from "../protocol/types";
+import { sanitizeExternalHttpUrl } from "../protocol/urlSafety";
 import { useAppStore } from "../state/appStore";
 import { BlobImage } from "./BlobImage";
 
@@ -197,11 +198,18 @@ export function TranscriptRow({
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
-                a: ({ href, children }) => (
-                  <a href={href} target="_blank" rel="noopener noreferrer">
-                    {children}
-                  </a>
-                ),
+                a: ({ href, children }) => {
+                  const safeHref = href ? sanitizeExternalHttpUrl(href) : null;
+                  if (!safeHref) {
+                    return <span title="Blocked non-HTTP(S) link">{children}</span>;
+                  }
+
+                  return (
+                    <a href={safeHref} target="_blank" rel="noopener noreferrer">
+                      {children}
+                    </a>
+                  );
+                },
               }}
             >
               {row.item.text}

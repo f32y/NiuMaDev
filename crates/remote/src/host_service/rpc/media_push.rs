@@ -7,6 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use gpui_tokio::run_blocking;
 use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
+use nmd_html_render::inject_csp_meta_into_html;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
     RemoteBlobPutResult, RemoteError, RemoteErrorCode, RemotePushRegistration,
@@ -104,10 +105,12 @@ impl RemoteHostService {
             })?
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "HTML render not found"))?;
 
+        let secured_html = inject_csp_meta_into_html(&stored.html);
+
         self.spawn_binary_download(
             channel,
             "text/html; charset=utf-8".to_string(),
-            stored.html.into_bytes(),
+            secured_html.into_bytes(),
         )
     }
 

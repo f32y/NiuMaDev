@@ -17,6 +17,9 @@ describe("sanitizeExternalHttpUrl", () => {
     expect(sanitizeExternalHttpUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
     expect(sanitizeExternalHttpUrl("file:///etc/passwd")).toBeNull();
     expect(sanitizeExternalHttpUrl("vbscript:msgbox(1)")).toBeNull();
+    expect(sanitizeExternalHttpUrl("tel:+15551234567")).toBeNull();
+    expect(sanitizeExternalHttpUrl("https://example.com/with space")).toBeNull();
+    expect(sanitizeExternalHttpUrl("https://")).toBeNull();
     expect(sanitizeExternalHttpUrl("not a url")).toBeNull();
   });
 });

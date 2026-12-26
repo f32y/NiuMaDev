@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { initSync, openSealedPushJson } from "../wasm/nmd_web_core";
 import {
+  MAX_SEALED_PUSH_BYTES,
   bytesToStandardBase64,
   openSealedPushPayload,
   sealPushPayloadForTest,
@@ -41,5 +42,9 @@ describe("pushCrypto ChaCha20-Poly1305 interop with Rust WASM", () => {
 
     // 3. Wrong host AAD must fail authentication
     expect(() => openSealedPushPayload(key, "fedcba9876543210", sealed)).toThrow();
+
+    // 4. Oversized payloads above 3072 bytes must be rejected before decoding
+    expect(MAX_SEALED_PUSH_BYTES).toBe(3072);
+    expect(() => openSealedPushPayload(key, payload.host, "A".repeat(3073))).toThrow();
   });
 });

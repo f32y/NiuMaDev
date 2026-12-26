@@ -13,4 +13,5 @@ pub mod macros;
 pub mod path;
 pub mod text;
 pub mod time;
+pub mod url;
 pub mod utils;

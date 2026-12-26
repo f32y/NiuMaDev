@@ -3,9 +3,9 @@
 
 use nmd_base::id::ChatId;
 use nmd_base::path::{
-    is_local_absolute_path, is_windows_drive_path, normalize_local_path,
-    parse_file_uri_to_local_path, starts_with_ignore_ascii_case,
+    is_local_absolute_path, join_lexical_path, normalize_local_path, parse_file_uri_to_local_path,
 };
+use nmd_base::url::{has_non_drive_uri_scheme, is_allowed_external_url};
 
 use super::prompt_submission::PromptSurface;
 use super::{ToastMessage, ToastSpec, ToastToneSpec};
@@ -130,8 +130,12 @@ pub fn plan_open_target(
         });
     }
 
-    if !reveal && is_external_url(trimmed) {
+    if !reveal && is_allowed_external_url(trimmed) {
         return Some(OpenTargetPlan::ExternalUrl(trimmed.to_string()));
+    }
+
+    if has_non_drive_uri_scheme(trimmed) {
+        return None;
     }
 
     let normalized = normalize_local_path(trimmed);
@@ -190,37 +194,6 @@ pub fn plan_cancel_turn_target(
     }
 
     None
-}
-
-fn is_external_url(raw: &str) -> bool {
-    starts_with_ignore_ascii_case(raw, "http://")
-        || starts_with_ignore_ascii_case(raw, "https://")
-        || starts_with_ignore_ascii_case(raw, "mailto:")
-        || starts_with_ignore_ascii_case(raw, "tel:")
-}
-
-fn join_lexical_path(base: &str, relative: &str) -> String {
-    let norm_base = normalize_local_path(base);
-    let clean_rel = relative
-        .strip_prefix("./")
-        .or_else(|| relative.strip_prefix(".\\"))
-        .unwrap_or(relative);
-
-    let use_backslash = is_windows_drive_path(&norm_base) && norm_base.contains('\\');
-    let sep = if use_backslash { '\\' } else { '/' };
-    let trimmed_base = norm_base.trim_end_matches(['/', '\\']);
-
-    if trimmed_base.is_empty() {
-        return format!("{sep}{clean_rel}");
-    }
-
-    let adjusted_rel = if use_backslash {
-        clean_rel.replace('/', "\\")
-    } else {
-        clean_rel.replace('\\', "/")
-    };
-
-    format!("{trimmed_base}{sep}{adjusted_rel}")
 }
 
 #[cfg(test)]
@@ -334,6 +307,36 @@ mod tests {
             })
         );
         assert_eq!(plan_open_target("   ", false, Some("/repo"), None), None);
+    }
+
+    #[test]
+    fn plan_open_target_rejects_disallowed_uri_schemes_and_reveal_on_urls() {
+        for blocked in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file://remote.example/share/secret.txt",
+            "shortcuts://run-shortcut?name=evil",
+            "http://",
+            "https://example.com/has space",
+        ] {
+            assert_eq!(
+                plan_open_target(blocked, false, Some("/repo"), Some("/ws")),
+                None,
+                "should reject {blocked:?}"
+            );
+        }
+
+        assert_eq!(
+            plan_open_target("https://example.com/docs", true, Some("/repo"), None),
+            None
+        );
+        assert_eq!(
+            plan_open_target("mailto:dev@example.com", false, Some("/repo"), None),
+            Some(OpenTargetPlan::ExternalUrl(
+                "mailto:dev@example.com".to_string()
+            ))
+        );
     }
 
     #[test]

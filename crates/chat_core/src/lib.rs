@@ -24,6 +24,11 @@ pub use self::preview::{
     OUTLINE_PREVIEW_MAX_CHARS, build_conversation_outline_entries, format_assistant_reply_preview,
     format_user_message_preview, truncate_preview_text,
 };
+pub use self::question_form::{
+    OTHER_OPTION_SENTINEL, QuestionFieldError, QuestionFieldInput, QuestionFieldValidationResult,
+    QuestionFormState, QuestionFormValidation, build_question_answers, default_field_input,
+    parse_boolean_option_id, parse_boolean_string, validate_question_field,
+};
 pub use self::transcript::{
     extract_focus_label, extract_focus_label_from_value, extract_thought_headline,
     is_inline_sigil_boundary, is_internal_progress_tool, normalize_focus_label_text,
@@ -35,4 +40,5 @@ pub mod draft;
 pub mod history;
 pub mod interactions;
 pub mod preview;
+pub mod question_form;
 pub mod transcript;

@@ -9,12 +9,22 @@ import {
   WasmDeviceKey,
   WasmHostCatalogSyncEngine,
   WasmSubagentSyncEngine,
+  buildQuestionAnswersJson,
   computeToolDiffJson,
   decodeBase64Url32,
+  decryptPushPayloadJson,
+  htmlRenderDocumentCsp,
   initSync,
+  isClientMcpApprovalOptionId,
   orderRelayUrlsJson,
   parsePairingUri,
+  questionFormDefaultsJson,
+  questionOtherOptionSentinel,
+  sanitizeExternalHttpUrl,
+  sealPushPayloadJson,
   sha256Hex,
+  validateQuestionAnswersJson,
+  wrapHtmlRenderDocument,
 } from "./loader";
 
 function toBase64Url(stdBase64: string): string {
@@ -262,5 +272,102 @@ describe("nmd_web_core WASM module", () => {
       ),
     ) as string[];
     expect(ordered).toEqual(["https://b.test", "https://a.test"]);
+  });
+
+  it("exports URL sanitizer, HTML CSP wrapper, sealed push helpers, and QuestionForm validation", () => {
+    expect(sanitizeExternalHttpUrl("  HTTPS://nmd.f32.io/path?a=1 ")).toBe(
+      "https://nmd.f32.io/path?a=1",
+    );
+    expect(sanitizeExternalHttpUrl("javascript:alert(1)")).toBeUndefined();
+    expect(sanitizeExternalHttpUrl("https://example.com/a b")).toBeUndefined();
+
+    expect(htmlRenderDocumentCsp()).toContain("connect-src 'none'");
+    const wrapped = wrapHtmlRenderDocument("<html><head><title>X</title></head><body>Hi</body></html>");
+    expect(wrapped).toContain('http-equiv="Content-Security-Policy"');
+    expect(wrapped).toContain("connect-src 'none'");
+    expect(wrapHtmlRenderDocument(wrapped)).toBe(wrapped);
+
+    const keyB64 = Buffer.from(new Uint8Array(32).fill(9)).toString("base64");
+    const pushPayload = {
+      v: 3,
+      host: "0123456789abcdef",
+      chatId: "chat-99",
+      pushType: "turn_finished",
+      title: "Done",
+      body: "Complete",
+      at: 1750000000000,
+    };
+    const sealed = sealPushPayloadJson(JSON.stringify(pushPayload), keyB64);
+    expect(JSON.parse(decryptPushPayloadJson(sealed, keyB64, pushPayload.host))).toEqual(
+      pushPayload,
+    );
+
+    const sentinel = questionOtherOptionSentinel();
+    expect(sentinel).toBe("__nmd_other__");
+    expect(isClientMcpApprovalOptionId("__nmd_mcp_allow_session")).toBe(true);
+    expect(isClientMcpApprovalOptionId("__nmd_mcp_allow_always")).toBe(true);
+    expect(isClientMcpApprovalOptionId("allow_once")).toBe(false);
+
+    const questions = [
+      {
+        id: "choice",
+        prompt: "Pick one",
+        inputType: "single_select",
+        options: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+        required: true,
+        allowOther: true,
+        minLength: 3,
+        defaultValue: "a",
+      },
+      {
+        id: "count",
+        prompt: "How many?",
+        inputType: "integer",
+        options: [],
+        required: true,
+        allowOther: false,
+      },
+    ];
+    const qJson = JSON.stringify(questions);
+    const defaults = JSON.parse(questionFormDefaultsJson(qJson)) as {
+      fields: Record<string, unknown>;
+    };
+    expect(defaults.fields.choice).toEqual({
+      kind: "single_select",
+      selected: "a",
+      otherText: "",
+    });
+
+    const staleOtherState = {
+      fields: {
+        choice: { kind: "single_select", selected: "a", otherText: "stale custom" },
+        count: { kind: "integer", value: "3.5" },
+      },
+    };
+    const invalidReport = JSON.parse(
+      validateQuestionAnswersJson(qJson, JSON.stringify(staleOtherState)),
+    ) as {
+      allValid: boolean;
+      fields: Record<string, { valid: boolean; error?: { code: string } }>;
+    };
+    expect(invalidReport.allValid).toBe(false);
+    expect(invalidReport.fields.choice.valid).toBe(true);
+    expect(invalidReport.fields.count.error?.code).toBe("invalid_integer");
+
+    const builtStale = JSON.parse(
+      buildQuestionAnswersJson(
+        qJson,
+        JSON.stringify({
+          fields: {
+            choice: { kind: "single_select", selected: "a", otherText: "stale custom" },
+            count: { kind: "integer", value: "7" },
+          },
+        }),
+      ),
+    ) as Record<string, unknown>;
+    expect(builtStale).toEqual({ choice: "a", count: 7 });
   });
 });

@@ -7,6 +7,7 @@ use memchr::memchr;
 use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{HtmlRenderId, is_valid_sha256_hex};
 use nmd_base::path::{starts_with_ignore_ascii_case, strip_ascii_prefix};
+use nmd_base::url::sanitize_external_http_url;
 use nmd_protocol::chat::{HTML_RENDER_MAX_TITLE_LENGTH, clamp_html_render_height_f64};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,24 @@ pub const HTML_RENDER_FONT_CDN_ORIGINS: &[&str] = &[
     "https://fonts.googleapis.com",
     "https://fonts.gstatic.com",
 ];
+
+/// Core CSP directives valid inside both HTTP headers and `<meta http-equiv="Content-Security-Policy">` tags.
+pub const HTML_RENDER_META_CSP: &str = concat!(
+    "default-src 'none'; ",
+    "script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; ",
+    "style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com; ",
+    "font-src data: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com https://fonts.gstatic.com; ",
+    "img-src data: blob:; ",
+    "connect-src 'none'; ",
+    "frame-src 'none'; ",
+    "child-src 'none'; ",
+    "worker-src 'none'; ",
+    "object-src 'none'; ",
+    "media-src 'none'; ",
+    "manifest-src 'none'; ",
+    "form-action 'none'; ",
+    "base-uri 'none'"
+);
 
 /// HTTP response CSP enforced on `nmd-html://render/<sha256>` documents.
 ///
@@ -372,31 +391,14 @@ pub fn parse_html_bridge_message(data: &Value) -> Option<HtmlBridgeMessage> {
                 .then_some(HtmlBridgeMessage::SizeChanged { height })
         }
         OPEN_LINK_METHOD | LEGACY_OPEN_LINK_METHOD => {
-            let raw_url = params.get("url").and_then(Value::as_str)?.trim();
+            let raw_url = params.get("url").and_then(Value::as_str)?;
+            let safe_url = sanitize_external_http_url(raw_url)?;
 
-            if raw_url.is_empty()
-                || raw_url.len() > MAX_LINK_URL_LENGTH
-                || raw_url
-                    .bytes()
-                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-            {
-                return None;
-            }
-            if !(starts_with_ignore_ascii_case(raw_url, "http://")
-                || starts_with_ignore_ascii_case(raw_url, "https://"))
-            {
+            if safe_url.len() > MAX_LINK_URL_LENGTH {
                 return None;
             }
 
-            let after_scheme = raw_url.split_once("://")?.1;
-
-            if after_scheme.is_empty() || after_scheme.starts_with('/') {
-                return None;
-            }
-
-            Some(HtmlBridgeMessage::OpenLink {
-                url: raw_url.to_string(),
-            })
+            Some(HtmlBridgeMessage::OpenLink { url: safe_url })
         }
         OPEN_IMAGE_METHOD | LEGACY_OPEN_IMAGE_METHOD => {
             let clicked = normalize_safe_raster_image(
@@ -820,6 +822,22 @@ fn match_viewport_height_token(text: &str, start: usize) -> Option<(usize, &str)
     Some((i, &text[start..i]))
 }
 
+/// Idempotently injects `<meta http-equiv="Content-Security-Policy" content="...">` into `<head>`
+/// (or wraps the document in `<head>`) so inline `srcDoc` / `loadHTMLString` viewers enforce the
+/// exact same egress and CDN policy as desktop custom-scheme HTTP headers.
+pub fn inject_csp_meta_into_html(html: &str) -> String {
+    let scan = blank_non_markup(html);
+
+    if has_canonical_csp_meta(&scan) {
+        return html.to_string();
+    }
+
+    let meta_tag =
+        format!(r#"<meta http-equiv="Content-Security-Policy" content="{HTML_RENDER_META_CSP}">"#);
+
+    insert_into_document_head(html, &scan, &meta_tag)
+}
+
 /// Injects theme CSS variables and the host communication bootstrap at the start of `<head>`
 /// so initial paint matches the viewer's color scheme before any author scripts run.
 ///
@@ -833,21 +851,25 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
     let scan = blank_non_markup(html);
     let markup = build_bootstrap_markup(&scan);
 
-    if let Some(head_close) = find_opening_tag_close(&scan, "head") {
+    insert_into_document_head(html, &scan, &markup)
+}
+
+fn insert_into_document_head(html: &str, scan: &str, markup: &str) -> String {
+    if let Some(head_close) = find_opening_tag_close(scan, "head") {
         let at = (head_close + 1).min(html.len());
         let mut out = String::with_capacity(html.len() + markup.len());
         out.push_str(&html[..at]);
-        out.push_str(&markup);
+        out.push_str(markup);
         out.push_str(&html[at..]);
         return out;
     }
 
-    if let Some(html_close) = find_opening_tag_close(&scan, "html") {
+    if let Some(html_close) = find_opening_tag_close(scan, "html") {
         let at = (html_close + 1).min(html.len());
         let mut out = String::with_capacity(html.len() + markup.len() + 13);
         out.push_str(&html[..at]);
         out.push_str("<head>");
-        out.push_str(&markup);
+        out.push_str(markup);
         out.push_str("</head>");
         out.push_str(&html[at..]);
 
@@ -858,7 +880,7 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
         let mut out = String::with_capacity(html.len() + markup.len() + 13);
         out.push_str(&html[..doctype_end]);
         out.push_str("<head>");
-        out.push_str(&markup);
+        out.push_str(markup);
         out.push_str("</head>");
         out.push_str(&html[doctype_end..]);
 
@@ -867,11 +889,20 @@ pub fn inject_html_render_bootstrap(html: &str) -> String {
 
     let mut out = String::with_capacity(html.len() + markup.len() + 28);
     out.push_str("<!doctype html><head>");
-    out.push_str(&markup);
+    out.push_str(markup);
     out.push_str("</head>");
     out.push_str(html);
 
     out
+}
+
+fn has_canonical_csp_meta(scan: &str) -> bool {
+    HtmlScanner::new(scan, false).any(|token| {
+        matches!(token, HtmlToken::OpenTag { name, attrs, .. }
+            if name.eq_ignore_ascii_case("meta")
+                && has_attr_value(attrs, "http-equiv", "Content-Security-Policy")
+                && has_attr_value(attrs, "content", HTML_RENDER_META_CSP))
+    })
 }
 
 fn has_bootstrap_style_tag(html: &str) -> bool {
@@ -1683,6 +1714,34 @@ mod tests {
 
         // Idempotent when called a second time.
         assert_eq!(inject_html_render_bootstrap(&injected), injected);
+    }
+
+    #[test]
+    fn injects_canonical_csp_meta_idempotently_and_resists_spoofed_csp() {
+        let html = concat!(
+            "<!-- <head><meta http-equiv=\"Content-Security-Policy\" content=\"",
+            "default-src 'none'\"></head> -->",
+            "<!doctype html><html><head>",
+            r#"<meta http-equiv="Content-Security-Policy" content="default-src *">"#,
+            "<title>Demo</title></head><body><p>Hi</p></body></html>"
+        );
+        let wrapped = inject_csp_meta_into_html(html);
+        let expected_tag = format!(
+            r#"<meta http-equiv="Content-Security-Policy" content="{HTML_RENDER_META_CSP}">"#
+        );
+
+        assert!(wrapped.contains(&format!("<head>{expected_tag}")));
+        assert_eq!(inject_csp_meta_into_html(&wrapped), wrapped);
+
+        let fragment = "<div>Hello</div>";
+        let wrapped_fragment = inject_csp_meta_into_html(fragment);
+        assert!(
+            wrapped_fragment.starts_with(&format!("<!doctype html><head>{expected_tag}</head>"))
+        );
+        assert_eq!(
+            inject_csp_meta_into_html(&wrapped_fragment),
+            wrapped_fragment
+        );
     }
 
     #[test]

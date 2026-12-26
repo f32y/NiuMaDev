@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { type Locale, detectDefaultLocale } from "../i18n";
 import {
+  ALL_REMOTE_PUSH_KINDS,
   type BackgroundTaskOutputSnapshot,
   type BlobRef,
   type ChatRenderPayload,
@@ -15,16 +16,11 @@ import {
   type RemoteFeedEntry,
   type RemoteHostInfo,
   type RemoteProviderSummary,
+  type RemotePushType,
   type RemoteWorkspaceSummary,
   type SubagentSummary,
   type ToolDiff,
 } from "../protocol/types";
-import {
-  ALL_REMOTE_PUSH_KINDS,
-  type RemotePushType,
-  sealPushPayloadForTest,
-  standardBase64ToBytes,
-} from "../storage/pushCrypto";
 import { deleteHostPushKey, getOrCreateHostPushKeyB64 } from "../storage/pushVault";
 import {
   loadCachedChatSnapshot,
@@ -54,6 +50,7 @@ import {
   WasmHostCatalogSyncEngine,
   WasmSubagentSyncEngine,
   ensureWasmReady,
+  sealPushPayloadJson,
 } from "../wasm/loader";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -1576,11 +1573,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ webPushBusy: true });
 
     try {
+      await ensureWasmReady();
       const { subscription: sub, relayUrl: pushRelayUrl } =
         await ensureBrowserPushSubscriptionForRelay(host.relay);
       const tokenJson = serializePushSubscription(sub);
       const keyB64 = await getOrCreateHostPushKeyB64(host.hostId);
-      const keyBytes = standardBase64ToBytes(keyB64);
 
       const client = remoteManager.getClient(host.hostId);
       if (client && client.getState().status === "online") {
@@ -1599,10 +1596,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         logDiagnostic("warn", "webpush", `Host ${host.hostName} not online during test push`);
       }
 
-      const nonce = crypto.getRandomValues(new Uint8Array(12));
-      const sealed = sealPushPayloadForTest(
-        keyBytes,
-        {
+      const sealed = sealPushPayloadJson(
+        JSON.stringify({
           v: 3,
           host: host.hostId,
           chatId: get().selectedChat?.chatId ?? "test",
@@ -1610,8 +1605,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           title: `${host.hostName} · 测试推送`,
           body: "端到端加密 Web Push 通道工作正常！",
           at: Date.now(),
-        },
-        nonce,
+        }),
+        keyB64,
       );
 
       const endpoint = buildWebPushRelayEndpoint(pushRelayUrl);

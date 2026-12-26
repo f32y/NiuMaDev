@@ -583,19 +583,34 @@ private struct SandboxedHTMLWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    private func injectSandboxCSP(into rawHtml: String) -> String {
-        let cspTag = """
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0">
-        """
+    private static let canonicalMetaCsp = "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com; font-src data: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com https://fonts.gstatic.com; img-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; media-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'"
 
-        if let headRange = rawHtml.range(of: "<head>", options: .caseInsensitive) {
+    private func injectSandboxCSP(into rawHtml: String) -> String {
+        let cspMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Self.canonicalMetaCsp)\">"
+        let needsCsp = !rawHtml.contains(cspMeta)
+        let needsViewport = rawHtml.range(of: "name=\"viewport\"", options: .caseInsensitive) == nil
+            && rawHtml.range(of: "name='viewport'", options: .caseInsensitive) == nil
+
+        var injected = ""
+
+        if needsCsp {
+            injected += cspMeta
+        }
+        if needsViewport {
+            injected += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=3.0\">"
+        }
+
+        if injected.isEmpty {
+            return rawHtml
+        }
+
+        if let headRange = rawHtml.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
             var copy = rawHtml
-            copy.insert(contentsOf: cspTag, at: headRange.upperBound)
+            copy.insert(contentsOf: injected, at: headRange.upperBound)
             return copy
         }
 
-        return "<!doctype html><html><head>\(cspTag)</head><body>\(rawHtml)</body></html>"
+        return "<!doctype html><html><head>\(injected)</head><body>\(rawHtml)</body></html>"
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {

@@ -6,12 +6,16 @@ use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window,
 };
+use nmd_chat_core::question_form::{
+    OTHER_OPTION_SENTINEL as CORE_OTHER_OPTION_SENTINEL, QuestionFieldError, QuestionFieldInput,
+    QuestionFormState, default_field_input,
+    parse_boolean_option_id as core_parse_boolean_option_id, validate_question_field,
+};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
 use nmd_ui::{SubmitShortcut, TextAreaView, TextInputEvent, TextInputView};
-use serde_json::{Number, Value};
+use serde_json::Value;
 
-use super::OTHER_OPTION_SENTINEL;
 use crate::MarkdownBlock;
 
 /// Events forwarded from embedded inputs inside `QuestionDraftState` to `ComposerView`.
@@ -40,22 +44,6 @@ impl QuestionFieldValidation {
             valid: !required,
             answered: false,
             error: None,
-        }
-    }
-
-    fn answered_ok() -> Self {
-        Self {
-            valid: true,
-            answered: true,
-            error: None,
-        }
-    }
-
-    fn answered_err(error: SharedString) -> Self {
-        Self {
-            valid: false,
-            answered: true,
-            error: Some(error),
         }
     }
 }
@@ -116,41 +104,31 @@ impl QuestionDraftState {
         let focus_handle = cx.focus_handle();
 
         for field in &prompt.questions {
-            let draft = match field.input_type {
-                QuestionFieldType::SingleSelect => QuestionFieldDraft::SingleSelect {
-                    selected: field
-                        .default_value
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string),
+            let draft = match default_field_input(field) {
+                QuestionFieldInput::SingleSelect { selected, .. } => {
+                    QuestionFieldDraft::SingleSelect {
+                        selected,
+                        other_input: build_other_input(
+                            field,
+                            &on_input_event,
+                            &mut subscriptions,
+                            cx,
+                        ),
+                    }
+                }
+                QuestionFieldInput::MultiSelect {
+                    selected,
+                    use_other,
+                    ..
+                } => QuestionFieldDraft::MultiSelect {
+                    selected: selected.into_iter().collect(),
+                    use_other,
                     other_input: build_other_input(field, &on_input_event, &mut subscriptions, cx),
                 },
-                QuestionFieldType::MultiSelect => QuestionFieldDraft::MultiSelect {
-                    selected: field
-                        .default_value
-                        .as_deref()
-                        .map(|d| {
-                            d.split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    use_other: false,
-                    other_input: build_other_input(field, &on_input_event, &mut subscriptions, cx),
-                },
-                QuestionFieldType::Boolean => QuestionFieldDraft::Boolean(
-                    field
-                        .default_value
-                        .as_deref()
-                        .map(str::trim)
-                        .and_then(parse_boolean_string),
-                ),
-                QuestionFieldType::Text
-                | QuestionFieldType::Number
-                | QuestionFieldType::Integer => {
+                QuestionFieldInput::Boolean { value } => QuestionFieldDraft::Boolean(value),
+                QuestionFieldInput::Text { value }
+                | QuestionFieldInput::Number { value }
+                | QuestionFieldInput::Integer { value } => {
                     let placeholder = field
                         .other_placeholder
                         .as_deref()
@@ -161,8 +139,6 @@ impl QuestionDraftState {
                             _ => tr!(cx, "prompt.number_placeholder"),
                         });
 
-                    let default_val = field.default_value.clone().unwrap_or_default();
-
                     if field.input_type == QuestionFieldType::Text {
                         let input = cx.new(|cx| {
                             let v = TextAreaView::new(cx)
@@ -171,11 +147,7 @@ impl QuestionDraftState {
                                 .submit_shortcut(SubmitShortcut::Enter)
                                 .placeholder(placeholder);
 
-                            if default_val.is_empty() {
-                                v
-                            } else {
-                                v.value(default_val)
-                            }
+                            if value.is_empty() { v } else { v.value(value) }
                         });
 
                         subscriptions.push(subscribe_question_input(
@@ -192,11 +164,7 @@ impl QuestionDraftState {
                                 .rounded_rect()
                                 .placeholder(placeholder);
 
-                            if default_val.is_empty() {
-                                v
-                            } else {
-                                v.value(default_val)
-                            }
+                            if value.is_empty() { v } else { v.value(value) }
                         });
 
                         subscriptions.push(subscribe_question_input(
@@ -360,7 +328,7 @@ impl QuestionDraftState {
             Some(QuestionFieldDraft::SingleSelect {
                 selected: Some(sel),
                 other_input: Some(input),
-            }) if sel == OTHER_OPTION_SENTINEL => input.focus_handle(cx),
+            }) if sel == CORE_OTHER_OPTION_SENTINEL => input.focus_handle(cx),
             Some(QuestionFieldDraft::TextArea(input)) => input.focus_handle(cx),
             Some(QuestionFieldDraft::NumberInput(input)) => input.focus_handle(cx),
             _ => self.focus_handle.clone(),
@@ -393,7 +361,7 @@ impl QuestionDraftState {
                 QuestionFieldType::SingleSelect,
                 QuestionFieldDraft::SingleSelect { selected, .. },
             ) => {
-                let is_other = option_id == OTHER_OPTION_SENTINEL;
+                let is_other = option_id == CORE_OTHER_OPTION_SENTINEL;
                 *selected = Some(option_id);
                 !is_other
             }
@@ -405,7 +373,7 @@ impl QuestionDraftState {
                     ..
                 },
             ) => {
-                if option_id == OTHER_OPTION_SENTINEL {
+                if option_id == CORE_OTHER_OPTION_SENTINEL {
                     *use_other = !*use_other;
                 } else if !selected.remove(&option_id) {
                     selected.insert(option_id);
@@ -428,8 +396,8 @@ impl QuestionDraftState {
         match self.fields.get_mut(field_id) {
             Some(QuestionFieldDraft::SingleSelect { selected, .. }) => {
                 if has_text {
-                    *selected = Some(OTHER_OPTION_SENTINEL.to_string());
-                } else if selected.as_deref() == Some(OTHER_OPTION_SENTINEL) {
+                    *selected = Some(CORE_OTHER_OPTION_SENTINEL.to_string());
+                } else if selected.as_deref() == Some(CORE_OTHER_OPTION_SENTINEL) {
                     *selected = None;
                 }
             }
@@ -440,10 +408,8 @@ impl QuestionDraftState {
         }
     }
 
-    pub fn validate_field(&self, field: &QuestionField, cx: &App) -> QuestionFieldValidation {
-        let Some(draft) = self.fields.get(&field.id) else {
-            return QuestionFieldValidation::unanswered(field.required);
-        };
+    fn to_field_input(&self, field: &QuestionField, cx: &App) -> Option<QuestionFieldInput> {
+        let draft = self.fields.get(&field.id)?;
 
         match (field.input_type, draft) {
             (
@@ -452,17 +418,13 @@ impl QuestionDraftState {
                     selected,
                     other_input,
                 },
-            ) => match selected.as_deref() {
-                None => QuestionFieldValidation::unanswered(field.required),
-                Some(OTHER_OPTION_SENTINEL) => {
-                    let text = other_input
-                        .as_ref()
-                        .map(|i| i.read(cx).text().to_string())
-                        .unwrap_or_default();
-                    validate_text_length(field, text.trim(), cx)
-                }
-                Some(_) => QuestionFieldValidation::answered_ok(),
-            },
+            ) => Some(QuestionFieldInput::SingleSelect {
+                selected: selected.clone(),
+                other_text: other_input
+                    .as_ref()
+                    .map(|i| i.read(cx).text().to_string())
+                    .unwrap_or_default(),
+            }),
             (
                 QuestionFieldType::MultiSelect,
                 QuestionFieldDraft::MultiSelect {
@@ -470,71 +432,56 @@ impl QuestionDraftState {
                     use_other,
                     other_input,
                 },
-            ) => {
-                let has_other = *use_other
-                    && other_input
-                        .as_ref()
-                        .is_some_and(|i| !i.read(cx).text().trim().is_empty());
-                let count = selected.len() + usize::from(has_other);
-
-                if count == 0 {
-                    QuestionFieldValidation::unanswered(field.required)
-                } else if let Some(min_items) = field.min_items
-                    && count < min_items as usize
-                {
-                    QuestionFieldValidation::answered_err(tr!(
-                        cx,
-                        "prompt.min_items_error",
-                        count = min_items
-                    ))
-                } else if let Some(max_items) = field.max_items
-                    && count > max_items as usize
-                {
-                    QuestionFieldValidation::answered_err(tr!(
-                        cx,
-                        "prompt.max_items_error",
-                        count = max_items
-                    ))
-                } else {
-                    QuestionFieldValidation::answered_ok()
-                }
-            }
-            (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(val)) => {
-                if val.is_some() {
-                    QuestionFieldValidation::answered_ok()
-                } else {
-                    QuestionFieldValidation::unanswered(field.required)
-                }
+            ) => Some(QuestionFieldInput::MultiSelect {
+                selected: selected.iter().cloned().collect(),
+                use_other: *use_other,
+                other_text: other_input
+                    .as_ref()
+                    .map(|i| i.read(cx).text().to_string())
+                    .unwrap_or_default(),
+            }),
+            (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(value)) => {
+                Some(QuestionFieldInput::Boolean { value: *value })
             }
             (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
-                let raw = input.read(cx).text().to_string();
-
-                if raw.trim().is_empty() {
-                    QuestionFieldValidation::unanswered(field.required)
-                } else {
-                    validate_text_length(field, &raw, cx)
-                }
+                Some(QuestionFieldInput::Text {
+                    value: input.read(cx).text().to_string(),
+                })
             }
-            (
-                QuestionFieldType::Integer | QuestionFieldType::Number,
-                QuestionFieldDraft::NumberInput(input),
-            ) => {
-                let raw = input.read(cx).text().to_string();
-                let trimmed = raw.trim();
-
-                if trimmed.is_empty() {
-                    QuestionFieldValidation::unanswered(field.required)
-                } else if !trimmed.parse::<f64>().is_ok_and(f64::is_finite) {
-                    QuestionFieldValidation::answered_err(tr!(cx, "prompt.valid_number_error"))
-                } else if field.input_type == QuestionFieldType::Integer
-                    && trimmed.parse::<i64>().is_err()
-                {
-                    QuestionFieldValidation::answered_err(tr!(cx, "prompt.whole_number_error"))
-                } else {
-                    QuestionFieldValidation::answered_ok()
-                }
+            (QuestionFieldType::Integer, QuestionFieldDraft::NumberInput(input)) => {
+                Some(QuestionFieldInput::Integer {
+                    value: input.read(cx).text().to_string(),
+                })
             }
-            _ => QuestionFieldValidation::unanswered(false),
+            (QuestionFieldType::Number, QuestionFieldDraft::NumberInput(input)) => {
+                Some(QuestionFieldInput::Number {
+                    value: input.read(cx).text().to_string(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn to_form_state(&self, prompt: &QuestionPrompt, cx: &App) -> QuestionFormState {
+        let mut fields = BTreeMap::new();
+
+        for field in &prompt.questions {
+            if let Some(input) = self.to_field_input(field, cx) {
+                fields.insert(field.id.clone(), input);
+            }
+        }
+
+        QuestionFormState { fields }
+    }
+
+    pub fn validate_field(&self, field: &QuestionField, cx: &App) -> QuestionFieldValidation {
+        let input = self.to_field_input(field, cx);
+        let result = validate_question_field(field, input.as_ref());
+
+        QuestionFieldValidation {
+            valid: result.valid,
+            answered: result.answered,
+            error: result.error.map(|err| localize_field_error(err, cx)),
         }
     }
 
@@ -568,112 +515,19 @@ impl QuestionDraftState {
     }
 
     pub fn build_answers(&self, prompt: &QuestionPrompt, cx: &App) -> BTreeMap<String, Value> {
-        let mut answers = BTreeMap::new();
-
-        for field in &prompt.questions {
-            let Some(draft) = self.fields.get(&field.id) else {
-                continue;
-            };
-
-            match (field.input_type, draft) {
-                (
-                    QuestionFieldType::SingleSelect,
-                    QuestionFieldDraft::SingleSelect {
-                        selected: Some(sel),
-                        other_input,
-                    },
-                ) => {
-                    if sel == OTHER_OPTION_SENTINEL {
-                        if let Some(text) = trimmed_other_text(other_input, cx) {
-                            let target_id =
-                                field.other_field_id.as_ref().unwrap_or(&field.id).clone();
-                            answers.insert(target_id, Value::String(text));
-                        }
-                    } else {
-                        answers.insert(field.id.clone(), Value::String(sel.clone()));
-                    }
-                }
-                (
-                    QuestionFieldType::MultiSelect,
-                    QuestionFieldDraft::MultiSelect {
-                        selected,
-                        use_other,
-                        other_input,
-                    },
-                ) => {
-                    let mut values: Vec<Value> = field
-                        .options
-                        .iter()
-                        .filter(|opt| selected.contains(&opt.id))
-                        .map(|opt| Value::String(opt.id.clone()))
-                        .collect();
-
-                    let mut separate_other_written = false;
-
-                    if *use_other && let Some(text) = trimmed_other_text(other_input, cx) {
-                        if let Some(other_id) = &field.other_field_id {
-                            answers.insert(other_id.clone(), Value::String(text));
-                            separate_other_written = true;
-                        } else {
-                            values.push(Value::String(text));
-                        }
-                    }
-
-                    if !values.is_empty() || (field.required && !separate_other_written) {
-                        answers.insert(field.id.clone(), Value::Array(values));
-                    }
-                }
-                (QuestionFieldType::Boolean, QuestionFieldDraft::Boolean(Some(val))) => {
-                    answers.insert(field.id.clone(), Value::Bool(*val));
-                }
-                (QuestionFieldType::Text, QuestionFieldDraft::TextArea(input)) => {
-                    let text = input.read(cx).text().trim().to_string();
-                    if !text.is_empty() || field.required {
-                        answers.insert(field.id.clone(), Value::String(text));
-                    }
-                }
-                (QuestionFieldType::Integer, QuestionFieldDraft::NumberInput(input)) => {
-                    if let Ok(parsed) = input.read(cx).text().trim().parse::<i64>() {
-                        answers.insert(field.id.clone(), Value::Number(Number::from(parsed)));
-                    }
-                }
-                (QuestionFieldType::Number, QuestionFieldDraft::NumberInput(input)) => {
-                    if let Ok(parsed) = input.read(cx).text().trim().parse::<f64>()
-                        && let Some(number) = Number::from_f64(parsed)
-                    {
-                        answers.insert(field.id.clone(), Value::Number(number));
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        answers
+        self.to_form_state(prompt, cx)
+            .build_answers(&prompt.questions)
     }
 }
 
-fn trimmed_other_text(input: &Option<Entity<TextInputView>>, cx: &App) -> Option<String> {
-    input
-        .as_ref()
-        .map(|i| i.read(cx).text().trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn validate_text_length(field: &QuestionField, text: &str, cx: &App) -> QuestionFieldValidation {
-    if text.is_empty() {
-        return QuestionFieldValidation::unanswered(field.required);
+fn localize_field_error(error: QuestionFieldError, cx: &App) -> SharedString {
+    match error {
+        QuestionFieldError::MinLength { min } => tr!(cx, "prompt.min_length_error", count = min),
+        QuestionFieldError::MinItems { min } => tr!(cx, "prompt.min_items_error", count = min),
+        QuestionFieldError::MaxItems { max } => tr!(cx, "prompt.max_items_error", count = max),
+        QuestionFieldError::InvalidNumber => tr!(cx, "prompt.valid_number_error"),
+        QuestionFieldError::InvalidInteger => tr!(cx, "prompt.whole_number_error"),
     }
-    if let Some(min_len) = field.min_length
-        && text.chars().count() < min_len as usize
-    {
-        return QuestionFieldValidation::answered_err(tr!(
-            cx,
-            "prompt.min_length_error",
-            count = min_len
-        ));
-    }
-
-    QuestionFieldValidation::answered_ok()
 }
 
 fn subscribe_question_input<V, I, F, C>(
@@ -764,18 +618,8 @@ pub fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<Question
     }
 }
 
-fn parse_boolean_string(raw: &str) -> Option<bool> {
-    if raw.eq_ignore_ascii_case("true") || raw == "1" || raw.eq_ignore_ascii_case("yes") {
-        Some(true)
-    } else if raw.eq_ignore_ascii_case("false") || raw == "0" || raw.eq_ignore_ascii_case("no") {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 pub(super) fn parse_boolean_option_id(option_id: &str, option_index: usize) -> bool {
-    parse_boolean_string(option_id).unwrap_or(option_index == 0)
+    core_parse_boolean_option_id(option_id, option_index)
 }
 
 #[cfg(test)]
@@ -1227,5 +1071,54 @@ mod tests {
         panel.read_with(visual, |p, _| {
             assert!(p.has_parsed_prompt_blocks("q-3", "f"));
         });
+    }
+
+    #[gpui::test]
+    fn subagent_sheet_panel_emits_invalid_url_event_for_blocked_scheme(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use nmd_protocol::chat::UrlPrompt;
+
+        use crate::PromptCardsPanelEvent;
+
+        init_env(cx);
+
+        let url_prompt = UrlPrompt {
+            elicitation_request_id: "url-1".into(),
+            elicitation_id: "elicit-1".into(),
+            tool_call_id: None,
+            message: "Open link".into(),
+            url: "javascript:alert(1)".into(),
+            display_host: "evil".into(),
+            subagent_id: None,
+            subagent_label: None,
+        };
+
+        let invalid_urls: Rc<RefCell<Vec<SharedString>>> = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&invalid_urls);
+
+        let (panel, visual) = cx.add_window_view(move |_, cx| {
+            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx);
+            panel.sync(Vec::new(), Vec::new(), vec![url_prompt], cx);
+            panel
+        });
+
+        visual.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event, _| {
+                if let PromptCardsPanelEvent::InvalidUrl { detail, .. } = event {
+                    sink.borrow_mut().push(detail.clone());
+                }
+            })
+            .detach();
+        });
+
+        visual.run_until_parked();
+        click_debug_center(visual, "url-accept-btn");
+
+        assert_eq!(
+            invalid_urls.borrow().as_slice(),
+            &[SharedString::from("javascript:alert(1)")]
+        );
     }
 }

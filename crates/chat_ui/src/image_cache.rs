@@ -30,9 +30,11 @@ use image::imageops::{FilterType, resize};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use nmd_base::id::BlobId;
 use nmd_base::path::{
-    is_network_or_device_path, is_windows_drive_path, parse_file_uri_to_local_path,
-    percent_decode_bytes, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
+    is_local_absolute_path, is_network_or_device_path, join_lexical_path,
+    parse_file_uri_to_local_path, percent_decode_bytes, starts_with_ignore_ascii_case,
+    strip_windows_drive_leading_slash,
 };
+use nmd_base::url::{has_non_drive_uri_scheme, is_safe_http_url};
 use nmd_base::utils::{image_media_type_from_ext, looks_like_svg};
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
@@ -1196,9 +1198,7 @@ fn classify_markdown_image_src_with_home_prehashed(
     if trimmed.is_empty() {
         return None;
     }
-    if starts_with_ignore_ascii_case(trimmed, "http://")
-        || starts_with_ignore_ascii_case(trimmed, "https://")
-    {
+    if is_safe_http_url(trimmed) {
         return Some(MarkdownImageTarget::ExternalUrl(shared_trimmed(
             raw_src, shared, trimmed,
         )));
@@ -1240,79 +1240,22 @@ fn classify_markdown_image_src_with_home_prehashed(
         }
 
         match home_dir.map(str::trim).filter(|home| !home.is_empty()) {
-            Some(home) => join_local_path(home, rel_home),
+            Some(home) => join_lexical_path(home, rel_home),
             None => format!("~/{}", rel_home.replace('\\', "/")),
         }
-    } else if is_absolute_local_path(clean) {
+    } else if is_local_absolute_path(clean) {
         clean.to_string()
     } else {
         let root = workspace_root?.trim();
         if root.is_empty() {
             return None;
         }
-        join_local_path(root, clean)
+        join_lexical_path(root, clean)
     };
 
     Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
         path: SharedString::from(resolved),
     }))
-}
-
-fn is_absolute_local_path(path: &str) -> bool {
-    path.starts_with('/') || is_windows_drive_path(path) || Path::new(path).is_absolute()
-}
-
-fn has_non_drive_uri_scheme(input: &str) -> bool {
-    let Some(colon) = input.find(':') else {
-        return false;
-    };
-    if colon == 1 && is_windows_drive_path(input) {
-        return false;
-    }
-
-    let prefix = &input[..colon];
-
-    !prefix.is_empty()
-        && prefix.as_bytes()[0].is_ascii_alphabetic()
-        && prefix
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-}
-
-fn join_local_path(root: &str, relative: &str) -> String {
-    let use_backslash = root.contains('\\') && !root.contains('/');
-    let sep = if use_backslash { '\\' } else { '/' };
-    let mut rel = relative;
-
-    while let Some(stripped) = rel.strip_prefix("./").or_else(|| rel.strip_prefix(".\\")) {
-        rel = stripped;
-    }
-
-    let normalized_rel = if use_backslash {
-        rel.replace('/', "\\")
-    } else {
-        rel.replace('\\', "/")
-    };
-
-    let root_is_bare_root = root == "/"
-        || (root.len() == 3
-            && root.as_bytes()[0].is_ascii_alphabetic()
-            && root.as_bytes()[1] == b':'
-            && matches!(root.as_bytes()[2], b'/' | b'\\'));
-
-    let trimmed_root = if root_is_bare_root {
-        root
-    } else {
-        root.trim_end_matches(['/', '\\'])
-    };
-
-    if normalized_rel.is_empty() {
-        trimmed_root.to_string()
-    } else if trimmed_root.ends_with(['/', '\\']) {
-        format!("{trimmed_root}{normalized_rel}")
-    } else {
-        format!("{trimmed_root}{sep}{normalized_rel}")
-    }
 }
 
 enum LoadDecodeResult {

@@ -7,7 +7,7 @@ import {
   sanitizeToolDiffForCompute,
 } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
-import { computeToolDiffJson } from "../wasm/loader";
+import { computeToolDiffJson, wrapHtmlRenderDocument } from "../wasm/loader";
 import { TranscriptRow } from "./TranscriptRow";
 
 export function InspectorModals() {
@@ -46,6 +46,11 @@ export function InspectorModals() {
       return [];
     }
   }, [subagentDrawer?.rowsJson]);
+
+  const wrappedHtmlPreview = useMemo<string>(() => {
+    if (!htmlPreview?.html) return "";
+    return wrapHtmlRenderDocument(htmlPreview.html);
+  }, [htmlPreview?.html]);
 
   return (
     <>
@@ -184,7 +189,7 @@ export function InspectorModals() {
                 title={htmlPreview.title}
                 sandbox="allow-scripts"
                 referrerPolicy="no-referrer"
-                srcDoc={htmlPreview.html ?? ""}
+                srcDoc={wrappedHtmlPreview}
                 className="flex-1 w-full bg-white border-0"
               />
             )}

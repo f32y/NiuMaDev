@@ -19,7 +19,7 @@ use nmd_remote_core::protocol::{
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
 };
-use nmd_remote_core::{DeviceKey, format_grouped_device_id};
+use nmd_remote_core::{DeviceKey, format_grouped_device_id, open_push_payload};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::runtime::{Builder as TokioBuilder, Handle as TokioHandle, Runtime as TokioRuntime};
@@ -994,6 +994,22 @@ fn dispatch_catalog_effects(
     }
 }
 
+/// Decrypts a sealed v3 ChaCha20-Poly1305 push notification payload into JSON using `host_id` as AAD.
+#[uniffi::export]
+pub fn decrypt_push_payload_json(
+    sealed_b64: String,
+    key_bytes: Vec<u8>,
+    host_id: String,
+) -> Result<String, MobileError> {
+    let key: [u8; 32] = key_bytes
+        .try_into()
+        .map_err(|_| MobileError::InvalidInput {
+            message: "Push key must be 32 bytes".to_string(),
+        })?;
+    let payload = open_push_payload(&key, &DeviceId::from(host_id), &sealed_b64)?;
+    encode_json(&payload)
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
@@ -1049,5 +1065,36 @@ mod tests {
         };
         let online_val: Value = serde_json::to_value(HostStatusPayload::from(&online)).unwrap();
         assert_eq!(online_val["kind"], "online_lan");
+    }
+
+    #[test]
+    fn decrypt_push_payload_json_verifies_aad_and_roundtrips() {
+        use nmd_remote_core::protocol::RemotePushType;
+        use nmd_remote_core::{build_bounded_push_payload, seal_push_payload};
+
+        let key = [0x55u8; 32];
+        let host = DeviceId::from("0123456789abcdef");
+
+        let payload = build_bounded_push_payload(
+            host.clone(),
+            ChatId::from("chat-push"),
+            RemotePushType::ApprovalNeeded,
+            "Approval",
+            "Run command",
+            1_750_000_000_000,
+        );
+        let sealed = seal_push_payload(&key, &payload).unwrap();
+
+        let json =
+            decrypt_push_payload_json(sealed.clone(), key.to_vec(), host.as_str().to_string())
+                .unwrap();
+        let val: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(val["chatId"], "chat-push");
+        assert_eq!(val["pushType"], "approval_needed");
+
+        assert!(
+            decrypt_push_payload_json(sealed, key.to_vec(), "fedcba9876543210".to_string())
+                .is_err()
+        );
     }
 }

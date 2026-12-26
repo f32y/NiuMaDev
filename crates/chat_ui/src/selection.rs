@@ -22,6 +22,7 @@ use nmd_base::path::{
     strip_windows_drive_leading_slash,
 };
 use nmd_base::text::is_cjk;
+use nmd_base::url::{has_non_drive_uri_scheme, is_safe_http_url};
 use nmd_ui::{
     AnimatedDisclosureSet, DisclosureMountSnapshot, StreamFadeConfig, StreamFadeSegmentKey,
     StreamFadeSpec, apply_stream_fade_to_highlights, schedule_view_frame_tick,
@@ -2081,9 +2082,7 @@ fn detect_external_url(candidate: &str, reject_whitespace: bool) -> Option<Detec
         return None;
     }
 
-    if starts_with_ignore_ascii_case(candidate, "http://")
-        || starts_with_ignore_ascii_case(candidate, "https://")
-    {
+    if is_safe_http_url(candidate) {
         return Some(DetectedTarget::ExternalUrl {
             url: SharedString::from(candidate.to_string()),
             is_mailto: false,
@@ -2179,22 +2178,16 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
         let uri_clean = raw_base.split(['?', '#']).next().unwrap_or(raw_base);
         (parse_file_uri_to_local_path(uri_clean)?, line, column)
     } else {
-        if let Some(colon) = candidate.find(':') {
-            let prefix = &candidate[..colon];
-            let is_win_drive = is_windows_drive_path(candidate) && candidate.len() >= 3;
+        let (raw_base, line, column) = split_location_suffix(candidate);
 
-            let is_scheme = !prefix.is_empty()
-                && prefix.as_bytes()[0].is_ascii_alphabetic()
-                && prefix
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
+        if has_non_drive_uri_scheme(candidate) {
+            let is_dotted_file_location =
+                line.is_some() && raw_base.contains('.') && !has_non_drive_uri_scheme(raw_base);
 
-            if is_scheme && !is_win_drive && !prefix.contains('.') {
+            if !is_dotted_file_location {
                 return None;
             }
         }
-
-        let (raw_base, line, column) = split_location_suffix(candidate);
 
         (
             strip_windows_drive_leading_slash(raw_base).to_string(),

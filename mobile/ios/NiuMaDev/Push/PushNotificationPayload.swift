@@ -78,8 +78,14 @@ struct ChatNotificationDirective: Equatable {
 }
 
 private enum SealedPushMessage {
+    private static let maxSealedPushBytes = 3072
+    private static let payloadVersion: UInt8 = 3
+
     static func open(_ sealed: String, host: String) -> RemotePushPayload? {
-        guard let data = Data(base64Encoded: sealed),
+        let trimmed = sealed.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard trimmed.utf8.count <= maxSealedPushBytes,
+              let data = Data(base64Encoded: trimmed),
               let key = PushKeys.rawKey(for: host),
               let box = try? ChaChaPoly.SealedBox(combined: data),
               let plaintext = try? ChaChaPoly.open(
@@ -88,7 +94,7 @@ private enum SealedPushMessage {
                   authenticating: Data(host.utf8)
               ),
               let message = try? JSONDecoder().decode(RemotePushPayload.self, from: plaintext),
-              message.v == 3,
+              message.v == payloadVersion,
               message.host == host
         else {
             return nil

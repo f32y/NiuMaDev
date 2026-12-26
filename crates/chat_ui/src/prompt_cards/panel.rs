@@ -12,6 +12,7 @@ use gpui::{
     Task, Window, div, px,
 };
 use nmd_base::id::SubagentId;
+use nmd_base::url::sanitize_external_http_url;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, QuestionDecision, QuestionField, QuestionPrompt,
@@ -24,7 +25,7 @@ use super::question_card::{QuestionCardHandlers, QuestionDisclosureState, render
 use super::question_state::{
     QuestionDraftState, QuestionInputCallbackEvent, effective_choice_options,
 };
-use super::url_card::{is_safe_http_url, render_url_card};
+use super::url_card::render_url_card;
 use super::{OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext, WindowActionFn};
 use crate::image_cache::ImageByteLoader;
 use crate::parse_markdown_blocks;
@@ -1101,18 +1102,16 @@ impl PromptCardsPanel {
             else {
                 return;
             };
-            if !is_safe_http_url(&prompt.url) {
-                if self.is_composer() {
-                    cx.emit(PromptCardsPanelEvent::InvalidUrl {
-                        title: tr!(cx, "prompt.unable_to_open_link"),
-                        detail: SharedString::from(prompt.url),
-                    });
-                }
+            let Some(safe_url) = sanitize_external_http_url(&prompt.url) else {
+                cx.emit(PromptCardsPanelEvent::InvalidUrl {
+                    title: tr!(cx, "prompt.unable_to_open_link"),
+                    detail: SharedString::from(prompt.url),
+                });
 
                 return;
-            }
+            };
 
-            cx.open_url(&prompt.url);
+            cx.open_url(&safe_url);
         }
 
         self.submitting_urls.insert(request_id.clone());

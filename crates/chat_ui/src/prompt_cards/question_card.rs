@@ -9,6 +9,7 @@ use gpui::{
     SpringAnimation, StatefulInteractiveElement, Styled, Transformation, Window, div, px, radians,
     svg,
 };
+use nmd_base::url::sanitize_external_http_url;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
 use nmd_ui::{
@@ -22,11 +23,10 @@ use super::question_state::{
     QuestionDraftState, QuestionFieldDraft, QuestionFieldValidation, effective_choice_options,
     parse_boolean_option_id,
 };
-use super::url_card::is_safe_http_url;
 use super::{
     ChoicePickFn, CollapsedToggleFn, CopyCodeFn, OTHER_OPTION_SENTINEL, PlanHeightChangeFn,
-    PromptCardsPanel, PromptSubagentContext, StepSelectFn, WindowActionFn, debug_wrap,
-    prompt_card_shell, render_subagent_pill,
+    PromptCardsPanel, PromptCardsPanelEvent, PromptSubagentContext, StepSelectFn, WindowActionFn,
+    debug_wrap, prompt_card_shell, render_subagent_pill,
 };
 use crate::cache_util::PendingAssetQueues;
 use crate::{MarkdownRenderContext, render_markdown_blocks};
@@ -647,6 +647,7 @@ impl QuestionCardCtx<'_> {
         let mut pending = pending_queues.as_markdown_pending();
         let request_id = self.prompt.question_request_id.clone();
         let panel = cx.weak_entity();
+        let panel_url = panel.clone();
 
         let md_ctx = MarkdownRenderContext {
             row_key: &row_key,
@@ -672,9 +673,16 @@ impl QuestionCardCtx<'_> {
             on_open_image: None,
             on_image_context_menu: None,
             on_open_mermaid: None,
-            on_open_url: Some(Rc::new(|url, _, cx| {
-                if is_safe_http_url(url.as_ref()) {
-                    cx.open_url(url.as_ref());
+            on_open_url: Some(Rc::new(move |url, _, cx| {
+                if let Some(safe_url) = sanitize_external_http_url(url.as_ref()) {
+                    cx.open_url(&safe_url);
+                } else {
+                    let _ = panel_url.update(cx, |_, cx| {
+                        cx.emit(PromptCardsPanelEvent::InvalidUrl {
+                            title: tr!(cx, "prompt.unable_to_open_link"),
+                            detail: url.clone(),
+                        });
+                    });
                 }
             })),
             on_open_file: None,

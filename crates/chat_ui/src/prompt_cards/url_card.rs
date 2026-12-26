@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     Styled, div, px,
 };
+use nmd_base::url::is_safe_http_url as is_safe_base_http_url;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{UrlDecision, UrlPrompt};
 use nmd_ui::{ActiveTheme, Button, Disableable, IconName, StyledExt, UiSize, blend_hsla};
@@ -126,6 +127,5 @@ pub fn render_url_card(
 }
 
 pub fn is_safe_http_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+    is_safe_base_http_url(url)
 }

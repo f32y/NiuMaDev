@@ -1,11 +1,7 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
+import type { RemotePushPayload, RemotePushType } from "../protocol/generated";
 
-export type RemotePushType =
-  | "turn_finished"
-  | "turn_failed"
-  | "approval_needed"
-  | "question_asked"
-  | "artifact_review_needed";
+export type { RemotePushPayload, RemotePushType };
 
 export const ALL_REMOTE_PUSH_KINDS: RemotePushType[] = [
   "turn_finished",
@@ -15,19 +11,9 @@ export const ALL_REMOTE_PUSH_KINDS: RemotePushType[] = [
   "artifact_review_needed",
 ];
 
-export interface RemotePushPayload {
-  v: number;
-  host: string;
-  chatId: string;
-  pushType: RemotePushType;
-  title: string;
-  body: string;
-  at: number;
-}
-
 const NONCE_LEN = 12;
 const TAG_LEN = 16;
-const MAX_SEALED_PUSH_B64_LEN = 3072;
+export const MAX_SEALED_PUSH_BYTES = 3072;
 const REMOTE_PUSH_PAYLOAD_VERSION = 3;
 
 export function bytesToStandardBase64(bytes: Uint8Array): string {
@@ -52,8 +38,8 @@ export function standardBase64ToBytes(encoded: string): Uint8Array {
 }
 
 /**
- * Decrypts a v3 ChaCha20-Poly1305 sealed push payload using `expectedHostId` as AAD.
- * Mirrors `nmd_remote_core::open_push_payload` without requiring WASM startup in the Service Worker.
+ * Service Worker helper decrypting a v3 ChaCha20-Poly1305 sealed push payload using `expectedHostId` as AAD.
+ * Mirrors `nmd_remote_core::open_push_payload` without requiring WASM startup in `sw.ts`.
  */
 export function openSealedPushPayload(
   keyBytes: Uint8Array,
@@ -64,7 +50,7 @@ export function openSealedPushPayload(
     throw new Error("Push key must be 32 bytes");
   }
 
-  if (sealedB64.length > MAX_SEALED_PUSH_B64_LEN) {
+  if (sealedB64.length > MAX_SEALED_PUSH_BYTES) {
     throw new Error("Sealed push payload exceeds size limit");
   }
 

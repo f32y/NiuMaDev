@@ -28,7 +28,11 @@ struct MarkdownContentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in
-            pendingExternalURL = url
+            guard let safeURL = sanitizedExternalHttpURL(url.absoluteString) else {
+                return .discarded
+            }
+
+            pendingExternalURL = safeURL
             return .handled
         })
         .alert(
@@ -43,7 +47,7 @@ struct MarkdownContentView: View {
             }
 
             Button(tr("Open")) {
-                if let url = pendingExternalURL {
+                if let url = pendingExternalURL, isSafeExternalHttpURL(url) {
                     UIApplication.shared.open(url)
                 }
                 pendingExternalURL = nil

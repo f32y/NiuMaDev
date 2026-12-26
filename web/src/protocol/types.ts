@@ -6,12 +6,55 @@ import type {
   RemoteChatSummary,
   RemoteDevicePlatform,
   RemoteFeedEntry,
+  RemotePushType,
   RemoteRelayHint,
   ToolDiff,
   WorkStep,
 } from "./generated";
 
 export * from "./generated";
+
+export const OTHER_OPTION_SENTINEL = "__nmd_other__";
+
+export const ALL_REMOTE_PUSH_KINDS: RemotePushType[] = [
+  "turn_finished",
+  "turn_failed",
+  "approval_needed",
+  "question_asked",
+  "artifact_review_needed",
+];
+
+export type QuestionFieldInput =
+  | { kind: "single_select"; selected: string | null; otherText: string }
+  | { kind: "multi_select"; selected: string[]; useOther: boolean; otherText: string }
+  | { kind: "boolean"; value: boolean | null }
+  | { kind: "text"; value: string }
+  | { kind: "number"; value: string }
+  | { kind: "integer"; value: string };
+
+export interface QuestionFormState {
+  fields: Record<string, QuestionFieldInput>;
+}
+
+export type QuestionFieldError =
+  | { code: "min_length"; min: number }
+  | { code: "min_items"; min: number }
+  | { code: "max_items"; max: number }
+  | { code: "invalid_number" }
+  | { code: "invalid_integer" };
+
+export interface QuestionFieldValidationResult {
+  valid: boolean;
+  answered: boolean;
+  error?: QuestionFieldError;
+}
+
+export interface QuestionFormValidation {
+  allValid: boolean;
+  answeredCount: number;
+  firstInvalidIndex?: number;
+  fields: Record<string, QuestionFieldValidationResult>;
+}
 
 export type RemoteFeedBucket = ChatFeedBucket;
 export type WebGroupedRow = GroupedRow;
@@ -137,6 +180,11 @@ export function mergeQuestionAnswers(
         existing.push(trimmed);
       }
       merged[field.id] = existing;
+    } else if (field.inputType === "single_select") {
+      const selected = merged[field.id];
+      if (!selected || selected === OTHER_OPTION_SENTINEL) {
+        merged[field.id] = trimmed;
+      }
     } else {
       merged[field.id] = trimmed;
     }

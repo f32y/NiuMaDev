@@ -354,6 +354,57 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+/// Lexically joins a relative path onto `base` without touching the filesystem.
+///
+/// Normalizes `file://` URIs and `/C:/...` prefixes on `base`, strips repeated leading `./` or
+/// `.\` segments from `relative`, preserves bare POSIX (`/`) and Windows drive (`C:/`, `C:\`)
+/// roots, and harmonizes path separators with `base`.
+pub fn join_lexical_path(base: &str, relative: &str) -> String {
+    let norm_base = normalize_local_path(base);
+    let use_backslash = (is_windows_drive_path(&norm_base) && norm_base.contains('\\'))
+        || (norm_base.contains('\\') && !norm_base.contains('/'));
+    let sep = if use_backslash { '\\' } else { '/' };
+
+    let mut rel = relative;
+
+    while let Some(stripped) = rel.strip_prefix("./").or_else(|| rel.strip_prefix(".\\")) {
+        rel = stripped;
+    }
+
+    let normalized_rel = if use_backslash {
+        rel.replace('/', "\\")
+    } else {
+        rel.replace('\\', "/")
+    };
+
+    let base_is_bare_root = norm_base == "/"
+        || (norm_base.len() == 3
+            && norm_base.as_bytes()[0].is_ascii_alphabetic()
+            && norm_base.as_bytes()[1] == b':'
+            && matches!(norm_base.as_bytes()[2], b'/' | b'\\'));
+
+    let trimmed_base = if base_is_bare_root {
+        norm_base.as_str()
+    } else {
+        norm_base.trim_end_matches(['/', '\\'])
+    };
+
+    if trimmed_base.is_empty() {
+        if norm_base.starts_with(['/', '\\']) {
+            return format!("{sep}{normalized_rel}");
+        }
+        return normalized_rel;
+    }
+
+    if normalized_rel.is_empty() {
+        trimmed_base.to_string()
+    } else if trimmed_base.ends_with(['/', '\\']) {
+        format!("{trimmed_base}{normalized_rel}")
+    } else {
+        format!("{trimmed_base}{sep}{normalized_rel}")
+    }
+}
+
 /// Returns a short display label (`parent/file` or `file`) for a raw local path.
 pub fn short_display_path(raw: &str) -> String {
     let normalized = normalize_local_path(raw).replace('\\', "/");
@@ -635,5 +686,30 @@ mod tests {
         let (dot_base, dot_dir) = split_display_file_path("./docs/readme.md", None);
         assert_eq!(dot_base, "readme.md");
         assert_eq!(dot_dir.as_deref(), Some("docs"));
+    }
+
+    #[test]
+    fn joins_lexical_paths_across_posix_windows_and_file_uris() {
+        assert_eq!(
+            join_lexical_path("/Users/dev/repo", "./src/main.rs"),
+            "/Users/dev/repo/src/main.rs"
+        );
+        assert_eq!(
+            join_lexical_path("/Users/dev/repo/", "././docs\\plan.md"),
+            "/Users/dev/repo/docs/plan.md"
+        );
+        assert_eq!(join_lexical_path("/", "etc/hosts"), "/etc/hosts");
+        assert_eq!(
+            join_lexical_path(r"C:\Projects\Demo", "./src/lib.rs"),
+            r"C:\Projects\Demo\src\lib.rs"
+        );
+        assert_eq!(
+            join_lexical_path(r"C:\", "Projects/arch.png"),
+            r"C:\Projects\arch.png"
+        );
+        assert_eq!(
+            join_lexical_path("file:///Users/dev/repo", "docs/pic.png"),
+            "/Users/dev/repo/docs/pic.png"
+        );
     }
 }

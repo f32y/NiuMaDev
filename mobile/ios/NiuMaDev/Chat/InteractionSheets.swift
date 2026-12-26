@@ -3,6 +3,43 @@ import UIKit
 
 import NiuMaDevCore
 
+func sanitizedExternalHttpURL(_ raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    guard !trimmed.isEmpty,
+          !trimmed.unicodeScalars.contains(where: {
+              CharacterSet.controlCharacters.contains($0)
+                  || CharacterSet.whitespacesAndNewlines.contains($0)
+          }),
+          let components = URLComponents(string: trimmed),
+          let scheme = components.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          let host = components.host,
+          !host.isEmpty,
+          let url = components.url
+    else {
+        return nil
+    }
+
+    return url
+}
+
+func isSafeExternalHttpURL(_ url: URL) -> Bool {
+    sanitizedExternalHttpURL(url.absoluteString) != nil
+}
+
+private func isClientMcpApprovalOptionId(_ optionId: String) -> Bool {
+    optionId == "__nmd_mcp_allow_session" || optionId == "__nmd_mcp_allow_always"
+}
+
+private func parseQuestionBooleanString(_ raw: String) -> Bool? {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "true", "1", "yes": true
+    case "false", "0", "no": false
+    default: nil
+    }
+}
+
 struct ApprovalSheet: View {
     let prompt: PermissionPromptPayload
     let onRespond: (String?) -> Void
@@ -69,7 +106,7 @@ struct ApprovalSheet: View {
                                                 .font(.subheadline.weight(.semibold))
                                             Spacer()
 
-                                            if option.optionId.hasPrefix("__nmd_mcp_") {
+                                            if isClientMcpApprovalOptionId(option.optionId) {
                                                 Text("MCP")
                                                     .font(.caption2.weight(.bold))
                                                     .padding(.horizontal, 6)
@@ -143,7 +180,7 @@ struct QuestionSheet: View {
     @State private var currentStepIndex = 0
     @State private var validationError: String?
 
-    private let otherSentinel = "__other__"
+    private let otherSentinel = "__nmd_other__"
 
     var body: some View {
         NavigationStack {
@@ -345,6 +382,19 @@ struct QuestionSheet: View {
 
     private func multiSelectControl(_ field: QuestionFieldPayload) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if field.minItems != nil || field.maxItems != nil {
+                let parts = [
+                    field.minItems.map { tr("Min %d", Int($0)) },
+                    field.maxItems.map { tr("Max %d", Int($0)) },
+                ].compactMap { $0 }
+
+                if !parts.isEmpty {
+                    Text(parts.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                }
+            }
+
             ForEach(field.options) { opt in
                 let selected = multiValues[field.id]?.contains(opt.id) == true
 
@@ -434,7 +484,13 @@ struct QuestionSheet: View {
 
                 if stepByStep && currentStepIndex + 1 < prompt.questions.count {
                     Button(tr("Next")) {
-                        currentStepIndex += 1
+                        if currentStepIndex < prompt.questions.count,
+                           let err = validateField(prompt.questions[currentStepIndex]) {
+                            validationError = err
+                        } else {
+                            validationError = nil
+                            currentStepIndex += 1
+                        }
                     }
                     .buttonStyle(PrimaryButtonStyle())
                 } else {
@@ -451,16 +507,106 @@ struct QuestionSheet: View {
 
     private func seedDefaults() {
         for field in prompt.questions {
-            if let def = field.defaultValue {
-                switch field.inputType {
-                case "single_select":
-                    singleValues[field.id] = def
-                case "boolean":
-                    boolValues[field.id] = def.lowercased() == "true"
-                default:
-                    textValues[field.id] = def
+            guard let def = field.defaultValue else { continue }
+
+            switch field.inputType {
+            case "single_select":
+                let trimmed = def.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    singleValues[field.id] = trimmed
                 }
+            case "multi_select":
+                let items = def
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+
+                if !items.isEmpty {
+                    multiValues[field.id] = Set(items)
+                }
+            case "boolean":
+                if let parsed = parseQuestionBooleanString(def) {
+                    boolValues[field.id] = parsed
+                }
+            default:
+                textValues[field.id] = def
             }
+        }
+    }
+
+    private func validateField(_ field: QuestionFieldPayload) -> String? {
+        switch field.inputType {
+        case "single_select":
+            let choice = singleValues[field.id] ?? ""
+
+            if choice == otherSentinel {
+                let custom = (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if custom.isEmpty {
+                    return field.required ? tr("Please answer: %@", field.prompt) : nil
+                }
+                if let minLen = field.minLength, custom.count < Int(minLen) {
+                    return tr("Please enter at least %d characters for: %@", Int(minLen), field.prompt)
+                }
+
+                return nil
+            }
+
+            if field.required && choice.isEmpty {
+                return tr("Please select an option for: %@", field.prompt)
+            }
+
+            return nil
+        case "multi_select":
+            let selectedCount = field.options.filter { multiValues[field.id]?.contains($0.id) == true }.count
+            let otherOn = multiOtherEnabled[field.id] == true
+                || !(otherTextValues[field.id] ?? "").isEmpty
+            let other = otherOn
+                ? (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            let totalCount = selectedCount + (other.isEmpty ? 0 : 1)
+
+            if totalCount == 0 {
+                return field.required ? tr("Please select at least one option for: %@", field.prompt) : nil
+            }
+            if let minItems = field.minItems, totalCount < Int(minItems) {
+                return tr("Please select at least %d option(s) for: %@", Int(minItems), field.prompt)
+            }
+            if let maxItems = field.maxItems, totalCount > Int(maxItems) {
+                return tr("Please select at most %d option(s) for: %@", Int(maxItems), field.prompt)
+            }
+
+            return nil
+        case "boolean":
+            return nil
+        case "integer":
+            let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty {
+                return field.required ? tr("Please enter a valid integer for: %@", field.prompt) : nil
+            }
+            return Int64(raw) == nil ? tr("Please enter a valid integer for: %@", field.prompt) : nil
+        case "number":
+            let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if raw.isEmpty {
+                return field.required ? tr("Please enter a valid number for: %@", field.prompt) : nil
+            }
+            guard let dblVal = Double(raw), dblVal.isFinite else {
+                return tr("Please enter a valid number for: %@", field.prompt)
+            }
+
+            return nil
+        default:
+            let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if raw.isEmpty {
+                return field.required ? tr("Please answer: %@", field.prompt) : nil
+            }
+            if let minLen = field.minLength, raw.count < Int(minLen) {
+                return tr("Please enter at least %d characters for: %@", Int(minLen), field.prompt)
+            }
+
+            return nil
         }
     }
 
@@ -468,29 +614,23 @@ struct QuestionSheet: View {
         var result: [String: Any] = [:]
 
         for field in prompt.questions {
+            if let err = validateField(field) {
+                validationError = err
+                return
+            }
+
             switch field.inputType {
             case "single_select":
                 let choice = singleValues[field.id] ?? ""
 
                 if choice == otherSentinel {
                     let custom = (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-                    if field.required && custom.isEmpty {
-                        validationError = tr("Please answer: %@", field.prompt)
-                        return
-                    }
                     if !custom.isEmpty {
                         let targetId = field.otherFieldId ?? field.id
                         result[targetId] = custom
                     }
-                } else {
-                    if field.required && choice.isEmpty {
-                        validationError = tr("Please select an option for: %@", field.prompt)
-                        return
-                    }
-                    if !choice.isEmpty {
-                        result[field.id] = choice
-                    }
+                } else if !choice.isEmpty {
+                    result[field.id] = choice
                 }
             case "multi_select":
                 var chosen = field.options.map(\.id).filter { multiValues[field.id]?.contains($0) == true }
@@ -510,10 +650,6 @@ struct QuestionSheet: View {
                     }
                 }
 
-                if field.required && chosen.isEmpty && !separateOtherWritten {
-                    validationError = tr("Please select at least one option for: %@", field.prompt)
-                    return
-                }
                 if !chosen.isEmpty || (field.required && !separateOtherWritten) {
                     result[field.id] = chosen
                 }
@@ -521,29 +657,19 @@ struct QuestionSheet: View {
                 result[field.id] = boolValues[field.id] ?? false
             case "integer":
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-                if let intVal = Int(raw) {
+                if let intVal = Int64(raw) {
                     result[field.id] = intVal
-                } else if field.required {
-                    validationError = tr("Please enter a valid integer for: %@", field.prompt)
-                    return
                 }
             case "number":
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-                if let dblVal = Double(raw) {
+                if let dblVal = Double(raw), dblVal.isFinite {
                     result[field.id] = dblVal
-                } else if field.required {
-                    validationError = tr("Please enter a valid number for: %@", field.prompt)
-                    return
                 }
             default:
                 let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if field.required && raw.isEmpty {
-                    validationError = tr("Please answer: %@", field.prompt)
-                    return
+                if !raw.isEmpty || field.required {
+                    result[field.id] = raw
                 }
-                result[field.id] = raw
             }
         }
 
@@ -586,13 +712,17 @@ struct UrlElicitationSheet: View {
                 .padding(16)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
 
-                if let url = URL(string: prompt.url) {
+                if let url = sanitizedExternalHttpURL(prompt.url) {
                     Button {
                         UIApplication.shared.open(url)
                     } label: {
                         Label(tr("Open in Safari"), systemImage: "safari")
                     }
                     .buttonStyle(SecondaryButtonStyle())
+                } else {
+                    Label(tr("Blocked non-HTTP(S) URL"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.danger)
                 }
 
                 Spacer()

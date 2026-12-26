@@ -8,8 +8,15 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use nmd_base::id::{ChatId, DeviceId, SubagentId};
-use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
-use nmd_remote_core::protocol::{RemoteClientHello, RemoteFeedEntry, RemoteRelayHint};
+use nmd_base::url::sanitize_external_http_url;
+use nmd_chat_core::question_form::{OTHER_OPTION_SENTINEL, QuestionFormState};
+use nmd_html_render::{HTML_RENDER_DOCUMENT_CSP, inject_csp_meta_into_html};
+use nmd_protocol::chat::{
+    ChatPatch, ChatSnapshot, QuestionField, is_client_mcp_approval_option_id,
+};
+use nmd_remote_core::protocol::{
+    RemoteClientHello, RemoteFeedEntry, RemotePushPayload, RemoteRelayHint,
+};
 use nmd_remote_core::sync::{
     BackgroundTaskSyncEngine, BackgroundTaskSyncInput, CatalogSyncInput, ChatSyncEngine,
     ChatSyncInput, ConnectionRetryPolicy, DialFailureKind, HostCatalogSyncEngine,
@@ -20,7 +27,7 @@ use nmd_remote_core::{
     EncryptedFrameCodec, FrameType, PagePrependRequest, PairingUri, PatchApplyOutcome,
     PrependOutcome, TranscriptStreamKey, compute_diff_payload_json, decode_public_key_b64,
     encode_public_key_b64, format_grouped_device_id, open_push_payload, render_chat_payload_json,
-    render_subagent_rows_json,
+    render_subagent_rows_json, seal_push_payload,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -150,14 +157,135 @@ pub fn open_sealed_push_json(
     key_b64: &str,
     host_id: &str,
 ) -> Result<String, JsValue> {
+    open_sealed_push_inner(sealed_b64, key_b64, host_id).map_err(js_err)
+}
+
+/// Alias of `openSealedPushJson` for browser push payload decryption.
+#[wasm_bindgen(js_name = decryptPushPayloadJson)]
+pub fn decrypt_push_payload_json(
+    sealed_b64: &str,
+    key_b64: &str,
+    host_id: &str,
+) -> Result<String, JsValue> {
+    open_sealed_push_inner(sealed_b64, key_b64, host_id).map_err(js_err)
+}
+
+/// Encrypts a `RemotePushPayload` JSON object with ChaCha20-Poly1305 using `payload.host` as AAD.
+#[wasm_bindgen(js_name = sealPushPayloadJson)]
+pub fn seal_push_payload_json(payload_json: &str, key_b64: &str) -> Result<String, JsValue> {
+    seal_push_payload_inner(payload_json, key_b64).map_err(js_err)
+}
+
+fn decode_push_key(key_b64: &str) -> Result<[u8; 32], String> {
     let key_vec = STANDARD
         .decode(key_b64.trim())
-        .map_err(|_| js_err("invalid base64 push key"))?;
-    let key: [u8; 32] = key_vec
+        .map_err(|_| "invalid base64 push key".to_string())?;
+    key_vec
         .try_into()
-        .map_err(|_| js_err("push key must be 32 bytes"))?;
-    let payload = open_push_payload(&key, &DeviceId::from(host_id), sealed_b64).map_err(js_err)?;
-    serde_json::to_string(&payload).map_err(js_err)
+        .map_err(|_| "push key must be 32 bytes".to_string())
+}
+
+fn open_sealed_push_inner(
+    sealed_b64: &str,
+    key_b64: &str,
+    host_id: &str,
+) -> Result<String, String> {
+    let key = decode_push_key(key_b64)?;
+    let payload = open_push_payload(&key, &DeviceId::from(host_id), sealed_b64)
+        .map_err(|err| err.to_string())?;
+    serde_json::to_string(&payload).map_err(|err| err.to_string())
+}
+
+fn seal_push_payload_inner(payload_json: &str, key_b64: &str) -> Result<String, String> {
+    let key = decode_push_key(key_b64)?;
+    let payload: RemotePushPayload = serde_json::from_str(payload_json)
+        .map_err(|err| format!("invalid RemotePushPayload JSON: {err}"))?;
+    seal_push_payload(&key, &payload).map_err(|err| err.to_string())
+}
+
+/// Validates and normalizes an external `http://` or `https://` URL, returning `None` when blocked.
+#[wasm_bindgen(js_name = sanitizeExternalHttpUrl)]
+pub fn sanitize_external_http_url_wasm(raw: &str) -> Option<String> {
+    sanitize_external_http_url(raw)
+}
+
+/// Returns the HTTP response CSP string enforced on sandboxed HTML render documents.
+#[wasm_bindgen(js_name = htmlRenderDocumentCsp)]
+pub fn html_render_document_csp() -> String {
+    HTML_RENDER_DOCUMENT_CSP.to_string()
+}
+
+/// Ensures an HTML render document contains the canonical sandbox CSP `<meta>` tag in `<head>`.
+#[wasm_bindgen(js_name = wrapHtmlRenderDocument)]
+pub fn wrap_html_render_document(html: &str) -> String {
+    inject_csp_meta_into_html(html)
+}
+
+/// Returns the sentinel option ID representing the free-form "Other" choice in question forms.
+#[wasm_bindgen(js_name = questionOtherOptionSentinel)]
+pub fn question_other_option_sentinel() -> String {
+    OTHER_OPTION_SENTINEL.to_string()
+}
+
+/// Seeds initial `QuestionFormState` JSON from a `QuestionField[]` JSON array.
+#[wasm_bindgen(js_name = questionFormDefaultsJson)]
+pub fn question_form_defaults_json(questions_json: &str) -> Result<String, JsValue> {
+    question_form_defaults_inner(questions_json).map_err(js_err)
+}
+
+/// Validates a `QuestionFormState` JSON object against a `QuestionField[]` JSON array.
+#[wasm_bindgen(js_name = validateQuestionAnswersJson)]
+pub fn validate_question_answers_json(
+    questions_json: &str,
+    form_state_json: &str,
+) -> Result<String, JsValue> {
+    validate_question_answers_inner(questions_json, form_state_json).map_err(js_err)
+}
+
+/// Serializes a `QuestionFormState` JSON object into the host answer map JSON.
+#[wasm_bindgen(js_name = buildQuestionAnswersJson)]
+pub fn build_question_answers_json(
+    questions_json: &str,
+    form_state_json: &str,
+) -> Result<String, JsValue> {
+    build_question_answers_inner(questions_json, form_state_json).map_err(js_err)
+}
+
+/// Returns `true` when `option_id` is a client-managed MCP server approval option.
+#[wasm_bindgen(js_name = isClientMcpApprovalOptionId)]
+pub fn is_client_mcp_approval_option_id_wasm(option_id: &str) -> bool {
+    is_client_mcp_approval_option_id(option_id)
+}
+
+fn question_form_defaults_inner(questions_json: &str) -> Result<String, String> {
+    let fields: Vec<QuestionField> = serde_json::from_str(questions_json)
+        .map_err(|err| format!("invalid QuestionField[] JSON: {err}"))?;
+    let state = QuestionFormState::from_fields(&fields);
+    serde_json::to_string(&state).map_err(|err| err.to_string())
+}
+
+fn validate_question_answers_inner(
+    questions_json: &str,
+    form_state_json: &str,
+) -> Result<String, String> {
+    let fields: Vec<QuestionField> = serde_json::from_str(questions_json)
+        .map_err(|err| format!("invalid QuestionField[] JSON: {err}"))?;
+    let state: QuestionFormState = serde_json::from_str(form_state_json)
+        .map_err(|err| format!("invalid QuestionFormState JSON: {err}"))?;
+    let report = state.validate(&fields);
+    serde_json::to_string(&report).map_err(|err| err.to_string())
+}
+
+fn build_question_answers_inner(
+    questions_json: &str,
+    form_state_json: &str,
+) -> Result<String, String> {
+    let fields: Vec<QuestionField> = serde_json::from_str(questions_json)
+        .map_err(|err| format!("invalid QuestionField[] JSON: {err}"))?;
+    let state: QuestionFormState = serde_json::from_str(form_state_json)
+        .map_err(|err| format!("invalid QuestionFormState JSON: {err}"))?;
+    let answers = state.build_answers(&fields);
+    serde_json::to_string(&answers).map_err(|err| err.to_string())
 }
 
 fn new_client_handshake(
@@ -1153,5 +1281,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ordered, r#"["https://b.test","https://a.test"]"#);
+    }
+
+    #[test]
+    fn wasm_url_csp_push_and_question_form_helpers_roundtrip() {
+        assert_eq!(
+            sanitize_external_http_url_wasm("https://example.com/path"),
+            Some("https://example.com/path".to_string())
+        );
+        assert_eq!(sanitize_external_http_url_wasm("javascript:alert(1)"), None);
+
+        let wrapped = wrap_html_render_document("<html><head></head><body>ok</body></html>");
+        assert!(wrapped.contains("Content-Security-Policy"));
+        assert!(wrapped.contains("connect-src 'none'"));
+        assert_eq!(wrap_html_render_document(&wrapped), wrapped);
+        assert!(html_render_document_csp().contains("connect-src 'none'"));
+
+        let key_b64 = STANDARD.encode([0x42u8; 32]);
+        let push_json = r#"{"v":3,"host":"0123456789abcdef","chatId":"c1","pushType":"turn_finished","title":"Done","body":"Ready","at":1700000000000}"#;
+        let sealed = seal_push_payload_inner(push_json, &key_b64).unwrap();
+        let opened = open_sealed_push_inner(&sealed, &key_b64, "0123456789abcdef").unwrap();
+        let opened_val: Value = serde_json::from_str(&opened).unwrap();
+        assert_eq!(opened_val["chatId"], "c1");
+
+        let questions_json = r#"[{"id":"q1","prompt":"Pick","inputType":"single_select","options":[{"id":"a","label":"A"}],"required":true,"allowOther":true,"defaultValue":"a"}]"#;
+        let defaults = question_form_defaults_inner(questions_json).unwrap();
+        let validation = validate_question_answers_inner(questions_json, &defaults).unwrap();
+        let validation_val: Value = serde_json::from_str(&validation).unwrap();
+        assert_eq!(validation_val["allValid"], true);
+        let built = build_question_answers_inner(questions_json, &defaults).unwrap();
+        assert_eq!(built, r#"{"q1":"a"}"#);
+
+        assert!(is_client_mcp_approval_option_id_wasm(
+            "__nmd_mcp_allow_session"
+        ));
+        assert!(!is_client_mcp_approval_option_id_wasm("allow_once"));
     }
 }
