@@ -78,3 +78,21 @@ GPUI's main thread and **Foreground Executor** (`cx.spawn(...)`) share the UI ev
 - **Keep cold startup and `on_reopen` non-blocking**
   - Run database initialization, log rotation, timezone resolution, update cleanup, and external binary discovery off the main thread; use targeted OS probes (`nmd_platform::fonts::probe_installed_font_families`) for startup font defaults and defer full system font catalog scans (`ensure_system_fonts_loaded`) until Settings opens.
   - Reuse the existing runtime (`GlobalAppRuntime`) on macOS `on_reopen` instead of re-opening storage synchronously on the main thread.
+
+---
+
+## 6. Avoid Poisoning macOS `xcrun_db` with Sandboxed Metal Builds
+
+Starting with Xcode 26/27, Apple decoupled the Metal Toolchain into a MobileAsset cryptex mounted under `/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-*`, leaving `/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal` as a stub that prints `error: cannot execute tool 'metal' due to missing Metal Toolchain; use: xcodebuild -downloadComponent MetalToolchain`.
+
+- **Why sandboxed builds break host builds too**
+  - `gpui`'s `build.rs` invokes `xcrun -sdk macosx metal` / `metallib` on clean builds, new `target/` dirs, new profiles, or `gpui` updates.
+  - `xcrun` caches tool lookups in the host user's `$(getconf DARWIN_USER_TEMP_DIR)/xcrun_db` (ignoring `TMPDIR`, and `--no-cache` still writes back).
+  - Inside a macOS sandbox that allows writing `DARWIN_USER_TEMP_DIR` but blocks reading `/private/var/run/com.apple.security.cryptexd/mnt/...` and MobileAsset/CoreSimulator XPC, `xcrun` fails to `stat` the real cryptex binary, falls back via `xcodebuild -find metal` to the `XcodeDefault.xctoolchain/usr/bin/metal` stub, and **writes that stub path into the shared `xcrun_db`**. Subsequent unsandboxed builds then hit the poisoned cache and fail with the missing Metal Toolchain error.
+- **How agents must handle `missing Metal Toolchain` errors**
+  - Do not run clean `gpui` / Metal shader builds inside a restricted sandbox when `gpui`'s `build.rs` must execute; incremental builds that only touch workspace crates do not invoke `xcrun metal` and can stay sandboxed.
+  - If a sandboxed command triggers `cannot execute tool 'metal' due to missing Metal Toolchain`, **always clear the poisoned cache** (`rm -f "$(getconf DARWIN_USER_TEMP_DIR)/xcrun_db"` or `xcrun -k`) before retrying outside the sandbox, so the host terminal is never left with a poisoned `xcrun_db`.
+  - Do not assume the toolchain is uninstalled or immediately ask the user to re-download it. First verify with `xcrun --verbose -f metal` (outside the sandbox) and `mount | grep MetalToolchain`:
+    - If mounted for the current `xcodebuild -version` build, clearing `xcrun_db` fixes it immediately.
+    - If unmounted after reboot/sleep, open Xcode or run `xcodebuild -downloadComponent MetalToolchain` to trigger remounting.
+    - If Xcode updated to a new build number not present under `/System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain/`, download the matching component with `xcodebuild -downloadComponent MetalToolchain`.
