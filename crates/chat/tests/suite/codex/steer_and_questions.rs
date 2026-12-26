@@ -8,17 +8,18 @@ use nmd_base::error::DomainErrorCode;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::QuestionDecision;
 use nmd_chat::error::ChatError;
-use nmd_chat::runtime::{CreateChatRequest, RewindChatRequest};
 use nmd_protocol::chat::{
     ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, RewindScope, TranscriptItem,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep, timeout};
 
 use super::fake_server::FakeCodexState;
 use super::{make_codex_provider, setup_codex_runtime};
-use crate::common::{wait_for_phase, wait_for_question, wait_for_turns};
+use crate::common::{
+    DEFAULT_WAIT, create_test_chat, rewind_chat_req, wait_for_assistant_contains,
+    wait_for_question, wait_for_turn_count, wait_until, wait_until_phase,
+};
 
 #[tokio::test]
 async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retry() {
@@ -26,23 +27,19 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
 
-    let chat = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider: make_codex_provider("codex", "", true, Vec::new()),
-            cwd,
-            title: Some("Question retry".into()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .unwrap();
+    let chat = create_test_chat(
+        &runtime,
+        workspace_id,
+        make_codex_provider("codex", "", true, Vec::new()),
+        cwd,
+        Some("Question retry"),
+    )
+    .await;
     let chat_id = chat.chat_id();
+
     runtime
         .submit_prompt(&chat_id, "async_question_mid_turn".into(), vec![], vec![])
         .unwrap();
-
     let q_id = wait_for_question(&chat).await;
 
     let answer = |deadline: Option<Value>| {
@@ -81,6 +78,7 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
     *state.reject_next_steer_error.lock() = Some("Try again".into());
     assert!(answer(Some(json!("Friday"))).await.is_err());
     assert_eq!(wait_for_question(&chat).await, q_id);
+
     state.delay_steer_ack.store(true, Ordering::Relaxed);
     runtime
         .submit_prompt(&chat_id, "next".into(), vec![], vec![])
@@ -114,23 +112,19 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
 
-    let chat = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider: make_codex_provider("codex", "", true, Vec::new()),
-            cwd,
-            title: Some("Queued answers".into()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .unwrap();
+    let chat = create_test_chat(
+        &runtime,
+        workspace_id,
+        make_codex_provider("codex", "", true, Vec::new()),
+        cwd,
+        Some("Queued answers"),
+    )
+    .await;
     let id = chat.chat_id();
+
     runtime
         .submit_prompt(&id, "async_question_mid_turn".into(), vec![], vec![])
         .unwrap();
-
     let request = wait_for_question(&chat).await;
     let reopen = || runtime.reopen_async_question(&id, "async-mid-1");
 
@@ -151,14 +145,13 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         *state.reject_next_steer_error.lock() = Some("cannot steer".into());
         submit().await.unwrap();
 
-        let snapshot = chat.attach(None).0;
-        let queued = snapshot.slots.queued_prompts.unwrap();
-
+        let queued = chat.attach(None).0.slots.queued_prompts.unwrap();
         assert_eq!(queued.len(), 1);
         assert_eq!(
             queued[0].async_question_message_id.as_deref(),
             Some("async-mid-1")
         );
+
         assert_eq!(
             reopen().unwrap_err().code(),
             DomainErrorCode::AlreadyResolved
@@ -170,6 +163,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 
         queued.into_iter().next().unwrap()
     };
+
     let item = queue_reply().await;
     assert!(runtime.remove_queued_prompt(&id, &item.id).unwrap());
 
@@ -178,7 +172,6 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
     runtime
         .update_queued_prompt(&id, &item.id, item.text, vec![], vec![])
         .unwrap();
-
     assert_eq!(
         reopen().unwrap_err().code(),
         DomainErrorCode::AlreadyResolved
@@ -198,8 +191,8 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
         .steer_prompt(&id, "continue".into(), vec![], vec![])
         .await
         .unwrap();
-    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
 
     assert_eq!(
         reopen().unwrap_err().code(),
@@ -212,14 +205,12 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 
     // Rewinding past the queued answer turn restores the ability to reopen and re-answer.
     runtime
-        .rewind_chat(RewindChatRequest {
-            chat_id: id.clone(),
-            provider: make_codex_provider("codex", "", true, Vec::new()),
-            target_turn: 2,
-            scope: RewindScope::ConversationOnly,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-        })
+        .rewind_chat(rewind_chat_req(
+            id.clone(),
+            make_codex_provider("codex", "", true, Vec::new()),
+            2,
+            RewindScope::ConversationOnly,
+        ))
         .await
         .unwrap();
 
@@ -229,7 +220,7 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 }
 
 async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
-    wait_for_turns(chat, 2, Duration::from_secs(5)).await;
+    wait_for_turn_count(chat, 2).await;
     let snapshot = chat.attach(None).0;
 
     let position = |predicate: &dyn Fn(&TranscriptItem) -> bool| {
@@ -258,31 +249,23 @@ async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
         let (_temp, workspace_id, cwd, _pool, runtime) =
             setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
 
-        let chat = runtime
-            .create_chat(CreateChatRequest {
-                workspace_id,
-                provider: make_codex_provider("codex", "", true, Vec::new()),
-                cwd,
-                title: Some("Steer ordering".into()),
-                mcp_servers: Vec::new(),
-                allow_html_file_read: false,
-                bot_session: None,
-            })
-            .await
-            .unwrap();
+        let chat = create_test_chat(
+            &runtime,
+            workspace_id,
+            make_codex_provider("codex", "", true, Vec::new()),
+            cwd,
+            Some("Steer ordering"),
+        )
+        .await;
         let id = chat.chat_id();
+
         runtime
             .submit_prompt(&id, "steerable_turn".into(), vec![], vec![])
             .unwrap();
-
-        timeout(Duration::from_secs(5), async {
-            while !state.turn_steer_waiters.lock().contains_key("turn-1") {
-                sleep(Duration::from_millis(5)).await;
-            }
+        wait_until("turn-1 steer waiter", DEFAULT_WAIT, || {
+            state.turn_steer_waiters.lock().contains_key("turn-1")
         })
-        .await
-        .unwrap();
-
+        .await;
         runtime
             .submit_prompt(&id, "next".into(), vec![], vec![])
             .unwrap();
@@ -318,20 +301,15 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     let state = FakeCodexState::new(Duration::ZERO);
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
-    let provider = make_codex_provider("codex", "", true, Vec::new());
 
-    let chat = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider,
-            cwd,
-            title: Some("Async Q".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = create_test_chat(
+        &runtime,
+        workspace_id,
+        make_codex_provider("codex", "", true, Vec::new()),
+        cwd,
+        Some("Async Q"),
+    )
+    .await;
     let chat_id = chat.chat_id();
 
     // 1. Mid-turn async question arrives without blocking the turn or switching to AwaitingPermission.
@@ -350,7 +328,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     assert_eq!(
         snap.slots.phase,
         ChatPhase::Prompting,
-        "async questions must NOT flip phase to AwaitingPermission"
+        "async questions must not flip phase to AwaitingPermission"
     );
 
     let pending_q = snap
@@ -359,12 +337,12 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         .as_deref()
         .and_then(|list| list.first())
         .expect("pending async question");
+
     assert_eq!(pending_q.question_request_id, "async-msg:async-mid-1");
     assert_eq!(pending_q.source, QuestionPromptSource::AsyncMessage);
     assert_eq!(pending_q.delivery_mode, QuestionPromptDeliveryMode::Async);
     assert_eq!(pending_q.source_message_id.as_deref(), Some("async-mid-1"));
     assert_eq!(pending_q.questions.len(), 2);
-
     assert!(snap.items.iter().any(|item| matches!(
         item,
         TranscriptItem::AssistantMessage(msg)
@@ -372,15 +350,16 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     )));
 
     // 2. Submitting whole-batch answers mid-turn sends real JSON-RPC `turn/steer` (no interrupt).
-    let mut answers = BTreeMap::new();
-    answers.insert("q_0".to_string(), json!("Staging"));
-    answers.insert("q_1".to_string(), json!("Friday"));
+    let answers = BTreeMap::from([
+        ("q_0".to_string(), json!("Staging")),
+        ("q_1".to_string(), json!("Friday")),
+    ]);
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
         .await
         .expect("submit mid-turn async answers");
-    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
 
     assert!(
         state.interrupts.lock().is_empty(),
@@ -390,7 +369,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     let steers = state.turn_steer_params.lock().clone();
     assert_eq!(steers.len(), 1);
     assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
-
     assert_eq!(
         runtime
             .reopen_async_question(&chat_id, "async-mid-1")
@@ -419,8 +397,9 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         )
         .expect("submit after-turn async question");
 
-    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
     let (after_snap, _) = chat.attach(None);
 
     let after_q = after_snap
@@ -431,7 +410,6 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         .expect("async question must survive turn completion");
     assert_eq!(after_q.question_request_id, "async-msg:async-after-1");
 
-    // Dismiss ("Answer later") clears pending floating card without creating a cancelled receipt.
     runtime
         .respond_question(
             &chat_id,
@@ -470,8 +448,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     assert_eq!(reopened_id, "async-msg:async-after-1");
     assert!(!chat.is_live());
 
-    let mut late_answers = BTreeMap::new();
-    late_answers.insert("q_0".to_string(), json!("Yes"));
+    let late_answers = BTreeMap::from([("q_0".to_string(), json!("Yes"))]);
     let reply = || QuestionDecision::Accepted {
         answers: late_answers.clone(),
     };
@@ -484,6 +461,7 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         .unwrap_err();
     assert_eq!(failure.code(), DomainErrorCode::NotReady);
     assert_eq!(wait_for_question(&chat).await, reopened_id);
+
     let (started, waiting) = oneshot::channel();
 
     let interrupted =
@@ -498,14 +476,14 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
     }
     assert!(!chat.is_live());
     assert_eq!(wait_for_question(&chat).await, reopened_id);
+
     runtime
         .respond_question(&chat_id, &reopened_id, reply())
         .await
         .expect("answer reopened async question");
-
     assert!(chat.is_live());
-    wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 3).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
 
     let turn_inputs = state.turn_inputs.lock().clone();
     let last_turn_text = turn_inputs
@@ -524,20 +502,15 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
     let state = FakeCodexState::new(Duration::ZERO);
     let (_temp, workspace_id, cwd, _pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(60)).await;
-    let provider = make_codex_provider("codex", "", true, Vec::new());
 
-    let chat = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider,
-            cwd,
-            title: Some("Steer & Optional".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = create_test_chat(
+        &runtime,
+        workspace_id,
+        make_codex_provider("codex", "", true, Vec::new()),
+        cwd,
+        Some("Steer & Optional"),
+    )
+    .await;
     let chat_id = chat.chat_id();
 
     // 1. Regular mid-turn steer uses native Codex `turn/steer` without cancelling the turn.
@@ -550,22 +523,7 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
         )
         .expect("start steerable turn");
 
-    let wait_deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < wait_deadline {
-        let (snap, _) = chat.attach(None);
-
-        if snap.items.iter().any(|item| {
-            matches!(
-                item,
-                TranscriptItem::AssistantMessage(msg) if msg.text.contains("Running steerable work")
-            )
-        }) {
-            break;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_assistant_contains(&chat, "Running steerable work").await;
 
     runtime
         .steer_prompt(
@@ -577,8 +535,9 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
         .await
         .expect("native steer_prompt");
 
-    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
     assert!(
         state.interrupts.lock().is_empty(),
         "Codex steer_prompt must use turn/steer instead of turn/interrupt"
@@ -602,13 +561,15 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
         .expect("start optional question turn");
 
     let opt_id = wait_for_question(&chat).await;
-    let (opt_snap, _) = chat.attach(None);
 
-    let opt_prompt = opt_snap
+    let opt_prompt = chat
+        .attach(None)
+        .0
         .slots
         .pending_questions
         .as_deref()
         .and_then(|list| list.first())
+        .cloned()
         .expect("optional question prompt");
 
     assert_eq!(
@@ -620,8 +581,8 @@ async fn codex_native_mid_turn_steer_and_optional_user_input() {
         .respond_question(&chat_id, &opt_id, QuestionDecision::Declined)
         .await
         .expect("skip optional question");
-    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
     assert_eq!(
         state.server_replies.lock().get("205"),
         Some(&json!({ "answers": {} }))

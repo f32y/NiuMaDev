@@ -5,27 +5,28 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
-use nmd_base::id::{ProviderId, WorkspaceId};
-use nmd_chat::agent_client::{PermissionDecision, QuestionDecision};
+use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_chat::active_chat::ActiveChat;
+use nmd_chat::agent_client::QuestionDecision;
 use nmd_chat::mcp::post_mcp_loopback_request;
-use nmd_chat::runtime::{ChatRuntime, CreateChatRequest, ForkChatRequest, ResumeChatRequest};
-use nmd_protocol::chat::{
-    ChatPhase, ContextUsage, PermissionOptionType, QueuePauseReason, TranscriptItem, TurnOutcome,
-};
-use nmd_protocol::workspace::WorkspaceType;
+use nmd_chat::runtime::ChatRuntime;
+use nmd_protocol::chat::{ChatPhase, ContextUsage, PermissionOptionType, TranscriptItem};
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
-use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::time::{Instant, sleep};
 
 use self::fake_agent::{FakeAgentState, InMemoryAcpFactory};
-use crate::common::conformance::assert_driver_lifecycle_conformance;
-use crate::common::{start_runtime_env, wait_for_turn_count, wait_until_phase};
+use crate::common::conformance::{
+    assert_driver_lifecycle_conformance, assert_slow_cancel_pauses_queue,
+};
+use crate::common::{
+    assistant_text, create_chat_req, fork_chat_req, has_config_value, make_provider,
+    resume_chat_req, select_permission, start_runtime_env, submit_and_wait,
+    upsert_workspace_additional_dirs, wait_for_slot, wait_for_turn_count, wait_until_phase,
+};
 
 struct TestHarness {
     _temp: TempDir,
@@ -37,25 +38,60 @@ struct TestHarness {
     agent_state: Arc<Mutex<FakeAgentState>>,
 }
 
+impl TestHarness {
+    fn cwd(&self) -> String {
+        self.workspace_dir.to_string_lossy().to_string()
+    }
+
+    async fn create_chat(
+        &self,
+        title: Option<&str>,
+        allow_html_file_read: bool,
+    ) -> Arc<ActiveChat> {
+        let mut req = create_chat_req(
+            self.workspace_id.clone(),
+            self.provider.clone(),
+            self.cwd(),
+            title,
+        );
+        req.allow_html_file_read = allow_html_file_read;
+
+        self.runtime.create_chat(req).await.expect("create chat")
+    }
+
+    async fn resume_chat(&self, chat_id: ChatId, allow_html_file_read: bool) -> Arc<ActiveChat> {
+        let mut req = resume_chat_req(chat_id, self.provider.clone());
+        req.allow_html_file_read = allow_html_file_read;
+        self.runtime.resume_chat(req).await.expect("resume chat")
+    }
+
+    async fn fork_chat(
+        &self,
+        source_chat_id: ChatId,
+        max_seq_inclusive: Option<usize>,
+        allow_html_file_read: bool,
+    ) -> Arc<ActiveChat> {
+        let mut req = fork_chat_req(source_chat_id, self.provider.clone(), max_seq_inclusive);
+        req.allow_html_file_read = allow_html_file_read;
+        self.runtime.fork_chat(req).await.expect("fork chat")
+    }
+}
+
 async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
     let (factory, agent_state) = InMemoryAcpFactory::new();
 
-    let provider = ProviderConfig {
-        id: ProviderId::from("antigravity"),
-        name: "Antigravity".to_string(),
-        icon: "antigravity".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+    let provider = make_provider(
+        "antigravity",
+        "Antigravity",
+        "antigravity",
+        true,
+        0,
+        ProviderOptions::Antigravity(AntigravityProviderOptions {
             binary_path: "agy".to_string(),
             ..AntigravityProviderOptions::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 0,
-    };
+        Vec::new(),
+    );
 
     let env = start_runtime_env(
         "ws-1",
@@ -81,20 +117,7 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
 #[tokio::test]
 async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     let harness = setup_test_harness(16).await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: Some("E2E Chat".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = harness.create_chat(Some("E2E Chat"), true).await;
     let chat_id = chat.chat_id();
 
     let (initial_snap, mut patches_rx) = harness
@@ -108,31 +131,12 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     assert_eq!(initial_snap.slots.config_options[0].id, "mode");
 
     // 1. Streaming + unknown sessionUpdate tolerance + plan + usage.
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "stream_and_tools".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit stream prompt");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
+    submit_and_wait(&harness.runtime, &chat, "stream_and_tools", 1).await;
     let (snap1, _) = chat.attach(None);
+    let reply1 = assistant_text(&snap1);
 
-    let assistant_text: String = snap1
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
-
-    assert!(assistant_text.contains("tok0 "));
-    assert!(assistant_text.contains("tok24 "));
+    assert!(reply1.contains("tok0 "));
+    assert!(reply1.contains("tok24 "));
     assert_eq!(snap1.slots.plan.len(), 2);
     assert_eq!(
         snap1.slots.usage,
@@ -140,7 +144,6 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         "PromptResponse.usage must not overwrite session usage_update window"
     );
 
-    // Verify patches were published to live subscriber.
     let mut received_patches = 0usize;
 
     while patches_rx.try_recv().is_ok() {
@@ -150,18 +153,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     assert!(received_patches > 0);
 
     // 2. Built-in MCP html_render roundtrip triggered by the ACP agent during a prompt turn.
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "mcp_roundtrip".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit mcp roundtrip prompt");
-
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
+    submit_and_wait(&harness.runtime, &chat, "mcp_roundtrip", 2).await;
     let (snap2, _) = chat.attach(None);
 
     let html_ref = snap2
@@ -243,17 +235,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         "revoked chat token must fail with 401"
     );
 
-    let resumed = harness
-        .runtime
-        .resume_chat(ResumeChatRequest {
-            chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_context: None,
-        })
-        .await
-        .expect("resume chat");
+    let resumed = harness.resume_chat(chat_id.clone(), true).await;
 
     assert!(resumed.is_live());
     assert_eq!(resumed.phase(), ChatPhase::Ready);
@@ -270,17 +252,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     );
 
     // 5. Fork chat copies transcript prefix into a new persisted chat.
-    let forked = harness
-        .runtime
-        .fork_chat(ForkChatRequest {
-            source_chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            max_seq_inclusive: Some(2),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-        })
-        .await
-        .expect("fork chat");
+    let forked = harness.fork_chat(chat_id.clone(), Some(2), true).await;
     assert_ne!(forked.chat_id(), chat_id);
     assert_eq!(forked.attach(None).0.items.len(), 3);
 
@@ -290,20 +262,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 #[tokio::test]
 async fn permission_and_form_elicitation_roundtrip() {
     let harness = setup_test_harness(0).await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
 
     harness
@@ -316,63 +275,28 @@ async fn permission_and_form_elicitation_roundtrip() {
         )
         .expect("submit");
 
-    // Wait for pending permission prompt.
-    let perm_id = {
-        let deadline = Instant::now() + Duration::from_secs(5);
-
-        loop {
-            let (snap, _) = chat.attach(None);
-
-            if let Some(perm) = snap.slots.pending_permissions.first() {
-                assert_eq!(snap.slots.phase, ChatPhase::AwaitingPermission);
-                assert_eq!(perm.options[0].option_type, PermissionOptionType::AllowOnce);
-                break perm.permission_request_id.clone();
-            }
-
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for permission"
-            );
-            sleep(Duration::from_millis(10)).await;
-        }
-    };
+    let perm_id = wait_for_slot(&chat, "permission", |slots| {
+        let perm = slots.pending_permissions.first()?;
+        assert_eq!(slots.phase, ChatPhase::AwaitingPermission);
+        assert_eq!(perm.options[0].option_type, PermissionOptionType::AllowOnce);
+        Some(perm.permission_request_id.clone())
+    })
+    .await;
 
     harness
         .runtime
-        .respond_permission(
-            &chat_id,
-            &perm_id,
-            PermissionDecision::Selected {
-                option_id: "allow_once".to_string(),
-            },
-        )
+        .respond_permission(&chat_id, &perm_id, select_permission("allow_once"))
         .expect("respond permission");
 
-    // Wait for pending form question prompt.
-    let question_id = {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    let question_id = wait_for_slot(&chat, "question", |slots| {
+        let q = slots.pending_questions.as_ref()?.first()?;
+        assert_eq!(q.questions.len(), 1);
+        assert_eq!(q.questions[0].id, "env");
+        Some(q.question_request_id.clone())
+    })
+    .await;
 
-        loop {
-            let (snap, _) = chat.attach(None);
-
-            if let Some(q) = snap
-                .slots
-                .pending_questions
-                .as_ref()
-                .and_then(|list| list.first())
-            {
-                assert_eq!(q.questions.len(), 1);
-                assert_eq!(q.questions[0].id, "env");
-                break q.question_request_id.clone();
-            }
-
-            assert!(Instant::now() < deadline, "timed out waiting for question");
-            sleep(Duration::from_millis(10)).await;
-        }
-    };
-
-    let mut answers = BTreeMap::new();
-    answers.insert("env".to_string(), Value::String("prod".to_string()));
+    let answers = BTreeMap::from([("env".to_string(), Value::String("prod".to_string()))]);
 
     harness
         .runtime
@@ -387,108 +311,32 @@ async fn permission_and_form_elicitation_roundtrip() {
     wait_for_turn_count(&chat, 1).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
     let (snap, _) = chat.attach(None);
-    let has_receipt = snap
-        .items
-        .iter()
-        .any(|item| matches!(item, TranscriptItem::QuestionAnswer(_)));
 
-    let assistant_reply: String = snap
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
-
-    assert!(has_receipt);
-    assert_eq!(assistant_reply, "perm=allow_once;env=prod");
+    assert!(
+        snap.items
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::QuestionAnswer(_)))
+    );
+    assert_eq!(assistant_text(&snap), "perm=allow_once;env=prod");
     harness.runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     let harness = setup_test_harness(0).await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
 
-    // Start a slow turn, wait until fake agent starts streaming, then queue a follow-up.
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
-        .expect("start slow turn");
-    wait_until_phase(&chat, ChatPhase::Prompting).await;
-    let stream_deadline = Instant::now() + Duration::from_secs(5);
+    let snap_paused = assert_slow_cancel_pauses_queue(
+        &harness.runtime,
+        &chat,
+        "slow_cancel",
+        "working...",
+        "queued_after_cancel",
+        1,
+    )
+    .await;
 
-    loop {
-        let (snap, _) = chat.attach(None);
-        let started = snap.items.iter().any(|item| {
-            matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("working..."))
-        });
-
-        if started {
-            break;
-        }
-
-        assert!(
-            Instant::now() < stream_deadline,
-            "timed out waiting for slow_cancel stream"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "queued_after_cancel".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("enqueue follow-up");
-
-    let (snap_busy, _) = chat.attach(None);
-    assert_eq!(
-        snap_busy.slots.queued_prompts.as_ref().map(Vec::len),
-        Some(1)
-    );
-
-    // Cancel the active turn -> queue pauses with QueuePauseReason::Cancelled.
-    harness
-        .runtime
-        .cancel_turn(&chat_id)
-        .await
-        .expect("cancel turn");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-    let (snap_paused, _) = chat.attach(None);
-    assert_eq!(
-        snap_paused.slots.queue_paused_reason,
-        Some(QueuePauseReason::Cancelled)
-    );
-    assert_eq!(
-        snap_paused.slots.queued_prompts.as_ref().map(Vec::len),
-        Some(1)
-    );
-
-    let cancelled_status = snap_paused.items.iter().any(|item| {
-        matches!(item, TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Cancelled)
-    });
-    assert!(cancelled_status);
     assert_eq!(
         snap_paused.slots.usage,
         Some(ContextUsage::new(42_000, 1_000_000)),
@@ -505,16 +353,7 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
         snap_done.slots.queued_prompts.as_ref().map(Vec::len),
         Some(0)
     );
-
-    let reply: String = snap_done
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert!(reply.contains("echo:queued_after_cancel"));
+    assert!(assistant_text(&snap_done).contains("echo:queued_after_cancel"));
 
     // Auth errors must move the chat into AuthRequired.
     harness
@@ -529,20 +368,7 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
 #[tokio::test]
 async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip() {
     let harness = setup_test_harness(16).await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: Some("ACP Full Access".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = harness.create_chat(Some("ACP Full Access"), false).await;
     let chat_id = chat.chat_id();
 
     // First toggle into client-side full-access must not send unknown "full-access" to ACP.
@@ -553,12 +379,11 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
         .expect("enable full-access");
 
     assert_eq!(harness.agent_state.lock().last_mode.as_deref(), None);
-
-    assert!(
-        chat.config_options()
-            .iter()
-            .any(|opt| opt.id == "mode" && opt.current_value == "full-access")
-    );
+    assert!(has_config_value(
+        &chat.config_options(),
+        "mode",
+        "full-access"
+    ));
 
     // Switch to plan, then back to full-access: must leave plan via "default" without sending
     // "full-access" to ACP.
@@ -583,36 +408,16 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
         harness.agent_state.lock().last_mode.as_deref(),
         Some("default")
     );
-
-    assert!(
-        chat.config_options()
-            .iter()
-            .any(|opt| opt.id == "mode" && opt.current_value == "full-access")
-    );
+    assert!(has_config_value(
+        &chat.config_options(),
+        "mode",
+        "full-access"
+    ));
 
     // Permission prompt completes automatically with AllowAlways while full-access is active.
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "permission_only".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit permission_only");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
+    submit_and_wait(&harness.runtime, &chat, "permission_only", 1).await;
     let (snap, _) = chat.attach(None);
-
-    let reply: String = snap
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let reply = assistant_text(&snap);
     assert!(reply.contains("perm=allow_always"), "got reply: {reply}");
     assert!(snap.slots.pending_permissions.is_empty());
 
@@ -634,9 +439,10 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
         .expect("submit second permission_only");
 
     wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
-    let (awaiting_snap, _) = chat.attach(None);
 
-    let req_id = awaiting_snap
+    let req_id = chat
+        .attach(None)
+        .0
         .slots
         .pending_permissions
         .first()
@@ -646,13 +452,7 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
 
     harness
         .runtime
-        .respond_permission(
-            &chat_id,
-            &req_id,
-            PermissionDecision::Selected {
-                option_id: "allow_once".to_string(),
-            },
-        )
+        .respond_permission(&chat_id, &req_id, select_permission("allow_once"))
         .expect("approve permission");
 
     wait_for_turn_count(&chat, 2).await;
@@ -663,7 +463,7 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
 #[tokio::test]
 async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherwise() {
     let harness = setup_test_harness(10).await;
-    let workspace_root = harness.workspace_dir.to_string_lossy().to_string();
+    let workspace_root = harness.cwd();
     let extra_a = harness.workspace_dir.join("extra-a");
     let extra_b = harness.workspace_dir.join("extra-b");
     fs::create_dir_all(&extra_a).expect("create extra-a");
@@ -671,81 +471,30 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
     let extra_a_str = extra_a.to_string_lossy().to_string();
     let extra_b_str = extra_b.to_string_lossy().to_string();
 
-    harness
-        .runtime
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: harness.workspace_id.clone(),
-                name: "Test Workspace".to_string(),
-                root_path: workspace_root.clone(),
-                additional_dirs: vec![
-                    extra_a_str.clone(),
-                    "   ".to_string(),
-                    workspace_root.clone(),
-                    extra_a_str.clone(),
-                    extra_b_str.clone(),
-                ],
-                trust_policy: None,
-                default_provider_id: None,
-                workspace_type: WorkspaceType::Standard,
-                bot_id: None,
-                temporary: false,
-                pinned: false,
-                created_at_ms: 1,
-                updated_at_ms: 2,
-            },
-            None,
-        )
-        .await
-        .expect("update workspace with additional_dirs");
+    upsert_workspace_additional_dirs(
+        &harness.runtime,
+        &harness.workspace_id,
+        "Test Workspace",
+        &workspace_root,
+        vec![
+            extra_a_str.clone(),
+            "   ".to_string(),
+            workspace_root.clone(),
+            extra_a_str,
+            extra_b_str,
+        ],
+    )
+    .await;
 
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: workspace_root.clone(),
-            title: Some("Additional Dirs ACP".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_session: None,
-        })
-        .await
-        .expect("create acp chat");
-    chat.submit_prompt("hello".to_string(), Vec::new(), Vec::new())
-        .expect("submit turn 1");
+    let chat = harness.create_chat(Some("Additional Dirs ACP"), true).await;
+    submit_and_wait(&harness.runtime, &chat, "hello", 1).await;
 
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    let _forked = harness
-        .runtime
-        .fork_chat(ForkChatRequest {
-            source_chat_id: chat.chat_id(),
-            provider: harness.provider.clone(),
-            max_seq_inclusive: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-        })
-        .await
-        .expect("fork acp chat");
-
+    let _forked = harness.fork_chat(chat.chat_id(), None, true).await;
     let chat_id = chat.chat_id();
     harness.runtime.hibernate_chat(&chat_id).await;
+    let _resumed = harness.resume_chat(chat_id, true).await;
 
-    let _resumed = harness
-        .runtime
-        .resume_chat(ResumeChatRequest {
-            chat_id,
-            provider: harness.provider.clone(),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_context: None,
-        })
-        .await
-        .expect("resume acp chat");
-
-    let expected = vec![extra_a.clone(), extra_b.clone()];
+    let expected = vec![extra_a, extra_b];
 
     {
         let guard = harness.agent_state.lock();
@@ -754,22 +503,9 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
         assert_eq!(guard.resume_session_additional_dirs, vec![expected]);
     }
 
-    // When the ACP agent does NOT advertise sessionCapabilities.additionalDirectories, omit them.
+    // When the ACP agent does not advertise sessionCapabilities.additionalDirectories, omit them.
     harness.agent_state.lock().supports_additional_dirs = false;
-
-    let _chat_without_cap = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: WorkspaceId::from("ws-1"),
-            provider: harness.provider.clone(),
-            cwd: workspace_root,
-            title: Some("No Cap ACP".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat without additionalDirectories cap");
+    let _chat_without_cap = harness.create_chat(Some("No Cap ACP"), false).await;
 
     assert_eq!(
         harness
@@ -787,37 +523,12 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
 #[tokio::test]
 async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() {
     let harness = setup_test_harness(0).await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create untitled ACP chat");
+    let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
     assert_eq!(chat.attach(None).0.slots.title, "");
 
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "title_update:Fix login timeout".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit turn 1");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-    let (snap1, _) = chat.attach(None);
-    assert_eq!(snap1.slots.title, "Fix login timeout");
+    submit_and_wait(&harness.runtime, &chat, "title_update:Fix login timeout", 1).await;
+    assert_eq!(chat.attach(None).0.slots.title, "Fix login timeout");
 
     let stored1 = harness
         .runtime
@@ -842,18 +553,14 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
 
     // Subsequent ACP session_info_update updates `title` without overwriting `custom_title`.
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "title_update:Later Harness Title".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit turn 2");
+    submit_and_wait(
+        &harness.runtime,
+        &chat,
+        "title_update:Later Harness Title",
+        2,
+    )
+    .await;
 
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
     assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
 
     let stored2 = harness

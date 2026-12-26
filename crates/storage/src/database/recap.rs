@@ -1,23 +1,24 @@
-//! Local Chat Recap index maintenance, incremental historical backfill, and read-only aggregation.
+//! Local Chat Recap index maintenance, incremental historical backfill, and SQL-backed aggregation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-use nmd_protocol::chat::{
-    ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome, effective_chat_title,
-};
+use nmd_protocol::chat::{ToolCallType, TranscriptItem, effective_chat_title};
 use nmd_protocol::chat_recap::{
     CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT, ChatRecapQuery, ChatRecapSnapshot, RecapBackfillStatus,
-    RecapBucketPoint, RecapBucketRange, RecapCoreSummary, RecapGranularity, RecapHarnessOption,
-    RecapHarnessRow, RecapModelRow, RecapPreviousSummary, RecapSessionRow, RecapToolNameRow,
-    RecapToolTypeRow, RecapWorkspaceOption, RecapWorkspaceRow,
+    RecapBucketPoint, RecapCoreSummary, RecapGranularity, RecapHarnessOption, RecapHarnessRow,
+    RecapModelRow, RecapPreviousSummary, RecapSessionRow, RecapToolNameRow, RecapToolTypeRow,
+    RecapWorkspaceOption, RecapWorkspaceRow,
 };
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-use rusqlite::{Connection, OptionalExtension, params};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+use rusqlite::{Connection, Result as SqliteResult, Row, ToSql, params};
 
-use super::query_helpers::{BackfillCursor, RowCursor, run_transcript_rowid_backfill};
+use super::query_helpers::{
+    BackfillCursor, RowCursor, exec_cached, query_all, query_opt, query_opt_scalar,
+    query_row_cached, query_scalar, run_transcript_rowid_backfill,
+};
 use super::{Database, DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::RECAP_STATS_BACKFILL_STATE_KEY;
@@ -32,6 +33,32 @@ const MAX_COUNTED_TURN_DURATION_MS: u64 = 2 * 60 * 60 * 1_000;
 const MAX_TOP_TOOLS: usize = 8;
 const MAX_TOP_MODELS: usize = 8;
 const MAX_TOP_WORKSPACES: usize = 10;
+
+const RECAP_STATS_COLS: &str = "chat_id, seq, turn, kind, created_at_ms, is_fork_inherited,
+  char_count, attachment_count, file_ref_count, tool_name, tool_type, tool_status,
+  diff_added_lines, diff_deleted_lines, diff_file_count,
+  turn_outcome, turn_duration_ms, subagent_tool_count";
+
+const RECAP_CHAT_JOINS: &str = "
+  JOIN chats c ON c.chat_id = s.chat_id
+  LEFT JOIN workspaces w ON w.id = c.workspace_id
+  LEFT JOIN providers p ON p.id = c.provider_id AND TRIM(c.provider_id) != ''";
+
+const RECAP_SCOPE_FILTERS: &str = "
+  AND (?3 != 0 OR COALESCE(w.workspace_type, 'standard') != 'bot_home')
+  AND (?4 IS NULL OR c.workspace_id = ?4)
+  AND (?5 IS NULL OR (CASE WHEN p.id IS NOT NULL THEN 'provider:' || p.id ELSE 'kind:' || c.provider_kind END) = ?5)";
+
+const RECAP_SCOPED_FROM_WHERE: &str = "
+  FROM transcript_item_stats s
+  JOIN chats c ON c.chat_id = s.chat_id
+  LEFT JOIN workspaces w ON w.id = c.workspace_id
+  LEFT JOIN providers p ON p.id = c.provider_id AND TRIM(c.provider_id) != ''
+  WHERE s.is_fork_inherited = 0
+    AND s.created_at_ms >= ?1 AND s.created_at_ms < ?2
+    AND (?3 != 0 OR COALESCE(w.workspace_type, 'standard') != 'bot_home')
+    AND (?4 IS NULL OR c.workspace_id = ?4)
+    AND (?5 IS NULL OR (CASE WHEN p.id IS NOT NULL THEN 'provider:' || p.id ELSE 'kind:' || c.provider_kind END) = ?5)";
 
 /// Progress returned by a single incremental backfill batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,107 +76,75 @@ struct BackfillRawRow {
     created_at_ms: i64,
 }
 
-struct ProviderLookup {
-    name: String,
-    icon_key: String,
-}
-
-struct WorkspaceLookup {
-    name: String,
-    root_path: String,
-    workspace_type: WorkspaceType,
-    removed: bool,
-}
-
-struct ChatLookup {
-    workspace_id: WorkspaceId,
-    workspace_name: String,
-    workspace_root: String,
-    workspace_type: WorkspaceType,
-    workspace_removed: bool,
-    provider_id: Option<ProviderId>,
+struct HarnessIdentity {
     provider_type: ProviderType,
-    harness_filter_key: String,
-    harness_name: String,
-    harness_icon_key: String,
-    effective_title: String,
-    lifecycle: ChatLifecycle,
-    chat_type: ChatType,
-    last_model_id: Option<String>,
-    created_at_ms: u64,
-}
-
-struct StatRow {
-    chat_id: String,
-    kind: String,
-    created_at_ms: u64,
-    char_count: u64,
-    attachment_count: u64,
-    file_ref_count: u64,
-    tool_name: Option<String>,
-    tool_type: Option<String>,
-    tool_status: Option<String>,
-    diff_added_lines: u64,
-    diff_deleted_lines: u64,
-    diff_file_count: u64,
-    turn_outcome: Option<String>,
-    turn_duration_ms: u64,
-    subagent_tool_count: u64,
-}
-
-struct ChatRecapRawInputs {
-    backfill: RecapBackfillStatus,
-    workspaces_meta: HashMap<String, WorkspaceLookup>,
-    chats: HashMap<String, ChatLookup>,
-    stat_rows: Vec<StatRow>,
-    previous: RecapPreviousSummary,
-}
-
-struct HarnessAgg<'a> {
+    provider_id: Option<ProviderId>,
     filter_key: String,
-    provider_id: Option<ProviderId>,
-    provider_type: ProviderType,
     name: String,
     icon_key: String,
-    prompt_count: u64,
-    tool_call_count: u64,
-    sessions: HashSet<&'a str>,
-    input_chars: u64,
-    output_chars: u64,
-    model_prompts: HashMap<&'a str, u64>,
 }
 
-struct WorkspaceAgg<'a> {
-    workspace_id: WorkspaceId,
-    name: String,
-    root_path: String,
-    removed: bool,
-    prompt_count: u64,
-    tool_call_count: u64,
-    sessions: HashSet<&'a str>,
-    input_chars: u64,
-    output_chars: u64,
-    diff_added_lines: u64,
-    diff_deleted_lines: u64,
+struct RecapScope<'a> {
+    conn: &'a Connection,
+    start_ms: i64,
+    end_ms: i64,
+    include_bots: i64,
+    workspace_id: Option<&'a str>,
+    harness_filter: Option<&'a str>,
 }
 
-#[derive(Default)]
-struct ModelAgg<'a> {
-    model_id: String,
-    prompt_count: u64,
-    sessions: HashSet<&'a str>,
-    output_chars: u64,
-}
+impl<'a> RecapScope<'a> {
+    fn for_window(
+        conn: &'a Connection,
+        query: &'a ChatRecapQuery,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> Self {
+        Self {
+            conn,
+            start_ms: u64_to_i64(start_ms),
+            end_ms: u64_to_i64(end_ms),
+            include_bots: i64::from(query.include_bots),
+            workspace_id: query.workspace_id.as_deref(),
+            harness_filter: query.harness_filter.as_deref(),
+        }
+    }
 
-#[derive(Default)]
-struct SessionAgg {
-    prompt_count: u64,
-    tool_call_count: u64,
-    input_chars: u64,
-    output_chars: u64,
-    diff_added_lines: u64,
-    diff_deleted_lines: u64,
-    last_activity_ms: u64,
+    fn query_all<T>(
+        &self,
+        sql: &str,
+        extra: &[&dyn ToSql],
+        mapper: impl FnMut(&Row<'_>) -> SqliteResult<T>,
+    ) -> Result<Vec<T>, StorageError> {
+        let mut bound: Vec<&dyn ToSql> = vec![
+            &self.start_ms,
+            &self.end_ms,
+            &self.include_bots,
+            &self.workspace_id,
+            &self.harness_filter,
+        ];
+        bound.extend_from_slice(extra);
+
+        query_all(self.conn, sql, bound.as_slice(), mapper)
+    }
+
+    fn query_row<T>(
+        &self,
+        sql: &str,
+        extra: &[&dyn ToSql],
+        mapper: impl FnOnce(&Row<'_>) -> SqliteResult<T>,
+    ) -> Result<T, StorageError> {
+        let mut bound: Vec<&dyn ToSql> = vec![
+            &self.start_ms,
+            &self.end_ms,
+            &self.include_bots,
+            &self.workspace_id,
+            &self.harness_filter,
+        ];
+        bound.extend_from_slice(extra);
+
+        query_row_cached(self.conn, sql, bound.as_slice(), mapper)
+    }
 }
 
 fn default_provider_type_label(provider_type: ProviderType) -> &'static str {
@@ -183,6 +178,60 @@ fn fallback_workspace_name(name: &str, root_path: &str, cwd: &str) -> String {
     "Workspace".to_string()
 }
 
+fn read_workspace_display(c: &mut RowCursor<'_, '_>) -> SqliteResult<(String, String)> {
+    let (has_ws, ws_name, ws_root, cwd) = (c.bool_nonzero()?, c.text()?, c.text()?, c.text()?);
+
+    Ok(if has_ws {
+        (fallback_workspace_name(&ws_name, &ws_root, &cwd), ws_root)
+    } else {
+        (fallback_workspace_name("", "", &cwd), cwd)
+    })
+}
+
+fn read_harness_identity(c: &mut RowCursor<'_, '_>) -> SqliteResult<HarnessIdentity> {
+    let provider_type = ProviderType::parse(&c.text()?).unwrap_or(ProviderType::Acp);
+    let (prov_id, prov_kind, prov_name, prov_icon) =
+        (c.opt_text()?, c.opt_text()?, c.opt_text()?, c.opt_text()?);
+
+    if let Some(pid) = prov_id {
+        let ptype = prov_kind
+            .as_deref()
+            .and_then(ProviderType::parse)
+            .unwrap_or(ProviderType::Acp);
+
+        let name = prov_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || default_provider_type_label(ptype).to_string(),
+                ToString::to_string,
+            );
+
+        let icon_key = prov_icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| ptype.as_str().to_string(), ToString::to_string);
+
+        Ok(HarnessIdentity {
+            provider_type,
+            filter_key: format!("provider:{pid}"),
+            provider_id: Some(ProviderId::from(pid)),
+            name,
+            icon_key,
+        })
+    } else {
+        Ok(HarnessIdentity {
+            provider_type,
+            provider_id: None,
+            filter_key: format!("kind:{}", provider_type.as_str()),
+            name: default_provider_type_label(provider_type).to_string(),
+            icon_key: provider_type.as_str().to_string(),
+        })
+    }
+}
+
 fn resolve_item_timestamp(
     conn: &Connection,
     chat_id: &str,
@@ -192,89 +241,67 @@ fn resolve_item_timestamp(
         return Ok(item_ts);
     }
 
-    let fallback: Option<i64> = conn
-        .prepare_cached("SELECT created_at_ms FROM chats WHERE chat_id = ?1 LIMIT 1")?
-        .query_row([chat_id], |row| row.get(0))
-        .optional()?;
+    let fallback: Option<i64> = query_opt_scalar(
+        conn,
+        "SELECT created_at_ms FROM chats WHERE chat_id = ?1 LIMIT 1",
+        [chat_id],
+    )?;
 
     Ok(fallback.map_or(0, i64_to_u64))
-}
-
-struct ChatForkMetaRow {
-    created_at_ms: i64,
-    parent_chat_id: Option<String>,
-    forked_from_turn: Option<i64>,
-    forked_from_item_id: Option<String>,
 }
 
 fn resolve_chat_fork_cutoff_seq(
     conn: &Connection,
     chat_id: &str,
 ) -> Result<(u64, Option<i64>), StorageError> {
-    let meta: Option<ChatForkMetaRow> = conn
-        .prepare_cached(
-            "SELECT created_at_ms, parent_chat_id, forked_from_turn, forked_from_item_id
-             FROM chats
-             WHERE chat_id = ?1
-             LIMIT 1",
-        )?
-        .query_row([chat_id], |row| {
+    let meta = query_opt(
+        conn,
+        "SELECT created_at_ms, parent_chat_id, forked_from_turn, forked_from_item_id
+         FROM chats WHERE chat_id = ?1 LIMIT 1",
+        [chat_id],
+        |row| {
             let mut c = RowCursor::new(row);
 
-            Ok(ChatForkMetaRow {
-                created_at_ms: c.next()?,
-                parent_chat_id: c.opt_text()?,
-                forked_from_turn: c.next()?,
-                forked_from_item_id: c.opt_text()?,
-            })
-        })
-        .optional()?;
+            Ok((
+                c.u64_ms()?,
+                c.opt_text()?,
+                c.next::<Option<i64>>()?,
+                c.opt_text()?,
+            ))
+        },
+    )?;
 
-    let Some(ChatForkMetaRow {
-        created_at_ms,
-        parent_chat_id,
-        forked_from_turn,
-        forked_from_item_id,
-    }) = meta
-    else {
+    let Some((created, parent_chat_id, forked_from_turn, forked_from_item_id)) = meta else {
         return Ok((0, None));
     };
-
-    let created = i64_to_u64(created_at_ms);
 
     if parent_chat_id.as_deref().is_none_or(str::is_empty) {
         return Ok((created, None));
     }
 
     if let Some(item_id) = forked_from_item_id.as_deref().filter(|id| !id.is_empty()) {
-        let seq: Option<i64> = conn
-            .prepare_cached(
-                "SELECT seq FROM transcript_items
-                 WHERE chat_id = ?1 AND item_id = ?2
-                 LIMIT 1",
-            )?
-            .query_row(params![chat_id, item_id], |row| row.get(0))
-            .optional()?;
+        let seq: Option<i64> = query_opt_scalar(
+            conn,
+            "SELECT seq FROM transcript_items WHERE chat_id = ?1 AND item_id = ?2 LIMIT 1",
+            params![chat_id, item_id],
+        )?;
 
         if seq.is_some() {
             return Ok((created, seq));
         }
     }
 
-    if let Some(turn) = forked_from_turn {
-        let seq: Option<i64> = conn
-            .prepare_cached(
-                "SELECT MAX(seq) FROM transcript_items
-                 WHERE chat_id = ?1 AND turn <= ?2",
-            )?
-            .query_row(params![chat_id, turn], |row| row.get(0))
-            .optional()?
-            .flatten();
+    let seq = match forked_from_turn {
+        Some(turn) => query_opt_scalar::<Option<i64>, _>(
+            conn,
+            "SELECT MAX(seq) FROM transcript_items WHERE chat_id = ?1 AND turn <= ?2",
+            params![chat_id, turn],
+        )?
+        .flatten(),
+        None => None,
+    };
 
-        return Ok((created, seq));
-    }
-
-    Ok((created, None))
+    Ok((created, seq))
 }
 
 fn execute_upsert_stats(
@@ -285,58 +312,46 @@ fn execute_upsert_stats(
     effective_created_at_ms: u64,
     is_fork_inherited: bool,
 ) -> Result<(), StorageError> {
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO transcript_item_stats (
-           chat_id, seq, turn, kind, created_at_ms, is_fork_inherited,
-           char_count, attachment_count, file_ref_count,
-           tool_name, tool_type, tool_status,
-           diff_added_lines, diff_deleted_lines, diff_file_count,
-           turn_outcome, turn_duration_ms, subagent_tool_count
-         ) VALUES (
-           ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
-         )
+    let sql = format!(
+        "INSERT INTO transcript_item_stats ({RECAP_STATS_COLS})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(chat_id, seq) DO UPDATE SET
-           turn = excluded.turn,
-           kind = excluded.kind,
-           created_at_ms = excluded.created_at_ms,
-           is_fork_inherited = CASE
-             WHEN excluded.is_fork_inherited = 1 THEN 1
-             ELSE transcript_item_stats.is_fork_inherited
-           END,
-           char_count = excluded.char_count,
-           attachment_count = excluded.attachment_count,
-           file_ref_count = excluded.file_ref_count,
-           tool_name = excluded.tool_name,
-           tool_type = excluded.tool_type,
-           tool_status = excluded.tool_status,
+           turn = excluded.turn, kind = excluded.kind, created_at_ms = excluded.created_at_ms,
+           is_fork_inherited = MAX(transcript_item_stats.is_fork_inherited, excluded.is_fork_inherited),
+           char_count = excluded.char_count, attachment_count = excluded.attachment_count,
+           file_ref_count = excluded.file_ref_count, tool_name = excluded.tool_name,
+           tool_type = excluded.tool_type, tool_status = excluded.tool_status,
            diff_added_lines = excluded.diff_added_lines,
            diff_deleted_lines = excluded.diff_deleted_lines,
-           diff_file_count = excluded.diff_file_count,
-           turn_outcome = excluded.turn_outcome,
+           diff_file_count = excluded.diff_file_count, turn_outcome = excluded.turn_outcome,
            turn_duration_ms = excluded.turn_duration_ms,
-           subagent_tool_count = excluded.subagent_tool_count",
-    )?;
+           subagent_tool_count = excluded.subagent_tool_count"
+    );
 
-    stmt.execute(params![
-        chat_id,
-        seq,
-        i64::from(stats.turn),
-        stats.kind,
-        u64_to_i64(effective_created_at_ms),
-        i64::from(is_fork_inherited),
-        u64_to_i64(stats.char_count),
-        u64_to_i64(stats.attachment_count),
-        u64_to_i64(stats.file_ref_count),
-        stats.tool_name.as_deref(),
-        stats.tool_type,
-        stats.tool_status,
-        u64_to_i64(stats.diff_added_lines),
-        u64_to_i64(stats.diff_deleted_lines),
-        u64_to_i64(stats.diff_file_count),
-        stats.turn_outcome,
-        u64_to_i64(stats.turn_duration_ms),
-        u64_to_i64(stats.subagent_tool_count),
-    ])?;
+    exec_cached(
+        conn,
+        &sql,
+        params![
+            chat_id,
+            seq,
+            i64::from(stats.turn),
+            stats.kind,
+            u64_to_i64(effective_created_at_ms),
+            i64::from(is_fork_inherited),
+            u64_to_i64(stats.char_count),
+            u64_to_i64(stats.attachment_count),
+            u64_to_i64(stats.file_ref_count),
+            stats.tool_name.as_deref(),
+            stats.tool_type,
+            stats.tool_status,
+            u64_to_i64(stats.diff_added_lines),
+            u64_to_i64(stats.diff_deleted_lines),
+            u64_to_i64(stats.diff_file_count),
+            stats.turn_outcome,
+            u64_to_i64(stats.turn_duration_ms),
+            u64_to_i64(stats.subagent_tool_count),
+        ],
+    )?;
 
     Ok(())
 }
@@ -348,8 +363,11 @@ pub(super) fn upsert_recap_stats_for_item(
     item: &TranscriptItem,
 ) -> Result<(), StorageError> {
     let Some(stats) = extract_recap_item_stats(item) else {
-        conn.prepare_cached("DELETE FROM transcript_item_stats WHERE chat_id = ?1 AND seq = ?2")?
-            .execute(params![chat_id.as_str(), seq as i64])?;
+        exec_cached(
+            conn,
+            "DELETE FROM transcript_item_stats WHERE chat_id = ?1 AND seq = ?2",
+            params![chat_id.as_str(), seq as i64],
+        )?;
         return Ok(());
     };
 
@@ -370,8 +388,12 @@ pub(super) fn replace_recap_stats_for_chat(
     chat_id: &ChatId,
     items: &[TranscriptItem],
 ) -> Result<(), StorageError> {
-    conn.prepare_cached("DELETE FROM transcript_item_stats WHERE chat_id = ?1")?
-        .execute([chat_id.as_str()])?;
+    exec_cached(
+        conn,
+        "DELETE FROM transcript_item_stats WHERE chat_id = ?1",
+        [chat_id.as_str()],
+    )?;
+
     let (chat_created_ms, fork_cutoff_seq) = resolve_chat_fork_cutoff_seq(conn, chat_id.as_str())?;
 
     for (seq, raw_item) in items.iter().enumerate() {
@@ -405,8 +427,11 @@ pub(super) fn delete_recap_stats_from_seq(
     chat_id: &ChatId,
     from_seq: i64,
 ) -> Result<(), StorageError> {
-    conn.prepare_cached("DELETE FROM transcript_item_stats WHERE chat_id = ?1 AND seq >= ?2")?
-        .execute(params![chat_id.as_str(), from_seq])?;
+    exec_cached(
+        conn,
+        "DELETE FROM transcript_item_stats WHERE chat_id = ?1 AND seq >= ?2",
+        params![chat_id.as_str(), from_seq],
+    )?;
     Ok(())
 }
 
@@ -421,280 +446,571 @@ pub(super) fn copy_recap_stats_prefix(
     }
 
     // Mark copied rows as `is_fork_inherited = 1` so forked chats never double-count parent turns.
-    conn.prepare_cached(
-        "INSERT OR REPLACE INTO transcript_item_stats (
-           chat_id, seq, turn, kind, created_at_ms, is_fork_inherited,
-           char_count, attachment_count, file_ref_count,
-           tool_name, tool_type, tool_status,
-           diff_added_lines, diff_deleted_lines, diff_file_count,
-           turn_outcome, turn_duration_ms, subagent_tool_count
-         )
-         SELECT
-           ?1, seq, turn, kind, created_at_ms, 1,
-           char_count, attachment_count, file_ref_count,
-           tool_name, tool_type, tool_status,
-           diff_added_lines, diff_deleted_lines, diff_file_count,
-           turn_outcome, turn_duration_ms, subagent_tool_count
+    let sql = format!(
+        "INSERT OR REPLACE INTO transcript_item_stats ({RECAP_STATS_COLS})
+         SELECT ?1, seq, turn, kind, created_at_ms, 1,
+                char_count, attachment_count, file_ref_count, tool_name, tool_type, tool_status,
+                diff_added_lines, diff_deleted_lines, diff_file_count,
+                turn_outcome, turn_duration_ms, subagent_tool_count
          FROM transcript_item_stats
          WHERE chat_id = ?2 AND seq <= ?3
-         ORDER BY seq ASC",
-    )?
-    .execute(params![
-        target_chat_id.as_str(),
-        source_chat_id.as_str(),
-        max_seq_inclusive,
-    ])?;
+         ORDER BY seq ASC"
+    );
+
+    exec_cached(
+        conn,
+        &sql,
+        params![
+            target_chat_id.as_str(),
+            source_chat_id.as_str(),
+            max_seq_inclusive,
+        ],
+    )?;
 
     Ok(())
 }
 
-fn load_providers_map(conn: &Connection) -> Result<HashMap<String, ProviderLookup>, StorageError> {
-    let mut stmt = conn.prepare_cached("SELECT id, kind, name, icon FROM providers")?;
-    let mut rows = stmt.query([])?;
-    let mut map = HashMap::new();
+fn query_summary_raw(scope: &RecapScope<'_>) -> Result<RecapCoreSummary, StorageError> {
+    let max_turn_ms = u64_to_i64(MAX_COUNTED_TURN_DURATION_MS);
 
-    while let Some(row) = rows.next()? {
-        let mut c = RowCursor::new(row);
-        let id = c.text()?;
-        let kind = c.text()?;
-        let name = c.text()?;
-        let icon = c.text()?;
-        let provider_type = ProviderType::parse(&kind).unwrap_or(ProviderType::Acp);
+    let sql = format!(
+        "SELECT
+           COUNT(*) FILTER (WHERE s.kind = 'user_message'),
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call'),
+           COALESCE(SUM(s.subagent_tool_count) FILTER (WHERE s.kind = 'subagent'), 0),
+           COUNT(DISTINCT s.chat_id) FILTER (
+             WHERE s.kind IN ('user_message', 'assistant_message', 'tool_call', 'thought')
+           ),
+           COUNT(DISTINCT s.chat_id) FILTER (
+             WHERE s.kind IN ('user_message', 'assistant_message', 'tool_call', 'thought')
+               AND c.created_at_ms >= ?1 AND c.created_at_ms < ?2
+           ),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'user_message'), 0),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'assistant_message'), 0),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'thought'), 0),
+           COALESCE(SUM(s.attachment_count) FILTER (WHERE s.kind = 'user_message'), 0),
+           COALESCE(SUM(s.file_ref_count) FILTER (WHERE s.kind = 'user_message'), 0),
+           COALESCE(SUM(s.diff_added_lines) FILTER (WHERE s.kind = 'tool_call'), 0),
+           COALESCE(SUM(s.diff_deleted_lines) FILTER (WHERE s.kind = 'tool_call'), 0),
+           COALESCE(SUM(s.diff_file_count) FILTER (WHERE s.kind = 'tool_call'), 0),
+           COUNT(*) FILTER (WHERE s.kind = 'turn_status' AND s.turn_outcome = 'completed'),
+           COUNT(*) FILTER (WHERE s.kind = 'turn_status' AND s.turn_outcome = 'cancelled'),
+           COUNT(*) FILTER (WHERE s.kind = 'turn_status' AND s.turn_outcome = 'error'),
+           COALESCE(SUM(MIN(s.turn_duration_ms, ?6)) FILTER (
+             WHERE s.kind = 'turn_status' AND s.turn_duration_ms > 0
+           ), 0),
+           COUNT(*) FILTER (WHERE s.kind = 'turn_status' AND s.turn_duration_ms > 0),
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call' AND s.tool_status = 'completed'),
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call' AND s.tool_status = 'failed'),
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call' AND s.tool_status = 'cancelled'),
+           COUNT(*) FILTER (WHERE s.kind = 'subagent'),
+           COUNT(*) FILTER (WHERE s.kind = 'background_task')
+         {RECAP_SCOPED_FROM_WHERE}"
+    );
 
-        let display_name = if name.trim().is_empty() {
-            default_provider_type_label(provider_type).to_string()
-        } else {
-            name.trim().to_string()
-        };
-
-        let icon_key = if icon.trim().is_empty() {
-            provider_type.as_str().to_string()
-        } else {
-            icon.trim().to_string()
-        };
-
-        map.insert(
-            id,
-            ProviderLookup {
-                name: display_name,
-                icon_key,
-            },
-        );
-    }
-
-    Ok(map)
-}
-
-fn load_workspaces_map(
-    conn: &Connection,
-) -> Result<HashMap<String, WorkspaceLookup>, StorageError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, name, root_path, workspace_type, removed_at_ms FROM workspaces",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut map = HashMap::new();
-
-    while let Some(row) = rows.next()? {
-        let mut c = RowCursor::new(row);
-        let id = c.text()?;
-        let name = c.text()?;
-        let root_path = c.text()?;
-        let ws_type_raw = c.opt_text()?;
-        let removed_at_ms: Option<i64> = c.next()?;
-
-        map.insert(
-            id,
-            WorkspaceLookup {
-                name,
-                root_path,
-                workspace_type: WorkspaceType::parse(ws_type_raw.as_deref()),
-                removed: removed_at_ms.is_some(),
-            },
-        );
-    }
-
-    Ok(map)
-}
-
-fn load_chats_map(
-    conn: &Connection,
-    providers: &HashMap<String, ProviderLookup>,
-    workspaces: &HashMap<String, WorkspaceLookup>,
-) -> Result<HashMap<String, ChatLookup>, StorageError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, workspace_id, provider_id, provider_kind, cwd,
-                title, custom_title, lifecycle, chat_kind, last_model_id, created_at_ms
-         FROM chats",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut map = HashMap::new();
-
-    while let Some(row) = rows.next()? {
-        let mut c = RowCursor::new(row);
-        let chat_id = c.text()?;
-        let workspace_id_raw = c.text()?;
-        let provider_id_raw = c.opt_text()?;
-        let provider_kind_raw = c.text()?;
-        let cwd = c.text()?;
-        let title = c.text()?;
-        let custom_title = c.opt_text()?;
-        let lifecycle_raw = c.text()?;
-        let chat_kind_raw = c.opt_text()?;
-        let last_model_id = c.opt_text()?;
-        let created_at_ms = c.u64_ms()?;
-
-        let provider_type = ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp);
-        let provider_id = provider_id_raw.filter(|id| !id.trim().is_empty());
-
-        let (harness_filter_key, harness_name, harness_icon_key, resolved_provider_id) =
-            if let Some(pid) = provider_id.as_deref()
-                && let Some(prov) = providers.get(pid)
-            {
-                (
-                    format!("provider:{pid}"),
-                    prov.name.clone(),
-                    prov.icon_key.clone(),
-                    Some(ProviderId::from(pid.to_string())),
-                )
-            } else {
-                (
-                    format!("kind:{}", provider_type.as_str()),
-                    default_provider_type_label(provider_type).to_string(),
-                    provider_type.as_str().to_string(),
-                    None,
-                )
-            };
-
-        let (workspace_name, workspace_root, workspace_type, workspace_removed) =
-            if let Some(ws) = workspaces.get(&workspace_id_raw) {
-                (
-                    fallback_workspace_name(&ws.name, &ws.root_path, &cwd),
-                    ws.root_path.clone(),
-                    ws.workspace_type,
-                    ws.removed,
-                )
-            } else {
-                (
-                    fallback_workspace_name("", "", &cwd),
-                    cwd.clone(),
-                    WorkspaceType::Standard,
-                    true,
-                )
-            };
-
-        let effective_title = effective_chat_title(custom_title.as_deref(), &title)
-            .unwrap_or("")
-            .to_string();
-
-        let normalized_model = last_model_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(ToString::to_string);
-
-        map.insert(
-            chat_id,
-            ChatLookup {
-                workspace_id: WorkspaceId::from(workspace_id_raw),
-                workspace_name,
-                workspace_root,
-                workspace_type,
-                workspace_removed,
-                provider_id: resolved_provider_id,
-                provider_type,
-                harness_filter_key,
-                harness_name,
-                harness_icon_key,
-                effective_title,
-                lifecycle: ChatLifecycle::parse(&lifecycle_raw),
-                chat_type: ChatType::parse(chat_kind_raw.as_deref()),
-                last_model_id: normalized_model,
-                created_at_ms,
-            },
-        );
-    }
-
-    Ok(map)
-}
-
-fn load_stat_rows_in_range(
-    conn: &Connection,
-    start_ms: u64,
-    end_ms: u64,
-) -> Result<Vec<StatRow>, StorageError> {
-    if end_ms <= start_ms {
-        return Ok(Vec::new());
-    }
-
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, kind, created_at_ms, char_count, attachment_count, file_ref_count,
-                tool_name, tool_type, tool_status,
-                diff_added_lines, diff_deleted_lines, diff_file_count,
-                turn_outcome, turn_duration_ms, subagent_tool_count
-         FROM transcript_item_stats
-         WHERE is_fork_inherited = 0
-           AND created_at_ms >= ?1
-           AND created_at_ms < ?2",
-    )?;
-
-    let mapped = stmt.query_map(params![u64_to_i64(start_ms), u64_to_i64(end_ms)], |row| {
+    scope.query_row(&sql, &[&max_turn_ms], |row| {
         let mut c = RowCursor::new(row);
 
-        Ok(StatRow {
-            chat_id: c.text()?,
-            kind: c.text()?,
-            created_at_ms: c.u64_ms()?,
-            char_count: c.u64_ms()?,
+        Ok(RecapCoreSummary {
+            prompt_count: c.u64_ms()?,
+            tool_call_count: c.u64_ms()?,
+            subagent_tool_call_count: c.u64_ms()?,
+            active_session_count: c.u64_ms()?,
+            new_session_count: c.u64_ms()?,
+            input_chars: c.u64_ms()?,
+            output_chars: c.u64_ms()?,
+            thought_chars: c.u64_ms()?,
             attachment_count: c.u64_ms()?,
             file_ref_count: c.u64_ms()?,
-            tool_name: c.opt_text()?,
-            tool_type: c.opt_text()?,
-            tool_status: c.opt_text()?,
             diff_added_lines: c.u64_ms()?,
             diff_deleted_lines: c.u64_ms()?,
             diff_file_count: c.u64_ms()?,
-            turn_outcome: c.opt_text()?,
-            turn_duration_ms: c.u64_ms()?,
-            subagent_tool_count: c.u64_ms()?,
+            turn_completed_count: c.u64_ms()?,
+            turn_cancelled_count: c.u64_ms()?,
+            turn_error_count: c.u64_ms()?,
+            total_turn_duration_ms: c.u64_ms()?,
+            timed_turn_count: c.u64_ms()?,
+            median_turn_duration_ms: None,
+            tool_completed_count: c.u64_ms()?,
+            tool_failed_count: c.u64_ms()?,
+            tool_cancelled_count: c.u64_ms()?,
+            subagent_count: c.u64_ms()?,
+            background_task_count: c.u64_ms()?,
+        })
+    })
+}
+
+fn query_harnesses(
+    conn: &Connection,
+    query: &ChatRecapQuery,
+) -> Result<Vec<RecapHarnessRow>, StorageError> {
+    // Respects workspace & bot filters, ignoring harness_filter so cards remain comparable.
+    let sql = format!(
+        "WITH scoped AS (
+           SELECT
+             CASE WHEN p.id IS NOT NULL THEN 'provider:' || p.id ELSE 'kind:' || c.provider_kind END AS hkey,
+             p.id AS prov_id, p.kind AS prov_kind, p.name AS prov_name, p.icon AS prov_icon,
+             c.provider_kind AS chat_kind, NULLIF(TRIM(COALESCE(c.last_model_id, '')), '') AS model_id,
+             s.chat_id, s.kind, s.char_count
+           FROM transcript_item_stats s
+           {RECAP_CHAT_JOINS}
+           WHERE s.is_fork_inherited = 0
+             AND s.created_at_ms >= ?1 AND s.created_at_ms < ?2
+             AND (?3 != 0 OR COALESCE(w.workspace_type, 'standard') != 'bot_home')
+             AND (?4 IS NULL OR c.workspace_id = ?4)
+             AND s.kind IN ('user_message', 'assistant_message', 'tool_call', 'thought')
+         ),
+         top_models AS (
+           SELECT hkey, model_id,
+                  ROW_NUMBER() OVER (PARTITION BY hkey ORDER BY COUNT(*) DESC, model_id ASC) AS rn
+           FROM scoped
+           WHERE kind = 'user_message' AND model_id IS NOT NULL
+           GROUP BY hkey, model_id
+         )
+         SELECT
+           a.chat_kind, a.prov_id, a.prov_kind, a.prov_name, a.prov_icon,
+           COUNT(*) FILTER (WHERE a.kind = 'user_message'),
+           COUNT(*) FILTER (WHERE a.kind = 'tool_call'),
+           COUNT(DISTINCT a.chat_id),
+           COALESCE(SUM(a.char_count) FILTER (WHERE a.kind = 'user_message'), 0),
+           COALESCE(SUM(a.char_count) FILTER (WHERE a.kind = 'assistant_message'), 0),
+           tm.model_id
+         FROM scoped a
+         LEFT JOIN top_models tm ON tm.hkey = a.hkey AND tm.rn = 1
+         GROUP BY a.hkey"
+    );
+
+    let mut rows = query_all(
+        conn,
+        &sql,
+        params![
+            u64_to_i64(query.start_ms),
+            u64_to_i64(query.end_ms),
+            i64::from(query.include_bots),
+            query.workspace_id.as_deref(),
+        ],
+        |row| {
+            let mut c = RowCursor::new(row);
+            let h = read_harness_identity(&mut c)?;
+
+            Ok(RecapHarnessRow {
+                filter_key: h.filter_key,
+                provider_id: h.provider_id,
+                provider_type: h.provider_type,
+                name: h.name,
+                icon_key: h.icon_key,
+                prompt_count: c.u64_ms()?,
+                tool_call_count: c.u64_ms()?,
+                session_count: c.u64_ms()?,
+                input_chars: c.u64_ms()?,
+                output_chars: c.u64_ms()?,
+                top_model: c.opt_text()?,
+            })
+        },
+    )?;
+
+    rows.sort_by(|a, b| {
+        (b.prompt_count, b.session_count, b.tool_call_count, &a.name).cmp(&(
+            a.prompt_count,
+            a.session_count,
+            a.tool_call_count,
+            &b.name,
+        ))
+    });
+
+    Ok(rows)
+}
+
+fn query_available_workspaces(
+    conn: &Connection,
+    query: &ChatRecapQuery,
+) -> Result<Vec<RecapWorkspaceOption>, StorageError> {
+    let mut options = if query.end_ms > query.start_ms {
+        let sql = format!(
+            "SELECT c.workspace_id, w.id IS NOT NULL, COALESCE(w.name, ''),
+                    COALESCE(w.root_path, ''), MIN(c.cwd), (w.id IS NULL OR w.removed_at_ms IS NOT NULL)
+             FROM transcript_item_stats s
+             {RECAP_CHAT_JOINS}
+             WHERE s.is_fork_inherited = 0
+               AND s.created_at_ms >= ?1 AND s.created_at_ms < ?2
+               AND (?3 != 0 OR COALESCE(w.workspace_type, 'standard') != 'bot_home')
+             GROUP BY c.workspace_id"
+        );
+
+        query_all(
+            conn,
+            &sql,
+            params![
+                u64_to_i64(query.start_ms),
+                u64_to_i64(query.end_ms),
+                i64::from(query.include_bots),
+            ],
+            |row| {
+                let mut c = RowCursor::new(row);
+                let workspace_id: WorkspaceId = c.id()?;
+                let (name, _) = read_workspace_display(&mut c)?;
+
+                Ok(RecapWorkspaceOption {
+                    workspace_id,
+                    name,
+                    removed: c.bool_nonzero()?,
+                })
+            },
+        )?
+    } else {
+        Vec::new()
+    };
+
+    // Ensure currently selected workspace filter remains represented even if empty.
+    if let Some(ws_id) = &query.workspace_id
+        && !options.iter().any(|opt| &opt.workspace_id == ws_id)
+        && let Some((name, root_path, removed)) = query_opt(
+            conn,
+            "SELECT name, root_path, removed_at_ms IS NOT NULL FROM workspaces WHERE id = ?1",
+            [ws_id.as_str()],
+            |row| {
+                let mut c = RowCursor::new(row);
+                Ok((c.text()?, c.text()?, c.bool_nonzero()?))
+            },
+        )?
+    {
+        options.push(RecapWorkspaceOption {
+            workspace_id: ws_id.clone(),
+            name: fallback_workspace_name(&name, &root_path, ""),
+            removed,
+        });
+    }
+
+    options.sort_by(|a, b| {
+        a.removed
+            .cmp(&b.removed)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    Ok(options)
+}
+
+fn query_workspaces(scope: &RecapScope<'_>) -> Result<Vec<RecapWorkspaceRow>, StorageError> {
+    let sql = format!(
+        "SELECT
+           c.workspace_id, w.id IS NOT NULL, COALESCE(w.name, ''), COALESCE(w.root_path, ''),
+           MIN(c.cwd), (w.id IS NULL OR w.removed_at_ms IS NOT NULL),
+           COUNT(*) FILTER (WHERE s.kind = 'user_message'),
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call'),
+           COUNT(DISTINCT s.chat_id),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'user_message'), 0),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'assistant_message'), 0),
+           COALESCE(SUM(s.diff_added_lines) FILTER (WHERE s.kind = 'tool_call'), 0),
+           COALESCE(SUM(s.diff_deleted_lines) FILTER (WHERE s.kind = 'tool_call'), 0)
+         {RECAP_SCOPED_FROM_WHERE}
+           AND s.kind IN ('user_message', 'assistant_message', 'tool_call')
+         GROUP BY c.workspace_id"
+    );
+
+    let mut rows = scope.query_all(&sql, &[], |row| {
+        let mut c = RowCursor::new(row);
+        let workspace_id: WorkspaceId = c.id()?;
+        let (name, root_path) = read_workspace_display(&mut c)?;
+
+        Ok(RecapWorkspaceRow {
+            workspace_id,
+            name,
+            root_path,
+            removed: c.bool_nonzero()?,
+            prompt_count: c.u64_ms()?,
+            tool_call_count: c.u64_ms()?,
+            session_count: c.u64_ms()?,
+            input_chars: c.u64_ms()?,
+            output_chars: c.u64_ms()?,
+            diff_added_lines: c.u64_ms()?,
+            diff_deleted_lines: c.u64_ms()?,
         })
     })?;
 
-    mapped
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StorageError::from)
+    rows.sort_by(|a, b| {
+        (b.prompt_count, b.tool_call_count, b.session_count, &a.name).cmp(&(
+            a.prompt_count,
+            a.tool_call_count,
+            a.session_count,
+            &b.name,
+        ))
+    });
+
+    rows.truncate(MAX_TOP_WORKSPACES);
+
+    Ok(rows)
 }
 
-fn find_bucket_index(buckets: &[RecapBucketRange], ts: u64) -> Option<usize> {
-    if buckets.is_empty() {
-        return None;
-    }
+fn query_models(scope: &RecapScope<'_>) -> Result<Vec<RecapModelRow>, StorageError> {
+    let limit = MAX_TOP_MODELS as i64;
 
-    let idx = buckets.partition_point(|bucket| bucket.end_ms <= ts);
-    buckets
-        .get(idx)
-        .filter(|bucket| ts >= bucket.start_ms && ts < bucket.end_ms)
-        .map(|_| idx)
+    let sql = format!(
+        "SELECT
+           TRIM(c.last_model_id) AS model_id,
+           COUNT(*) FILTER (WHERE s.kind = 'user_message') AS prompts,
+           COUNT(DISTINCT s.chat_id) AS sessions,
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'assistant_message'), 0) AS output_chars
+         {RECAP_SCOPED_FROM_WHERE}
+           AND s.kind IN ('user_message', 'assistant_message')
+           AND TRIM(COALESCE(c.last_model_id, '')) != ''
+         GROUP BY model_id
+         ORDER BY prompts DESC, sessions DESC, output_chars DESC, model_id ASC
+         LIMIT ?6"
+    );
+
+    scope.query_all(&sql, &[&limit], |row| {
+        let mut c = RowCursor::new(row);
+
+        Ok(RecapModelRow {
+            model_id: c.text()?,
+            prompt_count: c.u64_ms()?,
+            session_count: c.u64_ms()?,
+            output_chars: c.u64_ms()?,
+        })
+    })
 }
 
-fn compute_median(values: &mut [u64]) -> Option<u64> {
-    if values.is_empty() {
-        return None;
-    }
-
-    values.sort_unstable();
-    let mid = values.len() / 2;
-
-    if values.len() % 2 == 1 {
-        Some(values[mid])
+fn query_top_sessions(
+    scope: &RecapScope<'_>,
+    top_sessions_limit: usize,
+) -> Result<Vec<RecapSessionRow>, StorageError> {
+    let limit = if top_sessions_limit == 0 {
+        CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT
     } else {
-        Some((values[mid - 1].saturating_add(values[mid])) / 2)
+        top_sessions_limit
+    } as i64;
+
+    let sql = format!(
+        "SELECT
+           c.chat_id, c.workspace_id,
+           w.id IS NOT NULL, COALESCE(w.name, ''), COALESCE(w.root_path, ''), c.cwd,
+           c.title, c.custom_title, c.lifecycle, c.chat_kind,
+           c.provider_kind, p.id, p.kind, p.name, p.icon,
+           NULLIF(TRIM(COALESCE(c.last_model_id, '')), ''),
+           COUNT(*) FILTER (WHERE s.kind = 'user_message') AS prompts,
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call') AS tools,
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'user_message'), 0) AS input_chars,
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'assistant_message'), 0) AS output_chars,
+           COALESCE(SUM(s.diff_added_lines) FILTER (WHERE s.kind = 'tool_call'), 0),
+           COALESCE(SUM(s.diff_deleted_lines) FILTER (WHERE s.kind = 'tool_call'), 0),
+           MAX(s.created_at_ms) AS last_activity_ms
+         {RECAP_SCOPED_FROM_WHERE}
+         GROUP BY c.chat_id
+         HAVING prompts > 0 OR tools > 0 OR input_chars > 0 OR output_chars > 0
+         ORDER BY prompts DESC, tools DESC, last_activity_ms DESC
+         LIMIT ?6"
+    );
+
+    scope.query_all(&sql, &[&limit], |row| {
+        let mut c = RowCursor::new(row);
+        let (chat_id, workspace_id): (ChatId, WorkspaceId) = (c.id()?, c.id()?);
+        let (workspace_name, _) = read_workspace_display(&mut c)?;
+        let (title_raw, custom_title) = (c.text()?, c.opt_text()?);
+        let lifecycle = ChatLifecycle::parse(&c.text()?);
+        let chat_type = ChatType::parse(c.opt_text()?.as_deref());
+        let h = read_harness_identity(&mut c)?;
+
+        Ok(RecapSessionRow {
+            chat_id,
+            workspace_id,
+            workspace_name,
+            title: effective_chat_title(custom_title.as_deref(), &title_raw)
+                .unwrap_or("")
+                .to_string(),
+            lifecycle,
+            chat_type,
+            provider_type: h.provider_type,
+            harness_name: h.name,
+            harness_icon_key: h.icon_key,
+            model_id: c.opt_text()?,
+            prompt_count: c.u64_ms()?,
+            tool_call_count: c.u64_ms()?,
+            input_chars: c.u64_ms()?,
+            output_chars: c.u64_ms()?,
+            diff_added_lines: c.u64_ms()?,
+            diff_deleted_lines: c.u64_ms()?,
+            last_activity_ms: c.u64_ms()?,
+        })
+    })
+}
+
+fn query_tool_breakdowns(
+    scope: &RecapScope<'_>,
+) -> Result<(Vec<RecapToolTypeRow>, Vec<RecapToolNameRow>), StorageError> {
+    let sql = format!(
+        "SELECT TRIM(COALESCE(s.tool_name, '')), COALESCE(s.tool_type, ''),
+                COUNT(*), COUNT(*) FILTER (WHERE s.tool_status = 'failed')
+         {RECAP_SCOPED_FROM_WHERE}
+           AND s.kind = 'tool_call'
+         GROUP BY 1, 2"
+    );
+
+    let grouped = scope.query_all(&sql, &[], |row| {
+        let mut c = RowCursor::new(row);
+        Ok((c.text()?, c.text()?, c.u64_ms()?, c.u64_ms()?))
+    })?;
+
+    let mut type_agg: HashMap<ToolCallType, (u64, u64)> = HashMap::new();
+    let mut name_agg: HashMap<(String, ToolCallType), (u64, u64)> = HashMap::new();
+
+    for (name, raw_type, calls, failed) in grouped {
+        let tool_type = ToolCallType::parse(&raw_type);
+        let type_slot = type_agg.entry(tool_type).or_insert((0, 0));
+        type_slot.0 = type_slot.0.saturating_add(calls);
+        type_slot.1 = type_slot.1.saturating_add(failed);
+
+        if !name.is_empty() {
+            let name_slot = name_agg.entry((name, tool_type)).or_insert((0, 0));
+            name_slot.0 = name_slot.0.saturating_add(calls);
+            name_slot.1 = name_slot.1.saturating_add(failed);
+        }
     }
+
+    let mut tool_types: Vec<RecapToolTypeRow> = type_agg
+        .into_iter()
+        .map(|(tool_type, (call_count, failed_count))| RecapToolTypeRow {
+            tool_type,
+            call_count,
+            failed_count,
+        })
+        .collect();
+
+    tool_types.sort_by(|a, b| {
+        (b.call_count, a.tool_type.as_str()).cmp(&(a.call_count, b.tool_type.as_str()))
+    });
+
+    let mut top_tools: Vec<RecapToolNameRow> = name_agg
+        .into_iter()
+        .map(
+            |((tool_name, tool_type), (call_count, failed_count))| RecapToolNameRow {
+                tool_name,
+                tool_type,
+                call_count,
+                failed_count,
+            },
+        )
+        .collect();
+    top_tools.sort_by(|a, b| (b.call_count, &a.tool_name).cmp(&(a.call_count, &b.tool_name)));
+    top_tools.truncate(MAX_TOP_TOOLS);
+
+    Ok((tool_types, top_tools))
+}
+
+fn query_median_turn_duration(
+    scope: &RecapScope<'_>,
+    timed_turn_count: u64,
+) -> Result<Option<u64>, StorageError> {
+    if timed_turn_count == 0 {
+        return Ok(None);
+    }
+
+    let max_turn_ms = u64_to_i64(MAX_COUNTED_TURN_DURATION_MS);
+    let offset = u64_to_i64((timed_turn_count - 1) / 2);
+
+    let limit = if timed_turn_count % 2 == 1 {
+        1i64
+    } else {
+        2i64
+    };
+
+    let sql = format!(
+        "SELECT MIN(s.turn_duration_ms, ?6)
+         {RECAP_SCOPED_FROM_WHERE}
+           AND s.kind = 'turn_status' AND s.turn_duration_ms > 0
+         ORDER BY 1 ASC
+         LIMIT ?7 OFFSET ?8"
+    );
+
+    let vals = scope.query_all(&sql, &[&max_turn_ms, &limit, &offset], |row| {
+        Ok(i64_to_u64(row.get(0)?))
+    })?;
+
+    Ok(match vals.as_slice() {
+        [mid] => Some(*mid),
+        [a, b] => Some(a.saturating_add(*b) / 2),
+        _ => None,
+    })
+}
+
+fn query_bucket_points(
+    scope: &RecapScope<'_>,
+    query: &ChatRecapQuery,
+    has_active_sessions: bool,
+) -> Result<Vec<RecapBucketPoint>, StorageError> {
+    let mut buckets: Vec<RecapBucketPoint> = query
+        .buckets
+        .iter()
+        .map(|b| RecapBucketPoint {
+            key: b.key.clone(),
+            label: b.label.clone(),
+            ..RecapBucketPoint::default()
+        })
+        .collect();
+
+    if buckets.is_empty() || !has_active_sessions {
+        return Ok(buckets);
+    }
+
+    let ranges: Vec<[i64; 2]> = query
+        .buckets
+        .iter()
+        .map(|b| [u64_to_i64(b.start_ms), u64_to_i64(b.end_ms)])
+        .collect();
+    let ranges_json = serde_json::to_string(&ranges)?;
+
+    let sql = format!(
+        "SELECT
+           CAST(b.key AS INTEGER),
+           COUNT(*) FILTER (WHERE s.kind = 'user_message'),
+           COUNT(*) FILTER (WHERE s.kind = 'tool_call'),
+           COUNT(DISTINCT s.chat_id),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'user_message'), 0),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'assistant_message'), 0),
+           COALESCE(SUM(s.char_count) FILTER (WHERE s.kind = 'thought'), 0)
+         FROM json_each(?6) b
+         JOIN transcript_item_stats s
+           ON s.is_fork_inherited = 0
+          AND s.kind IN ('user_message', 'assistant_message', 'thought', 'tool_call')
+          AND s.created_at_ms >= MAX(?1, json_extract(b.value, '$[0]'))
+          AND s.created_at_ms < MIN(?2, json_extract(b.value, '$[1]'))
+         {RECAP_CHAT_JOINS}
+         WHERE 1 = 1
+           {RECAP_SCOPE_FILTERS}
+         GROUP BY b.key"
+    );
+
+    let rows = scope.query_all(&sql, &[&ranges_json], |row| {
+        let mut c = RowCursor::new(row);
+
+        Ok((
+            c.next::<i64>()?.max(0) as usize,
+            [
+                c.u64_ms()?,
+                c.u64_ms()?,
+                c.u64_ms()?,
+                c.u64_ms()?,
+                c.u64_ms()?,
+                c.u64_ms()?,
+            ],
+        ))
+    })?;
+
+    for (idx, [prompts, tools, sessions, input, output, thought]) in rows {
+        if let Some(point) = buckets.get_mut(idx) {
+            point.prompt_count = prompts;
+            point.tool_call_count = tools;
+            point.active_session_count = sessions;
+            point.input_chars = input;
+            point.output_chars = output;
+            point.thought_chars = thought;
+        }
+    }
+
+    Ok(buckets)
 }
 
 fn compute_longest_streak(buckets: &[RecapBucketPoint]) -> (u32, u32) {
-    let mut active_days = 0u32;
-    let mut longest = 0u32;
-    let mut current = 0u32;
+    let (mut active_days, mut longest, mut current) = (0u32, 0u32, 0u32);
 
     for bucket in buckets {
         let active = bucket.prompt_count > 0
@@ -714,75 +1030,6 @@ fn compute_longest_streak(buckets: &[RecapBucketPoint]) -> (u32, u32) {
     (active_days, longest)
 }
 
-fn query_previous_summary(
-    conn: &Connection,
-    query: &ChatRecapQuery,
-    chats: &HashMap<String, ChatLookup>,
-) -> Result<RecapPreviousSummary, StorageError> {
-    if query.prev_end_ms <= query.prev_start_ms {
-        return Ok(RecapPreviousSummary::default());
-    }
-
-    // Aggregate per chat inside SQLite so previous-period deltas only transfer one row per chat.
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id,
-                SUM(CASE WHEN kind = 'user_message' THEN 1 ELSE 0 END),
-                SUM(CASE WHEN kind = 'user_message' THEN char_count ELSE 0 END),
-                SUM(CASE WHEN kind = 'assistant_message' THEN char_count ELSE 0 END),
-                SUM(CASE WHEN kind = 'tool_call' THEN 1 ELSE 0 END),
-                SUM(CASE WHEN kind = 'tool_call' THEN diff_added_lines ELSE 0 END),
-                SUM(CASE WHEN kind = 'tool_call' THEN diff_deleted_lines ELSE 0 END),
-                MAX(CASE WHEN kind IN ('user_message', 'assistant_message', 'tool_call', 'thought')
-                    THEN 1 ELSE 0 END)
-         FROM transcript_item_stats
-         WHERE is_fork_inherited = 0
-           AND created_at_ms >= ?1
-           AND created_at_ms < ?2
-         GROUP BY chat_id",
-    )?;
-
-    let mut rows = stmt.query(params![
-        u64_to_i64(query.prev_start_ms),
-        u64_to_i64(query.prev_end_ms)
-    ])?;
-    let mut prev = RecapPreviousSummary::default();
-
-    while let Some(row) = rows.next()? {
-        let mut c = RowCursor::new(row);
-        let chat_id = c.text()?;
-
-        let Some(chat) = chats.get(&chat_id) else {
-            continue;
-        };
-        if !query.include_bots && chat.workspace_type.is_bot_home() {
-            continue;
-        }
-        if let Some(ws_filter) = &query.workspace_id
-            && &chat.workspace_id != ws_filter
-        {
-            continue;
-        }
-        if let Some(harness_filter) = query.harness_filter.as_deref()
-            && chat.harness_filter_key != harness_filter
-        {
-            continue;
-        }
-
-        prev.prompt_count = prev.prompt_count.saturating_add(c.u64_ms()?);
-        prev.input_chars = prev.input_chars.saturating_add(c.u64_ms()?);
-        prev.output_chars = prev.output_chars.saturating_add(c.u64_ms()?);
-        prev.tool_call_count = prev.tool_call_count.saturating_add(c.u64_ms()?);
-        prev.diff_added_lines = prev.diff_added_lines.saturating_add(c.u64_ms()?);
-        prev.diff_deleted_lines = prev.diff_deleted_lines.saturating_add(c.u64_ms()?);
-
-        if c.bool_nonzero()? {
-            prev.active_session_count = prev.active_session_count.saturating_add(1);
-        }
-    }
-
-    Ok(prev)
-}
-
 impl DbRead<'_> {
     pub fn is_recap_stats_backfill_pending(&self) -> Result<bool, StorageError> {
         Ok(!BackfillCursor::read(self.raw(), RECAP_STATS_BACKFILL_STATE_KEY)?.done)
@@ -799,16 +1046,15 @@ impl DbRead<'_> {
             });
         }
 
-        let total_items: i64 = self
-            .raw()
-            .prepare_cached("SELECT COUNT(*) FROM transcript_items")?
-            .query_row([], |row| row.get(0))?;
+        let total_items: i64 =
+            query_scalar(self.raw(), "SELECT COUNT(*) FROM transcript_items", [])?;
 
         let remaining_items: i64 = match state.before_rowid {
-            Some(before_rowid) => self
-                .raw()
-                .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
-                .query_row([before_rowid], |row| row.get(0))?,
+            Some(before_rowid) => query_scalar(
+                self.raw(),
+                "SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1",
+                [before_rowid],
+            )?,
             None => total_items,
         };
 
@@ -822,629 +1068,114 @@ impl DbRead<'_> {
         })
     }
 
-    fn load_chat_recap_inputs(
-        &self,
-        query: &ChatRecapQuery,
-    ) -> Result<ChatRecapRawInputs, StorageError> {
-        let conn = self.raw();
-        let backfill = self.get_recap_backfill_status()?;
-        let providers = load_providers_map(conn)?;
-        let workspaces_meta = load_workspaces_map(conn)?;
-        let chats = load_chats_map(conn, &providers, &workspaces_meta)?;
-        let stat_rows = load_stat_rows_in_range(conn, query.start_ms, query.end_ms)?;
-        let previous = query_previous_summary(conn, query, &chats)?;
-
-        Ok(ChatRecapRawInputs {
-            backfill,
-            workspaces_meta,
-            chats,
-            stat_rows,
-            previous,
-        })
-    }
-
     /// Executes a local read-only Chat Recap aggregation across `transcript_item_stats`.
     pub fn query_chat_recap(
         &self,
         query: &ChatRecapQuery,
     ) -> Result<ChatRecapSnapshot, StorageError> {
-        let inputs = self.load_chat_recap_inputs(query)?;
-        Ok(aggregate_chat_recap(inputs, query))
+        let conn = self.raw();
+        let backfill = self.get_recap_backfill_status()?;
+        let available_workspaces = query_available_workspaces(conn, query)?;
+
+        let previous = if query.prev_end_ms > query.prev_start_ms {
+            let prev = query_summary_raw(&RecapScope::for_window(
+                conn,
+                query,
+                query.prev_start_ms,
+                query.prev_end_ms,
+            ))?;
+
+            RecapPreviousSummary {
+                prompt_count: prev.prompt_count,
+                tool_call_count: prev.tool_call_count,
+                active_session_count: prev.active_session_count,
+                input_chars: prev.input_chars,
+                output_chars: prev.output_chars,
+                diff_added_lines: prev.diff_added_lines,
+                diff_deleted_lines: prev.diff_deleted_lines,
+            }
+        } else {
+            RecapPreviousSummary::default()
+        };
+
+        let scope = RecapScope::for_window(conn, query, query.start_ms, query.end_ms);
+
+        let (summary, harnesses) = if query.end_ms > query.start_ms {
+            let mut summary = query_summary_raw(&scope)?;
+            summary.median_turn_duration_ms =
+                query_median_turn_duration(&scope, summary.timed_turn_count)?;
+            (summary, query_harnesses(conn, query)?)
+        } else {
+            (RecapCoreSummary::default(), Vec::new())
+        };
+
+        let available_harnesses: Vec<RecapHarnessOption> = harnesses
+            .iter()
+            .map(|row| RecapHarnessOption {
+                filter_key: row.filter_key.clone(),
+                provider_type: row.provider_type,
+                name: row.name.clone(),
+                icon_key: row.icon_key.clone(),
+            })
+            .collect();
+
+        let (tool_types, top_tools) = if summary.tool_call_count > 0 {
+            query_tool_breakdowns(&scope)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let has_active = summary.active_session_count > 0;
+        let buckets = query_bucket_points(&scope, query, has_active)?;
+
+        let (workspaces, models, top_sessions) = if has_active {
+            (
+                query_workspaces(&scope)?,
+                query_models(&scope)?,
+                query_top_sessions(&scope, query.top_sessions_limit)?,
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+
+        let (active_days, longest_streak_days) = match query.granularity {
+            RecapGranularity::Day => {
+                let active = u32::from(summary.has_activity());
+                (active, active)
+            }
+            RecapGranularity::Week | RecapGranularity::Month => compute_longest_streak(&buckets),
+        };
+
+        Ok(ChatRecapSnapshot {
+            granularity: query.granularity,
+            start_ms: query.start_ms,
+            end_ms: query.end_ms,
+            summary,
+            previous,
+            active_days,
+            longest_streak_days,
+            buckets,
+            harnesses,
+            available_harnesses,
+            available_workspaces,
+            tool_types,
+            top_tools,
+            workspaces,
+            models,
+            top_sessions,
+            backfill,
+            generated_at_ms: now_ms(),
+        })
     }
 }
 
 impl Database {
-    /// Loads raw recap rows on the WAL reader pool, then performs in-memory aggregation on the
-    /// caller's task so multi-dimensional BI computation does not hold a WAL reader thread.
+    /// Executes the SQL-backed Chat Recap aggregation on the WAL reader pool.
     pub async fn query_chat_recap(
         &self,
         query: ChatRecapQuery,
     ) -> Result<ChatRecapSnapshot, StorageError> {
-        let query_for_sql = query.clone();
-        let inputs = self
-            .read(move |db| db.load_chat_recap_inputs(&query_for_sql))
-            .await?;
-        Ok(aggregate_chat_recap(inputs, &query))
-    }
-}
-
-fn aggregate_chat_recap(inputs: ChatRecapRawInputs, query: &ChatRecapQuery) -> ChatRecapSnapshot {
-    let ChatRecapRawInputs {
-        backfill,
-        workspaces_meta,
-        chats,
-        stat_rows,
-        previous,
-    } = inputs;
-
-    let mut summary = RecapCoreSummary::default();
-    let mut active_session_ids: HashSet<&str> = HashSet::new();
-    let mut turn_durations: Vec<u64> = Vec::new();
-
-    let mut buckets: Vec<RecapBucketPoint> = query
-        .buckets
-        .iter()
-        .map(|b| RecapBucketPoint {
-            key: b.key.clone(),
-            label: b.label.clone(),
-            ..RecapBucketPoint::default()
-        })
-        .collect();
-    let mut bucket_sessions: Vec<HashSet<&str>> =
-        (0..buckets.len()).map(|_| HashSet::new()).collect();
-
-    // Harness breakdown respects workspace & bot filters, ignoring harness_filter so cards
-    // remain comparable and selectable.
-    let mut harness_agg: HashMap<String, HarnessAgg<'_>> = HashMap::new();
-    let mut workspace_options_map: HashMap<WorkspaceId, RecapWorkspaceOption> = HashMap::new();
-    let mut workspace_agg: HashMap<WorkspaceId, WorkspaceAgg<'_>> = HashMap::new();
-    let mut tool_type_agg: HashMap<ToolCallType, (u64, u64)> = HashMap::new();
-    let mut tool_name_agg: HashMap<(String, ToolCallType), (u64, u64)> = HashMap::new();
-    let mut model_agg: HashMap<String, ModelAgg<'_>> = HashMap::new();
-    let mut session_agg: HashMap<&str, SessionAgg> = HashMap::new();
-
-    for row in &stat_rows {
-        let Some(chat) = chats.get(&row.chat_id) else {
-            continue;
-        };
-        if !query.include_bots && chat.workspace_type.is_bot_home() {
-            continue;
-        }
-
-        // Collect workspace filter choices across the full period regardless of workspace filter.
-        workspace_options_map
-            .entry(chat.workspace_id.clone())
-            .or_insert_with(|| RecapWorkspaceOption {
-                workspace_id: chat.workspace_id.clone(),
-                name: chat.workspace_name.clone(),
-                removed: chat.workspace_removed,
-            });
-
-        let matches_workspace = query
-            .workspace_id
-            .as_ref()
-            .is_none_or(|ws_id| &chat.workspace_id == ws_id);
-
-        if !matches_workspace {
-            continue;
-        }
-
-        // Aggregate per-harness breakdown (unfiltered by harness_filter).
-        let h_entry = harness_agg
-            .entry(chat.harness_filter_key.clone())
-            .or_insert_with(|| HarnessAgg {
-                filter_key: chat.harness_filter_key.clone(),
-                provider_id: chat.provider_id.clone(),
-                provider_type: chat.provider_type,
-                name: chat.harness_name.clone(),
-                icon_key: chat.harness_icon_key.clone(),
-                prompt_count: 0,
-                tool_call_count: 0,
-                sessions: HashSet::new(),
-                input_chars: 0,
-                output_chars: 0,
-                model_prompts: HashMap::new(),
-            });
-
-        match row.kind.as_str() {
-            "user_message" => {
-                h_entry.prompt_count = h_entry.prompt_count.saturating_add(1);
-                h_entry.input_chars = h_entry.input_chars.saturating_add(row.char_count);
-                h_entry.sessions.insert(row.chat_id.as_str());
-                if let Some(model) = chat.last_model_id.as_deref() {
-                    *h_entry.model_prompts.entry(model).or_insert(0) += 1;
-                }
-            }
-            "assistant_message" => {
-                h_entry.output_chars = h_entry.output_chars.saturating_add(row.char_count);
-                h_entry.sessions.insert(row.chat_id.as_str());
-            }
-            "tool_call" => {
-                h_entry.tool_call_count = h_entry.tool_call_count.saturating_add(1);
-                h_entry.sessions.insert(row.chat_id.as_str());
-            }
-            "thought" => {
-                h_entry.sessions.insert(row.chat_id.as_str());
-            }
-            _ => {}
-        }
-
-        let matches_harness = query
-            .harness_filter
-            .as_deref()
-            .is_none_or(|filter| chat.harness_filter_key == filter);
-
-        if !matches_harness {
-            continue;
-        }
-
-        let bucket_idx = find_bucket_index(&query.buckets, row.created_at_ms);
-
-        let ws_entry = workspace_agg
-            .entry(chat.workspace_id.clone())
-            .or_insert_with(|| WorkspaceAgg {
-                workspace_id: chat.workspace_id.clone(),
-                name: chat.workspace_name.clone(),
-                root_path: chat.workspace_root.clone(),
-                removed: chat.workspace_removed,
-                prompt_count: 0,
-                tool_call_count: 0,
-                sessions: HashSet::new(),
-                input_chars: 0,
-                output_chars: 0,
-                diff_added_lines: 0,
-                diff_deleted_lines: 0,
-            });
-
-        let sess_entry = session_agg.entry(row.chat_id.as_str()).or_default();
-
-        if row.created_at_ms > sess_entry.last_activity_ms {
-            sess_entry.last_activity_ms = row.created_at_ms;
-        }
-
-        match row.kind.as_str() {
-            "user_message" => {
-                summary.prompt_count = summary.prompt_count.saturating_add(1);
-                summary.input_chars = summary.input_chars.saturating_add(row.char_count);
-                summary.attachment_count = summary
-                    .attachment_count
-                    .saturating_add(row.attachment_count);
-                summary.file_ref_count = summary.file_ref_count.saturating_add(row.file_ref_count);
-
-                active_session_ids.insert(row.chat_id.as_str());
-                ws_entry.prompt_count = ws_entry.prompt_count.saturating_add(1);
-                ws_entry.input_chars = ws_entry.input_chars.saturating_add(row.char_count);
-                ws_entry.sessions.insert(row.chat_id.as_str());
-                sess_entry.prompt_count = sess_entry.prompt_count.saturating_add(1);
-                sess_entry.input_chars = sess_entry.input_chars.saturating_add(row.char_count);
-
-                if let Some(model_id) = &chat.last_model_id {
-                    let m = model_agg
-                        .entry(model_id.clone())
-                        .or_insert_with(|| ModelAgg {
-                            model_id: model_id.clone(),
-                            ..ModelAgg::default()
-                        });
-                    m.prompt_count = m.prompt_count.saturating_add(1);
-                    m.sessions.insert(row.chat_id.as_str());
-                }
-
-                if let Some(idx) = bucket_idx {
-                    buckets[idx].prompt_count = buckets[idx].prompt_count.saturating_add(1);
-                    buckets[idx].input_chars =
-                        buckets[idx].input_chars.saturating_add(row.char_count);
-                    bucket_sessions[idx].insert(row.chat_id.as_str());
-                }
-            }
-            "assistant_message" => {
-                summary.output_chars = summary.output_chars.saturating_add(row.char_count);
-                active_session_ids.insert(row.chat_id.as_str());
-                ws_entry.output_chars = ws_entry.output_chars.saturating_add(row.char_count);
-                ws_entry.sessions.insert(row.chat_id.as_str());
-                sess_entry.output_chars = sess_entry.output_chars.saturating_add(row.char_count);
-
-                if let Some(model_id) = &chat.last_model_id {
-                    let m = model_agg
-                        .entry(model_id.clone())
-                        .or_insert_with(|| ModelAgg {
-                            model_id: model_id.clone(),
-                            ..ModelAgg::default()
-                        });
-                    m.output_chars = m.output_chars.saturating_add(row.char_count);
-                    m.sessions.insert(row.chat_id.as_str());
-                }
-
-                if let Some(idx) = bucket_idx {
-                    buckets[idx].output_chars =
-                        buckets[idx].output_chars.saturating_add(row.char_count);
-                    bucket_sessions[idx].insert(row.chat_id.as_str());
-                }
-            }
-            "thought" => {
-                summary.thought_chars = summary.thought_chars.saturating_add(row.char_count);
-                active_session_ids.insert(row.chat_id.as_str());
-
-                if let Some(idx) = bucket_idx {
-                    buckets[idx].thought_chars =
-                        buckets[idx].thought_chars.saturating_add(row.char_count);
-                    bucket_sessions[idx].insert(row.chat_id.as_str());
-                }
-            }
-            "tool_call" => {
-                summary.tool_call_count = summary.tool_call_count.saturating_add(1);
-                summary.diff_added_lines = summary
-                    .diff_added_lines
-                    .saturating_add(row.diff_added_lines);
-                summary.diff_deleted_lines = summary
-                    .diff_deleted_lines
-                    .saturating_add(row.diff_deleted_lines);
-                summary.diff_file_count =
-                    summary.diff_file_count.saturating_add(row.diff_file_count);
-                active_session_ids.insert(row.chat_id.as_str());
-
-                let status = row
-                    .tool_status
-                    .as_deref()
-                    .map(ToolCallStatus::parse)
-                    .unwrap_or(ToolCallStatus::Pending);
-                let is_failed = matches!(status, ToolCallStatus::Failed);
-
-                match status {
-                    ToolCallStatus::Completed => {
-                        summary.tool_completed_count =
-                            summary.tool_completed_count.saturating_add(1);
-                    }
-                    ToolCallStatus::Failed => {
-                        summary.tool_failed_count = summary.tool_failed_count.saturating_add(1);
-                    }
-                    ToolCallStatus::Cancelled => {
-                        summary.tool_cancelled_count =
-                            summary.tool_cancelled_count.saturating_add(1);
-                    }
-                    ToolCallStatus::Pending | ToolCallStatus::InProgress => {}
-                }
-
-                let tool_type = row
-                    .tool_type
-                    .as_deref()
-                    .map(ToolCallType::parse)
-                    .unwrap_or(ToolCallType::Other);
-                let type_slot = tool_type_agg.entry(tool_type).or_insert((0, 0));
-                type_slot.0 = type_slot.0.saturating_add(1);
-
-                if is_failed {
-                    type_slot.1 = type_slot.1.saturating_add(1);
-                }
-
-                if let Some(name) = row
-                    .tool_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                {
-                    let name_slot = tool_name_agg
-                        .entry((name.to_string(), tool_type))
-                        .or_insert((0, 0));
-                    name_slot.0 = name_slot.0.saturating_add(1);
-
-                    if is_failed {
-                        name_slot.1 = name_slot.1.saturating_add(1);
-                    }
-                }
-
-                ws_entry.tool_call_count = ws_entry.tool_call_count.saturating_add(1);
-                ws_entry.diff_added_lines = ws_entry
-                    .diff_added_lines
-                    .saturating_add(row.diff_added_lines);
-                ws_entry.diff_deleted_lines = ws_entry
-                    .diff_deleted_lines
-                    .saturating_add(row.diff_deleted_lines);
-                ws_entry.sessions.insert(row.chat_id.as_str());
-
-                sess_entry.tool_call_count = sess_entry.tool_call_count.saturating_add(1);
-                sess_entry.diff_added_lines = sess_entry
-                    .diff_added_lines
-                    .saturating_add(row.diff_added_lines);
-                sess_entry.diff_deleted_lines = sess_entry
-                    .diff_deleted_lines
-                    .saturating_add(row.diff_deleted_lines);
-
-                if let Some(idx) = bucket_idx {
-                    buckets[idx].tool_call_count = buckets[idx].tool_call_count.saturating_add(1);
-                    bucket_sessions[idx].insert(row.chat_id.as_str());
-                }
-            }
-            "turn_status" => {
-                match row.turn_outcome.as_deref().and_then(TurnOutcome::parse) {
-                    Some(TurnOutcome::Completed) => {
-                        summary.turn_completed_count =
-                            summary.turn_completed_count.saturating_add(1);
-                    }
-                    Some(TurnOutcome::Cancelled) => {
-                        summary.turn_cancelled_count =
-                            summary.turn_cancelled_count.saturating_add(1);
-                    }
-                    Some(TurnOutcome::Error) => {
-                        summary.turn_error_count = summary.turn_error_count.saturating_add(1);
-                    }
-                    None => {}
-                }
-
-                if row.turn_duration_ms > 0 {
-                    let clamped = row.turn_duration_ms.min(MAX_COUNTED_TURN_DURATION_MS);
-                    summary.total_turn_duration_ms =
-                        summary.total_turn_duration_ms.saturating_add(clamped);
-                    summary.timed_turn_count = summary.timed_turn_count.saturating_add(1);
-                    turn_durations.push(clamped);
-                }
-            }
-            "subagent" => {
-                summary.subagent_count = summary.subagent_count.saturating_add(1);
-                summary.subagent_tool_call_count = summary
-                    .subagent_tool_call_count
-                    .saturating_add(row.subagent_tool_count);
-            }
-            "background_task" => {
-                summary.background_task_count = summary.background_task_count.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-
-    for (bucket, sess_set) in buckets.iter_mut().zip(bucket_sessions) {
-        bucket.active_session_count = sess_set.len() as u64;
-    }
-
-    summary.active_session_count = active_session_ids.len() as u64;
-
-    // New sessions are active sessions in this period whose `chats.created_at_ms` also falls
-    // within `[start_ms, end_ms)`, keeping `new_session_count <= active_session_count` and
-    // excluding unused empty tabs.
-    summary.new_session_count = active_session_ids
-        .iter()
-        .filter(|&&chat_id| {
-            chats.get(chat_id).is_some_and(|chat| {
-                chat.created_at_ms >= query.start_ms && chat.created_at_ms < query.end_ms
-            })
-        })
-        .count() as u64;
-
-    summary.median_turn_duration_ms = compute_median(&mut turn_durations);
-
-    let (active_days, longest_streak_days) = match query.granularity {
-        RecapGranularity::Day => {
-            let active = u32::from(summary.has_activity());
-            (active, active)
-        }
-        RecapGranularity::Week | RecapGranularity::Month => compute_longest_streak(&buckets),
-    };
-
-    // Rank harnesses by prompt count, then session count, then tool call count.
-    let mut harnesses: Vec<RecapHarnessRow> = harness_agg
-        .into_values()
-        .filter(|agg| {
-            agg.prompt_count > 0
-                || agg.tool_call_count > 0
-                || agg.output_chars > 0
-                || !agg.sessions.is_empty()
-        })
-        .map(|agg| {
-            let top_model = agg
-                .model_prompts
-                .into_iter()
-                .max_by(|(ma, ca), (mb, cb)| ca.cmp(cb).then_with(|| mb.cmp(ma)))
-                .map(|(model, _)| model.to_string());
-
-            RecapHarnessRow {
-                filter_key: agg.filter_key,
-                provider_id: agg.provider_id,
-                provider_type: agg.provider_type,
-                name: agg.name,
-                icon_key: agg.icon_key,
-                prompt_count: agg.prompt_count,
-                tool_call_count: agg.tool_call_count,
-                session_count: agg.sessions.len() as u64,
-                input_chars: agg.input_chars,
-                output_chars: agg.output_chars,
-                top_model,
-            }
-        })
-        .collect();
-
-    harnesses.sort_by(|a, b| {
-        b.prompt_count
-            .cmp(&a.prompt_count)
-            .then_with(|| b.session_count.cmp(&a.session_count))
-            .then_with(|| b.tool_call_count.cmp(&a.tool_call_count))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-
-    let available_harnesses: Vec<RecapHarnessOption> = harnesses
-        .iter()
-        .map(|row| RecapHarnessOption {
-            filter_key: row.filter_key.clone(),
-            provider_type: row.provider_type,
-            name: row.name.clone(),
-            icon_key: row.icon_key.clone(),
-        })
-        .collect();
-
-    // Ensure currently selected workspace filter remains represented even if empty.
-    if let Some(ws_id) = &query.workspace_id
-        && !workspace_options_map.contains_key(ws_id)
-        && let Some(ws) = workspaces_meta.get(ws_id.as_str())
-    {
-        workspace_options_map.insert(
-            ws_id.clone(),
-            RecapWorkspaceOption {
-                workspace_id: ws_id.clone(),
-                name: fallback_workspace_name(&ws.name, &ws.root_path, ""),
-                removed: ws.removed,
-            },
-        );
-    }
-
-    let mut available_workspaces: Vec<RecapWorkspaceOption> =
-        workspace_options_map.into_values().collect();
-
-    available_workspaces.sort_by(|a, b| {
-        a.removed
-            .cmp(&b.removed)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    let mut tool_types: Vec<RecapToolTypeRow> = tool_type_agg
-        .into_iter()
-        .map(|(tool_type, (call_count, failed_count))| RecapToolTypeRow {
-            tool_type,
-            call_count,
-            failed_count,
-        })
-        .collect();
-
-    tool_types.sort_by(|a, b| {
-        b.call_count
-            .cmp(&a.call_count)
-            .then_with(|| a.tool_type.as_str().cmp(b.tool_type.as_str()))
-    });
-
-    let mut top_tools: Vec<RecapToolNameRow> = tool_name_agg
-        .into_iter()
-        .map(
-            |((tool_name, tool_type), (call_count, failed_count))| RecapToolNameRow {
-                tool_name,
-                tool_type,
-                call_count,
-                failed_count,
-            },
-        )
-        .collect();
-
-    top_tools.sort_by(|a, b| {
-        b.call_count
-            .cmp(&a.call_count)
-            .then_with(|| a.tool_name.cmp(&b.tool_name))
-    });
-
-    top_tools.truncate(MAX_TOP_TOOLS);
-
-    let mut workspaces: Vec<RecapWorkspaceRow> = workspace_agg
-        .into_values()
-        .filter(|agg| agg.prompt_count > 0 || agg.tool_call_count > 0 || !agg.sessions.is_empty())
-        .map(|agg| RecapWorkspaceRow {
-            workspace_id: agg.workspace_id,
-            name: agg.name,
-            root_path: agg.root_path,
-            removed: agg.removed,
-            prompt_count: agg.prompt_count,
-            tool_call_count: agg.tool_call_count,
-            session_count: agg.sessions.len() as u64,
-            input_chars: agg.input_chars,
-            output_chars: agg.output_chars,
-            diff_added_lines: agg.diff_added_lines,
-            diff_deleted_lines: agg.diff_deleted_lines,
-        })
-        .collect();
-
-    workspaces.sort_by(|a, b| {
-        b.prompt_count
-            .cmp(&a.prompt_count)
-            .then_with(|| b.tool_call_count.cmp(&a.tool_call_count))
-            .then_with(|| b.session_count.cmp(&a.session_count))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-
-    workspaces.truncate(MAX_TOP_WORKSPACES);
-
-    let mut models: Vec<RecapModelRow> = model_agg
-        .into_values()
-        .map(|agg| RecapModelRow {
-            model_id: agg.model_id,
-            prompt_count: agg.prompt_count,
-            session_count: agg.sessions.len() as u64,
-            output_chars: agg.output_chars,
-        })
-        .collect();
-
-    models.sort_by(|a, b| {
-        b.prompt_count
-            .cmp(&a.prompt_count)
-            .then_with(|| b.session_count.cmp(&a.session_count))
-            .then_with(|| b.output_chars.cmp(&a.output_chars))
-            .then_with(|| a.model_id.cmp(&b.model_id))
-    });
-
-    models.truncate(MAX_TOP_MODELS);
-
-    let top_limit = if query.top_sessions_limit == 0 {
-        CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT
-    } else {
-        query.top_sessions_limit
-    };
-
-    let mut top_sessions: Vec<RecapSessionRow> = session_agg
-        .into_iter()
-        .filter_map(|(chat_id, agg)| {
-            if agg.prompt_count == 0
-                && agg.tool_call_count == 0
-                && agg.input_chars == 0
-                && agg.output_chars == 0
-            {
-                return None;
-            }
-
-            let chat = chats.get(chat_id)?;
-
-            Some(RecapSessionRow {
-                chat_id: ChatId::from(chat_id.to_string()),
-                workspace_id: chat.workspace_id.clone(),
-                workspace_name: chat.workspace_name.clone(),
-                title: chat.effective_title.clone(),
-                lifecycle: chat.lifecycle,
-                chat_type: chat.chat_type,
-                provider_type: chat.provider_type,
-                harness_name: chat.harness_name.clone(),
-                harness_icon_key: chat.harness_icon_key.clone(),
-                model_id: chat.last_model_id.clone(),
-                prompt_count: agg.prompt_count,
-                tool_call_count: agg.tool_call_count,
-                input_chars: agg.input_chars,
-                output_chars: agg.output_chars,
-                diff_added_lines: agg.diff_added_lines,
-                diff_deleted_lines: agg.diff_deleted_lines,
-                last_activity_ms: agg.last_activity_ms,
-            })
-        })
-        .collect();
-
-    top_sessions.sort_by(|a, b| {
-        b.prompt_count
-            .cmp(&a.prompt_count)
-            .then_with(|| b.tool_call_count.cmp(&a.tool_call_count))
-            .then_with(|| b.last_activity_ms.cmp(&a.last_activity_ms))
-    });
-
-    top_sessions.truncate(top_limit);
-
-    ChatRecapSnapshot {
-        granularity: query.granularity,
-        start_ms: query.start_ms,
-        end_ms: query.end_ms,
-        summary,
-        previous,
-        active_days,
-        longest_streak_days,
-        buckets,
-        harnesses,
-        available_harnesses,
-        available_workspaces,
-        tool_types,
-        top_tools,
-        workspaces,
-        models,
-        top_sessions,
-        backfill,
-        generated_at_ms: now_ms(),
+        self.read(move |db| db.query_chat_recap(&query)).await
     }
 }
 

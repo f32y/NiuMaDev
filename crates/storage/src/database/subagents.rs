@@ -2,11 +2,11 @@ use std::collections::HashSet;
 
 use nmd_base::id::{ChatId, SubagentId};
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary, TranscriptItem};
-use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use rusqlite::{Connection, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 use tracing::warn;
 
-use super::query_helpers::RowCursor;
+use super::query_helpers::{RowCursor, exec_cached, exists_cached, query_all, query_scalar};
 use super::transcripts::{
     build_keyset_page, decode_transcript_payload_rows, insert_media_refs_for_item,
     query_seq_payload_rows, replace_media_refs_for_item,
@@ -39,6 +39,38 @@ fn subagent_media_prefix_pattern(subagent_id: &SubagentId) -> String {
     format!("{}:%", subagent_id.as_str())
 }
 
+fn delete_subagent_items(
+    conn: &Connection,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+) -> Result<(), StorageError> {
+    exec_cached(
+        conn,
+        "DELETE FROM subagent_transcript_items WHERE chat_id = ?1 AND subagent_id = ?2",
+        params![chat_id.as_str(), subagent_id.as_str()],
+    )?;
+    Ok(())
+}
+
+fn delete_subagent_media_refs(
+    conn: &Connection,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+) -> Result<(), StorageError> {
+    exec_cached(
+        conn,
+        "DELETE FROM transcript_media_refs
+         WHERE chat_id = ?1 AND source_kind = ?2 AND source_key LIKE ?3",
+        params![
+            chat_id.as_str(),
+            MEDIA_SOURCE_SUBAGENT,
+            subagent_media_prefix_pattern(subagent_id),
+        ],
+    )?;
+
+    Ok(())
+}
+
 fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
     let mut c = RowCursor::new(row);
     let subagent_id: SubagentId = c.id()?;
@@ -60,29 +92,27 @@ fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
     let has_transcript = c.bool_nonzero()?;
     let updated_at_ms = c.u64_ms()?;
 
-    let summary = SubagentSummary {
-        subagent_id,
-        parent_subagent_id,
-        turn,
-        label,
-        agent_type,
-        model,
-        effort,
-        status,
-        started_at_ms,
-        settled_at_ms,
-        tokens,
-        tool_count,
-        current_operation: None,
-        last_message,
-        error,
-        is_background,
-        can_stop,
-        has_transcript,
-    };
-
     Ok(StoredSubagentRecord {
-        summary,
+        summary: SubagentSummary {
+            subagent_id,
+            parent_subagent_id,
+            turn,
+            label,
+            agent_type,
+            model,
+            effort,
+            status,
+            started_at_ms,
+            settled_at_ms,
+            tokens,
+            tool_count,
+            current_operation: None,
+            last_message,
+            error,
+            is_background,
+            can_stop,
+            has_transcript,
+        },
         updated_at_ms,
     })
 }
@@ -108,7 +138,8 @@ impl DbRead<'_> {
         &self,
         chat_id: &ChatId,
     ) -> Result<Vec<StoredSubagentRecord>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        query_all(
+            self.raw(),
             "SELECT
                subagent_id, parent_subagent_id, turn, label,
                agent_type, model, effort, status, tokens, tool_count,
@@ -117,10 +148,9 @@ impl DbRead<'_> {
              FROM chat_subagents
              WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, subagent_id ASC",
-        )?;
-        let rows = statement.query_map([chat_id.as_str()], decode_subagent_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+            [chat_id.as_str()],
+            decode_subagent_row,
+        )
     }
 
     pub fn get_subagent_tail(
@@ -129,23 +159,7 @@ impl DbRead<'_> {
         subagent_id: &SubagentId,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let total_items = self.count_subagent_items(chat_id, subagent_id)?;
-
-        build_keyset_page(
-            total_items,
-            page_size,
-            |fetch_limit| {
-                query_seq_payload_rows(
-                    self.raw(),
-                    "SELECT seq, payload_json FROM subagent_transcript_items
-                     WHERE chat_id = ?1 AND subagent_id = ?2
-                     ORDER BY seq DESC
-                     LIMIT ?3",
-                    params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
-                )
-            },
-            |rows| decode_subagent_items(chat_id, subagent_id, rows),
-        )
+        self.get_subagent_page(chat_id, subagent_id, None, page_size)
     }
 
     pub fn get_subagent_page_before(
@@ -155,25 +169,36 @@ impl DbRead<'_> {
         before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
+        self.get_subagent_page(chat_id, subagent_id, Some(before_seq), page_size)
+    }
+
+    fn get_subagent_page(
+        &self,
+        chat_id: &ChatId,
+        subagent_id: &SubagentId,
+        before_seq: Option<i64>,
+        page_size: usize,
+    ) -> Result<TranscriptPage, StorageError> {
         let total_items = self.count_subagent_items(chat_id, subagent_id)?;
 
         build_keyset_page(
             total_items,
             page_size,
-            |fetch_limit| {
-                query_seq_payload_rows(
+            |fetch_limit| match before_seq {
+                Some(seq) => query_seq_payload_rows(
                     self.raw(),
                     "SELECT seq, payload_json FROM subagent_transcript_items
                      WHERE chat_id = ?1 AND subagent_id = ?2 AND seq < ?3
-                     ORDER BY seq DESC
-                     LIMIT ?4",
-                    params![
-                        chat_id.as_str(),
-                        subagent_id.as_str(),
-                        before_seq,
-                        fetch_limit
-                    ],
-                )
+                     ORDER BY seq DESC LIMIT ?4",
+                    params![chat_id.as_str(), subagent_id.as_str(), seq, fetch_limit],
+                ),
+                None => query_seq_payload_rows(
+                    self.raw(),
+                    "SELECT seq, payload_json FROM subagent_transcript_items
+                     WHERE chat_id = ?1 AND subagent_id = ?2
+                     ORDER BY seq DESC LIMIT ?3",
+                    params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
+                ),
             },
             |rows| decode_subagent_items(chat_id, subagent_id, rows),
         )
@@ -184,14 +209,12 @@ impl DbRead<'_> {
         chat_id: &ChatId,
         subagent_id: &SubagentId,
     ) -> Result<usize, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        let count: i64 = query_scalar(
+            self.raw(),
             "SELECT COUNT(*) FROM subagent_transcript_items
              WHERE chat_id = ?1 AND subagent_id = ?2",
+            params![chat_id.as_str(), subagent_id.as_str()],
         )?;
-        let count: i64 = statement
-            .query_row(params![chat_id.as_str(), subagent_id.as_str()], |row| {
-                row.get(0)
-            })?;
 
         Ok(i64_to_u64(count) as usize)
     }
@@ -201,27 +224,25 @@ impl DbRead<'_> {
         chat_id: &ChatId,
         subagent_id: &SubagentId,
     ) -> Result<Vec<RawSubagentItem>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        query_all(
+            self.raw(),
             "SELECT item_id, turn, kind, payload_json, created_at_ms
              FROM subagent_transcript_items
              WHERE chat_id = ?1 AND subagent_id = ?2
              ORDER BY seq ASC",
-        )?;
+            params![chat_id.as_str(), subagent_id.as_str()],
+            |row| {
+                let mut c = RowCursor::new(row);
 
-        let rows = statement.query_map(params![chat_id.as_str(), subagent_id.as_str()], |row| {
-            let mut c = RowCursor::new(row);
-
-            Ok(RawSubagentItem {
-                item_id: c.text()?,
-                turn: c.next()?,
-                kind: c.text()?,
-                payload_json: c.text()?,
-                created_at_ms: c.next()?,
-            })
-        })?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+                Ok(RawSubagentItem {
+                    item_id: c.text()?,
+                    turn: c.next()?,
+                    kind: c.text()?,
+                    payload_json: c.text()?,
+                    created_at_ms: c.next()?,
+                })
+            },
+        )
     }
 }
 
@@ -234,7 +255,8 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         let updated_at = u64_to_i64(updated_at_ms.unwrap_or_else(now_ms));
 
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "INSERT INTO chat_subagents (
                chat_id, subagent_id, parent_subagent_id, turn, label,
                agent_type, model, effort, status, tokens, tool_count,
@@ -260,37 +282,34 @@ impl DbWrite<'_> {
                can_stop = excluded.can_stop,
                has_transcript = excluded.has_transcript,
                updated_at_ms = excluded.updated_at_ms",
+            params![
+                chat_id.as_str(),
+                summary.subagent_id.as_str(),
+                summary.parent_subagent_id.as_deref(),
+                i64::from(summary.turn),
+                summary.label,
+                summary.agent_type.as_deref(),
+                summary.model.as_deref(),
+                summary.effort.as_deref(),
+                summary.status.as_str(),
+                summary.tokens.map(u64_to_i64),
+                summary.tool_count.map(i64::from),
+                u64_to_i64(summary.started_at_ms),
+                summary.settled_at_ms.map(u64_to_i64),
+                summary.last_message.as_deref(),
+                summary.error.as_deref(),
+                i64::from(summary.is_background),
+                i64::from(summary.can_stop),
+                i64::from(summary.has_transcript),
+                updated_at,
+            ],
         )?;
-
-        statement.execute(params![
-            chat_id.as_str(),
-            summary.subagent_id.as_str(),
-            summary.parent_subagent_id.as_deref(),
-            i64::from(summary.turn),
-            summary.label,
-            summary.agent_type.as_deref(),
-            summary.model.as_deref(),
-            summary.effort.as_deref(),
-            summary.status.as_str(),
-            summary.tokens.map(u64_to_i64),
-            summary.tool_count.map(i64::from),
-            u64_to_i64(summary.started_at_ms),
-            summary.settled_at_ms.map(u64_to_i64),
-            summary.last_message.as_deref(),
-            summary.error.as_deref(),
-            i64::from(summary.is_background),
-            i64::from(summary.can_stop),
-            i64::from(summary.has_transcript),
-            updated_at,
-        ])?;
 
         Ok(())
     }
 
     pub(super) fn clear_all_subagents(&mut self) -> Result<(), StorageError> {
-        self.raw()
-            .prepare_cached("DELETE FROM chat_subagents")?
-            .execute([])?;
+        exec_cached(self.raw(), "DELETE FROM chat_subagents", [])?;
         Ok(())
     }
 
@@ -306,7 +325,8 @@ impl DbWrite<'_> {
         let source_key = subagent_media_source_key(subagent_id, seq);
 
         self.transaction(|tx| {
-            let mut statement = tx.raw().prepare_cached(
+            exec_cached(
+                tx.raw(),
                 "INSERT INTO subagent_transcript_items (
                    chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
                  )
@@ -317,18 +337,17 @@ impl DbWrite<'_> {
                    kind = excluded.kind,
                    payload_json = excluded.payload_json,
                    created_at_ms = excluded.created_at_ms",
+                params![
+                    chat_id.as_str(),
+                    subagent_id.as_str(),
+                    seq as i64,
+                    sanitized.id().as_str(),
+                    i64::from(sanitized.turn()),
+                    sanitized.kind_str(),
+                    payload_json,
+                    u64_to_i64(sanitized.created_at_ms()),
+                ],
             )?;
-
-            statement.execute(params![
-                chat_id.as_str(),
-                subagent_id.as_str(),
-                seq as i64,
-                sanitized.id().as_str(),
-                i64::from(sanitized.turn()),
-                sanitized.kind_str(),
-                payload_json,
-                u64_to_i64(sanitized.created_at_ms()),
-            ])?;
 
             replace_media_refs_for_item(
                 tx.raw(),
@@ -336,9 +355,7 @@ impl DbWrite<'_> {
                 MEDIA_SOURCE_SUBAGENT,
                 &source_key,
                 &sanitized,
-            )?;
-
-            Ok(())
+            )
         })
     }
 
@@ -348,21 +365,9 @@ impl DbWrite<'_> {
         subagent_id: &SubagentId,
         items: &[TranscriptItem],
     ) -> Result<(), StorageError> {
-        let prefix = subagent_media_prefix_pattern(subagent_id);
-
         self.transaction(|tx| {
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM subagent_transcript_items WHERE chat_id = ?1 AND subagent_id = ?2",
-                )?
-                .execute(params![chat_id.as_str(), subagent_id.as_str()])?;
-
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key LIKE ?3",
-                )?
-                .execute(params![chat_id.as_str(), MEDIA_SOURCE_SUBAGENT, prefix])?;
+            delete_subagent_items(tx.raw(), chat_id, subagent_id)?;
+            delete_subagent_media_refs(tx.raw(), chat_id, subagent_id)?;
 
             let mut insert_stmt = tx.raw().prepare_cached(
                 "INSERT INTO subagent_transcript_items (
@@ -410,46 +415,39 @@ impl DbWrite<'_> {
         }
 
         self.transaction(|tx| {
-            tx.raw()
-                .prepare_cached(
-                    "UPDATE chat_subagents
-                     SET parent_subagent_id = ?1
-                     WHERE chat_id = ?2 AND parent_subagent_id = ?3",
-                )?
-                .execute(params![
+            exec_cached(
+                tx.raw(),
+                "UPDATE chat_subagents
+                 SET parent_subagent_id = ?1
+                 WHERE chat_id = ?2 AND parent_subagent_id = ?3",
+                params![
                     to_subagent_id.as_str(),
                     chat_id.as_str(),
-                    from_subagent_id.as_str()
-                ])?;
+                    from_subagent_id.as_str(),
+                ],
+            )?;
 
-            let target_exists: Option<i64> = tx
-                .raw()
-                .prepare_cached(
-                    "SELECT 1 FROM chat_subagents
-                     WHERE chat_id = ?1 AND subagent_id = ?2 LIMIT 1",
-                )?
-                .query_row(params![chat_id.as_str(), to_subagent_id.as_str()], |row| {
-                    row.get(0)
-                })
-                .optional()?;
+            let target_exists = exists_cached(
+                tx.raw(),
+                "SELECT 1 FROM chat_subagents WHERE chat_id = ?1 AND subagent_id = ?2 LIMIT 1",
+                params![chat_id.as_str(), to_subagent_id.as_str()],
+            )?;
 
-            if target_exists != Some(1) {
+            if !target_exists {
                 // Composite FK ON UPDATE CASCADE rebinds subagent_transcript_items automatically.
-                tx.raw()
-                    .prepare_cached(
-                        "UPDATE chat_subagents
-                         SET subagent_id = ?1
-                         WHERE chat_id = ?2 AND subagent_id = ?3",
-                    )?
-                    .execute(params![
+                exec_cached(
+                    tx.raw(),
+                    "UPDATE chat_subagents
+                     SET subagent_id = ?1
+                     WHERE chat_id = ?2 AND subagent_id = ?3",
+                    params![
                         to_subagent_id.as_str(),
                         chat_id.as_str(),
-                        from_subagent_id.as_str()
-                    ])?;
+                        from_subagent_id.as_str(),
+                    ],
+                )?;
 
-                tx.rebuild_subagent_media_refs(chat_id, from_subagent_id, to_subagent_id)?;
-
-                return Ok(());
+                return tx.rebuild_subagent_media_refs(chat_id, from_subagent_id, to_subagent_id);
             }
 
             let from_rows = tx
@@ -458,22 +456,13 @@ impl DbWrite<'_> {
             let to_rows = tx.read().load_raw_subagent_items(chat_id, to_subagent_id)?;
 
             // Deleting from chat_subagents cascades its old subagent_transcript_items.
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM chat_subagents WHERE chat_id = ?1 AND subagent_id = ?2",
-                )?
-                .execute(params![chat_id.as_str(), from_subagent_id.as_str()])?;
+            exec_cached(
+                tx.raw(),
+                "DELETE FROM chat_subagents WHERE chat_id = ?1 AND subagent_id = ?2",
+                params![chat_id.as_str(), from_subagent_id.as_str()],
+            )?;
 
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key LIKE ?3",
-                )?
-                .execute(params![
-                    chat_id.as_str(),
-                    MEDIA_SOURCE_SUBAGENT,
-                    subagent_media_prefix_pattern(from_subagent_id)
-                ])?;
+            delete_subagent_media_refs(tx.raw(), chat_id, from_subagent_id)?;
 
             if from_rows.is_empty() {
                 return Ok(());
@@ -488,23 +477,8 @@ impl DbWrite<'_> {
                 }
             }
 
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM subagent_transcript_items
-                     WHERE chat_id = ?1 AND subagent_id = ?2",
-                )?
-                .execute(params![chat_id.as_str(), to_subagent_id.as_str()])?;
-
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key LIKE ?3",
-                )?
-                .execute(params![
-                    chat_id.as_str(),
-                    MEDIA_SOURCE_SUBAGENT,
-                    subagent_media_prefix_pattern(to_subagent_id)
-                ])?;
+            delete_subagent_items(tx.raw(), chat_id, to_subagent_id)?;
+            delete_subagent_media_refs(tx.raw(), chat_id, to_subagent_id)?;
 
             let mut insert = tx.raw().prepare_cached(
                 "INSERT INTO subagent_transcript_items (
@@ -545,26 +519,18 @@ impl DbWrite<'_> {
         source_chat_id: &ChatId,
         target_chat_id: &ChatId,
     ) -> Result<(), StorageError> {
-        let root_payloads: Vec<String> = {
-            let mut statement = self.raw().prepare_cached(
-                "SELECT payload_json FROM transcript_items
-                 WHERE chat_id = ?1 AND kind = 'subagent'",
-            )?;
-            let mapped = statement.query_map([target_chat_id.as_str()], |row| row.get(0))?;
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+        let root_payloads: Vec<String> = query_all(
+            self.raw(),
+            "SELECT payload_json FROM transcript_items WHERE chat_id = ?1 AND kind = 'subagent'",
+            [target_chat_id.as_str()],
+            |row| row.get(0),
+        )?;
 
-        if root_payloads.is_empty() {
-            return Ok(());
-        }
-
-        let mut included = HashSet::new();
-
-        for payload in root_payloads {
-            if let Ok(parsed) = serde_json::from_str::<SubagentPayloadRef>(&payload) {
-                included.insert(parsed.subagent_id);
-            }
-        }
+        let mut included: HashSet<SubagentId> = root_payloads
+            .into_iter()
+            .filter_map(|payload| serde_json::from_str::<SubagentPayloadRef>(&payload).ok())
+            .map(|parsed| parsed.subagent_id)
+            .collect();
 
         if included.is_empty() {
             return Ok(());
@@ -626,13 +592,13 @@ impl DbWrite<'_> {
             copy_summary.execute(params![
                 target_chat_id.as_str(),
                 source_chat_id.as_str(),
-                subagent_id.as_str()
+                subagent_id.as_str(),
             ])?;
 
             copy_items.execute(params![
                 target_chat_id.as_str(),
                 source_chat_id.as_str(),
-                subagent_id.as_str()
+                subagent_id.as_str(),
             ])?;
 
             copy_refs.execute(params![
@@ -652,31 +618,15 @@ impl DbWrite<'_> {
         from_subagent_id: &SubagentId,
         to_subagent_id: &SubagentId,
     ) -> Result<(), StorageError> {
-        self.raw()
-            .prepare_cached(
-                "DELETE FROM transcript_media_refs
-                 WHERE chat_id = ?1 AND source_kind = ?2 AND source_key LIKE ?3",
-            )?
-            .execute(params![
-                chat_id.as_str(),
-                MEDIA_SOURCE_SUBAGENT,
-                subagent_media_prefix_pattern(from_subagent_id)
-            ])?;
+        delete_subagent_media_refs(self.raw(), chat_id, from_subagent_id)?;
 
-        let rows: Vec<(i64, String)> = {
-            let mut statement = self.raw().prepare_cached(
-                "SELECT seq, payload_json FROM subagent_transcript_items
-                 WHERE chat_id = ?1 AND subagent_id = ?2
-                 ORDER BY seq ASC",
-            )?;
-
-            let mapped = statement
-                .query_map(params![chat_id.as_str(), to_subagent_id.as_str()], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+        let rows = query_seq_payload_rows(
+            self.raw(),
+            "SELECT seq, payload_json FROM subagent_transcript_items
+             WHERE chat_id = ?1 AND subagent_id = ?2
+             ORDER BY seq ASC",
+            params![chat_id.as_str(), to_subagent_id.as_str()],
+        )?;
 
         for (seq, payload_json) in rows {
             if let Ok(item) = serde_json::from_str::<TranscriptItem>(&payload_json) {

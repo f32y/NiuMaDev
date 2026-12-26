@@ -5,6 +5,8 @@ use nmd_base::id::{
 };
 use nmd_base::utils::is_false;
 use nmd_base::{FieldPatch, impl_str_enum};
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,6 +18,7 @@ pub const DEFAULT_BOT_MISSED_RUN_GRACE_MS: u64 = 30 * 60 * 1000;
 
 /// Execution mode enforced on a Bot session's built-in MCP grant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotSessionMode {
     #[default]
@@ -57,6 +60,7 @@ pub struct BotSessionMeta {
 
 /// Actor discriminator for Bot item events and memory history records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotActorType {
     Owner,
@@ -139,6 +143,7 @@ pub struct BotSummary {
 
 /// Lifecycle state of a tracked Bot work item.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotItemStatus {
     #[default]
@@ -170,6 +175,7 @@ impl BotItemStatus {
 
 /// Target discriminator for links attached to a `BotItemRecord`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotItemLinkType {
     Chat,
@@ -191,6 +197,7 @@ impl_str_enum!(BotItemLinkType, parse => Option {
 
 /// Reference linked to a Bot work item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotItemLink {
     pub link_type: BotItemLinkType,
@@ -201,6 +208,7 @@ pub struct BotItemLink {
 
 /// Structured owner question attached to a `NeedsYou` Bot work item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotItemQuestion {
     pub ask: String,
@@ -214,6 +222,7 @@ pub struct BotItemQuestion {
 
 /// Event discriminator for `bot_item_events` timeline entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotItemEventType {
     Created,
@@ -310,6 +319,7 @@ pub struct BotItemUpdateInput {
 
 /// Schedule specification for a Bot automation or one-shot reminder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BotAutomationSchedule {
     Hourly {
@@ -345,18 +355,21 @@ impl BotAutomationSchedule {
 
 /// Target chat routing mode for a Bot automation run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BotAutomationTargetMode {
     #[default]
     NewChat,
     HomeChat,
     SpecificChat {
+        #[cfg_attr(feature = "schemars", schemars(with = "String"))]
         chat_id: ChatId,
     },
 }
 
 /// Optional shell command check evaluated before a scheduled automation launches an agent turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotAutomationPrecheck {
     pub command: String,
@@ -390,6 +403,7 @@ pub struct BotAutomationPrecheckResult {
 
 /// Trigger origin for an automation run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotAutomationTriggerType {
     Scheduled,
@@ -405,6 +419,7 @@ impl_str_enum!(BotAutomationTriggerType, parse => Scheduled {
 
 /// Lifecycle state of one automation execution record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BotAutomationRunStatus {
     #[default]

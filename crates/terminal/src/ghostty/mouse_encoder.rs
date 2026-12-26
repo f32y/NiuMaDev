@@ -75,15 +75,12 @@ impl MouseEncoder {
             return Err(err);
         }
 
-        let track_last_cell = true;
-
-        unsafe {
-            let _ = ghostty_mouse_encoder_set(
-                encoder,
-                VtMouseEncoderOption::TRACK_LAST_CELL,
-                (&track_last_cell as *const bool).cast(),
-            );
-        }
+        let _ = vt_set!(
+            ghostty_mouse_encoder_set,
+            encoder,
+            VtMouseEncoderOption::TRACK_LAST_CELL,
+            &true
+        );
 
         Ok(Self { encoder, event })
     }
@@ -125,19 +122,12 @@ impl MouseEncoder {
 
         let any_button_pressed = input.action == MouseAction::Motion && input.button.is_some();
 
+        let _ = vt_set!(ghostty_mouse_encoder_set, self.encoder, {
+            VtMouseEncoderOption::SIZE => &size,
+            VtMouseEncoderOption::ANY_BUTTON_PRESSED => &any_button_pressed,
+        });
+
         unsafe {
-            let _ = ghostty_mouse_encoder_set(
-                self.encoder,
-                VtMouseEncoderOption::SIZE,
-                (&size as *const VtMouseEncoderSize).cast(),
-            );
-
-            let _ = ghostty_mouse_encoder_set(
-                self.encoder,
-                VtMouseEncoderOption::ANY_BUTTON_PRESSED,
-                (&any_button_pressed as *const bool).cast(),
-            );
-
             let _ = ghostty_mouse_event_set_action(
                 self.event,
                 match input.action {

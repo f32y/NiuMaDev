@@ -1,17 +1,18 @@
-use std::os::raw::c_void;
 use std::ptr;
 
 use libghostty_vt_sys::{
     Cell as VtCell, CellContentTag as VtCellContentTag, CellData as VtCellData,
     CellWide as VtCellWide, ColorPaletteIndex as VtColorPaletteIndex, ColorRgb as VtColorRgb,
-    GridRef as VtGridRef, Result as VtResultCode, Row as VtRow, RowData as VtRowData,
-    RowSemanticPrompt as VtRowSemanticPrompt, STYLE_FLAG_BLINK, STYLE_FLAG_BOLD, STYLE_FLAG_FAINT,
-    STYLE_FLAG_INVERSE, STYLE_FLAG_INVISIBLE, STYLE_FLAG_ITALIC, STYLE_FLAG_OVERLINE,
-    STYLE_FLAG_STRIKETHROUGH, STYLE_UNDERLINE_MASK, STYLE_UNDERLINE_SHIFT,
+    GridRef as VtGridRef, Point as VtPoint, PointCoordinate as VtPointCoordinate,
+    PointTag as VtPointTag, PointValue as VtPointValue, Result as VtResultCode, Row as VtRow,
+    RowData as VtRowData, RowSemanticPrompt as VtRowSemanticPrompt, STYLE_FLAG_BLINK,
+    STYLE_FLAG_BOLD, STYLE_FLAG_FAINT, STYLE_FLAG_INVERSE, STYLE_FLAG_INVISIBLE, STYLE_FLAG_ITALIC,
+    STYLE_FLAG_OVERLINE, STYLE_FLAG_STRIKETHROUGH, STYLE_UNDERLINE_MASK, STYLE_UNDERLINE_SHIFT,
     SgrUnderline as VtSgrUnderline, Style as VtStyle, StyleColor as VtStyleColor,
-    StyleColorTag as VtStyleColorTag, ghostty_cell_get, ghostty_cell_get_multi,
-    ghostty_grid_ref_cell, ghostty_grid_ref_graphemes, ghostty_grid_ref_hyperlink_uri,
-    ghostty_grid_ref_row, ghostty_grid_ref_style, ghostty_row_get_multi,
+    StyleColorTag as VtStyleColorTag, Terminal as VtTerminal, ghostty_cell_get,
+    ghostty_cell_get_multi, ghostty_grid_ref_cell, ghostty_grid_ref_graphemes,
+    ghostty_grid_ref_hyperlink_uri, ghostty_grid_ref_row, ghostty_grid_ref_style,
+    ghostty_row_get_multi, ghostty_terminal_grid_ref,
 };
 
 use crate::ghostty::error::{VtError, VtResult};
@@ -20,6 +21,28 @@ use crate::ghostty::types::{
     CellFlags, CellStyle, CellText, CellWide, HyperlinkSpan, RawPalette, Rgb, RowMeta, SnapshotRow,
     TerminalCell,
 };
+
+pub(super) const fn vt_point(tag: VtPointTag::Type, x: u16, y: u32) -> VtPoint {
+    VtPoint {
+        tag,
+        value: VtPointValue {
+            coordinate: VtPointCoordinate { x, y },
+        },
+    }
+}
+
+pub(super) fn terminal_grid_ref(
+    terminal: VtTerminal,
+    tag: VtPointTag::Type,
+    x: u16,
+    y: u32,
+) -> VtResult<VtGridRef> {
+    let mut grid_ref = VtGridRef::default();
+    VtError::from_code(unsafe {
+        ghostty_terminal_grid_ref(terminal, vt_point(tag, x, y), &mut grid_ref)
+    })?;
+    Ok(grid_ref)
+}
 
 pub(crate) fn resolve_style_color(color: &VtStyleColor, palette: &RawPalette) -> Option<Rgb> {
     match VtStyleColorTag::Type::from(color.tag) {
@@ -84,34 +107,14 @@ pub(crate) fn style_from_vt(
 }
 
 pub(crate) fn read_row_meta_flags(raw_row: VtRow) -> VtResult<(bool, bool, bool, bool)> {
-    let mut wrapped = false;
-    let mut prompt_tag: VtRowSemanticPrompt::Type = VtRowSemanticPrompt::NONE;
-    let mut has_link = false;
-    let mut virtual_placeholder = false;
-
-    const ROW_KEYS: [VtRowData::Type; 4] = [
-        VtRowData::WRAP,
-        VtRowData::SEMANTIC_PROMPT,
-        VtRowData::HYPERLINK,
-        VtRowData::KITTY_VIRTUAL_PLACEHOLDER,
-    ];
-
-    let mut values: [*mut c_void; 4] = [
-        (&mut wrapped as *mut bool).cast(),
-        (&mut prompt_tag as *mut VtRowSemanticPrompt::Type).cast(),
-        (&mut has_link as *mut bool).cast(),
-        (&mut virtual_placeholder as *mut bool).cast(),
-    ];
-
-    VtError::from_code(unsafe {
-        ghostty_row_get_multi(
-            raw_row,
-            ROW_KEYS.len(),
-            ROW_KEYS.as_ptr(),
-            values.as_mut_ptr(),
-            ptr::null_mut(),
-        )
-    })?;
+    let (wrapped, prompt_tag, has_link, virtual_placeholder) = vt_get_multi!(
+        ghostty_row_get_multi,
+        raw_row,
+        wrapped: bool = VtRowData::WRAP,
+        prompt_tag: VtRowSemanticPrompt::Type = VtRowData::SEMANTIC_PROMPT,
+        has_link: bool = VtRowData::HYPERLINK,
+        virtual_placeholder: bool = VtRowData::KITTY_VIRTUAL_PLACEHOLDER,
+    )?;
 
     Ok((
         wrapped,
@@ -216,23 +219,13 @@ pub(crate) fn row_is_blank(mut grid_ref: VtGridRef, cols: u16) -> VtResult<bool>
         grid_ref.x = x;
         let mut raw: VtCell = 0;
         VtError::from_code(unsafe { ghostty_grid_ref_cell(&grid_ref, &mut raw) })?;
-        let mut tag: VtCellContentTag::Type = VtCellContentTag::CODEPOINT;
-        let mut cp: u32 = 0;
 
-        const KEYS: [VtCellData::Type; 2] = [VtCellData::CONTENT_TAG, VtCellData::CODEPOINT];
-
-        let mut values: [*mut c_void; 2] =
-            [(&mut tag as *mut i32).cast(), (&mut cp as *mut u32).cast()];
-
-        VtError::from_code(unsafe {
-            ghostty_cell_get_multi(
-                raw,
-                KEYS.len(),
-                KEYS.as_ptr(),
-                values.as_mut_ptr(),
-                ptr::null_mut(),
-            )
-        })?;
+        let (tag, cp) = vt_get_multi!(
+            ghostty_cell_get_multi,
+            raw,
+            tag: VtCellContentTag::Type = VtCellData::CONTENT_TAG,
+            cp: u32 = VtCellData::CODEPOINT,
+        )?;
 
         match tag {
             VtCellContentTag::CODEPOINT if cp == 0 || cp == u32::from(b' ') => {}
@@ -264,34 +257,15 @@ pub(crate) fn read_grid_ref_row(
         grid_ref.x = x;
         let mut raw: VtCell = 0;
         VtError::from_code(unsafe { ghostty_grid_ref_cell(&grid_ref, &mut raw) })?;
-        let mut tag: VtCellContentTag::Type = VtCellContentTag::CODEPOINT;
-        let mut wide_raw: VtCellWide::Type = VtCellWide::NARROW;
-        let mut has_styling = false;
-        let mut cp: u32 = 0;
 
-        const CELL_KEYS: [VtCellData::Type; 4] = [
-            VtCellData::CONTENT_TAG,
-            VtCellData::WIDE,
-            VtCellData::HAS_STYLING,
-            VtCellData::CODEPOINT,
-        ];
-
-        let mut values: [*mut c_void; 4] = [
-            (&mut tag as *mut i32).cast(),
-            (&mut wide_raw as *mut i32).cast(),
-            (&mut has_styling as *mut bool).cast(),
-            (&mut cp as *mut u32).cast(),
-        ];
-
-        VtError::from_code(unsafe {
-            ghostty_cell_get_multi(
-                raw,
-                CELL_KEYS.len(),
-                CELL_KEYS.as_ptr(),
-                values.as_mut_ptr(),
-                ptr::null_mut(),
-            )
-        })?;
+        let (tag, wide_raw, has_styling, cp) = vt_get_multi!(
+            ghostty_cell_get_multi,
+            raw,
+            tag: VtCellContentTag::Type = VtCellData::CONTENT_TAG,
+            wide_raw: VtCellWide::Type = VtCellData::WIDE,
+            has_styling: bool = VtCellData::HAS_STYLING,
+            cp: u32 = VtCellData::CODEPOINT,
+        )?;
 
         if has_link && let Some(uri) = grid_ref_hyperlink_uri(&grid_ref) {
             push_hyperlink_span(&mut hyperlinks, x, uri);
@@ -314,27 +288,13 @@ pub(crate) fn read_grid_ref_row(
             },
             |bg_tag| {
                 if bg_tag == VtCellContentTag::BG_COLOR_PALETTE {
-                    let mut idx: VtColorPaletteIndex = 0;
-
-                    (unsafe {
-                        ghostty_cell_get(
-                            raw,
-                            VtCellData::COLOR_PALETTE,
-                            (&mut idx as *mut VtColorPaletteIndex).cast(),
-                        )
-                    } == VtResultCode::SUCCESS)
-                        .then(|| palette[idx as usize])
+                    vt_get!(ghostty_cell_get, raw, VtCellData::COLOR_PALETTE => VtColorPaletteIndex)
+                        .ok()
+                        .map(|idx| palette[idx as usize])
                 } else {
-                    let mut rgb = VtColorRgb::default();
-
-                    (unsafe {
-                        ghostty_cell_get(
-                            raw,
-                            VtCellData::COLOR_RGB,
-                            (&mut rgb as *mut VtColorRgb).cast(),
-                        )
-                    } == VtResultCode::SUCCESS)
-                        .then(|| Rgb::from_vt(rgb))
+                    vt_get!(ghostty_cell_get, raw, VtCellData::COLOR_RGB => VtColorRgb)
+                        .ok()
+                        .map(Rgb::from_vt)
                 }
             },
             &mut cells,

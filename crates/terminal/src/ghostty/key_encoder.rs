@@ -224,16 +224,16 @@ impl KeyEncoder {
     ) -> Option<Vec<u8>> {
         unsafe {
             ghostty_key_encoder_set_from_terminal(self.encoder, terminal);
+        }
 
-            #[cfg(target_os = "macos")]
-            {
-                let opt_alt = option_as_alt.to_vt();
-                ghostty_key_encoder_set(
-                    self.encoder,
-                    VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
-                    (&opt_alt as *const VtOptionAsAlt::Type).cast(),
-                );
-            }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = vt_set!(
+                ghostty_key_encoder_set,
+                self.encoder,
+                VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
+                &option_as_alt.to_vt()
+            );
         }
 
         #[cfg(not(target_os = "macos"))]

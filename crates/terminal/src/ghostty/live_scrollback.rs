@@ -3,14 +3,12 @@ use std::ptr;
 use std::sync::Arc;
 
 use libghostty_vt_sys::{
-    GridRef as VtGridRef, Point as VtPoint, PointCoordinate as VtPointCoordinate,
-    PointTag as VtPointTag, PointValue as VtPointValue, Result as VtResultCode,
-    Terminal as VtTerminal, TrackedGridRef as VtTrackedGridRef, ghostty_terminal_grid_ref,
-    ghostty_terminal_grid_ref_track, ghostty_tracked_grid_ref_free, ghostty_tracked_grid_ref_point,
-    ghostty_tracked_grid_ref_set,
+    PointCoordinate as VtPointCoordinate, PointTag as VtPointTag, Result as VtResultCode,
+    Terminal as VtTerminal, TrackedGridRef as VtTrackedGridRef, ghostty_terminal_grid_ref_track,
+    ghostty_tracked_grid_ref_free, ghostty_tracked_grid_ref_point, ghostty_tracked_grid_ref_set,
 };
 
-use crate::ghostty::grid_read::read_grid_ref_row;
+use crate::ghostty::grid_read::{read_grid_ref_row, terminal_grid_ref, vt_point};
 use crate::ghostty::types::{RawPalette, Rgb, SnapshotRow};
 
 /// Default number of scrollback rows kept warm immediately above the active viewport
@@ -98,14 +96,27 @@ impl Drop for TrackedRowAnchor {
 impl TrackedRowAnchor {
     fn track(terminal: VtTerminal, screen_y: u32) -> Option<Self> {
         let mut raw: VtTrackedGridRef = ptr::null_mut();
-        let rc =
-            unsafe { ghostty_terminal_grid_ref_track(terminal, screen_point(screen_y), &mut raw) };
+
+        let rc = unsafe {
+            ghostty_terminal_grid_ref_track(
+                terminal,
+                vt_point(VtPointTag::SCREEN, 0, screen_y),
+                &mut raw,
+            )
+        };
+
         (rc == VtResultCode::SUCCESS && !raw.is_null()).then_some(Self { raw })
     }
 
     fn set(&mut self, terminal: VtTerminal, screen_y: u32) -> bool {
-        let rc =
-            unsafe { ghostty_tracked_grid_ref_set(self.raw, terminal, screen_point(screen_y)) };
+        let rc = unsafe {
+            ghostty_tracked_grid_ref_set(
+                self.raw,
+                terminal,
+                vt_point(VtPointTag::SCREEN, 0, screen_y),
+            )
+        };
+
         rc == VtResultCode::SUCCESS
     }
 
@@ -339,13 +350,9 @@ impl LiveScrollbackCache {
             return Arc::new(SnapshotRow::default());
         };
 
-        let mut grid_ref = VtGridRef::default();
-
-        if unsafe { ghostty_terminal_grid_ref(terminal, screen_point(y_u32), &mut grid_ref) }
-            != VtResultCode::SUCCESS
-        {
+        let Ok(grid_ref) = terminal_grid_ref(terminal, VtPointTag::SCREEN, 0, y_u32) else {
             return Arc::new(SnapshotRow::default());
-        }
+        };
 
         match read_grid_ref_row(grid_ref, cols, palette, self.row_version) {
             Ok(row) => Arc::new(row),
@@ -361,14 +368,5 @@ fn pin_or_track(slot: &mut Option<TrackedRowAnchor>, terminal: VtTerminal, scree
         }
     } else {
         *slot = TrackedRowAnchor::track(terminal, screen_y);
-    }
-}
-
-fn screen_point(screen_y: u32) -> VtPoint {
-    VtPoint {
-        tag: VtPointTag::SCREEN,
-        value: VtPointValue {
-            coordinate: VtPointCoordinate { x: 0, y: screen_y },
-        },
     }
 }

@@ -184,24 +184,16 @@ pub fn create_custom_terminal_color_scheme(
 
 pub fn export_terminal_color_scheme_to_json(scheme: &TerminalColorScheme) -> String {
     let mut obj = Map::with_capacity(21);
-    obj.insert("name".to_string(), Value::String(scheme.name.clone()));
-    obj.insert(
-        "background".to_string(),
-        Value::String(scheme.background.clone()),
-    );
 
-    obj.insert(
-        "foreground".to_string(),
-        Value::String(scheme.foreground.clone()),
-    );
-    obj.insert(
-        "cursorColor".to_string(),
-        Value::String(scheme.cursor_color.clone()),
-    );
-    obj.insert(
-        "selectionBackground".to_string(),
-        Value::String(scheme.selection_background.clone()),
-    );
+    for (key, value) in [
+        ("name", &scheme.name),
+        ("background", &scheme.background),
+        ("foreground", &scheme.foreground),
+        ("cursorColor", &scheme.cursor_color),
+        ("selectionBackground", &scheme.selection_background),
+    ] {
+        obj.insert(key.to_string(), Value::String(value.clone()));
+    }
 
     for (key, value) in TerminalColorScheme::ANSI_COLOR_KEYS
         .into_iter()
@@ -306,22 +298,14 @@ fn normalize_json_scheme_object(
         _ => detect_terminal_scheme_appearance(&background),
     };
 
-    let baseline = baseline_scheme(appearance);
-
     let raw_name = record
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("");
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback_name);
 
-    let name = truncate_scheme_name(if raw_name.is_empty() {
-        fallback_name
-    } else {
-        raw_name
-    });
-
-    let cursor_color = pick_record_color(record, &["cursorColor", "cursor", "cursor-color"])
-        .unwrap_or_else(|| foreground.clone());
+    let cursor_color = pick_record_color(record, &["cursorColor", "cursor", "cursor-color"]);
 
     let selection_background = pick_record_color(
         record,
@@ -331,33 +315,25 @@ fn normalize_json_scheme_object(
             "selectionBg",
             "selection-background",
         ],
-    )
-    .unwrap_or_else(|| baseline.selection_background.clone());
+    );
 
-    let baseline_ansi = baseline.ansi_palette();
-
-    let ansi = array::from_fn(|slot| {
-        let key = TerminalColorScheme::ANSI_COLOR_KEYS[slot];
-
-        let aliases: &[&str] = match slot {
-            5 => &["purple", "magenta"],
-            13 => &["brightPurple", "brightMagenta"],
-            _ => &[key],
-        };
-
-        pick_record_color(record, aliases).unwrap_or_else(|| baseline_ansi[slot].to_string())
-    });
-
-    Some(TerminalColorScheme::from_ansi_palette(
+    Some(finalize_imported_scheme(
         generate_id(),
-        name,
+        raw_name,
         appearance,
-        TerminalColorSchemeSource::Custom,
         background,
         foreground,
         cursor_color,
         selection_background,
-        ansi,
+        |slot| {
+            let aliases: &[&str] = match slot {
+                5 => &["purple", "magenta"],
+                13 => &["brightPurple", "brightMagenta"],
+                _ => &[TerminalColorScheme::ANSI_COLOR_KEYS[slot]],
+            };
+
+            pick_record_color(record, aliases)
+        },
     ))
 }
 
@@ -428,21 +404,43 @@ fn parse_ghostty_scheme_text(
     };
 
     let appearance = detect_terminal_scheme_appearance(&background);
-    let baseline = baseline_scheme(appearance);
-    let name = truncate_scheme_name(parsed_name.as_deref().unwrap_or(fallback_name));
 
-    let baseline_ansi = baseline.ansi_palette();
-
-    let ansi = array::from_fn(|slot| {
-        palette_entries
-            .get(&slot)
-            .cloned()
-            .unwrap_or_else(|| baseline_ansi[slot].to_string())
-    });
-
-    let scheme = TerminalColorScheme::from_ansi_palette(
+    let scheme = finalize_imported_scheme(
         generate_id(),
-        name,
+        parsed_name.as_deref().unwrap_or(fallback_name),
+        appearance,
+        background,
+        foreground,
+        cursor_color,
+        selection_background,
+        |slot| palette_entries.get(&slot).cloned(),
+    );
+
+    Ok(TerminalColorSchemeImport {
+        format: TerminalColorSchemeImportFormat::Ghostty,
+        schemes: vec![scheme],
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_imported_scheme(
+    id: String,
+    name: &str,
+    appearance: ThemeAppearance,
+    background: String,
+    foreground: String,
+    cursor_color: Option<String>,
+    selection_background: Option<String>,
+    mut pick_ansi: impl FnMut(usize) -> Option<String>,
+) -> TerminalColorScheme {
+    let baseline = baseline_scheme(appearance);
+    let baseline_ansi = baseline.ansi_palette();
+    let ansi =
+        array::from_fn(|slot| pick_ansi(slot).unwrap_or_else(|| baseline_ansi[slot].to_string()));
+
+    TerminalColorScheme::from_ansi_palette(
+        id,
+        truncate_scheme_name(name),
         appearance,
         TerminalColorSchemeSource::Custom,
         background,
@@ -450,12 +448,7 @@ fn parse_ghostty_scheme_text(
         cursor_color.unwrap_or(foreground),
         selection_background.unwrap_or_else(|| baseline.selection_background.clone()),
         ansi,
-    );
-
-    Ok(TerminalColorSchemeImport {
-        format: TerminalColorSchemeImportFormat::Ghostty,
-        schemes: vec![scheme],
-    })
+    )
 }
 
 fn pick_record_color(record: &Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -684,14 +677,17 @@ mod tests {
         );
 
         for scheme in builtins {
-            assert_eq!(
-                normalize_hex_color(&scheme.background).as_deref(),
-                Some(scheme.background.as_str())
-            );
-            assert_eq!(
-                normalize_hex_color(&scheme.foreground).as_deref(),
-                Some(scheme.foreground.as_str())
-            );
+            for color in [
+                scheme.background.as_str(),
+                scheme.foreground.as_str(),
+                scheme.cursor_color.as_str(),
+                scheme.selection_background.as_str(),
+            ]
+            .into_iter()
+            .chain(scheme.ansi_palette())
+            {
+                assert_eq!(normalize_hex_color(color).as_deref(), Some(color));
+            }
         }
     }
 

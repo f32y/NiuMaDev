@@ -10,33 +10,56 @@ use std::time::Duration;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat::agent_client::{
-    AgentClient, OpenSessionMode, OpenSessionRequest, PermissionDecision, PromptStopReason,
-    PromptSubmission, QuestionDecision, UrlDecision,
+    AgentClient, OpenSessionMode, OpenSessionRequest, PromptStopReason, PromptSubmission,
+    QuestionDecision, UrlDecision,
 };
-use nmd_chat::codex::{CodexClient, CodexPoolKey, CodexProcessPool};
+use nmd_chat::codex::{CodexClient, CodexPoolKey, CodexProcessPool, CodexSharedServer};
 use nmd_chat::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
-use nmd_chat::runtime::{
-    ChatRuntime, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest, ResumeChatRequest,
-};
-use nmd_chat::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
-use nmd_protocol::chat::{
-    ChatPhase, QueuePauseReason, ToolCallStatus, ToolDiffChangeType, TranscriptItem, TurnOutcome,
-};
+use nmd_chat::runtime::{ChatRuntime, DefaultAgentClientFactory};
+use nmd_chat::stdio_transport::{StdioTransportConfig, WriteCancelOutcome};
+use nmd_protocol::chat::{ChatPhase, ToolCallStatus, ToolDiffChangeType, TranscriptItem};
 use nmd_storage::provider::{
     CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
 };
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
-use tokio::time::{Instant, sleep};
 
 use self::fake_server::{FakeCodexConnector, FakeCodexState};
-use crate::common::conformance::assert_driver_lifecycle_conformance;
-use crate::common::{
-    start_runtime_env, wait_for_permission, wait_for_permission_ne, wait_for_phase,
-    wait_for_question, wait_for_turns, wait_for_url,
+use crate::common::conformance::{
+    PooledServerProbe, assert_driver_lifecycle_conformance,
+    assert_pooled_driver_isolation_idle_and_reconnect, assert_slow_cancel_pauses_queue,
 };
+use crate::common::duplex::{spawn_json_line_peer, start_duplex_stdio_transport, str_field};
+use crate::common::{
+    assistant_text, config_value, create_chat_req, create_test_chat, fork_chat_req,
+    has_config_value, make_provider, resume_chat_req, select_permission, start_runtime_env,
+    thought_text, wait_for_permission, wait_for_permission_ne, wait_for_question,
+    wait_for_turn_count, wait_for_url, wait_until_phase,
+};
+
+struct CodexServerProbe {
+    state: Arc<FakeCodexState>,
+    server: Arc<CodexSharedServer>,
+}
+
+impl PooledServerProbe for CodexServerProbe {
+    fn spawn_count(&self) -> usize {
+        self.state.spawn_count.load(Ordering::SeqCst)
+    }
+
+    fn active_subscriber_count(&self) -> usize {
+        self.server.active_subscriber_count()
+    }
+
+    fn is_running(&self) -> bool {
+        self.server.is_running()
+    }
+
+    fn trigger_crash(&self) {
+        self.state.trigger_latest_crash();
+    }
+}
 
 fn make_codex_provider(
     id: &str,
@@ -44,14 +67,13 @@ fn make_codex_provider(
     allow_bypass_permissions: bool,
     env: Vec<ProviderEnvVar>,
 ) -> ProviderConfig {
-    ProviderConfig {
-        id: ProviderId::from(id),
-        name: "Codex".to_string(),
-        icon: "codex".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Codex(CodexProviderOptions {
+    make_provider(
+        id,
+        "Codex",
+        "codex",
+        true,
+        2,
+        ProviderOptions::Codex(CodexProviderOptions {
             binary_path: "codex".to_string(),
             home_path: home_path.to_string(),
             allow_bypass_permissions,
@@ -60,9 +82,19 @@ fn make_codex_provider(
             custom_api: None,
         }),
         env,
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 2,
+    )
+}
+
+fn make_codex_pool_key(provider_id: &str, binary_path: &str, home_path: &str) -> CodexPoolKey {
+    CodexPoolKey {
+        provider_id: ProviderId::from(provider_id),
+        binary_path: binary_path.to_string(),
+        home_path: home_path.to_string(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+        debug_log: false,
     }
 }
 
@@ -105,65 +137,48 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
     let provider = make_codex_provider("codex", "/tmp/codex-home", true, Vec::new());
 
     let (r1, r2, r3) = tokio::join!(
-        runtime.create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider.clone(),
-            cwd: cwd.clone(),
-            title: Some("Chat A".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        }),
-        runtime.create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider.clone(),
-            cwd: cwd.clone(),
-            title: Some("Chat B".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        }),
-        runtime.create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider.clone(),
-            cwd: cwd.clone(),
-            title: Some("Chat C".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        }),
+        runtime.create_chat(create_chat_req(
+            workspace_id.clone(),
+            provider.clone(),
+            cwd.clone(),
+            Some("Chat A"),
+        )),
+        runtime.create_chat(create_chat_req(
+            workspace_id.clone(),
+            provider.clone(),
+            cwd.clone(),
+            Some("Chat B"),
+        )),
+        runtime.create_chat(create_chat_req(
+            workspace_id.clone(),
+            provider.clone(),
+            cwd.clone(),
+            Some("Chat C"),
+        )),
     );
-    let chat_a = r1.expect("chat A");
 
-    let chat_b = r2.expect("chat B");
-    let chat_c = r3.expect("chat C");
+    let (chat_a, chat_b, chat_c) = (
+        r1.expect("chat A"),
+        r2.expect("chat B"),
+        r3.expect("chat C"),
+    );
 
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
     assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
     assert_eq!(pool.pool_size(), 1);
-    let (snap_a, _) = chat_a.attach(None);
 
-    assert!(
-        snap_a
-            .slots
-            .config_options
-            .iter()
-            .any(|opt| opt.id == "mode")
-    );
-    assert!(
-        snap_a
-            .slots
-            .config_options
-            .iter()
-            .any(|opt| { opt.id == "model" && opt.current_value == "gpt-5.4-codex" })
-    );
-    assert!(
-        snap_a
-            .slots
-            .config_options
-            .iter()
-            .any(|opt| { opt.id == "thought_level" && opt.current_value == "medium" })
-    );
+    let (snap_a, _) = chat_a.attach(None);
+    assert!(config_value(&snap_a.slots.config_options, "mode").is_some());
+    assert!(has_config_value(
+        &snap_a.slots.config_options,
+        "model",
+        "gpt-5.4-codex"
+    ));
+    assert!(has_config_value(
+        &snap_a.slots.config_options,
+        "thought_level",
+        "medium"
+    ));
 
     // Run full rich turn on Chat A and echo turn on Chat B simultaneously.
     runtime
@@ -184,32 +199,15 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
         )
         .expect("submit B");
 
-    wait_for_turns(&chat_a, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat_a, ChatPhase::Ready, Duration::from_secs(5)).await;
-    wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
+    for chat in [&chat_a, &chat_b] {
+        wait_for_turn_count(chat, 1).await;
+        wait_until_phase(chat, ChatPhase::Ready).await;
+    }
+
     let (final_a, _) = chat_a.attach(None);
     let (final_b, _) = chat_b.attach(None);
-
-    let assistant_a: String = final_a
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(assistant_a, "Thread A complete.");
-
-    let thought_a: String = final_a
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::Thought(item) => Some(item.text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(thought_a, "Inspecting repository layout");
+    assert_eq!(assistant_text(&final_a), "Thread A complete.");
+    assert_eq!(thought_text(&final_a), "Inspecting repository layout");
 
     assert!(final_a.items.iter().any(|item| match item {
         TranscriptItem::ToolCall(tc) => {
@@ -267,31 +265,17 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
         Some((18_400, 200_000))
     );
 
-    let assistant_b: String = final_b
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let assistant_b = assistant_text(&final_b);
     assert!(assistant_b.contains("only_for_b"));
     assert!(!assistant_b.contains("Thread A"));
     assert!(final_b.slots.plan.is_empty());
 
     // Verify list_chats directly via CodexClient on the same shared server, plus fork & resume.
-    let key = CodexPoolKey {
-        provider_id: provider.id.clone(),
-        binary_path: "codex".to_string(),
-        home_path: "/tmp/codex-home".to_string(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        env_overrides: BTreeMap::new(),
-        unset_env: Vec::new(),
-        debug_log: false,
-    };
-
-    let shared = pool.acquire(key);
+    let shared = pool.acquire(make_codex_pool_key(
+        provider.id.as_str(),
+        "codex",
+        "/tmp/codex-home",
+    ));
     let (probe_client, _probe_rx) = CodexClient::new(shared);
     probe_client.initialize().await.expect("probe init");
 
@@ -303,26 +287,14 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
     probe_client.close().await;
 
     let forked = runtime
-        .fork_chat(ForkChatRequest {
-            source_chat_id: chat_a.chat_id(),
-            provider: provider.clone(),
-            max_seq_inclusive: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-        })
+        .fork_chat(fork_chat_req(chat_a.chat_id(), provider.clone(), None))
         .await
         .expect("fork chat");
     assert_ne!(forked.chat_id(), chat_a.chat_id());
     runtime.hibernate_chat(&chat_c.chat_id()).await;
 
     let resumed = runtime
-        .resume_chat(ResumeChatRequest {
-            chat_id: chat_c.chat_id(),
-            provider,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_context: None,
-        })
+        .resume_chat(resume_chat_req(chat_c.chat_id(), provider))
         .await
         .expect("resume chat");
     assert_eq!(resumed.chat_id(), chat_c.chat_id());
@@ -337,129 +309,20 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
     let (_dir, workspace_id, cwd, pool, runtime) =
         setup_codex_runtime(Arc::clone(&state), Duration::from_millis(90)).await;
     let provider = make_codex_provider("codex", "/tmp/codex-idle", true, Vec::new());
+    let key = make_codex_pool_key(provider.id.as_str(), "codex", "/tmp/codex-idle");
 
-    let chat_a = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider.clone(),
-            cwd: cwd.clone(),
-            title: Some("A".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create A");
-
-    let chat_b = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider.clone(),
-            cwd: cwd.clone(),
-            title: Some("B".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create B");
-
-    let key = CodexPoolKey {
-        provider_id: provider.id.clone(),
-        binary_path: "codex".to_string(),
-        home_path: "/tmp/codex-idle".to_string(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        env_overrides: BTreeMap::new(),
-        unset_env: Vec::new(),
-        debug_log: false,
-    };
-    let shared_server = pool.acquire(key);
-
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
-    assert_eq!(shared_server.active_subscriber_count(), 2);
-
-    // Closing Chat A must NOT terminate the shared server or disrupt Chat B.
-    runtime.close_chat(&chat_a.chat_id()).await;
-    assert_eq!(shared_server.active_subscriber_count(), 1);
-    assert!(shared_server.is_running());
-
-    runtime
-        .submit_prompt(
-            &chat_b.chat_id(),
-            "still_alive".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit B after closing A");
-
-    wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
-
-    // Closing the last subscriber triggers idle teardown after 90ms.
-    runtime.close_chat(&chat_b.chat_id()).await;
-    assert_eq!(shared_server.active_subscriber_count(), 0);
-    let deadline = Instant::now() + Duration::from_secs(2);
-
-    while shared_server.is_running() && Instant::now() < deadline {
-        sleep(Duration::from_millis(15)).await;
-    }
-
-    assert!(
-        !shared_server.is_running(),
-        "expected shared server to tear down after idle timeout"
-    );
-
-    // Creating Chat C transparently spawns a fresh shared server.
-    let chat_c = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider.clone(),
-            cwd: cwd.clone(),
-            title: Some("C".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create C");
-
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
-    assert!(shared_server.is_running());
-
-    // Simulating unexpected EOF disconnects attached chats and lets new chats reconnect cleanly.
-    state.trigger_latest_crash();
-    wait_for_phase(&chat_c, ChatPhase::Error, Duration::from_secs(5)).await;
-
-    let chat_d = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider,
-            cwd,
-            title: Some("D".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create D after crash");
-
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 3);
-
-    runtime
-        .submit_prompt(
-            &chat_d.chat_id(),
-            "reconnected_ok".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit D");
-
-    wait_for_turns(&chat_d, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat_d, ChatPhase::Ready, Duration::from_secs(5)).await;
-    runtime.shutdown().await;
-    assert!(!shared_server.is_running());
+    assert_pooled_driver_isolation_idle_and_reconnect(
+        &runtime,
+        workspace_id,
+        provider,
+        cwd,
+        "reconnected_ok",
+        || CodexServerProbe {
+            state: Arc::clone(&state),
+            server: pool.acquire(key),
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -469,18 +332,7 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
         setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
     let provider = make_codex_provider("codex", "/tmp/codex-interactive", true, Vec::new());
 
-    let chat = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider,
-            cwd,
-            title: Some("Interactive".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = create_test_chat(&runtime, workspace_id, provider, cwd, Some("Interactive")).await;
     let chat_id = chat.chat_id();
 
     runtime
@@ -492,122 +344,59 @@ async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
         )
         .expect("submit interactive");
 
-    // 1. Command approval -> acceptForSession
+    // 1-3. Command, file change, and sandbox permission approvals.
     let perm_id_1 = wait_for_permission(&chat).await;
-
     runtime
-        .respond_permission(
-            &chat_id,
-            &perm_id_1,
-            PermissionDecision::Selected {
-                option_id: "accept_session".to_string(),
-            },
-        )
+        .respond_permission(&chat_id, &perm_id_1, select_permission("accept_session"))
         .expect("reply cmd approval");
 
-    // 2. File change approval -> accept
     let perm_id_2 = wait_for_permission_ne(&chat, &perm_id_1).await;
-
     runtime
-        .respond_permission(
-            &chat_id,
-            &perm_id_2,
-            PermissionDecision::Selected {
-                option_id: "accept".to_string(),
-            },
-        )
+        .respond_permission(&chat_id, &perm_id_2, select_permission("accept"))
         .expect("reply file approval");
 
-    // 3. Sandbox permissions approval -> allow_session
     let perm_id_3 = wait_for_permission_ne(&chat, &perm_id_2).await;
-
     runtime
-        .respond_permission(
-            &chat_id,
-            &perm_id_3,
-            PermissionDecision::Selected {
-                option_id: "allow_session".to_string(),
-            },
-        )
+        .respond_permission(&chat_id, &perm_id_3, select_permission("allow_session"))
         .expect("reply perm approval");
 
-    // 4. Tool user input question
+    // 4. Tool user input question.
     let q_id = wait_for_question(&chat).await;
-    let mut answers = BTreeMap::new();
-    answers.insert("env".to_string(), json!("staging"));
+    let answers = BTreeMap::from([("env".to_string(), json!("staging"))]);
     runtime
         .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
         .await
         .expect("reply user input");
 
-    // 5. MCP URL elicitation
+    // 5. MCP URL elicitation.
     let url_id = wait_for_url(&chat).await;
     runtime
         .respond_url(&chat_id, &url_id, UrlDecision::Accepted)
         .expect("reply url elicitation");
-    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
 
     // Request 106 was auto-resolved via serverRequest/resolved, so no reply should exist for it.
     assert!(!state.server_replies.lock().contains_key("106"));
 
     // 6. Interrupt turn and verify queued prompt pauses cleanly.
-    runtime
-        .submit_prompt(&chat_id, "slow_turn".to_string(), Vec::new(), Vec::new())
-        .expect("submit slow turn");
-    let wait_deadline = Instant::now() + Duration::from_secs(3);
+    assert_slow_cancel_pauses_queue(
+        &runtime,
+        &chat,
+        "slow_turn",
+        "Working on long",
+        "queued_followup",
+        2,
+    )
+    .await;
 
-    while Instant::now() < wait_deadline {
-        let (snap, _) = chat.attach(None);
-        let has_delta = snap.items.iter().any(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => msg.text.contains("Working on long"),
-            _ => false,
-        });
-
-        if has_delta {
-            break;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    runtime
-        .submit_prompt(
-            &chat_id,
-            "queued_followup".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("queue followup");
-
-    runtime.cancel_turn(&chat_id).await.expect("cancel turn");
-    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
-    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
     assert_eq!(state.interrupts.lock().len(), 1);
-    let (after_cancel, _) = chat.attach(None);
-
-    assert_eq!(
-        after_cancel
-            .slots
-            .queued_prompts
-            .as_ref()
-            .map_or(0, Vec::len),
-        1
-    );
-    assert_eq!(
-        after_cancel.slots.queue_paused_reason,
-        Some(QueuePauseReason::Cancelled)
-    );
-    assert!(after_cancel.items.iter().any(|item| matches!(
-        item,
-        TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Cancelled
-    )));
 
     // 7. Auth failure transitions to AuthRequired.
     runtime
         .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
         .expect("submit auth fail");
-    wait_for_phase(&chat, ChatPhase::AuthRequired, Duration::from_secs(5)).await;
+    wait_until_phase(&chat, ChatPhase::AuthRequired).await;
     runtime.shutdown().await;
 }
 
@@ -643,31 +432,23 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
         .await
         .expect("seed codex-b");
 
-    let chat_a = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: workspace_id.clone(),
-            provider: provider_restricted,
-            cwd: cwd.clone(),
-            title: Some("Restricted".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create restricted chat");
+    let chat_a = create_test_chat(
+        &runtime,
+        workspace_id.clone(),
+        provider_restricted,
+        cwd.clone(),
+        Some("Restricted"),
+    )
+    .await;
 
-    let chat_b = runtime
-        .create_chat(CreateChatRequest {
-            workspace_id,
-            provider: provider_other_home,
-            cwd,
-            title: Some("Other Home".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create second pool chat");
+    let chat_b = create_test_chat(
+        &runtime,
+        workspace_id,
+        provider_other_home,
+        cwd,
+        Some("Other Home"),
+    )
+    .await;
 
     assert_eq!(pool.pool_size(), 2);
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
@@ -679,14 +460,12 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
         .await
         .expect("full-access should succeed by default");
 
-    assert!(
-        chat_a
-            .config_options()
-            .iter()
-            .any(|opt| opt.id == "mode" && opt.current_value == "full-access")
-    );
+    assert!(has_config_value(
+        &chat_a.config_options(),
+        "mode",
+        "full-access"
+    ));
 
-    // Valid mode, model, and effort changes update config options cleanly.
     runtime
         .set_mode(&chat_a_id, "plan".to_string())
         .await
@@ -709,18 +488,16 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
     assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
     let (snap, _) = chat_a.attach(None);
 
-    assert!(
-        snap.slots
-            .config_options
-            .iter()
-            .any(|opt| { opt.id == "model" && opt.current_value == "gpt-5.3-mini" })
-    );
-    assert!(
-        snap.slots
-            .config_options
-            .iter()
-            .any(|opt| { opt.id == "thought_level" && opt.current_value == "high" })
-    );
+    assert!(has_config_value(
+        &snap.slots.config_options,
+        "model",
+        "gpt-5.3-mini"
+    ));
+    assert!(has_config_value(
+        &snap.slots.config_options,
+        "thought_level",
+        "high"
+    ));
     assert_ne!(chat_a.chat_id(), chat_b.chat_id());
 
     runtime.shutdown().await;
@@ -729,23 +506,22 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
 
 #[tokio::test]
 async fn json_rpc_queued_cancel_timeout_and_error_codes() {
-    let (client_stream, peer_stream) = duplex(1024);
-    let (client_read, client_write) = split(client_stream);
-    let (peer_read, mut peer_write) = split(peer_stream);
-
     let transport_config = StdioTransportConfig {
         max_frame_bytes: 2048,
         max_write_queue_items: 16,
         read_channel_capacity: 16,
     };
-    let (transport, incoming_rx) =
-        StdioLineTransport::start(client_read, client_write, transport_config);
+    let (transport, incoming_rx, peer_read, peer_write) =
+        start_duplex_stdio_transport(1024, transport_config);
     let (rpc, _events) = JsonRpcClient::start(transport, incoming_rx);
 
     // 1. Oversized single request fails locally without closing the shared JSON-RPC client.
-    let huge = "x".repeat(4096);
     let oversized_err = rpc
-        .request("echo", json!({ "data": huge }), DEFAULT_JSON_RPC_TIMEOUT)
+        .request(
+            "echo",
+            json!({ "data": "x".repeat(4096) }),
+            DEFAULT_JSON_RPC_TIMEOUT,
+        )
         .await
         .expect_err("oversized payload must fail");
     assert_eq!(oversized_err.code(), DomainErrorCode::InvalidRequest);
@@ -770,9 +546,11 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
             Duration::from_secs(5),
         )
         .expect("enqueue cancellable");
-    let outcome = cancellable.cancel_token.cancel();
-    assert_eq!(outcome, WriteCancelOutcome::RemovedFromQueue);
 
+    assert_eq!(
+        cancellable.cancel_token.cancel(),
+        WriteCancelOutcome::RemovedFromQueue
+    );
     let cancel_err = cancellable
         .response
         .await
@@ -783,52 +561,17 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
     let seen_methods = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_clone = Arc::clone(&seen_methods);
 
-    let peer_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(peer_read);
-        let mut line = String::new();
+    let (_tx, peer_task) = spawn_json_line_peer(peer_read, peer_write, None, move |msg, tx| {
+        let method = str_field(&msg, "method").to_string();
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        seen_clone.lock().push(method.clone());
 
-        loop {
-            line.clear();
-
-            let Ok(bytes) = reader.read_line(&mut line).await else {
-                break;
-            };
-            if bytes == 0 {
-                break;
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-
-            let method = msg
-                .get("method")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-
-            let id = msg.get("id").cloned().unwrap_or(Value::Null);
-            seen_clone.lock().push(method.clone());
-
-            let reply = match method.as_str() {
-                "slow_fill" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-                "hang_once" => continue,
-                "missing_method" => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": { "code": -32601, "message": "Method not found" }
-                }),
-                "bad_params" => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": { "code": -32602, "message": "Invalid params" }
-                }),
-                "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": { "pong": true } }),
-                _ => continue,
-            };
-
-            let encoded = format!("{reply}\n");
-            let _ = peer_write.write_all(encoded.as_bytes()).await;
-            let _ = peer_write.flush().await;
+        match method.as_str() {
+            "slow_fill" => tx.rpc_ok(id, json!({})),
+            "missing_method" => tx.rpc_err(id, -32601, "Method not found"),
+            "bad_params" => tx.rpc_err(id, -32602, "Invalid params"),
+            "ping" => tx.rpc_ok(id, json!({ "pong": true })),
+            _ => {}
         }
     });
 
@@ -841,16 +584,16 @@ async fn json_rpc_queued_cancel_timeout_and_error_codes() {
     assert!(!rpc.is_closed());
 
     // 4. JSON-RPC error code mapping.
-    let unsupported_err = rpc
-        .request("missing_method", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
-        .await
-        .expect_err("missing_method must fail");
-    assert_eq!(unsupported_err.code(), DomainErrorCode::Unsupported);
-    let invalid_err = rpc
-        .request("bad_params", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
-        .await
-        .expect_err("bad_params must fail");
-    assert_eq!(invalid_err.code(), DomainErrorCode::InvalidRequest);
+    for (method, expected_code) in [
+        ("missing_method", DomainErrorCode::Unsupported),
+        ("bad_params", DomainErrorCode::InvalidRequest),
+    ] {
+        let err = rpc
+            .request(method, json!({}), DEFAULT_JSON_RPC_TIMEOUT)
+            .await
+            .expect_err("rpc method must fail");
+        assert_eq!(err.code(), expected_code);
+    }
 
     // 5. Healthy request succeeds and cancelled method was never transmitted.
     let ok = rpc
@@ -880,21 +623,9 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         },
     );
 
-    let key = CodexPoolKey {
-        provider_id: ProviderId::from("codex-iso"),
-        binary_path: "codex".to_string(),
-        home_path: "/tmp/codex-iso".to_string(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        env_overrides: BTreeMap::new(),
-        unset_env: Vec::new(),
-        debug_log: false,
-    };
-
-    let server = pool.acquire(key);
+    let server = pool.acquire(make_codex_pool_key("codex-iso", "codex", "/tmp/codex-iso"));
     let (client_a, _rx_a) = CodexClient::new(Arc::clone(&server));
     let (client_b, _rx_b) = CodexClient::new(Arc::clone(&server));
-
     client_a.initialize().await.expect("init A");
     client_b.initialize().await.expect("init B");
 
@@ -917,15 +648,16 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         .expect("start B");
 
     // Oversized prompt on Client A must fail locally without tearing down shared server.
-    let huge_prompt = PromptSubmission {
-        text: "z".repeat(4096),
-        images: Vec::new(),
-        references: Vec::new(),
-        title_prompt: None,
-    };
-
     let err = client_a
-        .send_prompt(start_a.external_chat_id.clone(), huge_prompt)
+        .send_prompt(
+            start_a.external_chat_id.clone(),
+            PromptSubmission {
+                text: "z".repeat(4096),
+                images: Vec::new(),
+                references: Vec::new(),
+                title_prompt: None,
+            },
+        )
         .await
         .expect_err("oversized prompt should fail");
     assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
@@ -945,15 +677,16 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     assert!(server.is_running());
 
     // Client B on the same shared server continues operating with zero reconnects.
-    let ok_prompt = PromptSubmission {
-        text: "still_healthy".to_string(),
-        images: Vec::new(),
-        references: Vec::new(),
-        title_prompt: None,
-    };
-
     let outcome = client_b
-        .send_prompt(start_b.external_chat_id.clone(), ok_prompt)
+        .send_prompt(
+            start_b.external_chat_id.clone(),
+            PromptSubmission {
+                text: "still_healthy".to_string(),
+                images: Vec::new(),
+                references: Vec::new(),
+                title_prompt: None,
+            },
+        )
         .await
         .expect("client B turn must succeed");
     assert_eq!(outcome.stop_reason, PromptStopReason::EndTurn);
@@ -982,21 +715,13 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     mod_res.expect("model ok");
     let final_opts = eff_res.expect("effort ok");
 
-    assert!(
-        final_opts
-            .iter()
-            .any(|opt| opt.id == "mode" && opt.current_value == "plan")
-    );
-    assert!(
-        final_opts
-            .iter()
-            .any(|opt| opt.id == "model" && opt.current_value == "gpt-5.3-mini")
-    );
-    assert!(
-        final_opts
-            .iter()
-            .any(|opt| opt.id == "thought_level" && opt.current_value == "high")
-    );
+    for (id, value) in [
+        ("mode", "plan"),
+        ("model", "gpt-5.3-mini"),
+        ("thought_level", "high"),
+    ] {
+        assert!(has_config_value(&final_opts, id, value));
+    }
 
     client_a.close().await;
     client_b.close().await;

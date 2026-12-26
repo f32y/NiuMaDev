@@ -8,11 +8,12 @@ use libghostty_vt_sys::{
     KittyImageFormat as VtKittyImageFormat, Result as VtResultCode, String as VtString,
     Terminal as VtTerminal, TerminalData as VtTerminalData, TerminalOption as VtTerminalOption,
     ghostty_block_ref_placement_pos, ghostty_kitty_graphics_get, ghostty_kitty_graphics_image,
-    ghostty_kitty_graphics_image_get, ghostty_kitty_graphics_placement_get,
-    ghostty_kitty_graphics_placement_grid_size, ghostty_kitty_graphics_placement_iterator_free,
-    ghostty_kitty_graphics_placement_iterator_new, ghostty_kitty_graphics_placement_next,
-    ghostty_kitty_graphics_placement_pixel_size, ghostty_kitty_graphics_placement_source_rect,
-    ghostty_kitty_graphics_placement_viewport_pos, ghostty_terminal_get, ghostty_terminal_set,
+    ghostty_kitty_graphics_image_get, ghostty_kitty_graphics_image_get_multi,
+    ghostty_kitty_graphics_placement_get_multi, ghostty_kitty_graphics_placement_grid_size,
+    ghostty_kitty_graphics_placement_iterator_free, ghostty_kitty_graphics_placement_iterator_new,
+    ghostty_kitty_graphics_placement_next, ghostty_kitty_graphics_placement_pixel_size,
+    ghostty_kitty_graphics_placement_source_rect, ghostty_kitty_graphics_placement_viewport_pos,
+    ghostty_terminal_get, ghostty_terminal_set,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -128,46 +129,46 @@ impl KittyState {
 
     pub(crate) fn placements(&mut self, terminal: VtTerminal) -> Vec<SnapshotPlacement> {
         let mut out = Vec::new();
-        let mut graphics: VtKittyGraphics = ptr::null_mut();
 
-        if unsafe {
-            ghostty_terminal_get(
-                terminal,
-                VtTerminalData::KITTY_GRAPHICS,
-                (&mut graphics as *mut VtKittyGraphics).cast(),
-            )
-        } != VtResultCode::SUCCESS
-            || graphics.is_null()
-        {
+        let Ok(graphics) = vt_get!(ghostty_terminal_get, terminal, VtTerminalData::KITTY_GRAPHICS => VtKittyGraphics)
+        else {
             return out;
-        }
-        if unsafe {
-            ghostty_kitty_graphics_get(
+        };
+        if graphics.is_null()
+            || vt_get!(
+                ghostty_kitty_graphics_get,
                 graphics,
                 VtKittyGraphicsData::PLACEMENT_ITERATOR,
-                (&mut self.placement_iter as *mut VtKittyGraphicsPlacementIterator).cast(),
+                &mut self.placement_iter
             )
-        } != VtResultCode::SUCCESS
+            .is_err()
         {
             return out;
         }
 
         while unsafe { ghostty_kitty_graphics_placement_next(self.placement_iter) } {
             let iter = self.placement_iter;
-            let image_id = placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::IMAGE_ID);
-            let placement_id =
-                placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::PLACEMENT_ID);
-            let mut is_virtual = false;
 
-            unsafe {
-                ghostty_kitty_graphics_placement_get(
-                    iter,
-                    VtKittyGraphicsPlacementData::IS_VIRTUAL,
-                    (&mut is_virtual as *mut bool).cast(),
-                );
-            }
+            let Ok((image_id, placement_id, is_virtual, z)) = vt_get_multi!(
+                ghostty_kitty_graphics_placement_get_multi,
+                iter,
+                image_id: u32 = VtKittyGraphicsPlacementData::IMAGE_ID,
+                placement_id: u32 = VtKittyGraphicsPlacementData::PLACEMENT_ID,
+                is_virtual: bool = VtKittyGraphicsPlacementData::IS_VIRTUAL,
+                z: i32 = VtKittyGraphicsPlacementData::Z,
+            ) else {
+                continue;
+            };
 
             if is_virtual {
+                let (grid_cols, grid_rows) = vt_get_multi!(
+                    ghostty_kitty_graphics_placement_get_multi,
+                    iter,
+                    cols: u32 = VtKittyGraphicsPlacementData::COLUMNS,
+                    rows: u32 = VtKittyGraphicsPlacementData::ROWS,
+                )
+                .unwrap_or((0, 0));
+
                 out.push(SnapshotPlacement {
                     image_id,
                     placement_id,
@@ -176,15 +177,15 @@ impl KittyState {
                     viewport_row: 0,
                     pixel_width: 0,
                     pixel_height: 0,
-                    grid_cols: placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::COLUMNS),
-                    grid_rows: placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::ROWS),
+                    grid_cols,
+                    grid_rows,
                     cell_x_offset: 0,
                     cell_y_offset: 0,
                     source_x: 0,
                     source_y: 0,
                     source_width: 0,
                     source_height: 0,
-                    z: placement_scalar::<i32>(iter, VtKittyGraphicsPlacementData::Z),
+                    z,
                 });
 
                 continue;
@@ -221,6 +222,14 @@ impl KittyState {
 
             let (g_cols, g_rows, [sx, sy, sw, sh]) = placement_geometry(iter, image, terminal);
 
+            let (cell_x_offset, cell_y_offset) = vt_get_multi!(
+                ghostty_kitty_graphics_placement_get_multi,
+                iter,
+                x_off: u32 = VtKittyGraphicsPlacementData::X_OFFSET,
+                y_off: u32 = VtKittyGraphicsPlacementData::Y_OFFSET,
+            )
+            .unwrap_or((0, 0));
+
             out.push(SnapshotPlacement {
                 image_id,
                 placement_id,
@@ -231,19 +240,13 @@ impl KittyState {
                 pixel_height: px_h,
                 grid_cols: g_cols,
                 grid_rows: g_rows,
-                cell_x_offset: placement_scalar::<u32>(
-                    iter,
-                    VtKittyGraphicsPlacementData::X_OFFSET,
-                ),
-                cell_y_offset: placement_scalar::<u32>(
-                    iter,
-                    VtKittyGraphicsPlacementData::Y_OFFSET,
-                ),
+                cell_x_offset,
+                cell_y_offset,
                 source_x: sx,
                 source_y: sy,
                 source_width: sw,
                 source_height: sh,
-                z: placement_scalar::<i32>(iter, VtKittyGraphicsPlacementData::Z),
+                z,
             });
         }
 
@@ -260,13 +263,13 @@ impl KittyState {
         let Some(graphics) = block.kitty_graphics_raw() else {
             return out;
         };
-        if unsafe {
-            ghostty_kitty_graphics_get(
-                graphics,
-                VtKittyGraphicsData::PLACEMENT_ITERATOR,
-                (&mut self.placement_iter as *mut VtKittyGraphicsPlacementIterator).cast(),
-            )
-        } != VtResultCode::SUCCESS
+        if vt_get!(
+            ghostty_kitty_graphics_get,
+            graphics,
+            VtKittyGraphicsData::PLACEMENT_ITERATOR,
+            &mut self.placement_iter
+        )
+        .is_err()
         {
             return out;
         }
@@ -281,7 +284,16 @@ impl KittyState {
                 continue;
             }
 
-            let image_id = placement_scalar::<u32>(iter, VtKittyGraphicsPlacementData::IMAGE_ID);
+            let Ok((image_id, placement_id, z)) = vt_get_multi!(
+                ghostty_kitty_graphics_placement_get_multi,
+                iter,
+                image_id: u32 = VtKittyGraphicsPlacementData::IMAGE_ID,
+                placement_id: u32 = VtKittyGraphicsPlacementData::PLACEMENT_ID,
+                z: i32 = VtKittyGraphicsPlacementData::Z,
+            ) else {
+                continue;
+            };
+
             let image = unsafe { ghostty_kitty_graphics_image(graphics, image_id) };
 
             if image.is_null() {
@@ -292,10 +304,7 @@ impl KittyState {
 
             out.push(BlockPlacement {
                 image_id,
-                placement_id: placement_scalar::<u32>(
-                    iter,
-                    VtKittyGraphicsPlacementData::PLACEMENT_ID,
-                ),
+                placement_id,
                 screen_col: col,
                 screen_row: row,
                 grid_cols: g_cols,
@@ -304,7 +313,7 @@ impl KittyState {
                 source_y: sy,
                 source_width: sw,
                 source_height: sh,
-                z: placement_scalar::<i32>(iter, VtKittyGraphicsPlacementData::Z),
+                z,
             });
         }
 
@@ -319,16 +328,14 @@ impl KittyState {
     ) -> ImageDelta {
         let mut added = Vec::new();
         let mut seen = FxHashSet::default();
-        let mut graphics: VtKittyGraphics = ptr::null_mut();
 
-        let have_graphics = unsafe {
-            ghostty_terminal_get(
-                terminal,
-                VtTerminalData::KITTY_GRAPHICS,
-                (&mut graphics as *mut VtKittyGraphics).cast(),
-            )
-        } == VtResultCode::SUCCESS
-            && !graphics.is_null();
+        let graphics = vt_get!(
+            ghostty_terminal_get,
+            terminal,
+            VtTerminalData::KITTY_GRAPHICS => VtKittyGraphics
+        )
+        .unwrap_or(ptr::null_mut());
+        let have_graphics = !graphics.is_null();
 
         if have_graphics {
             for placement in placements {
@@ -342,8 +349,12 @@ impl KittyState {
                     continue;
                 }
 
-                let generation =
-                    unsafe { image_scalar::<u64>(image, VtKittyGraphicsImageData::GENERATION) };
+                let generation = vt_get!(
+                    ghostty_kitty_graphics_image_get,
+                    image,
+                    VtKittyGraphicsImageData::GENERATION => u64
+                )
+                .unwrap_or(0);
 
                 if self.shipped_images.get(&placement.image_id) == Some(&generation) {
                     continue;
@@ -376,50 +387,29 @@ impl KittyState {
 }
 
 pub(crate) fn set_kitty_storage_limit(terminal: VtTerminal, bytes: u64) {
-    unsafe {
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::KITTY_IMAGE_STORAGE_LIMIT,
-            (&bytes as *const u64).cast(),
-        );
-    }
+    let _ = vt_set!(
+        ghostty_terminal_set,
+        terminal,
+        VtTerminalOption::KITTY_IMAGE_STORAGE_LIMIT,
+        &bytes
+    );
 }
 
 pub(crate) unsafe fn kitty_image_graphic_data(
     image: VtKittyGraphicsImage,
     image_id: u32,
 ) -> Option<GraphicData> {
-    let (width, height) = unsafe {
-        (
-            image_scalar::<u32>(image, VtKittyGraphicsImageData::WIDTH),
-            image_scalar::<u32>(image, VtKittyGraphicsImageData::HEIGHT),
-        )
-    };
+    let (width, height, format, pixels_str) = vt_get_multi!(
+        ghostty_kitty_graphics_image_get_multi,
+        image,
+        width: u32 = VtKittyGraphicsImageData::WIDTH,
+        height: u32 = VtKittyGraphicsImageData::HEIGHT,
+        format: VtKittyImageFormat::Type = VtKittyGraphicsImageData::FORMAT,
+        pixels: VtString = VtKittyGraphicsImageData::PIXELS,
+    )
+    .ok()?;
 
-    let mut format: VtKittyImageFormat::Type = VtKittyImageFormat::RGBA;
-
-    unsafe {
-        ghostty_kitty_graphics_image_get(
-            image,
-            VtKittyGraphicsImageData::FORMAT,
-            (&mut format as *mut VtKittyImageFormat::Type).cast(),
-        );
-    }
-
-    let mut pixels_str = VtString {
-        ptr: ptr::null(),
-        len: 0,
-    };
-
-    let pixels_rc = unsafe {
-        ghostty_kitty_graphics_image_get(
-            image,
-            VtKittyGraphicsImageData::PIXELS,
-            (&mut pixels_str as *mut VtString).cast(),
-        )
-    };
-
-    if pixels_rc != VtResultCode::SUCCESS || pixels_str.ptr.is_null() || pixels_str.len == 0 {
+    if pixels_str.ptr.is_null() || pixels_str.len == 0 {
         return None;
     }
 
@@ -454,17 +444,6 @@ pub(crate) unsafe fn kitty_image_graphic_data(
     })
 }
 
-fn placement_scalar<T: Default>(
-    iter: VtKittyGraphicsPlacementIterator,
-    data: VtKittyGraphicsPlacementData::Type,
-) -> T {
-    let mut value = T::default();
-    unsafe {
-        ghostty_kitty_graphics_placement_get(iter, data, (&mut value as *mut T).cast());
-    }
-    value
-}
-
 fn placement_geometry(
     iter: VtKittyGraphicsPlacementIterator,
     image: VtKittyGraphicsImage,
@@ -481,17 +460,6 @@ fn placement_geometry(
     }
 
     (g_cols, g_rows, [sx, sy, sw, sh])
-}
-
-unsafe fn image_scalar<T: Default>(
-    image: VtKittyGraphicsImage,
-    data: VtKittyGraphicsImageData::Type,
-) -> T {
-    let mut value = T::default();
-    unsafe {
-        ghostty_kitty_graphics_image_get(image, data, (&mut value as *mut T).cast());
-    }
-    value
 }
 
 // Kitty graphics Unicode placeholder decoding (U+10EEEE).

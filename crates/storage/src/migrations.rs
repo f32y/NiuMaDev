@@ -12,6 +12,81 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 15;
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 pub const RECAP_STATS_BACKFILL_STATE_KEY: &str = "recap_stats_backfill_v1";
 
+type MigrationFn = fn(&Connection) -> Result<(), StorageError>;
+
+struct TableSchema {
+    name: &'static str,
+    body_sql: &'static str,
+    indexes_sql: &'static str,
+}
+
+impl TableSchema {
+    fn create(&self, conn: &Connection) -> Result<(), StorageError> {
+        conn.execute_batch(&format!(
+            "CREATE TABLE {} ({});\n{}",
+            self.name, self.body_sql, self.indexes_sql
+        ))?;
+        Ok(())
+    }
+
+    fn rebuild(
+        &self,
+        conn: &Connection,
+        populate: impl FnOnce(&Connection, &str) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let staging = format!("{}_rebuild", self.name);
+        conn.execute_batch(&format!("CREATE TABLE {staging} ({});", self.body_sql))?;
+        populate(conn, &staging)?;
+        conn.execute_batch(&format!(
+            "DROP TABLE {0}; ALTER TABLE {staging} RENAME TO {0};\n{1}",
+            self.name, self.indexes_sql
+        ))?;
+
+        Ok(())
+    }
+
+    fn rebuild_copy_columns(&self, conn: &Connection, columns: &str) -> Result<(), StorageError> {
+        self.rebuild(conn, |conn, staging| {
+            conn.execute_batch(&format!(
+                "INSERT INTO {staging} ({columns}) SELECT {columns} FROM {};",
+                self.name
+            ))?;
+            Ok(())
+        })
+    }
+}
+
+struct MigrationStep {
+    from_version: u32,
+    target_version: u32,
+    disable_foreign_keys: bool,
+    apply: MigrationFn,
+}
+
+const fn step(
+    from_version: u32,
+    target_version: u32,
+    disable_foreign_keys: bool,
+    apply: MigrationFn,
+) -> MigrationStep {
+    MigrationStep {
+        from_version,
+        target_version,
+        disable_foreign_keys,
+        apply,
+    }
+}
+
+struct MigratedRemoteHostRow {
+    config_json: String,
+    relay_access_key_enc: Option<Vec<u8>>,
+    relay_host_token_enc: Option<Vec<u8>>,
+    device_private_key_enc: Vec<u8>,
+    wt_cert_current_key_enc: Option<Vec<u8>>,
+    wt_cert_next_key_enc: Option<Vec<u8>>,
+    updated_at_ms: i64,
+}
+
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
     "provider_secrets",
@@ -44,6 +119,80 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "bot_automation_runs",
     "bot_memory_history",
 ];
+
+const CHAT_SUBAGENTS_SCHEMA: TableSchema = TableSchema {
+    name: "chat_subagents",
+    body_sql: "
+      chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+      subagent_id        TEXT NOT NULL,
+      parent_subagent_id TEXT,
+      turn               INTEGER NOT NULL DEFAULT 0,
+      label              TEXT NOT NULL,
+      agent_type         TEXT,
+      model              TEXT,
+      effort             TEXT,
+      status             TEXT NOT NULL CHECK (status IN ('pending', 'running', 'idle', 'completed', 'failed', 'stopped', 'unknown')),
+      tokens             INTEGER,
+      tool_count         INTEGER,
+      started_at_ms      INTEGER NOT NULL,
+      settled_at_ms      INTEGER,
+      last_message       TEXT,
+      error              TEXT,
+      is_background      INTEGER NOT NULL DEFAULT 0 CHECK (is_background IN (0, 1)),
+      can_stop           INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
+      has_transcript     INTEGER NOT NULL DEFAULT 1 CHECK (has_transcript IN (0, 1)),
+      updated_at_ms      INTEGER NOT NULL,
+      PRIMARY KEY (chat_id, subagent_id)",
+    indexes_sql: "CREATE INDEX idx_chat_subagents_order
+      ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);",
+};
+
+const CHAT_BACKGROUND_TASKS_SCHEMA: TableSchema = TableSchema {
+    name: "chat_background_tasks",
+    body_sql: "
+      chat_id       TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+      task_id       TEXT NOT NULL,
+      started_at_ms INTEGER NOT NULL,
+      payload_json  TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (chat_id, task_id)",
+    indexes_sql: "CREATE INDEX idx_chat_bg_tasks_order
+      ON chat_background_tasks(chat_id, started_at_ms ASC, task_id ASC);",
+};
+
+const REMOTE_HOST_CONFIG_SCHEMA: TableSchema = TableSchema {
+    name: "remote_host_config",
+    body_sql: "
+      id                      INTEGER PRIMARY KEY CHECK (id = 1),
+      config_json             TEXT NOT NULL,
+      relay_access_key_enc    BLOB,
+      relay_host_token_enc    BLOB,
+      device_private_key_enc  BLOB NOT NULL,
+      wt_cert_current_key_enc BLOB,
+      wt_cert_next_key_enc    BLOB,
+      updated_at_ms           INTEGER NOT NULL",
+    indexes_sql: "",
+};
+
+const REMOTE_PAIRED_DEVICES_SCHEMA: TableSchema = TableSchema {
+    name: "remote_paired_devices",
+    body_sql: "
+      device_id        TEXT PRIMARY KEY,
+      public_key_b64   TEXT NOT NULL UNIQUE,
+      name             TEXT NOT NULL,
+      platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'web', 'other')),
+      app_version      TEXT NOT NULL DEFAULT '',
+      paired_at_ms     INTEGER NOT NULL,
+      last_seen_at_ms  INTEGER NOT NULL,
+      last_hello_ms    INTEGER NOT NULL DEFAULT 0,
+      push_endpoint    TEXT,
+      push_token       TEXT,
+      push_environment TEXT CHECK (push_environment IS NULL OR push_environment IN ('sandbox', 'production')),
+      push_key_enc     BLOB,
+      push_kinds_json  TEXT NOT NULL DEFAULT '[]'",
+    indexes_sql: "CREATE INDEX idx_remote_devices_last_seen
+      ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);",
+};
 
 const V3_BASELINE_SCHEMA_SQL: &str = r#"
 CREATE TABLE providers (
@@ -234,32 +383,6 @@ CREATE TABLE chat_drafts (
   updated_at_ms   INTEGER NOT NULL
 );
 
-CREATE TABLE chat_subagents (
-  chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-  subagent_id        TEXT NOT NULL,
-  parent_subagent_id TEXT,
-  turn               INTEGER NOT NULL DEFAULT 0,
-  label              TEXT NOT NULL,
-  agent_type         TEXT,
-  model              TEXT,
-  effort             TEXT,
-  status             TEXT NOT NULL CHECK (status IN ('pending', 'running', 'idle', 'completed', 'failed', 'stopped', 'unknown')),
-  tokens             INTEGER,
-  tool_count         INTEGER,
-  started_at_ms      INTEGER NOT NULL,
-  settled_at_ms      INTEGER,
-  last_message       TEXT,
-  error              TEXT,
-  is_background      INTEGER NOT NULL DEFAULT 0 CHECK (is_background IN (0, 1)),
-  can_stop           INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
-  has_transcript     INTEGER NOT NULL DEFAULT 1 CHECK (has_transcript IN (0, 1)),
-  updated_at_ms      INTEGER NOT NULL,
-  PRIMARY KEY (chat_id, subagent_id)
-);
-
-CREATE INDEX idx_chat_subagents_order
-  ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);
-
 CREATE TABLE subagent_transcript_items (
   chat_id         TEXT NOT NULL,
   subagent_id     TEXT NOT NULL,
@@ -278,18 +401,6 @@ CREATE TABLE subagent_transcript_items (
 
 CREATE UNIQUE INDEX idx_subagent_transcript_item
   ON subagent_transcript_items(chat_id, subagent_id, item_id);
-
-CREATE TABLE chat_background_tasks (
-  chat_id       TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-  task_id       TEXT NOT NULL,
-  started_at_ms INTEGER NOT NULL,
-  payload_json  TEXT NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  PRIMARY KEY (chat_id, task_id)
-);
-
-CREATE INDEX idx_chat_bg_tasks_order
-  ON chat_background_tasks(chat_id, started_at_ms ASC, task_id ASC);
 
 CREATE TABLE app_state (
   key             TEXT PRIMARY KEY,
@@ -319,36 +430,6 @@ CREATE INDEX idx_external_cache_source
 
 CREATE INDEX idx_external_cache_external
   ON external_chat_cache(provider_kind, external_chat_id);
-
-CREATE TABLE remote_host_config (
-  id                      INTEGER PRIMARY KEY CHECK (id = 1),
-  config_json             TEXT NOT NULL,
-  relay_access_key_enc    BLOB,
-  relay_host_token_enc    BLOB,
-  device_private_key_enc  BLOB NOT NULL,
-  wt_cert_current_key_enc BLOB,
-  wt_cert_next_key_enc    BLOB,
-  updated_at_ms           INTEGER NOT NULL
-);
-
-CREATE TABLE remote_paired_devices (
-  device_id        TEXT PRIMARY KEY,
-  public_key_b64   TEXT NOT NULL UNIQUE,
-  name             TEXT NOT NULL,
-  platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'web', 'other')),
-  app_version      TEXT NOT NULL DEFAULT '',
-  paired_at_ms     INTEGER NOT NULL,
-  last_seen_at_ms  INTEGER NOT NULL,
-  last_hello_ms    INTEGER NOT NULL DEFAULT 0,
-  push_endpoint    TEXT,
-  push_token       TEXT,
-  push_environment TEXT CHECK (push_environment IS NULL OR push_environment IN ('sandbox', 'production')),
-  push_key_enc     BLOB,
-  push_kinds_json  TEXT NOT NULL DEFAULT '[]'
-);
-
-CREATE INDEX idx_remote_devices_last_seen
-  ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);
 "#;
 
 const V12_TO_V13_BOT_TABLES_SQL: &str = r#"
@@ -567,6 +648,51 @@ CREATE INDEX IF NOT EXISTS idx_terminals_workspace
   ON terminals(workspace_id, created_at_ms ASC);
 "#;
 
+const MIGRATIONS: &[MigrationStep] = &[
+    step(1, 2, true, apply_v1_to_v2_migration),
+    step(2, 3, false, |c| {
+        c.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
+        Ok(())
+    }),
+    step(3, 4, false, apply_v3_to_v4_migration),
+    step(4, 5, false, |c| {
+        ensure_legacy_remote_columns(
+            c,
+            &[(
+                "lan_announce",
+                "INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1))",
+            )],
+        )
+    }),
+    step(5, 6, true, apply_v5_to_v6_migration),
+    step(6, 7, false, |c| {
+        ensure_column(
+            c,
+            "workspaces",
+            "temporary",
+            "INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))",
+        )
+    }),
+    step(7, 8, false, |c| {
+        c.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
+        seed_backfill_flag(c, SEARCH_INDEX_BACKFILL_STATE_KEY)
+    }),
+    step(8, 9, false, apply_v8_to_v9_migration),
+    step(9, 10, false, apply_v9_to_v10_migration),
+    step(10, 11, false, |c| {
+        ensure_legacy_remote_columns(c, &[("relay_fallback_url", "TEXT")])
+    }),
+    step(11, 12, false, |c| {
+        ensure_column(c, "workspaces", "removed_at_ms", "INTEGER")
+    }),
+    step(12, 13, false, apply_v12_to_v13_migration),
+    step(13, 14, false, |c| {
+        c.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
+        seed_backfill_flag(c, RECAP_STATS_BACKFILL_STATE_KEY)
+    }),
+    step(14, 15, true, apply_v14_to_v15_migration),
+];
+
 pub fn get_schema_version(conn: &Connection) -> Result<u32, StorageError> {
     let raw: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     Ok(raw.max(0) as u32)
@@ -595,8 +721,7 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Stor
     let mut rows = statement.query([])?;
 
     while let Some(row) = rows.next()? {
-        let name: String = row.get(1)?;
-        if name == column {
+        if row.get::<_, String>(1)? == column {
             return Ok(true);
         }
     }
@@ -619,6 +744,28 @@ fn ensure_column(
     Ok(())
 }
 
+fn ensure_columns(
+    conn: &Connection,
+    table: &str,
+    columns: &[(&str, &str)],
+) -> Result<(), StorageError> {
+    for (column, definition) in columns {
+        ensure_column(conn, table, column, definition)?;
+    }
+    Ok(())
+}
+
+fn ensure_legacy_remote_columns(
+    conn: &Connection,
+    columns: &[(&str, &str)],
+) -> Result<(), StorageError> {
+    if has_column(conn, "remote_host_config", "config_json")? {
+        return Ok(());
+    }
+
+    ensure_columns(conn, "remote_host_config", columns)
+}
+
 fn seed_backfill_flag(conn: &Connection, state_key: &str) -> Result<(), StorageError> {
     let existing_items: i64 =
         conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
@@ -636,100 +783,6 @@ fn seed_backfill_flag(conn: &Connection, state_key: &str) -> Result<(), StorageE
     Ok(())
 }
 
-struct MigrationStep {
-    from_version: u32,
-    target_version: u32,
-    disable_foreign_keys: bool,
-    apply: fn(&Connection) -> Result<(), StorageError>,
-}
-
-const MIGRATIONS: &[MigrationStep] = &[
-    MigrationStep {
-        from_version: 1,
-        target_version: 2,
-        disable_foreign_keys: true,
-        apply: apply_v1_to_v2_migration,
-    },
-    MigrationStep {
-        from_version: 2,
-        target_version: 3,
-        disable_foreign_keys: false,
-        apply: apply_v2_to_v3_migration,
-    },
-    MigrationStep {
-        from_version: 3,
-        target_version: 4,
-        disable_foreign_keys: false,
-        apply: apply_v3_to_v4_migration,
-    },
-    MigrationStep {
-        from_version: 4,
-        target_version: 5,
-        disable_foreign_keys: false,
-        apply: apply_v4_to_v5_migration,
-    },
-    MigrationStep {
-        from_version: 5,
-        target_version: 6,
-        disable_foreign_keys: true,
-        apply: apply_v5_to_v6_migration,
-    },
-    MigrationStep {
-        from_version: 6,
-        target_version: 7,
-        disable_foreign_keys: false,
-        apply: apply_v6_to_v7_migration,
-    },
-    MigrationStep {
-        from_version: 7,
-        target_version: 8,
-        disable_foreign_keys: false,
-        apply: apply_v7_to_v8_migration,
-    },
-    MigrationStep {
-        from_version: 8,
-        target_version: 9,
-        disable_foreign_keys: false,
-        apply: apply_v8_to_v9_migration,
-    },
-    MigrationStep {
-        from_version: 9,
-        target_version: 10,
-        disable_foreign_keys: false,
-        apply: apply_v9_to_v10_migration,
-    },
-    MigrationStep {
-        from_version: 10,
-        target_version: 11,
-        disable_foreign_keys: false,
-        apply: apply_v10_to_v11_migration,
-    },
-    MigrationStep {
-        from_version: 11,
-        target_version: 12,
-        disable_foreign_keys: false,
-        apply: apply_v11_to_v12_migration,
-    },
-    MigrationStep {
-        from_version: 12,
-        target_version: 13,
-        disable_foreign_keys: false,
-        apply: apply_v12_to_v13_migration,
-    },
-    MigrationStep {
-        from_version: 13,
-        target_version: 14,
-        disable_foreign_keys: false,
-        apply: apply_v13_to_v14_migration,
-    },
-    MigrationStep {
-        from_version: 14,
-        target_version: 15,
-        disable_foreign_keys: true,
-        apply: apply_v14_to_v15_migration,
-    },
-];
-
 pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     let mut current = get_schema_version(conn)?;
 
@@ -746,9 +799,7 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     }
 
     if current == 0 {
-        let existing_tables = count_user_tables(conn)?;
-
-        if existing_tables > 0 {
+        if count_user_tables(conn)? > 0 {
             return Err(StorageError::SchemaMismatch(
                 "existing database uses an unversioned or legacy schema; recreate the database file for v3"
                     .to_string(),
@@ -784,26 +835,27 @@ fn run_migration_step(conn: &Connection, step: &MigrationStep) -> Result<(), Sto
         // strictly outside BEGIN IMMEDIATE and verify integrity via PRAGMA foreign_key_check
         // before COMMIT.
         conn.pragma_update(None, "foreign_keys", "OFF")?;
+    }
 
-        let result = run_transaction(conn, |conn| {
-            (step.apply)(conn)?;
+    let result = run_transaction(conn, |conn| {
+        (step.apply)(conn)?;
+
+        if step.disable_foreign_keys {
             verify_foreign_keys(conn)?;
-            conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
-            Ok(())
-        });
+        }
 
+        conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
+        Ok(())
+    });
+
+    if step.disable_foreign_keys {
         let restore_fk = conn.pragma_update(None, "foreign_keys", "ON");
         result?;
         restore_fk?;
-
         return Ok(());
     }
 
-    run_transaction(conn, |conn| {
-        (step.apply)(conn)?;
-        conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
-        Ok(())
-    })
+    result
 }
 
 fn verify_foreign_keys(conn: &Connection) -> Result<(), StorageError> {
@@ -841,11 +893,25 @@ fn run_transaction(
 }
 
 fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
-    conn.execute_batch(V3_BASELINE_SCHEMA_SQL)?;
-    conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
-    conn.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
-    conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
-    conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
+    for sql in [
+        V3_BASELINE_SCHEMA_SQL,
+        V2_TO_V3_MIGRATION_SQL,
+        V7_TO_V8_MIGRATION_SQL,
+        V12_TO_V13_BOT_TABLES_SQL,
+        V13_TO_V14_RECAP_STATS_SQL,
+    ] {
+        conn.execute_batch(sql)?;
+    }
+
+    for schema in [
+        &CHAT_SUBAGENTS_SCHEMA,
+        &CHAT_BACKGROUND_TASKS_SCHEMA,
+        &REMOTE_HOST_CONFIG_SCHEMA,
+        &REMOTE_PAIRED_DEVICES_SCHEMA,
+    ] {
+        schema.create(conn)?;
+    }
+
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())
@@ -854,51 +920,12 @@ fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
 fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
     // Rebuild chat_subagents to drop the obsolete group_id column and add tool_count, error,
     // and is_background while preserving any existing subagent rows and child transcripts.
-    conn.execute_batch(
-        "CREATE TABLE chat_subagents_v2 (
-           chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-           subagent_id        TEXT NOT NULL,
-           parent_subagent_id TEXT,
-           turn               INTEGER NOT NULL DEFAULT 0,
-           label              TEXT NOT NULL,
-           agent_type         TEXT,
-           model              TEXT,
-           effort             TEXT,
-           status             TEXT NOT NULL CHECK (status IN ('pending', 'running', 'idle', 'completed', 'failed', 'stopped', 'unknown')),
-           tokens             INTEGER,
-           tool_count         INTEGER,
-           started_at_ms      INTEGER NOT NULL,
-           settled_at_ms      INTEGER,
-           last_message       TEXT,
-           error              TEXT,
-           is_background      INTEGER NOT NULL DEFAULT 0 CHECK (is_background IN (0, 1)),
-           can_stop           INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
-           has_transcript     INTEGER NOT NULL DEFAULT 1 CHECK (has_transcript IN (0, 1)),
-           updated_at_ms      INTEGER NOT NULL,
-           PRIMARY KEY (chat_id, subagent_id)
-         );
-         INSERT INTO chat_subagents_v2 (
-           chat_id, subagent_id, parent_subagent_id, turn, label, agent_type, model, effort,
-           status, tokens, started_at_ms, settled_at_ms, last_message, can_stop, has_transcript,
-           updated_at_ms
-         )
-         SELECT
-           chat_id, subagent_id, parent_subagent_id, turn, label, agent_type, model, effort,
-           status, tokens, started_at_ms, settled_at_ms, last_message, can_stop, has_transcript,
-           updated_at_ms
-         FROM chat_subagents;
-         DROP TABLE chat_subagents;
-         ALTER TABLE chat_subagents_v2 RENAME TO chat_subagents;
-         CREATE INDEX idx_chat_subagents_order
-           ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);",
-    )?;
-
-    Ok(())
-}
-
-fn apply_v2_to_v3_migration(conn: &Connection) -> Result<(), StorageError> {
-    conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
-    Ok(())
+    CHAT_SUBAGENTS_SCHEMA.rebuild_copy_columns(
+        conn,
+        "chat_id, subagent_id, parent_subagent_id, turn, label, agent_type, model, effort,
+         status, tokens, started_at_ms, settled_at_ms, last_message, can_stop, has_transcript,
+         updated_at_ms",
+    )
 }
 
 fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
@@ -910,23 +937,11 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
-    if has_column(conn, "remote_host_config", "config_json")? {
-        return Ok(());
-    }
-
-    ensure_column(
-        conn,
-        "remote_host_config",
-        "lan_announce",
-        "INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1))",
-    )
-}
-
 fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
-    if !has_column(conn, "remote_host_config", "config_json")? {
-        // Extend remote_host_config with Web Remote settings and persisted WebTransport ECDSA certs.
-        let new_columns = [
+    // Extend remote_host_config with Web Remote settings and persisted WebTransport ECDSA certs.
+    ensure_legacy_remote_columns(
+        conn,
+        &[
             ("lan_wss_urls_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("web_app_url", "TEXT"),
             ("wt_cert_current_der", "BLOB"),
@@ -935,77 +950,22 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
             ("wt_cert_next_der", "BLOB"),
             ("wt_cert_next_key_enc", "BLOB"),
             ("wt_cert_next_expires_ms", "INTEGER"),
-        ];
-
-        for (col, def) in new_columns {
-            ensure_column(conn, "remote_host_config", col, def)?;
-        }
-    }
-
-    // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
-    conn.execute_batch(
-        "CREATE TABLE remote_paired_devices_v6 (
-           device_id        TEXT PRIMARY KEY,
-           public_key_b64   TEXT NOT NULL UNIQUE,
-           name             TEXT NOT NULL,
-           platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'web', 'other')),
-           app_version      TEXT NOT NULL DEFAULT '',
-           paired_at_ms     INTEGER NOT NULL,
-           last_seen_at_ms  INTEGER NOT NULL,
-           last_hello_ms    INTEGER NOT NULL DEFAULT 0,
-           push_endpoint    TEXT,
-           push_token       TEXT,
-           push_environment TEXT CHECK (push_environment IS NULL OR push_environment IN ('sandbox', 'production')),
-           push_key_enc     BLOB,
-           push_kinds_json  TEXT NOT NULL DEFAULT '[]'
-         );
-         INSERT INTO remote_paired_devices_v6 (
-           device_id, public_key_b64, name, platform, app_version,
-           paired_at_ms, last_seen_at_ms, last_hello_ms,
-           push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json
-         )
-         SELECT
-           device_id, public_key_b64, name, platform, app_version,
-           paired_at_ms, last_seen_at_ms, last_hello_ms,
-           push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json
-         FROM remote_paired_devices;
-         DROP TABLE remote_paired_devices;
-         ALTER TABLE remote_paired_devices_v6 RENAME TO remote_paired_devices;
-         CREATE INDEX idx_remote_devices_last_seen
-           ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);",
+        ],
     )?;
 
-    Ok(())
-}
-
-fn apply_v6_to_v7_migration(conn: &Connection) -> Result<(), StorageError> {
-    ensure_column(
+    // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
+    REMOTE_PAIRED_DEVICES_SCHEMA.rebuild_copy_columns(
         conn,
-        "workspaces",
-        "temporary",
-        "INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))",
+        "device_id, public_key_b64, name, platform, app_version,
+         paired_at_ms, last_seen_at_ms, last_hello_ms,
+         push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json",
     )
 }
 
-fn apply_v7_to_v8_migration(conn: &Connection) -> Result<(), StorageError> {
-    conn.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
-    seed_backfill_flag(conn, SEARCH_INDEX_BACKFILL_STATE_KEY)
-}
-
 fn apply_v8_to_v9_migration(conn: &Connection) -> Result<(), StorageError> {
-    ensure_column(
-        conn,
-        "workspaces",
-        "pinned",
-        "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))",
-    )?;
-
-    ensure_column(
-        conn,
-        "chats",
-        "pinned",
-        "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))",
-    )?;
+    let pinned_def = "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))";
+    ensure_column(conn, "workspaces", "pinned", pinned_def)?;
+    ensure_column(conn, "chats", "pinned", pinned_def)?;
 
     conn.execute_batch(
         "DROP INDEX IF EXISTS idx_workspaces_sort;
@@ -1041,42 +1001,37 @@ fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn apply_v10_to_v11_migration(conn: &Connection) -> Result<(), StorageError> {
-    if has_column(conn, "remote_host_config", "config_json")? {
-        return Ok(());
-    }
-
-    ensure_column(conn, "remote_host_config", "relay_fallback_url", "TEXT")
-}
-
-fn apply_v11_to_v12_migration(conn: &Connection) -> Result<(), StorageError> {
-    ensure_column(conn, "workspaces", "removed_at_ms", "INTEGER")
-}
-
 fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
-    ensure_column(
+    ensure_columns(
         conn,
         "workspaces",
-        "workspace_type",
-        "TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'))",
+        &[
+            (
+                "workspace_type",
+                "TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'))",
+            ),
+            ("bot_id", "TEXT"),
+        ],
     )?;
-
-    ensure_column(conn, "workspaces", "bot_id", "TEXT")?;
 
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
 
     Ok(())
 }
 
-fn apply_v13_to_v14_migration(conn: &Connection) -> Result<(), StorageError> {
-    conn.execute_batch(V13_TO_V14_RECAP_STATS_SQL)?;
-    seed_backfill_flag(conn, RECAP_STATS_BACKFILL_STATE_KEY)
-}
-
 fn apply_v14_to_v15_migration(conn: &Connection) -> Result<(), StorageError> {
     migrate_background_tasks_to_v15(conn)?;
-    migrate_remote_host_config_to_v15(conn)?;
-    Ok(())
+    migrate_remote_host_config_to_v15(conn)
+}
+
+fn decode_legacy_wt_cert(
+    cert_der: Option<Vec<u8>>,
+    expires: Option<i64>,
+) -> Option<StoredWtCertPayload> {
+    Some(StoredWtCertPayload {
+        cert_der: cert_der?,
+        expires_at_ms: expires?.max(0) as u64,
+    })
 }
 
 fn migrate_background_tasks_to_v15(conn: &Connection) -> Result<(), StorageError> {
@@ -1100,11 +1055,13 @@ fn migrate_background_tasks_to_v15(conn: &Connection) -> Result<(), StorageError
         while let Some(row) = rows.next()? {
             let chat_id: String = row.get(0)?;
             let task_id: String = row.get(1)?;
-            let links_json: Option<String> = row.get(15)?;
-            let links: Vec<BackgroundTaskResourceLink> = links_json
+
+            let links: Vec<BackgroundTaskResourceLink> = row
+                .get::<_, Option<String>>(15)?
                 .as_deref()
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default();
+
             let started_at_ms = row.get::<_, i64>(18)?.max(0) as u64;
             let updated_at_ms: i64 = row.get(23)?;
 
@@ -1146,23 +1103,11 @@ fn migrate_background_tasks_to_v15(conn: &Connection) -> Result<(), StorageError
         }
     }
 
-    conn.execute_batch(
-        "CREATE TABLE chat_background_tasks_v15 (
-           chat_id       TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-           task_id       TEXT NOT NULL,
-           started_at_ms INTEGER NOT NULL,
-           payload_json  TEXT NOT NULL,
-           updated_at_ms INTEGER NOT NULL,
-           PRIMARY KEY (chat_id, task_id)
-         );",
-    )?;
-
-    {
-        let mut insert = conn.prepare(
-            "INSERT INTO chat_background_tasks_v15 (
-               chat_id, task_id, started_at_ms, payload_json, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )?;
+    CHAT_BACKGROUND_TASKS_SCHEMA.rebuild(conn, |conn, staging| {
+        let mut insert = conn.prepare(&format!(
+            "INSERT INTO {staging} (chat_id, task_id, started_at_ms, payload_json, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)"
+        ))?;
 
         for (chat_id, task_id, started_at_ms, payload_json, updated_at_ms) in migrated {
             insert.execute(params![
@@ -1173,16 +1118,9 @@ fn migrate_background_tasks_to_v15(conn: &Connection) -> Result<(), StorageError
                 updated_at_ms
             ])?;
         }
-    }
 
-    conn.execute_batch(
-        "DROP TABLE chat_background_tasks;
-         ALTER TABLE chat_background_tasks_v15 RENAME TO chat_background_tasks;
-         CREATE INDEX idx_chat_bg_tasks_order
-           ON chat_background_tasks(chat_id, started_at_ms ASC, task_id ASC);",
-    )?;
-
-    Ok(())
+        Ok(())
+    })
 }
 
 fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageError> {
@@ -1190,17 +1128,7 @@ fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageErr
         return Ok(());
     }
 
-    type LegacyRemoteRow = (
-        String,
-        Option<Vec<u8>>,
-        Option<Vec<u8>>,
-        Vec<u8>,
-        Option<Vec<u8>>,
-        Option<Vec<u8>>,
-        i64,
-    );
-
-    let existing: Option<LegacyRemoteRow> = conn
+    let existing: Option<MigratedRemoteHostRow> = conn
         .prepare(
             "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
                     lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
@@ -1214,29 +1142,6 @@ fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageErr
         )?
         .query_row([], |row| {
             let lan_wss_json: String = row.get(5)?;
-            let lan_wss_urls: Vec<String> = serde_json::from_str(&lan_wss_json).unwrap_or_default();
-
-            let wt_cert_current = match (
-                row.get::<_, Option<Vec<u8>>>(13)?,
-                row.get::<_, Option<i64>>(15)?,
-            ) {
-                (Some(cert_der), Some(expires)) => Some(StoredWtCertPayload {
-                    cert_der,
-                    expires_at_ms: expires.max(0) as u64,
-                }),
-                _ => None,
-            };
-
-            let wt_cert_next = match (
-                row.get::<_, Option<Vec<u8>>>(16)?,
-                row.get::<_, Option<i64>>(18)?,
-            ) {
-                (Some(cert_der), Some(expires)) => Some(StoredWtCertPayload {
-                    cert_der,
-                    expires_at_ms: expires.max(0) as u64,
-                }),
-                _ => None,
-            };
 
             let payload = RemoteHostConfigPayload {
                 enabled: row.get::<_, i64>(0)? == 1,
@@ -1244,73 +1149,49 @@ fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageErr
                 lan_enabled: row.get::<_, i64>(2)? == 1,
                 lan_port: u16::try_from(row.get::<_, i64>(3)?).unwrap_or(47470),
                 lan_announce: row.get::<_, i64>(4)? == 1,
-                lan_wss_urls,
+                lan_wss_urls: serde_json::from_str(&lan_wss_json).unwrap_or_default(),
                 web_app_url: row.get(6)?,
                 relay_url: row.get(7)?,
                 relay_fallback_url: row.get(8)?,
                 device_public_key_b64: row.get(12)?,
-                wt_cert_current,
-                wt_cert_next,
+                wt_cert_current: decode_legacy_wt_cert(row.get(13)?, row.get(15)?),
+                wt_cert_next: decode_legacy_wt_cert(row.get(16)?, row.get(18)?),
             };
-            let config_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
 
-            Ok((
-                config_json,
-                row.get(9)?,
-                row.get(10)?,
-                row.get(11)?,
-                row.get(14)?,
-                row.get(17)?,
-                row.get(19)?,
-            ))
+            Ok(MigratedRemoteHostRow {
+                config_json: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()),
+                relay_access_key_enc: row.get(9)?,
+                relay_host_token_enc: row.get(10)?,
+                device_private_key_enc: row.get(11)?,
+                wt_cert_current_key_enc: row.get(14)?,
+                wt_cert_next_key_enc: row.get(17)?,
+                updated_at_ms: row.get(19)?,
+            })
         })
         .optional()?;
 
-    conn.execute_batch(
-        "CREATE TABLE remote_host_config_v15 (
-           id                      INTEGER PRIMARY KEY CHECK (id = 1),
-           config_json             TEXT NOT NULL,
-           relay_access_key_enc    BLOB,
-           relay_host_token_enc    BLOB,
-           device_private_key_enc  BLOB NOT NULL,
-           wt_cert_current_key_enc BLOB,
-           wt_cert_next_key_enc    BLOB,
-           updated_at_ms           INTEGER NOT NULL
-         );",
-    )?;
+    REMOTE_HOST_CONFIG_SCHEMA.rebuild(conn, |conn, staging| {
+        if let Some(row) = existing {
+            conn.execute(
+                &format!(
+                    "INSERT INTO {staging} (
+                       id, config_json, relay_access_key_enc, relay_host_token_enc,
+                       device_private_key_enc, wt_cert_current_key_enc, wt_cert_next_key_enc,
+                       updated_at_ms
+                     ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+                ),
+                params![
+                    row.config_json,
+                    row.relay_access_key_enc,
+                    row.relay_host_token_enc,
+                    row.device_private_key_enc,
+                    row.wt_cert_current_key_enc,
+                    row.wt_cert_next_key_enc,
+                    row.updated_at_ms,
+                ],
+            )?;
+        }
 
-    if let Some((
-        config_json,
-        relay_access_key_enc,
-        relay_host_token_enc,
-        device_private_key_enc,
-        wt_cert_current_key_enc,
-        wt_cert_next_key_enc,
-        updated_at_ms,
-    )) = existing
-    {
-        conn.execute(
-            "INSERT INTO remote_host_config_v15 (
-               id, config_json, relay_access_key_enc, relay_host_token_enc,
-               device_private_key_enc, wt_cert_current_key_enc, wt_cert_next_key_enc,
-               updated_at_ms
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                config_json,
-                relay_access_key_enc,
-                relay_host_token_enc,
-                device_private_key_enc,
-                wt_cert_current_key_enc,
-                wt_cert_next_key_enc,
-                updated_at_ms,
-            ],
-        )?;
-    }
-
-    conn.execute_batch(
-        "DROP TABLE remote_host_config;
-         ALTER TABLE remote_host_config_v15 RENAME TO remote_host_config;",
-    )?;
-
-    Ok(())
+        Ok(())
+    })
 }

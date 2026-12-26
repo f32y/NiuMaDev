@@ -2,7 +2,7 @@ use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::normalize_terminal_custom_title;
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
+use super::query_helpers::{RowCursor, exec_cached, exec_changed, query_all, query_opt};
 use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TerminalPlacement, TerminalRecord};
@@ -102,7 +102,8 @@ impl DbWrite<'_> {
 
         let custom_title = normalize_terminal_custom_title(record.custom_title.as_deref());
 
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "INSERT INTO terminals (
                id, workspace_id, chat_id, profile_id, cwd, shell,
                title, custom_title, hibernated, drawer_open, created_at_ms, updated_at_ms
@@ -119,22 +120,21 @@ impl DbWrite<'_> {
                drawer_open = excluded.drawer_open,
                created_at_ms = excluded.created_at_ms,
                updated_at_ms = excluded.updated_at_ms",
+            params![
+                record.id.as_str(),
+                record.workspace_id.as_str(),
+                chat_id,
+                record.profile_id.as_deref(),
+                record.cwd.as_str(),
+                record.shell.as_str(),
+                record.title.as_str(),
+                custom_title.as_deref(),
+                i64::from(record.hibernated),
+                drawer_open,
+                u64_to_i64(record.created_at_ms),
+                u64_to_i64(record.updated_at_ms),
+            ],
         )?;
-
-        statement.execute(params![
-            record.id.as_str(),
-            record.workspace_id.as_str(),
-            chat_id,
-            record.profile_id.as_deref(),
-            record.cwd.as_str(),
-            record.shell.as_str(),
-            record.title.as_str(),
-            custom_title.as_deref(),
-            i64::from(record.hibernated),
-            drawer_open,
-            u64_to_i64(record.created_at_ms),
-            u64_to_i64(record.updated_at_ms),
-        ])?;
 
         Ok(())
     }
@@ -147,15 +147,11 @@ impl DbWrite<'_> {
         shell: &str,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
-            "UPDATE terminals
-             SET title = ?2, cwd = ?3, shell = ?4, updated_at_ms = ?5
-             WHERE id = ?1",
+            "UPDATE terminals SET title = ?2, cwd = ?3, shell = ?4, updated_at_ms = ?5 WHERE id = ?1",
             params![id.as_str(), title, cwd, shell, u64_to_i64(updated_at_ms)],
-        )?;
-
-        Ok(changed > 0)
+        )
     }
 
     pub fn rename_terminal(
@@ -166,19 +162,15 @@ impl DbWrite<'_> {
     ) -> Result<bool, StorageError> {
         let normalized = normalize_terminal_custom_title(custom_title);
 
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
-            "UPDATE terminals
-             SET custom_title = ?2, updated_at_ms = ?3
-             WHERE id = ?1",
+            "UPDATE terminals SET custom_title = ?2, updated_at_ms = ?3 WHERE id = ?1",
             params![
                 id.as_str(),
                 normalized.as_deref(),
                 u64_to_i64(updated_at_ms)
             ],
-        )?;
-
-        Ok(changed > 0)
+        )
     }
 
     pub fn set_terminal_hibernated(
@@ -187,19 +179,15 @@ impl DbWrite<'_> {
         hibernated: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
-            "UPDATE terminals
-             SET hibernated = ?2, updated_at_ms = ?3
-             WHERE id = ?1",
+            "UPDATE terminals SET hibernated = ?2, updated_at_ms = ?3 WHERE id = ?1",
             params![
                 id.as_str(),
                 i64::from(hibernated),
                 u64_to_i64(updated_at_ms)
             ],
-        )?;
-
-        Ok(changed > 0)
+        )
     }
 
     pub fn set_terminal_drawer_open(
@@ -208,15 +196,12 @@ impl DbWrite<'_> {
         open: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
-            "UPDATE terminals
-             SET drawer_open = ?2, updated_at_ms = ?3
+            "UPDATE terminals SET drawer_open = ?2, updated_at_ms = ?3
              WHERE id = ?1 AND chat_id IS NOT NULL",
             params![id.as_str(), i64::from(open), u64_to_i64(updated_at_ms)],
-        )?;
-
-        Ok(changed > 0)
+        )
     }
 
     pub fn promote_drawer_to_tab(
@@ -224,15 +209,13 @@ impl DbWrite<'_> {
         id: &TerminalId,
         promoted_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
             "UPDATE terminals
              SET chat_id = NULL, drawer_open = 0, created_at_ms = ?2, updated_at_ms = ?2
              WHERE id = ?1 AND chat_id IS NOT NULL",
             params![id.as_str(), u64_to_i64(promoted_at_ms)],
-        )?;
-
-        Ok(changed > 0)
+        )
     }
 
     pub fn rebind_chat_drawer(
@@ -241,27 +224,22 @@ impl DbWrite<'_> {
         to_chat_id: &ChatId,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
-            "UPDATE terminals
-             SET chat_id = ?2, updated_at_ms = ?3
-             WHERE chat_id = ?1",
+            "UPDATE terminals SET chat_id = ?2, updated_at_ms = ?3 WHERE chat_id = ?1",
             params![
                 from_chat_id.as_str(),
                 to_chat_id.as_str(),
                 u64_to_i64(updated_at_ms),
             ],
-        )?;
-
-        Ok(changed > 0)
+        )
     }
 
     pub fn delete_terminal(&mut self, id: &TerminalId) -> Result<bool, StorageError> {
-        let changed = exec_cached(
+        exec_changed(
             self.raw(),
             "DELETE FROM terminals WHERE id = ?1",
             [id.as_str()],
-        )?;
-        Ok(changed > 0)
+        )
     }
 }

@@ -33,7 +33,10 @@ use uuid::Uuid;
 use crate::error::{BotError, BotResult};
 use crate::precheck::{precheck_passed, run_precheck};
 use crate::schedule::compute_next_run_at_ms;
-use crate::service::{BackgroundActorSlot, BotRuntimeService};
+use crate::service::{
+    BackgroundActorSlot, BotRuntimeService, require_automation, require_bot, send_actor_request,
+    shutdown_actor,
+};
 
 /// Default scheduler evaluation period (60 seconds).
 pub const DEFAULT_SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(60);
@@ -136,7 +139,6 @@ impl ChatRuntimeAutomationDispatcher {
             .await?)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn create_automation_chat(
         &self,
         bot: &BotRecord,
@@ -144,16 +146,14 @@ impl ChatRuntimeAutomationDispatcher {
         run: &BotAutomationRunRecord,
         provider: ProviderConfig,
         cwd: String,
-        title: String,
-        is_home_chat: bool,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BotResult<Arc<ActiveChat>> {
-        let meta = BotSessionMeta {
-            bot_id: bot.id.clone(),
-            mode: BotSessionMode::Normal,
-            is_home_chat,
-            automation_id: Some(automation.id.clone()),
-            automation_run_id: Some(run.id.clone()),
+        let is_home_chat = matches!(automation.target_mode, BotAutomationTargetMode::HomeChat);
+
+        let title = if is_home_chat {
+            bot.name.clone()
+        } else {
+            automation.name.clone()
         };
 
         Ok(self
@@ -165,7 +165,13 @@ impl ChatRuntimeAutomationDispatcher {
                 title: Some(title),
                 mcp_servers,
                 allow_html_file_read: false,
-                bot_session: Some(meta),
+                bot_session: Some(BotSessionMeta {
+                    bot_id: bot.id.clone(),
+                    mode: BotSessionMode::Normal,
+                    is_home_chat,
+                    automation_id: Some(automation.id.clone()),
+                    automation_run_id: Some(run.id.clone()),
+                }),
             })
             .await?)
     }
@@ -200,60 +206,45 @@ impl AutomationRunDispatcher for ChatRuntimeAutomationDispatcher {
                 .await
                 .unwrap_or_default();
 
-            let home_dir = self.bot_service.bot_home_dir(&bot.slug)?;
-            let cwd = home_dir.to_string_lossy().into_owned();
+            let cwd = self
+                .bot_service
+                .bot_home_dir(&bot.slug)?
+                .to_string_lossy()
+                .into_owned();
+
             let prompt_text = format_automation_prompt(automation, precheck);
 
-            let active = match &automation.target_mode {
-                BotAutomationTargetMode::NewChat => {
-                    self.create_automation_chat(
-                        bot,
-                        automation,
-                        run,
-                        provider,
-                        cwd,
-                        automation.name.clone(),
-                        false,
-                        mcp_servers,
-                    )
+            let existing_chat_id = match &automation.target_mode {
+                BotAutomationTargetMode::NewChat => None,
+                BotAutomationTargetMode::HomeChat => bot.home_chat_id.clone(),
+                BotAutomationTargetMode::SpecificChat { chat_id } => Some(chat_id.clone()),
+            };
+
+            let active = if let Some(chat_id) = existing_chat_id {
+                self.open_or_resume_chat(chat_id, provider, mcp_servers)
                     .await?
-                }
-                BotAutomationTargetMode::HomeChat => {
-                    if let Some(home_chat_id) = bot.home_chat_id.clone() {
-                        self.open_or_resume_chat(home_chat_id, provider, mcp_servers)
-                            .await?
-                    } else {
-                        let created = self
-                            .create_automation_chat(
-                                bot,
-                                automation,
-                                run,
-                                provider,
-                                cwd,
-                                bot.name.clone(),
-                                true,
-                                mcp_servers,
-                            )
-                            .await?;
+            } else {
+                let is_home_chat =
+                    matches!(automation.target_mode, BotAutomationTargetMode::HomeChat);
 
-                        let _ = self
-                            .bot_service
-                            .update_bot(
-                                bot.id.clone(),
-                                BotRecordPatch {
-                                    home_chat_id: FieldPatch::Set(created.chat_id()),
-                                    ..BotRecordPatch::default()
-                                },
-                            )
-                            .await;
+                let created = self
+                    .create_automation_chat(bot, automation, run, provider, cwd, mcp_servers)
+                    .await?;
 
-                        created
-                    }
+                if is_home_chat {
+                    let _ = self
+                        .bot_service
+                        .update_bot(
+                            bot.id.clone(),
+                            BotRecordPatch {
+                                home_chat_id: FieldPatch::Set(created.chat_id()),
+                                ..BotRecordPatch::default()
+                            },
+                        )
+                        .await;
                 }
-                BotAutomationTargetMode::SpecificChat { chat_id } => {
-                    self.open_or_resume_chat(chat_id.clone(), provider, mcp_servers)
-                        .await?
-                }
+
+                created
             };
 
             let chat_id = active.chat_id();
@@ -306,24 +297,17 @@ enum SchedulerCommand {
     },
 }
 
-enum WorkerOutcome {
-    SkippedPrecheck {
-        run_id: BotAutomationRunId,
-        automation_id: BotAutomationId,
-        precheck: BotAutomationPrecheckResult,
-    },
-    Dispatched {
-        run_id: BotAutomationRunId,
-        automation_id: BotAutomationId,
-        chat_id: ChatId,
-        precheck: Option<BotAutomationPrecheckResult>,
-    },
-    Failed {
-        run_id: BotAutomationRunId,
-        automation_id: BotAutomationId,
-        precheck: Option<BotAutomationPrecheckResult>,
-        error: String,
-    },
+struct WorkerOutcome {
+    run_id: BotAutomationRunId,
+    automation_id: BotAutomationId,
+    precheck: Option<BotAutomationPrecheckResult>,
+    result: WorkerResult,
+}
+
+enum WorkerResult {
+    SkippedPrecheck,
+    Dispatched(ChatId),
+    Failed(String),
 }
 
 /// Cloneable async handle to the single-owner Bot automation scheduler actor.
@@ -339,6 +323,7 @@ impl AutomationSchedulerService {
     pub async fn start(config: AutomationSchedulerConfig) -> BotResult<Self> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (worker_tx, worker_rx) = mpsc::unbounded_channel();
+
         let clock = config
             .clock
             .unwrap_or_else(|| Arc::new(SystemSchedulerClock));
@@ -376,24 +361,12 @@ impl AutomationSchedulerService {
         })
     }
 
-    async fn request<T>(
-        &self,
-        make_cmd: impl FnOnce(oneshot::Sender<BotResult<T>>) -> SchedulerCommand,
-    ) -> BotResult<T> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.cmd_tx
-            .send(make_cmd(reply_tx))
-            .map_err(|_| BotError::Internal("Automation scheduler has shut down".to_string()))?;
-
-        reply_rx
-            .await
-            .map_err(|_| BotError::Internal("Automation scheduler dropped reply".to_string()))?
-    }
-
     /// Triggers an immediate due-automation scan (useful after creating/updating schedules or in tests).
     pub async fn tick_now(&self) -> BotResult<()> {
-        self.request(|reply| SchedulerCommand::TickNow { reply })
-            .await
+        send_actor_request(&self.cmd_tx, "Automation scheduler", |reply| {
+            SchedulerCommand::TickNow { reply }
+        })
+        .await
     }
 
     /// Launches an immediate manual execution of `automation_id`, bypassing prechecks while still
@@ -402,25 +375,20 @@ impl AutomationSchedulerService {
         &self,
         automation_id: BotAutomationId,
     ) -> BotResult<BotAutomationRunRecord> {
-        self.request(|reply| SchedulerCommand::RunNow {
-            automation_id,
-            reply,
+        send_actor_request(&self.cmd_tx, "Automation scheduler", |reply| {
+            SchedulerCommand::RunNow {
+                automation_id,
+                reply,
+            }
         })
         .await
     }
 
     pub async fn shutdown(&self) {
-        let (reply, rx) = oneshot::channel();
-
-        if self
-            .cmd_tx
-            .send(SchedulerCommand::Shutdown { reply })
-            .is_ok()
-        {
-            let _ = rx.await;
-        }
-
-        self._task_slot.join().await;
+        shutdown_actor(&self.cmd_tx, &self._task_slot, |reply| {
+            SchedulerCommand::Shutdown { reply }
+        })
+        .await;
     }
 }
 
@@ -460,9 +428,7 @@ impl SchedulerActor {
         }
 
         // 2. Evaluate overdue automations using catch-up grace window rules.
-        self.evaluate_due(true).await?;
-
-        Ok(())
+        self.evaluate_due(true).await
     }
 
     async fn run(
@@ -485,42 +451,31 @@ impl SchedulerActor {
                     }
                 }
 
-                Some(cmd) = cmd_rx.recv() => {
-                    match cmd {
-                        SchedulerCommand::TickNow { reply } => {
-                            let _ = reply.send(self.evaluate_due(false).await);
-                        }
-                        SchedulerCommand::RunNow { automation_id, reply } => {
-                            let _ = reply.send(self.handle_run_now(automation_id).await);
-                        }
-                        SchedulerCommand::Shutdown { reply } => {
-                            let _ = reply.send(());
-                            break;
-                        }
+                Some(cmd) = cmd_rx.recv() => match cmd {
+                    SchedulerCommand::TickNow { reply } => {
+                        let _ = reply.send(self.evaluate_due(false).await);
                     }
-                }
-
-                Some(outcome) = worker_rx.recv() => {
-                    self.handle_worker_outcome(outcome).await;
-                }
-
-                event = host_events_rx.recv() => {
-                    match event {
-                        Ok(HostEvent::TurnSettled {
-                            chat_id,
-                            outcome,
-                            assistant_text,
-                            ..
-                        }) => {
-                            self.handle_turn_settled(chat_id, outcome, assistant_text).await;
-                        }
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            warn!(skipped, "automation scheduler lagged behind host event bus");
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
+                    SchedulerCommand::RunNow { automation_id, reply } => {
+                        let _ = reply.send(self.handle_run_now(automation_id).await);
                     }
-                }
+                    SchedulerCommand::Shutdown { reply } => {
+                        let _ = reply.send(());
+                        break;
+                    }
+                },
+
+                Some(outcome) = worker_rx.recv() => self.handle_worker_outcome(outcome).await,
+
+                event = host_events_rx.recv() => match event {
+                    Ok(HostEvent::TurnSettled { chat_id, outcome, assistant_text, .. }) => {
+                        self.handle_turn_settled(chat_id, outcome, assistant_text).await;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "automation scheduler lagged behind host event bus");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
                 else => break,
             }
         }
@@ -532,11 +487,6 @@ impl SchedulerActor {
             .db
             .read(move |db| db.list_due_bot_automations(now))
             .await?;
-
-        if due_list.is_empty() {
-            let _ = self.bot_service.refresh_snapshots().await;
-            return Ok(());
-        }
 
         for automation in due_list {
             if self.active_lanes.contains(&automation.id) {
@@ -551,7 +501,6 @@ impl SchedulerActor {
             };
 
             let overdue_ms = now.saturating_sub(due_at);
-
             let is_catch_up = is_startup_recovery || overdue_ms > 60_000;
 
             let trigger_type = if is_catch_up {
@@ -566,31 +515,33 @@ impl SchedulerActor {
                 .await?;
 
             if bot.paused {
-                self.persist_terminal_run(
+                let mut run = new_run_record(
                     &automation,
                     &bot,
                     trigger_type,
                     BotAutomationRunStatus::SkippedUnavailable,
                     due_at,
                     now,
-                    "Bot is paused",
-                )
-                .await?;
+                );
+                run.finished_at_ms = Some(now);
+                run.error_text = Some("Bot is paused".to_string());
+                self.persist_new_run(run).await?;
 
                 continue;
             }
 
             if is_catch_up && overdue_ms > automation.missed_run_grace_ms {
-                self.persist_terminal_run(
+                let mut run = new_run_record(
                     &automation,
                     &bot,
                     BotAutomationTriggerType::CatchUp,
                     BotAutomationRunStatus::Failed,
                     due_at,
                     now,
-                    "Missed scheduled run beyond grace window",
-                )
-                .await?;
+                );
+                run.finished_at_ms = Some(now);
+                run.error_text = Some("Missed scheduled run beyond grace window".to_string());
+                self.persist_new_run(run).await?;
 
                 continue;
             }
@@ -616,44 +567,19 @@ impl SchedulerActor {
             )));
         }
 
-        let id_read = automation_id.clone();
-
-        let Some(automation) = self
-            .db
-            .read(move |db| db.get_bot_automation(&id_read))
-            .await?
-        else {
-            return Err(BotError::NotFound(format!(
-                "Bot automation `{}` not found",
-                automation_id.as_str()
-            )));
-        };
-
-        let bot_id = automation.bot_id.clone();
-
-        let Some(bot) = self.db.read(move |db| db.get_bot(&bot_id)).await? else {
-            return Err(BotError::NotFound(format!(
-                "Bot `{}` not found",
-                automation.bot_id.as_str()
-            )));
-        };
-
+        let automation = require_automation(&self.db, &automation_id).await?;
+        let bot = require_bot(&self.db, &automation.bot_id).await?;
         let now = self.clock.now_ms();
-        let auto_id_write = automation.id.clone();
 
-        let _ = self
-            .db
-            .write(move |db| {
-                db.update_bot_automation(
-                    &auto_id_write,
-                    BotAutomationPatch {
-                        last_run_at_ms: FieldPatch::Set(now),
-                        ..BotAutomationPatch::default()
-                    },
-                    now,
-                )
-            })
-            .await?;
+        self.patch_automation(
+            automation.id.clone(),
+            BotAutomationPatch {
+                last_run_at_ms: FieldPatch::Set(now),
+                ..BotAutomationPatch::default()
+            },
+            now,
+        )
+        .await?;
 
         // Manual RunNow always bypasses prechecks so the owner can force execution.
         let run = self
@@ -699,11 +625,19 @@ impl SchedulerActor {
             }
         };
 
-        let auto_id = automation.id.clone();
-        self.db
-            .write(move |db| db.update_bot_automation(&auto_id, patch, now))
-            .await?;
+        self.patch_automation(automation.id.clone(), patch, now)
+            .await
+    }
 
+    async fn patch_automation(
+        &self,
+        automation_id: BotAutomationId,
+        patch: BotAutomationPatch,
+        now: u64,
+    ) -> BotResult<()> {
+        self.db
+            .write(move |db| db.update_bot_automation(&automation_id, patch, now))
+            .await?;
         Ok(())
     }
 
@@ -722,21 +656,14 @@ impl SchedulerActor {
             BotAutomationRunStatus::Running
         };
 
-        let run = BotAutomationRunRecord {
-            id: BotAutomationRunId::from(Uuid::new_v4().to_string()),
-            automation_id: automation.id.clone(),
-            bot_id: bot.id.clone(),
+        let run = new_run_record(
+            &automation,
+            &bot,
             trigger_type,
-            status: initial_status,
+            initial_status,
             scheduled_for_ms,
-            started_at_ms: Some(now),
-            finished_at_ms: None,
-            chat_id: None,
-            precheck: None,
-            summary_text: None,
-            error_text: None,
-            created_at_ms: now,
-        };
+            now,
+        );
         self.persist_new_run(run.clone()).await?;
         self.active_lanes.insert(automation.id.clone());
 
@@ -749,42 +676,31 @@ impl SchedulerActor {
         tokio::spawn(async move {
             let mut precheck_result = None;
 
-            if evaluate_precheck && let Some(ref precheck) = automation.precheck {
-                let res = precheck_runner.run(precheck, &home_dir).await;
-
-                if !precheck_passed(&res) {
-                    let _ = worker_tx.send(WorkerOutcome::SkippedPrecheck {
-                        run_id: run_for_task.id,
-                        automation_id: automation.id,
-                        precheck: res,
-                    });
-                    return;
+            let result = if evaluate_precheck
+                && let Some(ref precheck) = automation.precheck
+                && {
+                    let res = precheck_runner.run(precheck, &home_dir).await;
+                    let passed = precheck_passed(&res);
+                    precheck_result = Some(res);
+                    !passed
+                } {
+                WorkerResult::SkippedPrecheck
+            } else {
+                match dispatcher
+                    .dispatch(&bot, &automation, &run_for_task, precheck_result.as_ref())
+                    .await
+                {
+                    Ok(chat_id) => WorkerResult::Dispatched(chat_id),
+                    Err(error) => WorkerResult::Failed(error.to_string()),
                 }
+            };
 
-                precheck_result = Some(res);
-            }
-
-            match dispatcher
-                .dispatch(&bot, &automation, &run_for_task, precheck_result.as_ref())
-                .await
-            {
-                Ok(chat_id) => {
-                    let _ = worker_tx.send(WorkerOutcome::Dispatched {
-                        run_id: run_for_task.id,
-                        automation_id: automation.id,
-                        chat_id,
-                        precheck: precheck_result,
-                    });
-                }
-                Err(error) => {
-                    let _ = worker_tx.send(WorkerOutcome::Failed {
-                        run_id: run_for_task.id,
-                        automation_id: automation.id,
-                        precheck: precheck_result,
-                        error: error.to_string(),
-                    });
-                }
-            }
+            let _ = worker_tx.send(WorkerOutcome {
+                run_id: run_for_task.id,
+                automation_id: automation.id,
+                precheck: precheck_result,
+                result,
+            });
         });
 
         Ok(run)
@@ -792,66 +708,34 @@ impl SchedulerActor {
 
     async fn handle_worker_outcome(&mut self, outcome: WorkerOutcome) {
         let now = self.clock.now_ms();
-
-        let (run_id, patch) = match outcome {
-            WorkerOutcome::SkippedPrecheck {
-                run_id,
-                automation_id,
-                precheck,
-            } => {
-                self.active_lanes.remove(&automation_id);
-
-                (
-                    run_id,
-                    BotAutomationRunPatch {
-                        status: Some(BotAutomationRunStatus::SkippedPrecheck),
-                        finished_at_ms: FieldPatch::Set(now),
-                        precheck: FieldPatch::Set(precheck),
-                        ..BotAutomationRunPatch::default()
-                    },
-                )
-            }
-            WorkerOutcome::Dispatched {
-                run_id,
-                automation_id,
-                chat_id,
-                precheck,
-            } => {
-                self.in_flight_by_chat
-                    .insert(chat_id.clone(), (run_id.clone(), automation_id));
-
-                (
-                    run_id,
-                    BotAutomationRunPatch {
-                        status: Some(BotAutomationRunStatus::Running),
-                        chat_id: FieldPatch::Set(chat_id),
-                        precheck: FieldPatch::from_option(precheck),
-                        ..BotAutomationRunPatch::default()
-                    },
-                )
-            }
-            WorkerOutcome::Failed {
-                run_id,
-                automation_id,
-                precheck,
-                error,
-            } => {
-                self.active_lanes.remove(&automation_id);
-
-                (
-                    run_id,
-                    BotAutomationRunPatch {
-                        status: Some(BotAutomationRunStatus::Failed),
-                        finished_at_ms: FieldPatch::Set(now),
-                        precheck: FieldPatch::from_option(precheck),
-                        error_text: FieldPatch::Set(error),
-                        ..BotAutomationRunPatch::default()
-                    },
-                )
-            }
+        let mut patch = BotAutomationRunPatch {
+            precheck: FieldPatch::from_option(outcome.precheck),
+            ..BotAutomationRunPatch::default()
         };
 
-        self.patch_run(run_id, patch).await;
+        match outcome.result {
+            WorkerResult::SkippedPrecheck => {
+                self.active_lanes.remove(&outcome.automation_id);
+                patch.status = Some(BotAutomationRunStatus::SkippedPrecheck);
+                patch.finished_at_ms = FieldPatch::Set(now);
+            }
+            WorkerResult::Dispatched(chat_id) => {
+                self.in_flight_by_chat.insert(
+                    chat_id.clone(),
+                    (outcome.run_id.clone(), outcome.automation_id),
+                );
+                patch.status = Some(BotAutomationRunStatus::Running);
+                patch.chat_id = FieldPatch::Set(chat_id);
+            }
+            WorkerResult::Failed(error) => {
+                self.active_lanes.remove(&outcome.automation_id);
+                patch.status = Some(BotAutomationRunStatus::Failed);
+                patch.finished_at_ms = FieldPatch::Set(now);
+                patch.error_text = FieldPatch::Set(error);
+            }
+        }
+
+        self.patch_run(outcome.run_id, patch).await;
         let _ = self.bot_service.refresh_snapshots().await;
     }
 
@@ -902,35 +786,6 @@ impl SchedulerActor {
             .await;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn persist_terminal_run(
-        &self,
-        automation: &BotAutomationRecord,
-        bot: &BotRecord,
-        trigger_type: BotAutomationTriggerType,
-        status: BotAutomationRunStatus,
-        scheduled_for_ms: u64,
-        now: u64,
-        error_text: &str,
-    ) -> BotResult<()> {
-        self.persist_new_run(BotAutomationRunRecord {
-            id: BotAutomationRunId::from(Uuid::new_v4().to_string()),
-            automation_id: automation.id.clone(),
-            bot_id: bot.id.clone(),
-            trigger_type,
-            status,
-            scheduled_for_ms,
-            started_at_ms: Some(now),
-            finished_at_ms: Some(now),
-            chat_id: None,
-            precheck: None,
-            summary_text: None,
-            error_text: Some(error_text.to_string()),
-            created_at_ms: now,
-        })
-        .await
-    }
-
     async fn persist_new_run(&self, run: BotAutomationRunRecord) -> BotResult<()> {
         self.db
             .write(move |db| {
@@ -938,6 +793,31 @@ impl SchedulerActor {
             })
             .await?;
         Ok(())
+    }
+}
+
+fn new_run_record(
+    automation: &BotAutomationRecord,
+    bot: &BotRecord,
+    trigger_type: BotAutomationTriggerType,
+    status: BotAutomationRunStatus,
+    scheduled_for_ms: u64,
+    now: u64,
+) -> BotAutomationRunRecord {
+    BotAutomationRunRecord {
+        id: BotAutomationRunId::from(Uuid::new_v4().to_string()),
+        automation_id: automation.id.clone(),
+        bot_id: bot.id.clone(),
+        trigger_type,
+        status,
+        scheduled_for_ms,
+        started_at_ms: Some(now),
+        finished_at_ms: None,
+        chat_id: None,
+        precheck: None,
+        summary_text: None,
+        error_text: None,
+        created_at_ms: now,
     }
 }
 
@@ -953,6 +833,7 @@ pub fn format_automation_prompt(
 
     if let Some(res) = precheck {
         let out = res.stdout.trim();
+
         if !out.is_empty() {
             parts.push(format!("[Precheck Output]\n{out}"));
         }

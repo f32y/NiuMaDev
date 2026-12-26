@@ -17,10 +17,12 @@ use nmd_chat::mcp::{
 use nmd_chat::runtime::{AgentClientFactory, ClientSpawnRequest};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, duplex, split};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+use crate::common::duplex::split_duplex;
 
 #[derive(Default)]
 pub(super) struct FakeAgentState {
@@ -75,9 +77,7 @@ impl AgentClientFactory for InMemoryAcpFactory {
         let state = Arc::clone(&self.agent_state);
 
         Box::pin(async move {
-            let (client_stream, agent_stream) = duplex(128 * 1024);
-            let (client_read, client_write) = split(client_stream);
-            let (agent_read, agent_write) = split(agent_stream);
+            let (client_read, client_write, agent_read, agent_write) = split_duplex(128 * 1024);
             spawn_fake_acp_agent(agent_read, agent_write, state);
 
             let (client, events_rx) = AcpClient::connect_streams(
@@ -100,14 +100,19 @@ where
 {
     let transport = ByteStreams::new(outgoing.compat_write(), incoming.compat());
 
-    let init_state = Arc::clone(&state);
-    let new_state = Arc::clone(&state);
-    let resume_state = Arc::clone(&state);
-    let fork_state = Arc::clone(&state);
-    let prompt_state = Arc::clone(&state);
-    let cancel_state = Arc::clone(&state);
-    let mode_state = Arc::clone(&state);
-    let config_state = Arc::clone(&state);
+    let (s_init, s_new, s_resume, s_fork) = (
+        Arc::clone(&state),
+        Arc::clone(&state),
+        Arc::clone(&state),
+        Arc::clone(&state),
+    );
+
+    let (s_prompt, s_cancel, s_mode, s_config) = (
+        Arc::clone(&state),
+        Arc::clone(&state),
+        Arc::clone(&state),
+        state,
+    );
 
     tokio::spawn(async move {
         let _ = Agent
@@ -115,6 +120,11 @@ where
             .name("FakeAcpAgent")
             .on_receive_request(
                 async move |init: acp::InitializeRequest, responder, _conn| {
+                    let (supports_fork, supports_additional_dirs) = {
+                        let g = s_init.lock();
+                        (g.supports_fork, g.supports_additional_dirs)
+                    };
+
                     let mut caps = acp::AgentCapabilities::new()
                         .load_session(true)
                         .prompt_capabilities(acp::PromptCapabilities::new().image(true))
@@ -123,11 +133,11 @@ where
                         .resume(acp::SessionResumeCapabilities::new())
                         .list(acp::SessionListCapabilities::new());
 
-                    if init_state.lock().supports_fork {
+                    if supports_fork {
                         session_caps = session_caps.fork(acp::SessionForkCapabilities::new());
                     }
 
-                    if init_state.lock().supports_additional_dirs {
+                    if supports_additional_dirs {
                         session_caps = session_caps.additional_directories(
                             acp::SessionAdditionalDirectoriesCapabilities::new(),
                         );
@@ -146,7 +156,7 @@ where
             .on_receive_request(
                 async move |req: acp::NewSessionRequest, responder, _conn| {
                     let session_id = {
-                        let mut guard = new_state.lock();
+                        let mut guard = s_new.lock();
                         let id = format!("ext-session-{}", guard.next_session_num);
                         guard.next_session_num += 1;
                         guard
@@ -172,7 +182,7 @@ where
             .on_receive_request(
                 async move |req: acp::ResumeSessionRequest, responder, _conn| {
                     {
-                        let mut guard = resume_state.lock();
+                        let mut guard = s_resume.lock();
                         guard
                             .resume_session_additional_dirs
                             .push(req.additional_directories.clone());
@@ -191,7 +201,7 @@ where
             .on_receive_request(
                 async move |req: acp::ForkSessionRequest, responder, _conn| {
                     let result = {
-                        let mut guard = fork_state.lock();
+                        let mut guard = s_fork.lock();
                         guard.fork_requests.push(req.session_id.0.to_string());
                         guard
                             .fork_session_additional_dirs
@@ -218,7 +228,7 @@ where
             )
             .on_receive_request(
                 async move |req: acp::SetSessionModeRequest, responder, _conn| {
-                    mode_state.lock().last_mode = Some(req.mode_id.to_string());
+                    s_mode.lock().last_mode = Some(req.mode_id.to_string());
                     responder.respond(acp::SetSessionModeResponse::new())
                 },
                 on_receive_request!(),
@@ -231,7 +241,7 @@ where
                         .map(|id| id.to_string())
                         .or_else(|| req.value.as_bool().map(|b| b.to_string()))
                         .unwrap_or_default();
-                    config_state.lock().last_config = Some((req.config_id.to_string(), val_str));
+                    s_config.lock().last_config = Some((req.config_id.to_string(), val_str));
 
                     responder.respond(acp::SetSessionConfigOptionResponse::new(Vec::new()))
                 },
@@ -239,12 +249,11 @@ where
             )
             .on_receive_notification(
                 async move |cancel: acp::CancelNotification, _conn| {
-                    let waiter = cancel_state
+                    if let Some(tx) = s_cancel
                         .lock()
                         .cancel_waiters
-                        .remove(cancel.session_id.0.as_ref());
-
-                    if let Some(tx) = waiter {
+                        .remove(cancel.session_id.0.as_ref())
+                    {
                         let _ = tx.send(());
                     }
 
@@ -266,7 +275,7 @@ where
                         .unwrap_or_default();
 
                     let session_id = req.session_id.clone();
-                    let state_ref = Arc::clone(&prompt_state);
+                    let state_ref = Arc::clone(&s_prompt);
                     let conn = connection.clone();
 
                     let cancel_rx = if scenario == "slow_cancel" {
@@ -332,34 +341,22 @@ async fn handle_fake_prompt(
 
     if scenario == "stream_and_tools" {
         for chunk in ["Plan ", "step ", "1."] {
-            send_raw_update(
-                &connection,
-                &sid,
-                json!({
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": { "type": "text", "text": chunk }
-                }),
-            )?;
+            send_text_update(&connection, &sid, "agent_thought_chunk", chunk)?;
         }
 
         // Send an unknown future sessionUpdate to prove tolerant handling never fails the stream.
         send_raw_update(
             &connection,
             &sid,
-            json!({
-                "sessionUpdate": "future_unknown_variant_v99",
-                "payload": { "x": 42 }
-            }),
+            json!({ "sessionUpdate": "future_unknown_variant_v99", "payload": { "x": 42 } }),
         )?;
 
         for i in 0..25 {
-            send_raw_update(
+            send_text_update(
                 &connection,
                 &sid,
-                json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": format!("tok{i} ") }
-                }),
+                "agent_message_chunk",
+                &format!("tok{i} "),
             )?;
         }
 
@@ -378,30 +375,14 @@ async fn handle_fake_prompt(
         send_raw_update(
             &connection,
             &sid,
-            json!({
-                "sessionUpdate": "usage_update",
-                "used": 1200,
-                "size": 200000
-            }),
+            json!({ "sessionUpdate": "usage_update", "used": 1200, "size": 200000 }),
         )?;
 
-        let end_resp: acp::PromptResponse = serde_json::from_value(json!({
-            "stopReason": "end_turn",
-            "usage": {
-                "inputTokens": 400,
-                "outputTokens": 100,
-                "totalTokens": 500
-            }
-        }))
-        .expect("serialize end_turn PromptResponse with usage");
-
-        return responder.respond(end_resp);
+        return responder.respond(prompt_response_with_usage("end_turn", 400, 100, 500));
     }
 
     if scenario == "mcp_roundtrip" {
-        let endpoint = state.lock().mcp_endpoints.get(&sid).cloned();
-
-        let Some((url, token)) = endpoint else {
+        let Some((url, token)) = state.lock().mcp_endpoints.get(&sid).cloned() else {
             return responder.respond_with_internal_error("Missing built-in MCP endpoint");
         };
 
@@ -455,82 +436,34 @@ async fn handle_fake_prompt(
     }
 
     if scenario == "permission_only" {
-        let perm_req = acp::RequestPermissionRequest::new(
-            session_id.clone(),
-            acp::ToolCallUpdate::new(
-                acp::ToolCallId::new("tc-exec-full"),
-                acp::ToolCallUpdateFields::new()
-                    .title("Run cargo check")
-                    .kind(acp::ToolKind::Execute),
-            ),
-            vec![
-                acp::PermissionOption::new(
-                    acp::PermissionOptionId::new("allow_always"),
-                    "Always allow",
-                    acp::PermissionOptionKind::AllowAlways,
-                ),
-                acp::PermissionOption::new(
-                    acp::PermissionOptionId::new("allow_once"),
-                    "Allow once",
-                    acp::PermissionOptionKind::AllowOnce,
-                ),
-                acp::PermissionOption::new(
-                    acp::PermissionOptionId::new("reject_once"),
-                    "Reject",
-                    acp::PermissionOptionKind::RejectOnce,
-                ),
-            ],
-        );
-        let perm_resp = connection.send_request(perm_req).block_task().await?;
+        let chosen = request_permission(
+            &connection,
+            &session_id,
+            "tc-exec-full",
+            "Run cargo check",
+            true,
+        )
+        .await?;
 
-        let chosen = match perm_resp.outcome {
-            acp::RequestPermissionOutcome::Selected(sel) => sel.option_id.to_string(),
-            _ => "cancelled".to_string(),
-        };
-
-        send_raw_update(
+        send_text_update(
             &connection,
             &sid,
-            json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": format!("perm={chosen}")
-                }
-            }),
+            "agent_message_chunk",
+            &format!("perm={chosen}"),
         )?;
 
         return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
     }
 
     if scenario == "permission_and_question" {
-        let perm_req = acp::RequestPermissionRequest::new(
-            session_id.clone(),
-            acp::ToolCallUpdate::new(
-                acp::ToolCallId::new("tc-exec-1"),
-                acp::ToolCallUpdateFields::new()
-                    .title("Run cargo test")
-                    .kind(acp::ToolKind::Execute),
-            ),
-            vec![
-                acp::PermissionOption::new(
-                    acp::PermissionOptionId::new("allow_once"),
-                    "Allow once",
-                    acp::PermissionOptionKind::AllowOnce,
-                ),
-                acp::PermissionOption::new(
-                    acp::PermissionOptionId::new("reject_once"),
-                    "Reject",
-                    acp::PermissionOptionKind::RejectOnce,
-                ),
-            ],
-        );
-        let perm_resp = connection.send_request(perm_req).block_task().await?;
-
-        let chosen = match perm_resp.outcome {
-            acp::RequestPermissionOutcome::Selected(sel) => sel.option_id.to_string(),
-            _ => "cancelled".to_string(),
-        };
+        let chosen = request_permission(
+            &connection,
+            &session_id,
+            "tc-exec-1",
+            "Run cargo test",
+            false,
+        )
+        .await?;
 
         let schema: acp::ElicitationSchema = serde_json::from_value(json!({
             "type": "object",
@@ -567,16 +500,11 @@ async fn handle_fake_prompt(
             _ => "declined".to_string(),
         };
 
-        send_raw_update(
+        send_text_update(
             &connection,
             &sid,
-            json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": format!("perm={chosen};env={env_answer}")
-                }
-            }),
+            "agent_message_chunk",
+            &format!("perm={chosen};env={env_answer}"),
         )?;
 
         return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
@@ -586,47 +514,24 @@ async fn handle_fake_prompt(
         send_raw_update(
             &connection,
             &sid,
-            json!({
-                "sessionUpdate": "usage_update",
-                "used": 42000,
-                "size": 1000000
-            }),
+            json!({ "sessionUpdate": "usage_update", "used": 42000, "size": 1000000 }),
         )?;
 
-        send_raw_update(
-            &connection,
-            &sid,
-            json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": "working..." }
-            }),
-        )?;
+        send_text_update(&connection, &sid, "agent_message_chunk", "working...")?;
 
         if let Some(rx) = cancel_rx {
             let _ = timeout(Duration::from_secs(5), rx).await;
         }
 
-        let cancelled_resp: acp::PromptResponse = serde_json::from_value(json!({
-            "stopReason": "cancelled",
-            "usage": {
-                "inputTokens": 12000,
-                "outputTokens": 3500,
-                "totalTokens": 15500
-            }
-        }))
-        .expect("serialize cancelled PromptResponse with usage");
-
-        return responder.respond(cancelled_resp);
+        return responder.respond(prompt_response_with_usage("cancelled", 12000, 3500, 15500));
     }
 
     if let Some(next_title) = scenario.strip_prefix("title_update:") {
-        send_raw_update(
+        send_text_update(
             &connection,
             &sid,
-            json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": format!("reply for {next_title}") }
-            }),
+            "agent_message_chunk",
+            &format!("reply for {next_title}"),
         )?;
 
         send_raw_update(
@@ -642,16 +547,90 @@ async fn handle_fake_prompt(
         return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
     }
 
-    send_raw_update(
+    send_text_update(
         &connection,
         &sid,
-        json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": format!("echo:{scenario}") }
-        }),
+        "agent_message_chunk",
+        &format!("echo:{scenario}"),
     )?;
 
     responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
+}
+
+async fn request_permission(
+    connection: &ConnectionTo<Client>,
+    session_id: &acp::SessionId,
+    call_id: &str,
+    title: &str,
+    include_allow_always: bool,
+) -> Result<String, AcpError> {
+    let mut options = Vec::new();
+
+    if include_allow_always {
+        options.push(acp::PermissionOption::new(
+            acp::PermissionOptionId::new("allow_always"),
+            "Always allow",
+            acp::PermissionOptionKind::AllowAlways,
+        ));
+    }
+
+    options.push(acp::PermissionOption::new(
+        acp::PermissionOptionId::new("allow_once"),
+        "Allow once",
+        acp::PermissionOptionKind::AllowOnce,
+    ));
+
+    options.push(acp::PermissionOption::new(
+        acp::PermissionOptionId::new("reject_once"),
+        "Reject",
+        acp::PermissionOptionKind::RejectOnce,
+    ));
+
+    let perm_req = acp::RequestPermissionRequest::new(
+        session_id.clone(),
+        acp::ToolCallUpdate::new(
+            acp::ToolCallId::new(call_id),
+            acp::ToolCallUpdateFields::new()
+                .title(title)
+                .kind(acp::ToolKind::Execute),
+        ),
+        options,
+    );
+    let perm_resp = connection.send_request(perm_req).block_task().await?;
+
+    Ok(match perm_resp.outcome {
+        acp::RequestPermissionOutcome::Selected(sel) => sel.option_id.to_string(),
+        _ => "cancelled".to_string(),
+    })
+}
+
+fn prompt_response_with_usage(
+    stop_reason: &str,
+    input: u64,
+    output: u64,
+    total: u64,
+) -> acp::PromptResponse {
+    serde_json::from_value(json!({
+        "stopReason": stop_reason,
+        "usage": { "inputTokens": input, "outputTokens": output, "totalTokens": total }
+    }))
+    .expect("serialize PromptResponse with usage")
+}
+
+fn send_text_update(
+    connection: &ConnectionTo<Client>,
+    session_id: &str,
+    update_kind: &str,
+    text: &str,
+) -> Result<(), AcpError> {
+    send_raw_update(
+        connection,
+        session_id,
+        json!({
+            "sessionUpdate": update_kind,
+            "content": { "type": "text", "text": text }
+        }),
+    )
 }
 
 fn send_raw_update(
@@ -661,11 +640,7 @@ fn send_raw_update(
 ) -> Result<(), AcpError> {
     let notif = UntypedMessage::new(
         "session/update",
-        json!({
-            "sessionId": session_id,
-            "update": update
-        }),
+        json!({ "sessionId": session_id, "update": update }),
     )?;
-
     connection.send_notification(notif)
 }

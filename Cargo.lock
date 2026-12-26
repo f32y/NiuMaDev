@@ -5097,6 +5097,7 @@ name = "nmd_protocol"
 version = "0.1.0"
 dependencies = [
  "nmd_base",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
 ]

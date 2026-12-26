@@ -7,10 +7,14 @@ use nmd_chat_core::{
     truncate_preview_text,
 };
 use nmd_protocol::chat::{ConversationOutline, OutlineEntry, TranscriptItem};
-use rusqlite::{Connection, OptionalExtension, Params, params};
+use rusqlite::{Connection, Params, params};
 use serde::Deserialize;
 use tracing::warn;
 
+use super::query_helpers::{
+    exec_cached, exists_cached, query_all, query_collect, query_opt_scalar, query_row_cached,
+    query_scalar,
+};
 use super::recap::{
     copy_recap_stats_prefix, delete_recap_stats_from_seq, replace_recap_stats_for_chat,
     upsert_recap_stats_for_item,
@@ -48,8 +52,10 @@ fn upsert_transcript_item_tx(
     let payload_json = serde_json::to_string(&sanitized)?;
     let seq_key = seq.to_string();
 
-    conn.prepare_cached(UPSERT_TRANSCRIPT_ITEM_SQL)?
-        .execute(params![
+    exec_cached(
+        conn,
+        UPSERT_TRANSCRIPT_ITEM_SQL,
+        params![
             chat_id.as_str(),
             seq as i64,
             sanitized.id().as_str(),
@@ -57,13 +63,13 @@ fn upsert_transcript_item_tx(
             sanitized.kind_str(),
             payload_json,
             u64_to_i64(sanitized.created_at_ms()),
-        ])?;
+        ],
+    )?;
 
     replace_media_refs_for_item(conn, chat_id, MEDIA_SOURCE_TRANSCRIPT, &seq_key, &sanitized)?;
     upsert_search_doc_for_item(conn, chat_id, seq, &sanitized)?;
-    upsert_recap_stats_for_item(conn, chat_id, seq, &sanitized)?;
 
-    Ok(())
+    upsert_recap_stats_for_item(conn, chat_id, seq, &sanitized)
 }
 
 fn delete_transcript_from_seq_tx(
@@ -71,20 +77,23 @@ fn delete_transcript_from_seq_tx(
     chat_id: &ChatId,
     from_seq: i64,
 ) -> Result<usize, StorageError> {
-    let deleted = conn
-        .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2")?
-        .execute(params![chat_id.as_str(), from_seq])?;
+    let deleted = exec_cached(
+        conn,
+        "DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2",
+        params![chat_id.as_str(), from_seq],
+    )?;
 
     delete_search_docs_from_seq(conn, chat_id, from_seq)?;
     delete_recap_stats_from_seq(conn, chat_id, from_seq)?;
 
-    conn.prepare_cached(
+    exec_cached(
+        conn,
         "DELETE FROM transcript_media_refs
          WHERE chat_id = ?1
            AND source_kind = ?2
            AND CAST(source_key AS INTEGER) >= ?3",
-    )?
-    .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT, from_seq])?;
+        params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT, from_seq],
+    )?;
 
     Ok(deleted)
 }
@@ -137,9 +146,7 @@ pub(super) fn query_seq_payload_rows(
     sql: &str,
     params: impl Params,
 ) -> Result<Vec<(i64, String)>, StorageError> {
-    let mut stmt = conn.prepare_cached(sql)?;
-    let mapped = stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))?;
-    mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    query_all(conn, sql, params, |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
 fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<TranscriptItem> {
@@ -225,11 +232,13 @@ pub(super) fn replace_media_refs_for_item(
     source_key: &str,
     item: &TranscriptItem,
 ) -> Result<(), StorageError> {
-    conn.prepare_cached(
+    exec_cached(
+        conn,
         "DELETE FROM transcript_media_refs
          WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
-    )?
-    .execute(params![chat_id.as_str(), source_kind, source_key])?;
+        params![chat_id.as_str(), source_kind, source_key],
+    )?;
+
     insert_media_refs_for_item(conn, chat_id, source_kind, source_key, item)
 }
 
@@ -286,16 +295,12 @@ impl DbRead<'_> {
         chat_id: &ChatId,
         expected_len: usize,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.raw().prepare_cached(
-            "SELECT COUNT(*), MIN(seq), MAX(seq)
-             FROM transcript_items
-             WHERE chat_id = ?1",
+        let (count, min_seq, max_seq): (i64, Option<i64>, Option<i64>) = query_row_cached(
+            self.raw(),
+            "SELECT COUNT(*), MIN(seq), MAX(seq) FROM transcript_items WHERE chat_id = ?1",
+            [chat_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-
-        let (count, min_seq, max_seq): (i64, Option<i64>, Option<i64>) = statement
-            .query_row([chat_id.as_str()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
 
         if expected_len == 0 {
             return Ok(count == 0);
@@ -311,18 +316,12 @@ impl DbRead<'_> {
         &self,
         media_kind: &str,
     ) -> Result<HashSet<Id>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        query_collect(
+            self.raw(),
             "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
-        )?;
-        let mut rows = statement.query([media_kind])?;
-        let mut referenced = HashSet::new();
-
-        while let Some(row) = rows.next()? {
-            let media_id: String = row.get(0)?;
-            referenced.insert(Id::from(media_id));
-        }
-
-        Ok(referenced)
+            [media_kind],
+            |row| Ok(Id::from(row.get::<_, String>(0)?)),
+        )
     }
 
     pub fn list_referenced_blob_ids(&self) -> Result<HashSet<BlobId>, StorageError> {
@@ -338,23 +337,7 @@ impl DbRead<'_> {
         chat_id: &ChatId,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let total_items = self.count_chat_transcript_items(chat_id)?;
-
-        build_keyset_page(
-            total_items,
-            page_size,
-            |fetch_limit| {
-                query_seq_payload_rows(
-                    self.raw(),
-                    "SELECT seq, payload_json FROM transcript_items
-                     WHERE chat_id = ?1
-                     ORDER BY seq DESC
-                     LIMIT ?2",
-                    params![chat_id.as_str(), fetch_limit],
-                )
-            },
-            |rows| decode_transcript_rows(chat_id, rows),
-        )
+        self.get_transcript_page(chat_id, None, page_size)
     }
 
     pub fn get_transcript_page_before(
@@ -363,20 +346,35 @@ impl DbRead<'_> {
         before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
+        self.get_transcript_page(chat_id, Some(before_seq), page_size)
+    }
+
+    fn get_transcript_page(
+        &self,
+        chat_id: &ChatId,
+        before_seq: Option<i64>,
+        page_size: usize,
+    ) -> Result<TranscriptPage, StorageError> {
         let total_items = self.count_chat_transcript_items(chat_id)?;
 
         build_keyset_page(
             total_items,
             page_size,
-            |fetch_limit| {
-                query_seq_payload_rows(
+            |fetch_limit| match before_seq {
+                Some(seq) => query_seq_payload_rows(
                     self.raw(),
                     "SELECT seq, payload_json FROM transcript_items
                      WHERE chat_id = ?1 AND seq < ?2
-                     ORDER BY seq DESC
-                     LIMIT ?3",
-                    params![chat_id.as_str(), before_seq, fetch_limit],
-                )
+                     ORDER BY seq DESC LIMIT ?3",
+                    params![chat_id.as_str(), seq, fetch_limit],
+                ),
+                None => query_seq_payload_rows(
+                    self.raw(),
+                    "SELECT seq, payload_json FROM transcript_items
+                     WHERE chat_id = ?1
+                     ORDER BY seq DESC LIMIT ?2",
+                    params![chat_id.as_str(), fetch_limit],
+                ),
             },
             |rows| decode_transcript_rows(chat_id, rows),
         )
@@ -396,10 +394,9 @@ impl DbRead<'_> {
             });
         };
 
-        let max_seq = *last_seq;
         Ok(TranscriptSlice {
             items: decode_transcript_rows(chat_id, &rows),
-            max_seq,
+            max_seq: *last_seq,
         })
     }
 
@@ -407,16 +404,11 @@ impl DbRead<'_> {
         &self,
         chat_id: &ChatId,
     ) -> Result<Option<ConversationOutline>, StorageError> {
-        let exists: Option<i64> = {
-            let mut statement = self
-                .raw()
-                .prepare_cached("SELECT 1 FROM chats WHERE chat_id = ?1 LIMIT 1")?;
-            statement
-                .query_row([chat_id.as_str()], |row| row.get(0))
-                .optional()?
-        };
-
-        if exists != Some(1) {
+        if !exists_cached(
+            self.raw(),
+            "SELECT 1 FROM chats WHERE chat_id = ?1 LIMIT 1",
+            [chat_id.as_str()],
+        )? {
             return Ok(None);
         }
 
@@ -504,10 +496,11 @@ impl DbRead<'_> {
     }
 
     fn count_chat_transcript_items(&self, chat_id: &ChatId) -> Result<usize, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE chat_id = ?1")?;
-        let count: i64 = statement.query_row([chat_id.as_str()], |row| row.get(0))?;
+        let count: i64 = query_scalar(
+            self.raw(),
+            "SELECT COUNT(*) FROM transcript_items WHERE chat_id = ?1",
+            [chat_id.as_str()],
+        )?;
         Ok(i64_to_u64(count) as usize)
     }
 
@@ -517,64 +510,41 @@ impl DbRead<'_> {
         filter: &TranscriptSliceFilter,
     ) -> Result<Vec<(i64, String)>, StorageError> {
         if let Some(through_item_id) = &filter.through_item_id {
-            let target_seq: Option<i64> = {
-                let mut statement = self.raw().prepare_cached(
-                    "SELECT seq FROM transcript_items WHERE chat_id = ?1 AND item_id = ?2 LIMIT 1",
-                )?;
-
-                statement
-                    .query_row(params![chat_id.as_str(), through_item_id.as_str()], |row| {
-                        row.get(0)
-                    })
-                    .optional()?
-            };
-
-            let Some(seq) = target_seq else {
+            let Some(seq): Option<i64> = query_opt_scalar(
+                self.raw(),
+                "SELECT seq FROM transcript_items WHERE chat_id = ?1 AND item_id = ?2 LIMIT 1",
+                params![chat_id.as_str(), through_item_id.as_str()],
+            )?
+            else {
                 return Ok(Vec::new());
             };
 
-            let mut statement = self.raw().prepare_cached(
+            return query_seq_payload_rows(
+                self.raw(),
                 "SELECT seq, payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND seq <= ?2
                  ORDER BY seq ASC",
-            )?;
-
-            let mapped = statement.query_map(params![chat_id.as_str(), seq], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-
-            return mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
+                params![chat_id.as_str(), seq],
+            );
         }
 
         if let Some(max_turn) = filter.max_turn {
-            let mut statement = self.raw().prepare_cached(
+            return query_seq_payload_rows(
+                self.raw(),
                 "SELECT seq, payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND turn <= ?2
                  ORDER BY seq ASC",
-            )?;
-
-            let mapped = statement
-                .query_map(params![chat_id.as_str(), i64::from(max_turn)], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-
-            return mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
+                params![chat_id.as_str(), i64::from(max_turn)],
+            );
         }
 
-        let mut statement = self.raw().prepare_cached(
+        query_seq_payload_rows(
+            self.raw(),
             "SELECT seq, payload_json FROM transcript_items
              WHERE chat_id = ?1
              ORDER BY seq ASC",
-        )?;
-        let mapped =
-            statement.query_map([chat_id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        mapped
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+            [chat_id.as_str()],
+        )
     }
 }
 
@@ -602,7 +572,6 @@ impl DbWrite<'_> {
             for (offset, raw_item) in items.iter().enumerate() {
                 upsert_transcript_item_tx(tx.raw(), chat_id, start_seq + offset, raw_item)?;
             }
-
             Ok(())
         })
     }
@@ -613,17 +582,19 @@ impl DbWrite<'_> {
         items: &[TranscriptItem],
     ) -> Result<(), StorageError> {
         self.transaction(|tx| {
-            tx.raw()
-                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1")?
-                .execute([chat_id.as_str()])?;
+            exec_cached(
+                tx.raw(),
+                "DELETE FROM transcript_items WHERE chat_id = ?1",
+                [chat_id.as_str()],
+            )?;
+
             delete_search_docs_for_chat(tx.raw(), chat_id)?;
 
-            tx.raw()
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2",
-                )?
-                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT])?;
+            exec_cached(
+                tx.raw(),
+                "DELETE FROM transcript_media_refs WHERE chat_id = ?1 AND source_kind = ?2",
+                params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT],
+            )?;
 
             let mut insert_stmt = tx.raw().prepare_cached(
                 "INSERT INTO transcript_items (
@@ -657,9 +628,7 @@ impl DbWrite<'_> {
                 upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
             }
 
-            replace_recap_stats_for_chat(tx.raw(), chat_id, items)?;
-
-            Ok(())
+            replace_recap_stats_for_chat(tx.raw(), chat_id, items)
         })
     }
 
@@ -709,7 +678,8 @@ impl DbWrite<'_> {
         }
 
         self.transaction(|tx| {
-            let mut copy_items = tx.raw().prepare_cached(
+            let copied = exec_cached(
+                tx.raw(),
                 "INSERT INTO transcript_items (
                    chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
                  )
@@ -717,15 +687,15 @@ impl DbWrite<'_> {
                  FROM transcript_items
                  WHERE chat_id = ?2 AND seq <= ?3
                  ORDER BY seq ASC",
+                params![
+                    target_chat_id.as_str(),
+                    source_chat_id.as_str(),
+                    max_seq_inclusive,
+                ],
             )?;
 
-            let copied = copy_items.execute(params![
-                target_chat_id.as_str(),
-                source_chat_id.as_str(),
-                max_seq_inclusive
-            ])?;
-
-            let mut copy_refs = tx.raw().prepare_cached(
+            exec_cached(
+                tx.raw(),
                 "INSERT OR IGNORE INTO transcript_media_refs (
                    chat_id, source_kind, source_key, media_kind, media_id
                  )
@@ -734,14 +704,13 @@ impl DbWrite<'_> {
                  WHERE chat_id = ?2
                    AND source_kind = ?3
                    AND CAST(source_key AS INTEGER) <= ?4",
+                params![
+                    target_chat_id.as_str(),
+                    source_chat_id.as_str(),
+                    MEDIA_SOURCE_TRANSCRIPT,
+                    max_seq_inclusive,
+                ],
             )?;
-
-            copy_refs.execute(params![
-                target_chat_id.as_str(),
-                source_chat_id.as_str(),
-                MEDIA_SOURCE_TRANSCRIPT,
-                max_seq_inclusive
-            ])?;
 
             copy_search_docs_prefix(tx.raw(), source_chat_id, target_chat_id, max_seq_inclusive)?;
             copy_recap_stats_prefix(tx.raw(), source_chat_id, target_chat_id, max_seq_inclusive)?;

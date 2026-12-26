@@ -23,46 +23,20 @@ pub(crate) fn format_terminal(
     })?;
 
     let configure = || -> VtResult<()> {
-        VtError::from_code(unsafe {
-            ghostty_formatter_set(
-                formatter,
-                VtFormatterOption::EMIT,
-                (&emit as *const VtFormatterFormat::Type).cast(),
-            )
-        })?;
-
-        VtError::from_code(unsafe {
-            ghostty_formatter_set(
-                formatter,
-                VtFormatterOption::UNWRAP,
-                (&unwrap as *const bool).cast(),
-            )
-        })?;
-
-        VtError::from_code(unsafe {
-            ghostty_formatter_set(
-                formatter,
-                VtFormatterOption::TRIM,
-                (&trim as *const bool).cast(),
-            )
-        })?;
-
-        VtError::from_code(unsafe {
-            ghostty_formatter_set(
-                formatter,
-                VtFormatterOption::EXTRAS,
-                (&extras as *const VtFormatterExtras).cast(),
-            )
+        vt_set!(ghostty_formatter_set, formatter, {
+            VtFormatterOption::EMIT => &emit,
+            VtFormatterOption::UNWRAP => &unwrap,
+            VtFormatterOption::TRIM => &trim,
+            VtFormatterOption::EXTRAS => &extras,
         })?;
 
         if let Some(sel) = selection {
-            VtError::from_code(unsafe {
-                ghostty_formatter_set(
-                    formatter,
-                    VtFormatterOption::SELECTION,
-                    (sel as *const VtSelection).cast(),
-                )
-            })?;
+            vt_set!(
+                ghostty_formatter_set,
+                formatter,
+                VtFormatterOption::SELECTION,
+                sel
+            )?;
         }
 
         Ok(())

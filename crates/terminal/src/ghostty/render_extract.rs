@@ -1,30 +1,29 @@
-use std::os::raw::c_void;
 use std::sync::Arc;
 use std::{ptr, str};
 
 use libghostty_vt_sys::{
     Buffer as VtBuffer, Cell as VtCell, CellContentTag as VtCellContentTag, CellData as VtCellData,
     CellWide as VtCellWide, ColorRgb as VtColorRgb, CursorStyle as VtCursorStyle,
-    GridRef as VtGridRef, Point as VtPoint, PointCoordinate as VtPointCoordinate,
-    PointTag as VtPointTag, PointValue as VtPointValue, RenderState as VtRenderState,
-    RenderStateData as VtRenderStateData, RenderStateDirty as VtRenderStateDirty,
-    RenderStateOption as VtRenderStateOption, RenderStateRowCells as VtRenderStateRowCells,
-    RenderStateRowCellsData as VtRowCellsData, RenderStateRowData as VtRenderStateRowData,
-    RenderStateRowIterator as VtRenderStateRowIterator,
-    RenderStateRowOption as VtRenderStateRowOption, Result as VtResultCode, Row as VtRow,
-    Style as VtStyle, Terminal as VtTerminal, TerminalData as VtTerminalData,
-    ghostty_cell_get_multi, ghostty_render_state_free, ghostty_render_state_get,
+    PointTag as VtPointTag, RenderState as VtRenderState, RenderStateData as VtRenderStateData,
+    RenderStateDirty as VtRenderStateDirty, RenderStateOption as VtRenderStateOption,
+    RenderStateRowCells as VtRenderStateRowCells, RenderStateRowCellsData as VtRowCellsData,
+    RenderStateRowData as VtRenderStateRowData, RenderStateRowIterator as VtRenderStateRowIterator,
+    RenderStateRowOption as VtRenderStateRowOption, Row as VtRow, Style as VtStyle,
+    Terminal as VtTerminal, TerminalData as VtTerminalData, ghostty_cell_get_multi,
+    ghostty_render_state_free, ghostty_render_state_get, ghostty_render_state_get_multi,
     ghostty_render_state_new, ghostty_render_state_row_cells_free,
     ghostty_render_state_row_cells_get, ghostty_render_state_row_cells_get_multi,
     ghostty_render_state_row_cells_new, ghostty_render_state_row_cells_next,
     ghostty_render_state_row_get, ghostty_render_state_row_iterator_free,
     ghostty_render_state_row_iterator_new, ghostty_render_state_row_iterator_next,
     ghostty_render_state_row_set, ghostty_render_state_set, ghostty_render_state_update,
-    ghostty_terminal_get, ghostty_terminal_grid_ref,
+    ghostty_terminal_get,
 };
 
 use crate::ghostty::error::{VtError, VtResult};
-use crate::ghostty::grid_read::{decode_cell_into_row, read_row_hyperlinks, read_row_meta_flags};
+use crate::ghostty::grid_read::{
+    decode_cell_into_row, read_row_hyperlinks, read_row_meta_flags, terminal_grid_ref,
+};
 use crate::ghostty::types::{
     CellText, ColorsSnapshot, CursorShape, CursorSnapshot, RawPalette, Rgb, RowMeta, SnapshotRow,
     TerminalCell,
@@ -100,15 +99,12 @@ impl RenderStateReader {
         palette_epoch: u64,
     ) -> VtResult<(Vec<Arc<SnapshotRow>>, CursorSnapshot, ColorsSnapshot)> {
         VtError::from_code(unsafe { ghostty_render_state_update(self.render_state, terminal) })?;
-        let mut dirty: VtRenderStateDirty::Type = VtRenderStateDirty::FALSE;
 
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::DIRTY,
-                (&mut dirty as *mut VtRenderStateDirty::Type).cast(),
-            )
-        })?;
+        let dirty = vt_get!(
+            ghostty_render_state_get,
+            self.render_state,
+            VtRenderStateData::DIRTY => VtRenderStateDirty::Type
+        )?;
 
         let rows_usize = rows as usize;
         let force_full = self.cached_rows.len() != rows_usize
@@ -128,27 +124,21 @@ impl RenderStateReader {
             self.last_cols = cols;
             self.last_palette_epoch = palette_epoch;
 
-            VtError::from_code(unsafe {
-                ghostty_render_state_get(
-                    self.render_state,
-                    VtRenderStateData::ROW_ITERATOR,
-                    (&mut self.row_iter as *mut VtRenderStateRowIterator).cast(),
-                )
-            })?;
+            vt_get!(
+                ghostty_render_state_get,
+                self.render_state,
+                VtRenderStateData::ROW_ITERATOR,
+                &mut self.row_iter
+            )?;
 
-            let clean_flag = false;
             let mut y = 0usize;
 
             while unsafe { ghostty_render_state_row_iterator_next(self.row_iter) } {
-                let mut row_dirty = false;
-
-                VtError::from_code(unsafe {
-                    ghostty_render_state_row_get(
-                        self.row_iter,
-                        VtRenderStateRowData::DIRTY,
-                        (&mut row_dirty as *mut bool).cast(),
-                    )
-                })?;
+                let row_dirty = vt_get!(
+                    ghostty_render_state_row_get,
+                    self.row_iter,
+                    VtRenderStateRowData::DIRTY => bool
+                )?;
 
                 if (force_full || row_dirty) && y < rows_usize {
                     let row_snapshot =
@@ -157,27 +147,23 @@ impl RenderStateReader {
                 }
 
                 if row_dirty {
-                    VtError::from_code(unsafe {
-                        ghostty_render_state_row_set(
-                            self.row_iter,
-                            VtRenderStateRowOption::DIRTY,
-                            (&clean_flag as *const bool).cast(),
-                        )
-                    })?;
+                    vt_set!(
+                        ghostty_render_state_row_set,
+                        self.row_iter,
+                        VtRenderStateRowOption::DIRTY,
+                        &false
+                    )?;
                 }
 
                 y += 1;
             }
 
-            let clean_global = VtRenderStateDirty::FALSE;
-
-            VtError::from_code(unsafe {
-                ghostty_render_state_set(
-                    self.render_state,
-                    VtRenderStateOption::DIRTY,
-                    (&clean_global as *const VtRenderStateDirty::Type).cast(),
-                )
-            })?;
+            vt_set!(
+                ghostty_render_state_set,
+                self.render_state,
+                VtRenderStateOption::DIRTY,
+                &VtRenderStateDirty::FALSE
+            )?;
         }
 
         let cursor = self.read_cursor()?;
@@ -193,76 +179,39 @@ impl RenderStateReader {
         palette: &RawPalette,
         version: u64,
     ) -> VtResult<SnapshotRow> {
-        let mut raw_row: VtRow = 0;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_row_get(
-                self.row_iter,
-                VtRenderStateRowData::RAW,
-                (&mut raw_row as *mut VtRow).cast(),
-            )
-        })?;
+        let raw_row = vt_get!(
+            ghostty_render_state_row_get,
+            self.row_iter,
+            VtRenderStateRowData::RAW => VtRow
+        )?;
 
         let (wrapped, prompt_start, has_link, virtual_placeholder) = read_row_meta_flags(raw_row)?;
 
-        VtError::from_code(unsafe {
-            ghostty_render_state_row_get(
-                self.row_iter,
-                VtRenderStateRowData::CELLS,
-                (&mut self.row_cells as *mut VtRenderStateRowCells).cast(),
-            )
-        })?;
+        vt_get!(
+            ghostty_render_state_row_get,
+            self.row_iter,
+            VtRenderStateRowData::CELLS,
+            &mut self.row_cells
+        )?;
 
         let mut cells: Vec<TerminalCell> = Vec::with_capacity(cols as usize);
         let mut x = 0u16;
 
         while unsafe { ghostty_render_state_row_cells_next(self.row_cells) } {
-            let mut raw_cell: VtCell = 0;
-            let mut has_styling = false;
+            let (raw_cell, has_styling) = vt_get_multi!(
+                ghostty_render_state_row_cells_get_multi,
+                self.row_cells,
+                raw_cell: VtCell = VtRowCellsData::RAW,
+                has_styling: bool = VtRowCellsData::HAS_STYLING,
+            )?;
 
-            const RC_KEYS: [VtRowCellsData::Type; 2] =
-                [VtRowCellsData::RAW, VtRowCellsData::HAS_STYLING];
-
-            let mut rc_vals: [*mut c_void; 2] = [
-                (&mut raw_cell as *mut VtCell).cast(),
-                (&mut has_styling as *mut bool).cast(),
-            ];
-
-            VtError::from_code(unsafe {
-                ghostty_render_state_row_cells_get_multi(
-                    self.row_cells,
-                    RC_KEYS.len(),
-                    RC_KEYS.as_ptr(),
-                    rc_vals.as_mut_ptr(),
-                    ptr::null_mut(),
-                )
-            })?;
-
-            let mut tag: VtCellContentTag::Type = VtCellContentTag::CODEPOINT;
-            let mut wide_raw: VtCellWide::Type = VtCellWide::NARROW;
-            let mut cp: u32 = 0;
-
-            const CELL_KEYS: [VtCellData::Type; 3] = [
-                VtCellData::CONTENT_TAG,
-                VtCellData::WIDE,
-                VtCellData::CODEPOINT,
-            ];
-
-            let mut cell_vals: [*mut c_void; 3] = [
-                (&mut tag as *mut i32).cast(),
-                (&mut wide_raw as *mut i32).cast(),
-                (&mut cp as *mut u32).cast(),
-            ];
-
-            VtError::from_code(unsafe {
-                ghostty_cell_get_multi(
-                    raw_cell,
-                    CELL_KEYS.len(),
-                    CELL_KEYS.as_ptr(),
-                    cell_vals.as_mut_ptr(),
-                    ptr::null_mut(),
-                )
-            })?;
+            let (tag, wide_raw, cp) = vt_get_multi!(
+                ghostty_cell_get_multi,
+                raw_cell,
+                tag: VtCellContentTag::Type = VtCellData::CONTENT_TAG,
+                wide_raw: VtCellWide::Type = VtCellData::WIDE,
+                cp: u32 = VtCellData::CODEPOINT,
+            )?;
 
             let row_cells = self.row_cells;
 
@@ -276,28 +225,21 @@ impl RenderStateReader {
                 palette,
                 || read_cell_grapheme_utf8(row_cells),
                 || {
-                    let mut raw_style = VtStyle::default();
-
-                    (unsafe {
-                        ghostty_render_state_row_cells_get(
-                            row_cells,
-                            VtRowCellsData::STYLE,
-                            (&mut raw_style as *mut VtStyle).cast(),
-                        )
-                    } == VtResultCode::SUCCESS)
-                        .then_some(raw_style)
+                    vt_get!(
+                        ghostty_render_state_row_cells_get,
+                        row_cells,
+                        VtRowCellsData::STYLE => VtStyle
+                    )
+                    .ok()
                 },
                 |_bg_tag| {
-                    let mut bg = VtColorRgb::default();
-
-                    (unsafe {
-                        ghostty_render_state_row_cells_get(
-                            row_cells,
-                            VtRowCellsData::BG_COLOR,
-                            (&mut bg as *mut VtColorRgb).cast(),
-                        )
-                    } == VtResultCode::SUCCESS)
-                        .then(|| Rgb::from_vt(bg))
+                    vt_get!(
+                        ghostty_render_state_row_cells_get,
+                        row_cells,
+                        VtRowCellsData::BG_COLOR => VtColorRgb
+                    )
+                    .ok()
+                    .map(Rgb::from_vt)
                 },
                 &mut cells,
             );
@@ -306,25 +248,10 @@ impl RenderStateReader {
         }
 
         let hyperlinks = if has_link {
-            let point = VtPoint {
-                tag: VtPointTag::VIEWPORT,
-                value: VtPointValue {
-                    coordinate: VtPointCoordinate {
-                        x: 0,
-                        y: u32::from(viewport_y),
-                    },
-                },
-            };
-
-            let mut grid_ref = VtGridRef::default();
-
-            if unsafe { ghostty_terminal_grid_ref(terminal, point, &mut grid_ref) }
-                == VtResultCode::SUCCESS
-            {
-                read_row_hyperlinks(grid_ref, cols)
-            } else {
-                Vec::new()
-            }
+            terminal_grid_ref(terminal, VtPointTag::VIEWPORT, 0, u32::from(viewport_y)).map_or_else(
+                |_| Vec::new(),
+                |grid_ref| read_row_hyperlinks(grid_ref, cols),
+            )
         } else {
             Vec::new()
         };
@@ -342,41 +269,19 @@ impl RenderStateReader {
     }
 
     fn read_cursor(&self) -> VtResult<CursorSnapshot> {
-        let mut visible = false;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::CURSOR_VISIBLE,
-                (&mut visible as *mut bool).cast(),
-            )
-        })?;
-
-        let mut style: VtCursorStyle::Type = VtCursorStyle::BLOCK;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::CURSOR_VISUAL_STYLE,
-                (&mut style as *mut VtCursorStyle::Type).cast(),
-            )
-        })?;
+        let (visible, style, has_viewport) = vt_get_multi!(
+            ghostty_render_state_get_multi,
+            self.render_state,
+            visible: bool = VtRenderStateData::CURSOR_VISIBLE,
+            style: VtCursorStyle::Type = VtRenderStateData::CURSOR_VISUAL_STYLE,
+            has_viewport: bool = VtRenderStateData::CURSOR_VIEWPORT_HAS_VALUE,
+        )?;
 
         let shape = match style {
             VtCursorStyle::BAR => CursorShape::Bar,
             VtCursorStyle::UNDERLINE => CursorShape::Underline,
             _ => CursorShape::Block,
         };
-
-        let mut has_viewport = false;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::CURSOR_VIEWPORT_HAS_VALUE,
-                (&mut has_viewport as *mut bool).cast(),
-            )
-        })?;
 
         if !has_viewport {
             return Ok(CursorSnapshot {
@@ -388,24 +293,12 @@ impl RenderStateReader {
             });
         }
 
-        let mut col = 0u16;
-        let mut row = 0u16;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::CURSOR_VIEWPORT_X,
-                (&mut col as *mut u16).cast(),
-            )
-        })?;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::CURSOR_VIEWPORT_Y,
-                (&mut row as *mut u16).cast(),
-            )
-        })?;
+        let (col, row) = vt_get_multi!(
+            ghostty_render_state_get_multi,
+            self.render_state,
+            col: u16 = VtRenderStateData::CURSOR_VIEWPORT_X,
+            row: u16 = VtRenderStateData::CURSOR_VIEWPORT_Y,
+        )?;
 
         Ok(CursorSnapshot {
             col,
@@ -417,57 +310,38 @@ impl RenderStateReader {
     }
 
     fn read_colors(&self, terminal: VtTerminal) -> VtResult<ColorsSnapshot> {
-        let read = |data: VtRenderStateData::Type| -> VtResult<Rgb> {
-            let mut color = VtColorRgb::default();
-
-            VtError::from_code(unsafe {
-                ghostty_render_state_get(
-                    self.render_state,
-                    data,
-                    (&mut color as *mut VtColorRgb).cast(),
-                )
-            })?;
-
-            Ok(Rgb::from_vt(color))
-        };
-        let fg = read(VtRenderStateData::COLOR_FOREGROUND)?;
-
-        let bg = read(VtRenderStateData::COLOR_BACKGROUND)?;
-        let mut has_cursor = false;
-
-        VtError::from_code(unsafe {
-            ghostty_render_state_get(
-                self.render_state,
-                VtRenderStateData::COLOR_CURSOR_HAS_VALUE,
-                (&mut has_cursor as *mut bool).cast(),
-            )
-        })?;
+        let (fg_vt, bg_vt, has_cursor) = vt_get_multi!(
+            ghostty_render_state_get_multi,
+            self.render_state,
+            fg: VtColorRgb = VtRenderStateData::COLOR_FOREGROUND,
+            bg: VtColorRgb = VtRenderStateData::COLOR_BACKGROUND,
+            has_cursor: bool = VtRenderStateData::COLOR_CURSOR_HAS_VALUE,
+        )?;
 
         let cursor = if has_cursor {
-            Some(read(VtRenderStateData::COLOR_CURSOR)?)
+            Some(Rgb::from_vt(vt_get!(
+                ghostty_render_state_get,
+                self.render_state,
+                VtRenderStateData::COLOR_CURSOR => VtColorRgb
+            )?))
         } else {
             None
         };
 
         let read_term = |data: VtTerminalData::Type| -> VtResult<Option<Rgb>> {
-            let mut color = VtColorRgb::default();
-
-            match VtError::from_code(unsafe {
-                ghostty_terminal_get(terminal, data, (&mut color as *mut VtColorRgb).cast())
-            }) {
-                Ok(()) => Ok(Some(Rgb::from_vt(color))),
+            match vt_get!(ghostty_terminal_get, terminal, data => VtColorRgb) {
+                Ok(color) => Ok(Some(Rgb::from_vt(color))),
                 Err(VtError::NoValue) => Ok(None),
                 Err(error) => Err(error),
             }
         };
         let bg_effective = read_term(VtTerminalData::COLOR_BACKGROUND)?;
-
         let bg_default = read_term(VtTerminalData::COLOR_BACKGROUND_DEFAULT)?;
         let bg_override = bg_effective.filter(|color| Some(*color) != bg_default);
 
         Ok(ColorsSnapshot {
-            fg,
-            bg,
+            fg: Rgb::from_vt(fg_vt),
+            bg: Rgb::from_vt(bg_vt),
             cursor,
             bg_override,
         })
@@ -475,56 +349,40 @@ impl RenderStateReader {
 }
 
 fn read_cell_grapheme_utf8(row_cells: VtRenderStateRowCells) -> CellText {
-    let mut stack = [0u8; 22];
+    let read_into = |dst: &mut [u8]| -> (VtResult<()>, usize) {
+        let mut buf = VtBuffer {
+            ptr: dst.as_mut_ptr(),
+            cap: dst.len(),
+            len: 0,
+        };
 
-    let mut buf = VtBuffer {
-        ptr: stack.as_mut_ptr(),
-        cap: stack.len(),
-        len: 0,
-    };
-
-    let rc = unsafe {
-        ghostty_render_state_row_cells_get(
+        let res = vt_get!(
+            ghostty_render_state_row_cells_get,
             row_cells,
             VtRowCellsData::GRAPHEMES_UTF8,
-            (&mut buf as *mut VtBuffer).cast(),
-        )
+            &mut buf
+        );
+
+        (res, buf.len)
     };
 
-    match rc {
-        VtResultCode::SUCCESS => {
-            if buf.len == 0 {
-                CellText::default()
-            } else {
-                str::from_utf8(&stack[..buf.len])
-                    .map(CellText::from)
-                    .unwrap_or_default()
-            }
-        }
-        VtResultCode::OUT_OF_SPACE => {
-            let mut heap = vec![0u8; buf.len];
+    let mut stack = [0u8; 22];
 
-            let mut heap_buf = VtBuffer {
-                ptr: heap.as_mut_ptr(),
-                cap: heap.len(),
-                len: 0,
-            };
+    match read_into(&mut stack) {
+        (Ok(()), len) if len > 0 => str::from_utf8(&stack[..len])
+            .map(CellText::from)
+            .unwrap_or_default(),
+        (Err(VtError::OutOfSpace), needed) => {
+            let mut heap = vec![0u8; needed];
 
-            let rc2 = unsafe {
-                ghostty_render_state_row_cells_get(
-                    row_cells,
-                    VtRowCellsData::GRAPHEMES_UTF8,
-                    (&mut heap_buf as *mut VtBuffer).cast(),
-                )
-            };
-
-            if rc2 == VtResultCode::SUCCESS {
-                heap.truncate(heap_buf.len);
-                String::from_utf8(heap)
-                    .map(CellText::from)
-                    .unwrap_or_default()
-            } else {
-                CellText::default()
+            match read_into(&mut heap) {
+                (Ok(()), len) => {
+                    heap.truncate(len);
+                    String::from_utf8(heap)
+                        .map(CellText::from)
+                        .unwrap_or_default()
+                }
+                _ => CellText::default(),
             }
         }
         _ => CellText::default(),

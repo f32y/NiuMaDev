@@ -6,9 +6,12 @@ use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Result as SqliteResult, Row, params, params_from_iter};
+use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{RowCursor, UpdateBuilder, exec_cached, query_all, query_opt};
+use super::query_helpers::{
+    RowCursor, UpdateBuilder, exec_cached, exists_cached, query_all, query_collect, query_ids,
+    query_opt,
+};
 use super::search::delete_search_docs_for_chat;
 use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
@@ -99,46 +102,21 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
 
 impl DbRead<'_> {
     pub fn list_chats(&self, filter: &ChatListFilter) -> Result<Vec<ChatRecord>, StorageError> {
-        let mut clauses = Vec::new();
-        let mut values: Vec<SqlValue> = Vec::new();
-
-        if let Some(workspace_id) = &filter.workspace_id {
-            clauses.push("workspace_id = ?".to_string());
-            values.push(SqlValue::Text(workspace_id.as_str().to_string()));
+        let ws_clause = if filter.workspace_id.is_some() {
+            "workspace_id = ?1"
         } else if filter.include_bot_homes || filter.parent_chat_id.is_some() {
-            clauses.push(
-                "workspace_id IN (SELECT id FROM workspaces WHERE removed_at_ms IS NULL)"
-                    .to_string(),
-            );
+            "?1 IS NULL AND workspace_id IN (SELECT id FROM workspaces WHERE removed_at_ms IS NULL)"
         } else {
-            clauses.push(
-                "workspace_id IN (SELECT id FROM workspaces WHERE removed_at_ms IS NULL AND workspace_type = 'standard')"
-                    .to_string(),
-            );
-        }
-
-        if !filter.include_archived {
-            clauses.push("lifecycle = 'open'".to_string());
-        }
-        if let Some(chat_type) = filter.chat_type {
-            clauses.push("chat_kind = ?".to_string());
-            values.push(SqlValue::Text(chat_type.as_str().to_string()));
-        }
-        if let Some(parent_chat_id) = &filter.parent_chat_id {
-            clauses.push("parent_chat_id = ?".to_string());
-            values.push(SqlValue::Text(parent_chat_id.as_str().to_string()));
-        }
-
-        let where_clause = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", clauses.join(" AND "))
+            "?1 IS NULL AND workspace_id IN (SELECT id FROM workspaces WHERE removed_at_ms IS NULL AND workspace_type = 'standard')"
         };
 
         let sql = format!(
             "SELECT {CHAT_SELECT_COLUMNS}
              FROM chats
-             {where_clause}
+             WHERE {ws_clause}
+               AND (?2 != 0 OR lifecycle = 'open')
+               AND (?3 IS NULL OR chat_kind = ?3)
+               AND (?4 IS NULL OR parent_chat_id = ?4)
              ORDER BY
                CASE
                  WHEN lifecycle = 'open' THEN 0
@@ -150,30 +128,32 @@ impl DbRead<'_> {
                updated_at_ms DESC"
         );
 
-        let mut statement = self.raw().prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), map_chat_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
+        query_all(
+            self.raw(),
+            &sql,
+            params![
+                filter.workspace_id.as_deref(),
+                i64::from(filter.include_archived),
+                filter.chat_type.map(ChatType::as_str),
+                filter.parent_chat_id.as_deref(),
+            ],
+            map_chat_row,
+        )
     }
 
     pub(super) fn list_workspace_chat_ids(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, StorageError> {
-        query_all(
+        query_ids(
             self.raw(),
             "SELECT chat_id FROM chats WHERE workspace_id = ?1",
             [workspace_id.as_str()],
-            |row| Ok(ChatId::from(row.get::<_, String>(0)?)),
         )
     }
 
     pub fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {CHAT_SELECT_COLUMNS}
-             FROM chats
-             WHERE chat_id = ?1"
-        );
+        let sql = format!("SELECT {CHAT_SELECT_COLUMNS} FROM chats WHERE chat_id = ?1");
         query_opt(self.raw(), &sql, [chat_id.as_str()], map_chat_row)
     }
 
@@ -208,21 +188,19 @@ impl DbRead<'_> {
     pub fn list_deleted_tombstones(
         &self,
     ) -> Result<HashSet<(ProviderType, ExternalChatId)>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT provider_kind, external_chat_id FROM deleted_chats")?;
-
-        let rows = statement.query_map([], |row| {
-            let kind_raw: String = row.get(0)?;
-            let external_id: String = row.get(1)?;
-            Ok((
-                ProviderType::parse(&kind_raw).unwrap_or(ProviderType::Acp),
-                ExternalChatId::from(external_id),
-            ))
-        })?;
-
-        rows.collect::<Result<HashSet<_>, _>>()
-            .map_err(StorageError::from)
+        query_collect(
+            self.raw(),
+            "SELECT provider_kind, external_chat_id FROM deleted_chats",
+            [],
+            |row| {
+                let mut c = RowCursor::new(row);
+                let kind_raw = c.text()?;
+                Ok((
+                    ProviderType::parse(&kind_raw).unwrap_or(ProviderType::Acp),
+                    c.id()?,
+                ))
+            },
+        )
     }
 
     pub fn is_chat_deleted(
@@ -230,30 +208,25 @@ impl DbRead<'_> {
         provider_kind: ProviderType,
         external_chat_id: &ExternalChatId,
     ) -> Result<bool, StorageError> {
-        let found: Option<i64> = query_opt(
+        exists_cached(
             self.raw(),
             "SELECT 1 FROM deleted_chats
              WHERE provider_kind = ?1 AND external_chat_id = ?2
              LIMIT 1",
             params![provider_kind.as_str(), external_chat_id.as_str()],
-            |row| row.get(0),
-        )?;
-
-        Ok(found == Some(1))
+        )
     }
 }
 
 impl DbWrite<'_> {
     pub fn upsert_chat(&mut self, record: &ChatRecord) -> Result<(), StorageError> {
-        let plan_json = if record.plan.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&record.plan)?)
-        };
-
+        let plan_json = (!record.plan.is_empty())
+            .then(|| serde_json::to_string(&record.plan))
+            .transpose()?;
         let backend_meta_json = serde_json::to_string(&record.backend_meta)?;
 
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "INSERT INTO chats (
                chat_id, workspace_id, provider_id, provider_kind,
                external_chat_id, cwd, title, custom_title, lifecycle, hibernated, pinned,
@@ -292,38 +265,37 @@ impl DbWrite<'_> {
                updated_at_ms = excluded.updated_at_ms,
                last_activity_at_ms = excluded.last_activity_at_ms,
                archived_at_ms = excluded.archived_at_ms",
+            params![
+                record.chat_id.as_str(),
+                record.workspace_id.as_str(),
+                record.provider_id.as_deref(),
+                record.provider_type.as_str(),
+                record.external_chat_id.as_str(),
+                record.cwd,
+                record.title,
+                record.custom_title.as_deref(),
+                record.lifecycle.as_str(),
+                i64::from(record.hibernated),
+                i64::from(record.pinned),
+                record.chat_type.as_str(),
+                record.parent_chat_id.as_deref(),
+                record.forked_from_turn.map(i64::from),
+                record.forked_from_item_id.as_deref(),
+                record.pending_handoff_text.as_deref(),
+                record.tab_order,
+                record.last_mode_id.as_deref(),
+                record.last_model_id.as_deref(),
+                record.last_thought_level.as_deref(),
+                record.usage.map(|usage| u64_to_i64(usage.used_tokens)),
+                record.usage.map(|usage| u64_to_i64(usage.window_tokens)),
+                plan_json.as_deref(),
+                backend_meta_json,
+                u64_to_i64(record.created_at_ms),
+                u64_to_i64(record.updated_at_ms),
+                record.last_activity_at_ms.map(u64_to_i64),
+                record.archived_at_ms.map(u64_to_i64),
+            ],
         )?;
-
-        statement.execute(params![
-            record.chat_id.as_str(),
-            record.workspace_id.as_str(),
-            record.provider_id.as_deref(),
-            record.provider_type.as_str(),
-            record.external_chat_id.as_str(),
-            record.cwd,
-            record.title,
-            record.custom_title.as_deref(),
-            record.lifecycle.as_str(),
-            i64::from(record.hibernated),
-            i64::from(record.pinned),
-            record.chat_type.as_str(),
-            record.parent_chat_id.as_deref(),
-            record.forked_from_turn.map(i64::from),
-            record.forked_from_item_id.as_deref(),
-            record.pending_handoff_text.as_deref(),
-            record.tab_order,
-            record.last_mode_id.as_deref(),
-            record.last_model_id.as_deref(),
-            record.last_thought_level.as_deref(),
-            record.usage.map(|usage| u64_to_i64(usage.used_tokens)),
-            record.usage.map(|usage| u64_to_i64(usage.window_tokens)),
-            plan_json.as_deref(),
-            backend_meta_json,
-            u64_to_i64(record.created_at_ms),
-            u64_to_i64(record.updated_at_ms),
-            record.last_activity_at_ms.map(u64_to_i64),
-            record.archived_at_ms.map(u64_to_i64),
-        ])?;
 
         Ok(())
     }
@@ -398,11 +370,8 @@ impl DbWrite<'_> {
             builder.set("plan_json", plan_json);
         }
 
-        if let Some(v) = &patch.backend_meta {
-            builder.set_text("backend_meta_json", serde_json::to_string(v)?);
-        }
-
         builder
+            .set_opt_json("backend_meta_json", patch.backend_meta.as_ref())?
             .set_opt_u64("updated_at_ms", patch.updated_at_ms)
             .patch_u64("last_activity_at_ms", patch.last_activity_at_ms)
             .patch_u64("archived_at_ms", patch.archived_at_ms);
@@ -556,23 +525,28 @@ impl DbWrite<'_> {
 
         self.transaction(|tx| {
             if let Some(provider_kind) = provider_kind {
-                let mut tombstone = tx.raw().prepare_cached(UPSERT_TOMBSTONE_SQL)?;
-
-                tombstone.execute(params![
-                    provider_kind.as_str(),
-                    external_chat_id,
-                    chat_id.as_str(),
-                    u64_to_i64(deleted_at_ms),
-                ])?;
+                exec_cached(
+                    tx.raw(),
+                    UPSERT_TOMBSTONE_SQL,
+                    params![
+                        provider_kind.as_str(),
+                        external_chat_id,
+                        chat_id.as_str(),
+                        u64_to_i64(deleted_at_ms),
+                    ],
+                )?;
             }
 
             // Delete search docs before deleting the chat row because SQLite
             // ON DELETE CASCADE does not invoke AFTER DELETE triggers on child tables.
             delete_search_docs_for_chat(tx.raw(), chat_id)?;
-            let mut delete_stmt = tx
-                .raw()
-                .prepare_cached("DELETE FROM chats WHERE chat_id = ?1")?;
-            let changes = delete_stmt.execute([chat_id.as_str()])?;
+
+            let changes = exec_cached(
+                tx.raw(),
+                "DELETE FROM chats WHERE chat_id = ?1",
+                [chat_id.as_str()],
+            )?;
+
             Ok(changes > 0 || provider_kind.is_some())
         })
     }

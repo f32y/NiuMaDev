@@ -16,7 +16,12 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
+use crate::common::duplex::{await_reply, register_waiter, str_field, str_path};
+
 const TEST_COOKIE: &str = "dsh-auth-test=secret-token-42";
+
+const HTTP_401: &str =
+    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 enum FakeWsOutbound {
     Text(String),
@@ -25,6 +30,7 @@ enum FakeWsOutbound {
     DropConnection,
 }
 
+#[derive(Default)]
 pub(super) struct FakeDshServerInstance {
     ws_tx: Mutex<Option<mpsc::UnboundedSender<FakeWsOutbound>>>,
     pub(super) events_stream_id: Mutex<Option<String>>,
@@ -34,51 +40,40 @@ pub(super) struct FakeDshServerInstance {
 }
 
 impl FakeDshServerInstance {
-    pub(super) fn send_mux_item(&self, stream_id: &str, value: Value) {
+    fn send_ws(&self, msg: FakeWsOutbound) {
         if let Some(tx) = self.ws_tx.lock().as_ref() {
-            let line = json!({
-                "type": "item",
-                "streamId": stream_id,
-                "value": value,
-            })
-            .to_string();
-            let _ = tx.send(FakeWsOutbound::Text(line));
+            let _ = tx.send(msg);
         }
+    }
+
+    pub(super) fn send_mux_item(&self, stream_id: &str, value: Value) {
+        let line = json!({ "type": "item", "streamId": stream_id, "value": value }).to_string();
+        self.send_ws(FakeWsOutbound::Text(line));
     }
 
     fn send_mux_fragmented_item(&self, stream_id: &str, value: Value) {
-        if let Some(tx) = self.ws_tx.lock().as_ref() {
-            let full = json!({
-                "type": "item",
-                "streamId": stream_id,
-                "value": value,
-            })
-            .to_string();
-            let bytes = full.into_bytes();
-            let mid = bytes.len() / 2;
-            let first = bytes[..mid].to_vec();
-            let second = bytes[mid..].to_vec();
-
-            let _ = tx.send(FakeWsOutbound::FragmentedText(first, second));
-        }
+        let bytes = json!({ "type": "item", "streamId": stream_id, "value": value })
+            .to_string()
+            .into_bytes();
+        let mid = bytes.len() / 2;
+        self.send_ws(FakeWsOutbound::FragmentedText(
+            bytes[..mid].to_vec(),
+            bytes[mid..].to_vec(),
+        ));
     }
 
     fn send_mux_error(&self, stream_id: &str, code: &str, message: &str) {
-        if let Some(tx) = self.ws_tx.lock().as_ref() {
-            let line = json!({
-                "type": "error",
-                "streamId": stream_id,
-                "error": { "code": code, "message": message },
-            })
-            .to_string();
-            let _ = tx.send(FakeWsOutbound::Text(line));
-        }
+        let line = json!({
+            "type": "error",
+            "streamId": stream_id,
+            "error": { "code": code, "message": message },
+        })
+        .to_string();
+        self.send_ws(FakeWsOutbound::Text(line));
     }
 
     pub(super) fn send_ping(&self, data: Vec<u8>) {
-        if let Some(tx) = self.ws_tx.lock().as_ref() {
-            let _ = tx.send(FakeWsOutbound::Ping(data));
-        }
+        self.send_ws(FakeWsOutbound::Ping(data));
     }
 
     fn send_follow_event(
@@ -139,12 +134,11 @@ impl FakeDshServerInstance {
     }
 
     fn crash_ws(&self) {
-        if let Some(tx) = self.ws_tx.lock().as_ref() {
-            let _ = tx.send(FakeWsOutbound::DropConnection);
-        }
+        self.send_ws(FakeWsOutbound::DropConnection);
     }
 }
 
+#[derive(Default)]
 pub(super) struct FakeDshState {
     pub(super) connect_delay: Duration,
     pub(super) spawn_count: AtomicUsize,
@@ -171,24 +165,9 @@ impl FakeDshState {
     pub(super) fn new(connect_delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             connect_delay,
-            spawn_count: AtomicUsize::new(0),
-            auth_exchanges: AtomicUsize::new(0),
-            ws_connections: AtomicUsize::new(0),
-            pong_count: AtomicUsize::new(0),
             next_session_num: AtomicUsize::new(1),
             next_turn_num: AtomicUsize::new(1),
-            cancelled_streams: Mutex::new(Vec::new()),
-            cancelled_sessions: Mutex::new(Vec::new()),
-            executed_commands: Mutex::new(Vec::new()),
-            rename_requests: Mutex::new(Vec::new()),
-            snapshot_titles: Mutex::new(HashMap::new()),
-            reject_next_model: Mutex::new(None),
-            waterfall_results: Mutex::new(HashMap::new()),
-            waterfall_waiters: Mutex::new(HashMap::new()),
-            turn_cancel_waiters: Mutex::new(HashMap::new()),
-            sessions: Mutex::new(Vec::new()),
-            instances: Mutex::new(Vec::new()),
-            captured_configs: Mutex::new(Vec::new()),
+            ..Self::default()
         })
     }
 
@@ -226,23 +205,13 @@ impl DshServerConnector for FakeDshConnector {
                 .local_addr()
                 .map_err(|err| ChatError::internal(format!("local_addr: {err}")))?;
 
-            let instance = Arc::new(FakeDshServerInstance {
-                ws_tx: Mutex::new(None),
-                events_stream_id: Mutex::new(None),
-                control_stream_id: Mutex::new(None),
-                follow_streams: Mutex::new(HashMap::new()),
-                accept_task: Mutex::new(None),
-            });
+            let instance = Arc::new(FakeDshServerInstance::default());
             state.instances.lock().push(Arc::clone(&instance));
             let accept_state = Arc::clone(&state);
             let accept_inst = Arc::clone(&instance);
 
             let accept_handle = tokio::spawn(async move {
-                loop {
-                    let Ok((stream, _)) = listener.accept().await else {
-                        break;
-                    };
-
+                while let Ok((stream, _)) = listener.accept().await {
                     let st = Arc::clone(&accept_state);
                     let inst = Arc::clone(&accept_inst);
                     tokio::spawn(async move {
@@ -263,6 +232,18 @@ impl DshServerConnector for FakeDshConnector {
     }
 }
 
+fn dsh_ok(value: Value) -> Value {
+    json!({ "ok": true, "value": value })
+}
+
+fn dsh_err(code: &str, message: impl Into<String>) -> Value {
+    json!({ "ok": false, "error": { "code": code, "message": message.into() } })
+}
+
+async fn write_and_flush(stream: &mut TcpStream, data: &[u8]) -> bool {
+    stream.write_all(data).await.is_ok() && stream.flush().await.is_ok()
+}
+
 async fn handle_fake_http_connection(
     stream: TcpStream,
     state: Arc<FakeDshState>,
@@ -281,8 +262,7 @@ async fn handle_fake_http_connection(
         return;
     }
 
-    let method = parts[0].to_string();
-    let path = parts[1].to_string();
+    let (method, path) = (parts[0].to_string(), parts[1].to_string());
     let mut headers = HashMap::<String, String>::new();
 
     loop {
@@ -312,20 +292,18 @@ async fn handle_fake_http_connection(
              Content-Length: 0\r\n\
              Connection: close\r\n\r\n"
         );
-        let _ = reader.get_mut().write_all(resp.as_bytes()).await;
-        let _ = reader.get_mut().flush().await;
+        write_and_flush(reader.get_mut(), resp.as_bytes()).await;
 
         return;
     }
 
+    let authed = headers.get("cookie").map(String::as_str) == Some(TEST_COOKIE);
+
     if method == "GET" && path == "/api/remote.mux" {
-        if headers.get("cookie").map(String::as_str) != Some(TEST_COOKIE) {
-            let resp =
-                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+        if !authed {
+            let _ = reader.get_mut().write_all(HTTP_401.as_bytes()).await;
             return;
         }
-
         let Some(ws_key) = headers.get("sec-websocket-key").cloned() else {
             return;
         };
@@ -339,16 +317,10 @@ async fn handle_fake_http_connection(
              Sec-WebSocket-Accept: {accept}\r\n\r\n"
         );
 
-        if reader
-            .get_mut()
-            .write_all(upgrade.as_bytes())
-            .await
-            .is_err()
-        {
+        if !write_and_flush(reader.get_mut(), upgrade.as_bytes()).await {
             return;
         }
 
-        let _ = reader.get_mut().flush().await;
         state.ws_connections.fetch_add(1, Ordering::SeqCst);
         handle_fake_ws_mux(reader, state, instance).await;
 
@@ -358,10 +330,8 @@ async fn handle_fake_http_connection(
     if method == "POST"
         && let Some(endpoint) = path.strip_prefix("/api/")
     {
-        if headers.get("cookie").map(String::as_str) != Some(TEST_COOKIE) {
-            let resp =
-                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+        if !authed {
+            let _ = reader.get_mut().write_all(HTTP_401.as_bytes()).await;
             return;
         }
 
@@ -378,15 +348,9 @@ async fn handle_fake_http_connection(
             return;
         };
 
-        let rpc_id = req_json
-            .get("rpcId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-
+        let rpc_id = str_field(&req_json, "rpcId");
         let payload = req_json.get("payload").cloned().unwrap_or(Value::Null);
         let args = payload.get("args").cloned().unwrap_or(Value::Null);
-
         let result_json = handle_fake_unary_rpc(endpoint, &payload, &args, &state, &instance).await;
 
         let response_body = json!({
@@ -397,27 +361,21 @@ async fn handle_fake_http_connection(
         .to_string();
 
         // Use chunked transfer encoding on session/modelCatalog to verify chunked HTTP decoding.
-        if endpoint == "session/modelCatalog" {
-            let body_bytes = response_body.as_bytes();
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-            let chunk_header = format!("{:x}\r\n", body_bytes.len());
-            let _ = reader.get_mut().write_all(head.as_bytes()).await;
-            let _ = reader.get_mut().write_all(chunk_header.as_bytes()).await;
-            let _ = reader.get_mut().write_all(body_bytes).await;
-            let _ = reader.get_mut().write_all(b"\r\n0\r\n\r\n").await;
-            let _ = reader.get_mut().flush().await;
-        } else {
-            let http = format!(
-                "HTTP/1.1 200 OK\r\n\
-                 Content-Type: application/json\r\n\
-                 Content-Length: {}\r\n\
-                 Connection: close\r\n\r\n{}",
+        let http = if endpoint == "session/modelCatalog" {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
                 response_body.len(),
                 response_body
-            );
-            let _ = reader.get_mut().write_all(http.as_bytes()).await;
-            let _ = reader.get_mut().flush().await;
-        }
+            )
+        } else {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            )
+        };
+
+        write_and_flush(reader.get_mut(), http.as_bytes()).await;
     }
 }
 
@@ -429,65 +387,53 @@ async fn handle_fake_unary_rpc(
     instance: &Arc<FakeDshServerInstance>,
 ) -> Value {
     match endpoint {
-        "session/modelCatalog" => json!({
-            "ok": true,
-            "value": {
-                "default": {
-                    "provider": "deepseek-official",
-                    "model": "deepseek-reasoner",
-                    "reasoningEffort": "medium"
-                },
-                "routableProviders": ["deepseek-official"],
-                "groups": [{
-                    "id": "deepseek-official",
-                    "name": "DeepSeek",
-                    "models": [
-                        {
-                            "id": "deepseek-reasoner",
-                            "name": "DeepSeek Reasoner",
-                            "description": "Primary reasoning model",
-                            "reasoning": {
-                                "defaultEffort": "medium",
-                                "efforts": [
-                                    { "id": "low", "name": "Low" },
-                                    { "id": "medium", "name": "Medium" },
-                                    { "id": "high", "name": "High" }
-                                ]
-                            }
-                        },
-                        {
-                            "id": "deepseek-chat",
-                            "name": "DeepSeek Chat",
-                            "description": "Fast general model"
+        "session/modelCatalog" => dsh_ok(json!({
+            "default": {
+                "provider": "deepseek-official",
+                "model": "deepseek-reasoner",
+                "reasoningEffort": "medium"
+            },
+            "routableProviders": ["deepseek-official"],
+            "groups": [{
+                "id": "deepseek-official",
+                "name": "DeepSeek",
+                "models": [
+                    {
+                        "id": "deepseek-reasoner",
+                        "name": "DeepSeek Reasoner",
+                        "description": "Primary reasoning model",
+                        "reasoning": {
+                            "defaultEffort": "medium",
+                            "efforts": [
+                                { "id": "low", "name": "Low" },
+                                { "id": "medium", "name": "Medium" },
+                                { "id": "high", "name": "High" }
+                            ]
                         }
-                    ]
-                }],
-                "failures": []
-            }
-        }),
-        "permissionPresets/catalog" => json!({
-            "ok": true,
-            "value": {
-                "defaultPreset": "workspace-write",
-                "options": [
-                    { "value": "read-only", "name": "read-only" },
-                    { "value": "workspace-write", "name": "workspace-write" },
-                    { "value": "danger-full-access", "name": "danger-full-access" },
-                    { "value": "auto", "name": "auto" }
-                ],
-                "defaultOptions": []
-            }
-        }),
+                    },
+                    {
+                        "id": "deepseek-chat",
+                        "name": "DeepSeek Chat",
+                        "description": "Fast general model"
+                    }
+                ]
+            }],
+            "failures": []
+        })),
+        "permissionPresets/catalog" => dsh_ok(json!({
+            "defaultPreset": "workspace-write",
+            "options": [
+                { "value": "read-only", "name": "read-only" },
+                { "value": "workspace-write", "name": "workspace-write" },
+                { "value": "danger-full-access", "name": "danger-full-access" },
+                { "value": "auto", "name": "auto" }
+            ],
+            "defaultOptions": []
+        })),
         "session/create" => {
             let num = state.next_session_num.fetch_add(1, Ordering::SeqCst);
             let sid = format!("dsh-sess-{num}");
-
-            let cwd = args
-                .get("request")
-                .and_then(|r| r.get("cwd"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let cwd = str_path(args, &["request", "cwd"]).to_string();
 
             state.sessions.lock().push(json!({
                 "sessionId": sid,
@@ -501,18 +447,11 @@ async fn handle_fake_unary_rpc(
                 }
             }));
 
-            json!({
-                "ok": true,
-                "value": { "sessionId": sid }
-            })
+            dsh_ok(json!({ "sessionId": sid }))
         }
         "session/fork" => {
             let num = state.next_session_num.fetch_add(1, Ordering::SeqCst);
-            let sid = format!("dsh-fork-{num}");
-            json!({
-                "ok": true,
-                "value": { "sessionId": sid }
-            })
+            dsh_ok(json!({ "sessionId": format!("dsh-fork-{num}") }))
         }
         "session/list" => {
             let mut items = state.sessions.lock().clone();
@@ -526,61 +465,27 @@ async fn handle_fake_unary_rpc(
                 "blank": false
             }));
 
-            json!({
-                "ok": true,
-                "value": { "items": items }
-            })
+            dsh_ok(json!({ "items": items }))
         }
-        "commands/list" => json!({
-            "ok": true,
-            "value": [
-                { "name": "compact", "description": "Compact conversation history" },
-                { "name": "status", "description": "Show session status" }
-            ]
-        }),
+        "commands/list" => dsh_ok(json!([
+            { "name": "compact", "description": "Compact conversation history" },
+            { "name": "status", "description": "Show session status" }
+        ])),
         "skills/list" => {
-            let has_nested_session = args
-                .get("request")
-                .and_then(|req| req.get("sessionId"))
-                .and_then(Value::as_str)
-                .is_some_and(|val| !val.is_empty());
-
-            if has_nested_session {
-                json!({
-                    "ok": true,
-                    "value": {
-                        "items": [
-                            {
-                                "name": "review-skill",
-                                "description": "Review workspace changes"
-                            }
-                        ]
-                    }
-                })
+            if !str_path(args, &["request", "sessionId"]).is_empty() {
+                dsh_ok(json!({
+                    "items": [{ "name": "review-skill", "description": "Review workspace changes" }]
+                }))
             } else {
-                json!({
-                    "ok": false,
-                    "error": {
-                        "code": "INVALID_REQUEST",
-                        "message": "Missing request.sessionId"
-                    }
-                })
+                dsh_err("INVALID_REQUEST", "Missing request.sessionId")
             }
         }
         "commands/execute" => {
-            let line = args
-                .get("line")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            state.executed_commands.lock().push(line);
-
-            json!({
-                "ok": true,
-                "value": {
-                    "result": { "kind": "info", "text": "ok" }
-                }
-            })
+            state
+                .executed_commands
+                .lock()
+                .push(str_field(args, "line").to_string());
+            dsh_ok(json!({ "result": { "kind": "info", "text": "ok" } }))
         }
         "session/selectModel" => {
             let req = args.get("request").cloned().unwrap_or(Value::Null);
@@ -594,86 +499,42 @@ async fn handle_fake_unary_rpc(
                 .unwrap_or("deepseek-reasoner");
             let effort = req.get("reasoningEffort").and_then(Value::as_str);
 
-            let reject = state.reject_next_model.lock().clone();
-
-            if reject.as_deref() == Some(model) {
+            if state.reject_next_model.lock().as_deref() == Some(model) {
                 *state.reject_next_model.lock() = None;
-
-                return json!({
-                    "ok": false,
-                    "error": {
-                        "code": "gateway/invalid-request",
-                        "message": format!("Rejected model '{model}'")
-                    }
-                });
+                return dsh_err(
+                    "gateway/invalid-request",
+                    format!("Rejected model '{model}'"),
+                );
             }
 
-            json!({
-                "ok": true,
-                "value": {
-                    "selected": {
-                        "provider": provider,
-                        "model": model,
-                        "reasoningEffort": effort,
-                    }
-                }
-            })
+            dsh_ok(json!({
+                "selected": { "provider": provider, "model": model, "reasoningEffort": effort }
+            }))
         }
         "session/rename" => {
-            let req = args.get("request").cloned().unwrap_or(Value::Null);
-
-            let sid = req
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-
-            let title = req
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let sid = str_path(args, &["request", "sessionId"]).to_string();
+            let title = str_path(args, &["request", "title"]).to_string();
             state.rename_requests.lock().push((sid, title));
-
-            json!({
-                "ok": true,
-                "value": { "accepted": true }
-            })
+            dsh_ok(json!({ "accepted": true }))
         }
         "session/cancel" => {
-            let sid = args
-                .get("request")
-                .and_then(|r| r.get("sessionId"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let sid = str_path(args, &["request", "sessionId"]).to_string();
             state.cancelled_sessions.lock().push(sid.clone());
-
             if let Some(waiter) = state.turn_cancel_waiters.lock().remove(&sid) {
                 let _ = waiter.send(());
             }
-
-            json!({
-                "ok": true,
-                "value": { "accepted": true }
-            })
+            dsh_ok(json!({ "accepted": true }))
         }
         "session/prompt" => {
             let req = args.get("request").cloned().unwrap_or(Value::Null);
-
-            let sid = req
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let sid = str_field(&req, "sessionId").to_string();
 
             let prompt_text = req
                 .get("content")
                 .and_then(Value::as_array)
                 .and_then(|arr| arr.first())
-                .and_then(|part| part.get("text"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
+                .map(|part| str_field(part, "text"))
+                .unwrap_or_default()
                 .to_string();
 
             let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -688,18 +549,10 @@ async fn handle_fake_unary_rpc(
                 run_fake_dsh_turn(inst, st, sid, turn_num, prompt_text, cancel_rx).await;
             });
 
-            json!({
-                "ok": true,
-                "value": { "accepted": true }
-            })
+            dsh_ok(json!({ "accepted": true }))
         }
         "$events/result" => {
-            let event_id = payload
-                .get("eventId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-
+            let event_id = str_field(payload, "eventId").to_string();
             let outcome = payload.get("outcome").cloned().unwrap_or(Value::Null);
             state
                 .waterfall_results
@@ -710,19 +563,35 @@ async fn handle_fake_unary_rpc(
                 let _ = tx.send(outcome);
             }
 
-            json!({
-                "ok": true,
-                "value": {}
-            })
+            dsh_ok(json!({}))
         }
-        other => json!({
-            "ok": false,
-            "error": {
-                "code": "gateway/not-found",
-                "message": format!("Unknown endpoint '{other}'")
-            }
-        }),
+        other => dsh_err("gateway/not-found", format!("Unknown endpoint '{other}'")),
     }
+}
+
+async fn send_waterfall_and_wait(
+    instance: &FakeDshServerInstance,
+    state: &FakeDshState,
+    events_id: &str,
+    event: &str,
+    event_id: &str,
+    session_id: &str,
+    request: Value,
+) -> Value {
+    let rx = register_waiter(&state.waterfall_waiters, event_id.to_string());
+
+    instance.send_mux_item(
+        events_id,
+        json!({
+            "type": "waterfall",
+            "event": event,
+            "eventId": event_id,
+            "agentId": session_id,
+            "request": request,
+        }),
+    );
+
+    await_reply(rx, event_id).await
 }
 
 async fn run_fake_dsh_turn(
@@ -747,7 +616,6 @@ async fn run_fake_dsh_turn(
 
     match prompt_text.as_str() {
         "run_full_turn" => {
-            // Exercise WS Ping -> Pong + fragmented text frame + delta deduplication.
             instance.send_ping(b"ping-dsh".to_vec());
             let msg_seq = turn_num * 100 + 10;
 
@@ -926,70 +794,47 @@ async fn run_fake_dsh_turn(
                 .clone()
                 .expect("events stream id");
 
-            // 1. Approval waterfall request
-            let (tx1, rx1) = oneshot::channel();
-            state
-                .waterfall_waiters
-                .lock()
-                .insert("wf-approve-1".to_string(), tx1);
-
-            instance.send_mux_item(
+            let outcome1 = send_waterfall_and_wait(
+                &instance,
+                &state,
                 &events_id,
+                "approval/request",
+                "wf-approve-1",
+                &session_id,
                 json!({
-                    "type": "waterfall",
-                    "event": "approval/request",
-                    "eventId": "wf-approve-1",
-                    "agentId": session_id,
-                    "request": {
-                        "toolName": "bash",
-                        "callId": "call-wf-1",
-                        "displayReason": { "en": "Run cleanup command" }
-                    }
+                    "toolName": "bash",
+                    "callId": "call-wf-1",
+                    "displayReason": { "en": "Run cleanup command" }
                 }),
-            );
+            )
+            .await;
 
-            let outcome1 = timeout(Duration::from_secs(5), rx1)
-                .await
-                .expect("approval reply timeout")
-                .expect("approval channel");
             assert_eq!(
                 outcome1,
                 json!({ "kind": "result", "value": "allowed-once" })
             );
 
-            // 2. User question waterfall request (plan review)
-            let (tx2, rx2) = oneshot::channel();
-            state
-                .waterfall_waiters
-                .lock()
-                .insert("wf-ask-1".to_string(), tx2);
-
-            instance.send_mux_item(
+            let outcome2 = send_waterfall_and_wait(
+                &instance,
+                &state,
                 &events_id,
+                "user-questions/request",
+                "wf-ask-1",
+                &session_id,
                 json!({
-                    "type": "waterfall",
-                    "event": "user-questions/request",
-                    "eventId": "wf-ask-1",
-                    "agentId": session_id,
-                    "request": {
-                        "questions": [{
-                            "id": "plan_choice",
-                            "question": "Approve implementation plan?",
-                            "detail": "Step 1: Add transport\nStep 2: Add tests",
-                            "intent": { "kind": "plan-review", "approve": "Approve" },
-                            "options": [
-                                { "label": "Approve", "description": "Proceed" },
-                                { "label": "Revise", "description": "Edit plan" }
-                            ]
-                        }]
-                    }
+                    "questions": [{
+                        "id": "plan_choice",
+                        "question": "Approve implementation plan?",
+                        "detail": "Step 1: Add transport\nStep 2: Add tests",
+                        "intent": { "kind": "plan-review", "approve": "Approve" },
+                        "options": [
+                            { "label": "Approve", "description": "Proceed" },
+                            { "label": "Revise", "description": "Edit plan" }
+                        ]
+                    }]
                 }),
-            );
-
-            let outcome2 = timeout(Duration::from_secs(5), rx2)
-                .await
-                .expect("question reply timeout")
-                .expect("question channel");
+            )
+            .await;
 
             assert_eq!(
                 outcome2,
@@ -999,7 +844,7 @@ async fn run_fake_dsh_turn(
                 })
             );
 
-            // 3. Waterfall request cancelled by server before user replies.
+            // Waterfall request cancelled by server before user replies.
             instance.send_mux_item(
                 &events_id,
                 json!({
@@ -1047,17 +892,15 @@ async fn run_fake_dsh_turn(
                 json!({ "kind": if cancelled { "interrupted" } else { "completed" } }),
             );
         }
-        "auth_fail" => {
-            instance.send_turn_end(
-                &follow_id,
-                turn_num,
-                1040,
-                json!({
-                    "kind": "error",
-                    "error": { "message": "Unauthorized: invalid DEEPSEEK_API_KEY" }
-                }),
-            );
-        }
+        "auth_fail" => instance.send_turn_end(
+            &follow_id,
+            turn_num,
+            1040,
+            json!({
+                "kind": "error",
+                "error": { "message": "Unauthorized: invalid DEEPSEEK_API_KEY" }
+            }),
+        ),
         other => {
             sleep(Duration::from_millis(10)).await;
             let att_id = format!("att-{turn_num}");
@@ -1081,48 +924,39 @@ async fn handle_fake_ws_mux(
     state: Arc<FakeDshState>,
     instance: Arc<FakeDshServerInstance>,
 ) {
-    let stream = reader.into_inner();
-    let (read_half, mut write_half) = stream.into_split();
+    let (read_half, mut write_half) = reader.into_inner().into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FakeWsOutbound>();
-    *instance.ws_tx.lock() = Some(out_tx.clone());
+    *instance.ws_tx.lock() = Some(out_tx);
 
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            match msg {
+            let ok = match msg {
                 FakeWsOutbound::Text(text) => {
-                    if write_server_ws_frame(&mut write_half, true, 0x1, text.as_bytes())
+                    write_server_ws_frame(&mut write_half, true, 0x1, text.as_bytes())
                         .await
-                        .is_err()
-                    {
-                        break;
-                    }
+                        .is_ok()
                 }
-                FakeWsOutbound::FragmentedText(part1, part2) => {
-                    if write_server_ws_frame(&mut write_half, false, 0x1, &part1)
+                FakeWsOutbound::FragmentedText(p1, p2) => {
+                    write_server_ws_frame(&mut write_half, false, 0x1, &p1)
                         .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    if write_server_ws_frame(&mut write_half, true, 0x0, &part2)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
+                        .is_ok()
+                        && write_server_ws_frame(&mut write_half, true, 0x0, &p2)
+                            .await
+                            .is_ok()
                 }
                 FakeWsOutbound::Ping(data) => {
-                    if write_server_ws_frame(&mut write_half, true, 0x9, &data)
+                    write_server_ws_frame(&mut write_half, true, 0x9, &data)
                         .await
-                        .is_err()
-                    {
-                        break;
-                    }
+                        .is_ok()
                 }
                 FakeWsOutbound::DropConnection => {
                     let _ = write_half.shutdown().await;
-                    break;
+                    false
                 }
+            };
+
+            if !ok {
+                break;
             }
         }
     });
@@ -1140,13 +974,8 @@ async fn handle_fake_ws_mux(
                     continue;
                 };
 
-                let frame_type = frame.get("type").and_then(Value::as_str).unwrap_or("");
-
-                let stream_id = frame
-                    .get("streamId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let frame_type = str_field(&frame, "type");
+                let stream_id = str_field(&frame, "streamId").to_string();
 
                 if frame_type == "cancel" {
                     state.cancelled_streams.lock().push(stream_id.clone());
@@ -1158,15 +987,13 @@ async fn handle_fake_ws_mux(
                 }
 
                 if frame_type == "open" {
-                    let endpoint = frame.get("endpoint").and_then(Value::as_str).unwrap_or("");
-
                     let args = frame
                         .get("payload")
                         .and_then(|p| p.get("args"))
                         .cloned()
                         .unwrap_or(Value::Null);
 
-                    match endpoint {
+                    match str_field(&frame, "endpoint") {
                         "$events" => {
                             *instance.events_stream_id.lock() = Some(stream_id.clone());
 
@@ -1191,13 +1018,8 @@ async fn handle_fake_ws_mux(
                             );
                         }
                         "session/follow" => {
-                            let sid = args
-                                .get("request")
-                                .and_then(|r| r.get("address"))
-                                .and_then(|a| a.get("sessionId"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
+                            let sid =
+                                str_path(&args, &["request", "address", "sessionId"]).to_string();
 
                             if sid == "missing-session" {
                                 instance.send_mux_error(
@@ -1261,10 +1083,9 @@ async fn read_client_ws_frame<R: AsyncRead + Unpin>(
     reader.read_exact(&mut header).await.map_err(|_| ())?;
     let opcode = header[0] & 0x0F;
     let masked = (header[1] & 0x80) != 0;
-    let len_code = header[1] & 0x7F;
 
-    let payload_len = match len_code {
-        0..=125 => usize::from(len_code),
+    let payload_len = match header[1] & 0x7F {
+        len @ 0..=125 => usize::from(len),
         126 => {
             let mut ext = [0_u8; 2];
             reader.read_exact(&mut ext).await.map_err(|_| ())?;

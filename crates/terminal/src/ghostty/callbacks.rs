@@ -62,65 +62,32 @@ pub(crate) unsafe fn install_callbacks(terminal: VtTerminal) -> NonNull<Callback
 
     // Bind each callback to its generated C typedef before erasing to `*const c_void`
     // so any upstream signature change fails at compile time.
-    let write_pty: VtTerminalWritePtyFn = Some(write_pty_cb);
-    let bell: VtTerminalBellFn = Some(bell_cb);
-    let xtversion: VtTerminalXtversionFn = Some(xtversion_cb);
-    let clipboard_write: VtTerminalClipboardWriteFn = Some(clipboard_write_cb);
-    let progress_report: VtTerminalProgressReportFn = Some(progress_report_cb);
-    let desktop_notification: VtTerminalDesktopNotificationFn = Some(desktop_notification_cb);
-    let title_changed: VtTerminalTitleChangedFn = Some(title_changed_cb);
-    let pwd_changed: VtTerminalPwdChangedFn = Some(pwd_changed_cb);
+    macro_rules! bind_cbs {
+        ($($opt:expr => $ty:ty : $func:ident),+ $(,)?) => {
+            $(
+                let cb: $ty = Some($func);
+                let _ = ghostty_terminal_set(
+                    terminal,
+                    $opt,
+                    cb.map_or(ptr::null(), |f| f as *const c_void),
+                );
+            )+
+        };
+    }
 
     unsafe {
-        ghostty_terminal_set(terminal, VtTerminalOption::USERDATA, userdata);
+        let _ = ghostty_terminal_set(terminal, VtTerminalOption::USERDATA, userdata);
 
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::WRITE_PTY,
-            write_pty.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::BELL,
-            bell.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::XTVERSION,
-            xtversion.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::CLIPBOARD_WRITE,
-            clipboard_write.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::PROGRESS_REPORT,
-            progress_report.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::DESKTOP_NOTIFICATION,
-            desktop_notification.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::TITLE_CHANGED,
-            title_changed.map_or(ptr::null(), |f| f as *const c_void),
-        );
-
-        ghostty_terminal_set(
-            terminal,
-            VtTerminalOption::PWD_CHANGED,
-            pwd_changed.map_or(ptr::null(), |f| f as *const c_void),
-        );
+        bind_cbs! {
+            VtTerminalOption::WRITE_PTY => VtTerminalWritePtyFn: write_pty_cb,
+            VtTerminalOption::BELL => VtTerminalBellFn: bell_cb,
+            VtTerminalOption::XTVERSION => VtTerminalXtversionFn: xtversion_cb,
+            VtTerminalOption::CLIPBOARD_WRITE => VtTerminalClipboardWriteFn: clipboard_write_cb,
+            VtTerminalOption::PROGRESS_REPORT => VtTerminalProgressReportFn: progress_report_cb,
+            VtTerminalOption::DESKTOP_NOTIFICATION => VtTerminalDesktopNotificationFn: desktop_notification_cb,
+            VtTerminalOption::TITLE_CHANGED => VtTerminalTitleChangedFn: title_changed_cb,
+            VtTerminalOption::PWD_CHANGED => VtTerminalPwdChangedFn: pwd_changed_cb,
+        }
     }
 
     // SAFETY: `Box::into_raw` always returns a non-null pointer.

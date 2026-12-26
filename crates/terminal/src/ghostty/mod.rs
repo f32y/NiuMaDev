@@ -47,6 +47,7 @@ pub mod mode {
 mod allocator;
 mod block;
 mod callbacks;
+#[macro_use]
 mod error;
 #[cfg(any(test, feature = "test-support"))]
 mod format;
@@ -67,10 +68,9 @@ use std::{mem, ptr, slice};
 
 use libghostty_vt_sys::{
     BlockHandle as VtBlockHandle, ColorRgb as VtColorRgb, CursorStyle as VtCursorStyle,
-    GridRef as VtGridRef, KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL,
-    KITTY_KEY_REPORT_ALTERNATES, KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS,
-    Point as VtPoint, PointCoordinate as VtPointCoordinate, PointTag as VtPointTag,
-    PointValue as VtPointValue, Result as VtResultCode, String as VtString, Terminal as VtTerminal,
+    KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL, KITTY_KEY_REPORT_ALTERNATES,
+    KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS, PointCoordinate as VtPointCoordinate,
+    PointTag as VtPointTag, Result as VtResultCode, String as VtString, Terminal as VtTerminal,
     TerminalData as VtTerminalData, TerminalModeConfig as VtTerminalModeConfig,
     TerminalOption as VtTerminalOption, TerminalScrollViewport as VtTerminalScrollViewport,
     TerminalScrollViewportTag as VtTerminalScrollViewportTag,
@@ -78,9 +78,9 @@ use libghostty_vt_sys::{
     TerminalScrollbar as VtTerminalScrollbar, ghostty_terminal_block_at,
     ghostty_terminal_block_count, ghostty_terminal_block_row_count, ghostty_terminal_blocks_bytes,
     ghostty_terminal_clear_blocks, ghostty_terminal_finish_block, ghostty_terminal_free,
-    ghostty_terminal_get, ghostty_terminal_grid_ref, ghostty_terminal_new,
-    ghostty_terminal_point_from_grid_ref, ghostty_terminal_resize,
-    ghostty_terminal_scroll_viewport, ghostty_terminal_set, ghostty_terminal_vt_write,
+    ghostty_terminal_get, ghostty_terminal_new, ghostty_terminal_point_from_grid_ref,
+    ghostty_terminal_resize, ghostty_terminal_scroll_viewport, ghostty_terminal_set,
+    ghostty_terminal_vt_write,
 };
 #[cfg(any(test, feature = "test-support"))]
 use libghostty_vt_sys::{
@@ -97,7 +97,7 @@ use crate::ghostty::block::BlockSetLifetime;
 use crate::ghostty::callbacks::{Callbacks, install_callbacks, register_png_decoder};
 #[cfg(any(test, feature = "test-support"))]
 use crate::ghostty::format::format_terminal;
-use crate::ghostty::grid_read::row_is_blank;
+use crate::ghostty::grid_read::{row_is_blank, terminal_grid_ref};
 use crate::ghostty::kitty::{KittyState, set_kitty_storage_limit};
 use crate::ghostty::paste::paste_into_terminal;
 use crate::ghostty::render_extract::RenderStateReader;
@@ -187,6 +187,16 @@ impl GhosttyTerminal {
             return Err(VtError::InvalidValue);
         }
 
+        struct RawTerminalGuard(Option<VtTerminal>);
+
+        impl Drop for RawTerminalGuard {
+            fn drop(&mut self) {
+                if let Some(term) = self.0 {
+                    unsafe { ghostty_terminal_free(term) };
+                }
+            }
+        }
+
         let vt_allocator = CountingAllocator::new();
         let mut terminal = ptr::null_mut();
 
@@ -199,81 +209,32 @@ impl GhosttyTerminal {
             )
         })?;
 
-        let cleanup_on_err = |term: VtTerminal| unsafe { ghostty_terminal_free(term) };
+        let mut guard = RawTerminalGuard(Some(terminal));
 
-        if let Err(err) = VtError::from_code(unsafe {
-            ghostty_terminal_set(
-                terminal,
-                VtTerminalOption::SCROLLBACK_MAX_BYTES,
-                (&config.scrollback_bytes as *const usize).cast(),
-            )
-        }) {
-            cleanup_on_err(terminal);
-            return Err(err);
-        }
-        if let Err(err) = VtError::from_code(unsafe {
-            ghostty_terminal_set(
-                terminal,
-                VtTerminalOption::BLOCK_BUDGET_BYTES,
-                (&config.block_budget_bytes as *const usize).cast(),
-            )
-        }) {
-            cleanup_on_err(terminal);
-            return Err(err);
-        }
+        vt_set!(ghostty_terminal_set, terminal, {
+            VtTerminalOption::SCROLLBACK_MAX_BYTES => &config.scrollback_bytes,
+            VtTerminalOption::BLOCK_BUDGET_BYTES => &config.block_budget_bytes,
+        })?;
 
         if USES_CONPTY {
             // ConPTY maintains its own viewport without scrollback and keeps the cursor's
             // viewport row when height grows; pulling scrollback down desyncs row alignment.
-            let pull_scrollback = false;
-
-            if let Err(err) = VtError::from_code(unsafe {
-                ghostty_terminal_set(
-                    terminal,
-                    VtTerminalOption::RESIZE_PULL_SCROLLBACK,
-                    (&pull_scrollback as *const bool).cast(),
-                )
-            }) {
-                cleanup_on_err(terminal);
-                return Err(err);
-            }
+            vt_set!(
+                ghostty_terminal_set,
+                terminal,
+                VtTerminalOption::RESIZE_PULL_SCROLLBACK,
+                &false
+            )?;
         }
 
-        let render = match RenderStateReader::new(config.cols, config.rows) {
-            Ok(reader) => reader,
-            Err(err) => {
-                cleanup_on_err(terminal);
-                return Err(err);
-            }
-        };
-
-        let kitty = match KittyState::new() {
-            Ok(state) => state,
-            Err(err) => {
-                cleanup_on_err(terminal);
-                return Err(err);
-            }
-        };
-
-        let key_encoder = match KeyEncoder::new() {
-            Ok(enc) => enc,
-            Err(err) => {
-                cleanup_on_err(terminal);
-                return Err(err);
-            }
-        };
-
-        let mouse_encoder = match MouseEncoder::new() {
-            Ok(enc) => enc,
-            Err(err) => {
-                cleanup_on_err(terminal);
-                return Err(err);
-            }
-        };
+        let render = RenderStateReader::new(config.cols, config.rows)?;
+        let kitty = KittyState::new()?;
+        let key_encoder = KeyEncoder::new()?;
+        let mouse_encoder = MouseEncoder::new()?;
 
         // Seed non-zero pixel cell metrics immediately so Kitty placements compute
         // valid grid sizes before the first UI layout resize arrives.
-        if let Err(err) = VtError::from_code(unsafe {
+        VtError::from_code(unsafe {
             ghostty_terminal_resize(
                 terminal,
                 config.cols,
@@ -281,10 +242,7 @@ impl GhosttyTerminal {
                 config.cell_width_px.max(1),
                 config.cell_height_px.max(1),
             )
-        }) {
-            cleanup_on_err(terminal);
-            return Err(err);
-        }
+        })?;
 
         register_png_decoder();
         set_kitty_storage_limit(terminal, config.kitty_storage_limit_bytes as u64);
@@ -300,6 +258,7 @@ impl GhosttyTerminal {
 
         let initial_palette = config.palette.to_256_palette();
         let block_lifetime = Arc::new(BlockSetLifetime::new(terminal, initial_palette));
+        let terminal = guard.0.take().expect("raw terminal handle");
 
         let mut instance = Self {
             terminal,
@@ -358,31 +317,12 @@ impl GhosttyTerminal {
         let raw_vt_palette = palette.to_256_vt_palette();
         let raw_palette = raw_vt_palette.map(Rgb::from_vt);
 
-        unsafe {
-            ghostty_terminal_set(
-                self.terminal,
-                VtTerminalOption::COLOR_FOREGROUND,
-                (&fg as *const VtColorRgb).cast(),
-            );
-
-            ghostty_terminal_set(
-                self.terminal,
-                VtTerminalOption::COLOR_BACKGROUND,
-                (&bg as *const VtColorRgb).cast(),
-            );
-
-            ghostty_terminal_set(
-                self.terminal,
-                VtTerminalOption::COLOR_CURSOR,
-                (&cursor as *const VtColorRgb).cast(),
-            );
-
-            ghostty_terminal_set(
-                self.terminal,
-                VtTerminalOption::COLOR_PALETTE,
-                raw_vt_palette.as_ptr().cast(),
-            );
-        }
+        let _ = vt_set!(ghostty_terminal_set, self.terminal, {
+            VtTerminalOption::COLOR_FOREGROUND => &fg,
+            VtTerminalOption::COLOR_BACKGROUND => &bg,
+            VtTerminalOption::COLOR_CURSOR => &cursor,
+            VtTerminalOption::COLOR_PALETTE => &raw_vt_palette,
+        });
 
         self.palette_epoch = self.palette_epoch.wrapping_add(1);
         self.block_lifetime.update_palette(raw_palette);
@@ -395,25 +335,23 @@ impl GhosttyTerminal {
             CursorShape::Block | CursorShape::Hidden => VtCursorStyle::BLOCK,
         };
 
-        VtError::from_code(unsafe {
-            ghostty_terminal_set(
-                self.terminal,
-                VtTerminalOption::DEFAULT_CURSOR_STYLE,
-                (&style as *const VtCursorStyle::Type).cast(),
-            )
-        })
+        vt_set!(
+            ghostty_terminal_set,
+            self.terminal,
+            VtTerminalOption::DEFAULT_CURSOR_STYLE,
+            &style
+        )
     }
 
     pub fn color_palette(&self) -> RawPalette {
         let mut palette = [VtColorRgb::default(); 256];
 
-        unsafe {
-            let _ = ghostty_terminal_get(
-                self.terminal,
-                VtTerminalData::COLOR_PALETTE,
-                palette.as_mut_ptr().cast(),
-            );
-        }
+        let _ = vt_get!(
+            ghostty_terminal_get,
+            self.terminal,
+            VtTerminalData::COLOR_PALETTE,
+            &mut palette
+        );
 
         palette.map(Rgb::from_vt)
     }
@@ -424,87 +362,72 @@ impl GhosttyTerminal {
             value: false,
         };
 
-        let ok = unsafe {
-            ghostty_terminal_get(
-                self.terminal,
-                VtTerminalData::MODE,
-                (&mut config as *mut VtTerminalModeConfig).cast(),
-            )
-        };
-
-        ok == VtResultCode::SUCCESS && config.value
+        vt_get!(
+            ghostty_terminal_get,
+            self.terminal,
+            VtTerminalData::MODE,
+            &mut config
+        )
+        .is_ok()
+            && config.value
     }
 
     pub fn read_modes(&self) -> TerminalModes {
-        let mut modes = TerminalModes::empty();
-        modes.set(TerminalModes::SHOW_CURSOR, self.mode(mode::CURSOR_VISIBLE));
-        modes.set(TerminalModes::APP_CURSOR, self.mode(mode::CURSOR_KEYS));
-        modes.set(TerminalModes::APP_KEYPAD, self.mode(mode::KEYPAD_KEYS));
-        modes.set(
-            TerminalModes::MOUSE_REPORT_CLICK,
-            self.mode(mode::MOUSE_NORMAL),
-        );
+        const MODE_MAP: &[(TerminalModes, u16)] = &[
+            (TerminalModes::SHOW_CURSOR, mode::CURSOR_VISIBLE),
+            (TerminalModes::APP_CURSOR, mode::CURSOR_KEYS),
+            (TerminalModes::APP_KEYPAD, mode::KEYPAD_KEYS),
+            (TerminalModes::MOUSE_REPORT_CLICK, mode::MOUSE_NORMAL),
+            (TerminalModes::MOUSE_DRAG, mode::MOUSE_BUTTON),
+            (TerminalModes::MOUSE_MOTION, mode::MOUSE_ANY),
+            (TerminalModes::SGR_MOUSE, mode::MOUSE_SGR),
+            (TerminalModes::UTF8_MOUSE, mode::MOUSE_UTF8),
+            (TerminalModes::URXVT_MOUSE, mode::MOUSE_URXVT),
+            (TerminalModes::SGR_PIXELS_MOUSE, mode::MOUSE_SGR_PIXELS),
+            (
+                TerminalModes::ALTERNATE_SCROLL,
+                mode::MOUSE_ALTERNATE_SCROLL,
+            ),
+            (TerminalModes::BRACKETED_PASTE, mode::BRACKETED_PASTE),
+            (TerminalModes::FOCUS_IN_OUT, mode::FOCUS_EVENT),
+            (TerminalModes::LINE_WRAP, mode::WRAPAROUND),
+            (TerminalModes::INSERT, mode::INSERT),
+            (TerminalModes::ALT_SCREEN, mode::ALT_SCREEN),
+            (TerminalModes::ALT_ESC_PREFIX, mode::ALT_ESC_PREFIX),
+            (TerminalModes::SYNC_OUTPUT, mode::SYNC_OUTPUT),
+        ];
 
-        modes.set(TerminalModes::MOUSE_DRAG, self.mode(mode::MOUSE_BUTTON));
-        modes.set(TerminalModes::MOUSE_MOTION, self.mode(mode::MOUSE_ANY));
-        modes.set(TerminalModes::SGR_MOUSE, self.mode(mode::MOUSE_SGR));
-        modes.set(TerminalModes::UTF8_MOUSE, self.mode(mode::MOUSE_UTF8));
-        modes.set(TerminalModes::URXVT_MOUSE, self.mode(mode::MOUSE_URXVT));
-        modes.set(
-            TerminalModes::SGR_PIXELS_MOUSE,
-            self.mode(mode::MOUSE_SGR_PIXELS),
-        );
-
-        modes.set(
-            TerminalModes::ALTERNATE_SCROLL,
-            self.mode(mode::MOUSE_ALTERNATE_SCROLL),
-        );
-        modes.set(
-            TerminalModes::BRACKETED_PASTE,
-            self.mode(mode::BRACKETED_PASTE),
-        );
-
-        modes.set(TerminalModes::FOCUS_IN_OUT, self.mode(mode::FOCUS_EVENT));
-        modes.set(TerminalModes::LINE_WRAP, self.mode(mode::WRAPAROUND));
-        modes.set(TerminalModes::INSERT, self.mode(mode::INSERT));
-        modes.set(TerminalModes::ALT_SCREEN, self.mode(mode::ALT_SCREEN));
-        modes.set(
-            TerminalModes::ALT_ESC_PREFIX,
-            self.mode(mode::ALT_ESC_PREFIX),
-        );
-        modes.set(TerminalModes::SYNC_OUTPUT, self.mode(mode::SYNC_OUTPUT));
-
-        let mut kitty_flags: u8 = 0;
-
-        if unsafe {
-            ghostty_terminal_get(
-                self.terminal,
-                VtTerminalData::KITTY_KEYBOARD_FLAGS,
-                (&mut kitty_flags as *mut u8).cast(),
-            )
-        } == VtResultCode::SUCCESS
-        {
-            modes.set(
+        const KITTY_MAP: &[(TerminalModes, u8)] = &[
+            (
                 TerminalModes::DISAMBIGUATE_ESC_CODES,
-                kitty_flags & KITTY_KEY_DISAMBIGUATE != 0,
-            );
-            modes.set(
-                TerminalModes::REPORT_EVENT_TYPES,
-                kitty_flags & KITTY_KEY_REPORT_EVENTS != 0,
-            );
-
-            modes.set(
+                KITTY_KEY_DISAMBIGUATE,
+            ),
+            (TerminalModes::REPORT_EVENT_TYPES, KITTY_KEY_REPORT_EVENTS),
+            (
                 TerminalModes::REPORT_ALTERNATE_KEYS,
-                kitty_flags & KITTY_KEY_REPORT_ALTERNATES != 0,
-            );
-            modes.set(
-                TerminalModes::REPORT_ALL_KEYS_AS_ESC,
-                kitty_flags & KITTY_KEY_REPORT_ALL != 0,
-            );
-            modes.set(
+                KITTY_KEY_REPORT_ALTERNATES,
+            ),
+            (TerminalModes::REPORT_ALL_KEYS_AS_ESC, KITTY_KEY_REPORT_ALL),
+            (
                 TerminalModes::REPORT_ASSOCIATED_TEXT,
-                kitty_flags & KITTY_KEY_REPORT_ASSOCIATED != 0,
-            );
+                KITTY_KEY_REPORT_ASSOCIATED,
+            ),
+        ];
+
+        let mut modes = TerminalModes::empty();
+
+        for &(flag, id) in MODE_MAP {
+            modes.set(flag, self.mode(id));
+        }
+
+        if let Ok(kitty_flags) = vt_get!(
+            ghostty_terminal_get,
+            self.terminal,
+            VtTerminalData::KITTY_KEYBOARD_FLAGS => u8
+        ) {
+            for &(flag, bit) in KITTY_MAP {
+                modes.set(flag, kitty_flags & bit != 0);
+            }
         }
 
         modes
@@ -603,7 +526,7 @@ impl GhosttyTerminal {
 
         // Reverse scan stops at the first non-blank row past the visible screen.
         for row in (rows_limit..total).rev() {
-            let Ok(grid_ref) = self.grid_ref_at(VtPointTag::SCREEN, 0, row) else {
+            let Ok(grid_ref) = terminal_grid_ref(self.terminal, VtPointTag::SCREEN, 0, row) else {
                 return false;
             };
 
@@ -624,15 +547,12 @@ impl GhosttyTerminal {
     }
 
     fn raw_scrollbar(&self) -> ScrollbarInfo {
-        let mut sb = VtTerminalScrollbar::default();
-
-        unsafe {
-            ghostty_terminal_get(
-                self.terminal,
-                VtTerminalData::SCROLLBAR,
-                (&mut sb as *mut VtTerminalScrollbar).cast(),
-            );
-        }
+        let sb = vt_get!(
+            ghostty_terminal_get,
+            self.terminal,
+            VtTerminalData::SCROLLBAR => VtTerminalScrollbar
+        )
+        .unwrap_or_default();
 
         ScrollbarInfo {
             total: sb.total,
@@ -734,17 +654,7 @@ impl GhosttyTerminal {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn active_cursor_row(&self) -> Option<u16> {
-        let mut out: u16 = 0;
-
-        let ok = unsafe {
-            ghostty_terminal_get(
-                self.terminal,
-                VtTerminalData::CURSOR_Y,
-                (&mut out as *mut u16).cast(),
-            )
-        };
-
-        (ok == VtResultCode::SUCCESS).then_some(out)
+        vt_get!(ghostty_terminal_get, self.terminal, VtTerminalData::CURSOR_Y => u16).ok()
     }
 
     pub fn finish_block(&mut self) -> VtResult<Option<BlockHandle>> {
@@ -799,7 +709,7 @@ impl GhosttyTerminal {
     }
 
     pub fn viewport_top_screen(&self) -> Option<u32> {
-        let grid_ref = self.grid_ref_at(VtPointTag::VIEWPORT, 0, 0).ok()?;
+        let grid_ref = terminal_grid_ref(self.terminal, VtPointTag::VIEWPORT, 0, 0).ok()?;
         let mut out = VtPointCoordinate::default();
 
         let found = VtError::optional(unsafe {
@@ -880,33 +790,12 @@ impl GhosttyTerminal {
         })
     }
 
-    fn grid_ref_at(&self, tag: VtPointTag::Type, x: u16, y: u32) -> VtResult<VtGridRef> {
-        let point = VtPoint {
-            tag,
-            value: VtPointValue {
-                coordinate: VtPointCoordinate { x, y },
-            },
-        };
-
-        let mut grid_ref = VtGridRef::default();
-        VtError::from_code(unsafe {
-            ghostty_terminal_grid_ref(self.terminal, point, &mut grid_ref)
-        })?;
-
-        Ok(grid_ref)
-    }
-
     fn read_string(&self, data: VtTerminalData::Type) -> String {
-        let mut value = VtString {
-            ptr: ptr::null(),
-            len: 0,
+        let Ok(value) = vt_get!(ghostty_terminal_get, self.terminal, data => VtString) else {
+            return String::new();
         };
 
-        let ok = unsafe {
-            ghostty_terminal_get(self.terminal, data, (&mut value as *mut VtString).cast())
-        };
-
-        if ok != VtResultCode::SUCCESS || value.ptr.is_null() || value.len == 0 {
+        if value.ptr.is_null() || value.len == 0 {
             return String::new();
         }
 

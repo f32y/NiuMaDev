@@ -6,7 +6,9 @@ use rusqlite::{Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::query_helpers::{RowCursor, exec_cached, query_opt};
+use super::query_helpers::{
+    RowCursor, exec_cached, exec_changed, query_all, query_collect, query_opt, query_opt_scalar,
+};
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::provider::{
@@ -41,6 +43,12 @@ fn deserialize_provider_options(
         "driver": ty.as_str(),
         "config": config,
     }))
+}
+
+fn redact_provider(provider: &mut ProviderConfig, secrets: &BTreeMap<String, Vec<u8>>) {
+    provider.env = redact_env_vars_for_client(&provider.env, secrets);
+    let redacted_api = redact_custom_api_for_client(provider.options.custom_api(), secrets);
+    provider.options.set_custom_api(redacted_api);
 }
 
 fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
@@ -94,11 +102,7 @@ impl DbRead<'_> {
         &self,
         provider_id: &ProviderId,
     ) -> Result<Option<ProviderConfig>, StorageError> {
-        let sql = format!(
-            "SELECT {PROVIDER_SELECT_COLUMNS}
-             FROM providers
-             WHERE id = ?1"
-        );
+        let sql = format!("SELECT {PROVIDER_SELECT_COLUMNS} FROM providers WHERE id = ?1");
 
         Ok(query_opt(
             self.raw(),
@@ -111,33 +115,23 @@ impl DbRead<'_> {
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, StorageError> {
         let sql = format!(
-            "SELECT {PROVIDER_SELECT_COLUMNS}
-             FROM providers
-             ORDER BY sort_order ASC, id ASC"
+            "SELECT {PROVIDER_SELECT_COLUMNS} FROM providers ORDER BY sort_order ASC, id ASC"
         );
-        let mut statement = self.raw().prepare_cached(&sql)?;
 
-        let mut rows = statement.query([])?;
-        let mut providers = Vec::new();
-
-        while let Some(row) = rows.next()? {
-            if let Some(provider) = decode_provider_row(row)? {
-                providers.push(provider);
-            }
-        }
-
-        Ok(providers)
+        Ok(query_all(self.raw(), &sql, [], decode_provider_row)?
+            .into_iter()
+            .flatten()
+            .collect())
     }
 
     pub fn get_provider_model_cache(
         &self,
         provider_id: &ProviderId,
     ) -> Result<Option<Vec<DiscoveredProviderModel>>, StorageError> {
-        let raw: Option<String> = query_opt(
+        let raw: Option<String> = query_opt_scalar(
             self.raw(),
             "SELECT models_json FROM provider_model_cache WHERE provider_id = ?1",
             [provider_id.as_str()],
-            |row| row.get(0),
         )?;
 
         Ok(raw.map(|models_json| {
@@ -151,34 +145,31 @@ impl DbRead<'_> {
     pub fn list_provider_model_caches(
         &self,
     ) -> Result<BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT provider_id, models_json FROM provider_model_cache")?;
-        let mut rows = statement.query([])?;
-        let mut caches = BTreeMap::new();
+        query_collect(
+            self.raw(),
+            "SELECT provider_id, models_json FROM provider_model_cache",
+            [],
+            |row| {
+                let mut c = RowCursor::new(row);
+                let provider_id: ProviderId = c.id()?;
+                let models_json = c.text()?;
 
-        while let Some(row) = rows.next()? {
-            let provider_id: String = row.get(0)?;
-            let models_json: String = row.get(1)?;
-
-            caches.insert(
-                ProviderId::from(provider_id),
-                parse_validated_array_json::<DiscoveredProviderModel>(
-                    Some(&models_json),
-                    "provider_model_cache.models_json",
-                ),
-            );
-        }
-
-        Ok(caches)
+                Ok((
+                    provider_id,
+                    parse_validated_array_json::<DiscoveredProviderModel>(
+                        Some(&models_json),
+                        "provider_model_cache.models_json",
+                    ),
+                ))
+            },
+        )
     }
 
     pub fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, StorageError> {
-        let raw: Option<String> = query_opt(
+        let raw: Option<String> = query_opt_scalar(
             self.raw(),
             "SELECT value_json FROM app_state WHERE key = ?1",
             [GLOBAL_ENV_STATE_KEY],
-            |row| row.get(0),
         )?;
 
         Ok(parse_validated_array_json::<ProviderEnvVar>(
@@ -196,10 +187,7 @@ impl DbRead<'_> {
         };
 
         let secrets = self.list_provider_secrets(&provider.id)?;
-        provider.env = redact_env_vars_for_client(&provider.env, &secrets);
-        let redacted_api = redact_custom_api_for_client(provider.options.custom_api(), &secrets);
-        provider.options.set_custom_api(redacted_api);
-
+        redact_provider(&mut provider, &secrets);
         Ok(Some(provider))
     }
 
@@ -209,13 +197,8 @@ impl DbRead<'_> {
         let empty = BTreeMap::new();
 
         for provider in &mut providers {
-            let secrets = secrets_by_provider
-                .remove(&provider.id)
-                .unwrap_or_else(|| empty.clone());
-            provider.env = redact_env_vars_for_client(&provider.env, &secrets);
-            let redacted_api =
-                redact_custom_api_for_client(provider.options.custom_api(), &secrets);
-            provider.options.set_custom_api(redacted_api);
+            let secrets = secrets_by_provider.remove(&provider.id);
+            redact_provider(provider, secrets.as_ref().unwrap_or(&empty));
         }
 
         Ok(providers)
@@ -250,49 +233,45 @@ impl DbRead<'_> {
         let secrets = self.list_provider_secrets(&provider.id)?;
         let scope = SecretScope::Provider(provider.id.as_str());
 
-        let env_vars = resolve_stored_env_vars(scope, &provider.env, &secrets, cipher);
-        let custom_api_key =
-            resolve_stored_custom_api_key(scope, provider.options.custom_api(), &secrets, cipher);
-        let custom_api_secret_stored = secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
-
         Ok(ResolvedProviderSecrets {
-            env_vars,
-            custom_api_key,
-            custom_api_secret_stored,
+            env_vars: resolve_stored_env_vars(scope, &provider.env, &secrets, cipher),
+            custom_api_key: resolve_stored_custom_api_key(
+                scope,
+                provider.options.custom_api(),
+                &secrets,
+                cipher,
+            ),
+            custom_api_secret_stored: secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME),
         })
     }
 
     pub(crate) fn list_global_secrets(&self) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT env_name, ciphertext FROM global_secrets")?;
-        let mut rows = statement.query([])?;
-        let mut secrets = BTreeMap::new();
-
-        while let Some(row) = rows.next()? {
-            let env_name: String = row.get(0)?;
-            let ciphertext: Vec<u8> = row.get(1)?;
-            secrets.insert(env_name, ciphertext);
-        }
-
-        Ok(secrets)
+        query_collect(
+            self.raw(),
+            "SELECT env_name, ciphertext FROM global_secrets",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
     }
 
     pub(crate) fn list_all_provider_secrets(
         &self,
     ) -> Result<HashMap<ProviderId, BTreeMap<String, Vec<u8>>>, StorageError> {
-        let mut statement = self
-            .raw()
-            .prepare_cached("SELECT provider_id, env_name, ciphertext FROM provider_secrets")?;
-        let mut rows = statement.query([])?;
+        let rows = query_all(
+            self.raw(),
+            "SELECT provider_id, env_name, ciphertext FROM provider_secrets",
+            [],
+            |row| {
+                let mut c = RowCursor::new(row);
+                Ok((c.id::<ProviderId>()?, c.text()?, c.next::<Vec<u8>>()?))
+            },
+        )?;
+
         let mut secrets: HashMap<ProviderId, BTreeMap<String, Vec<u8>>> = HashMap::new();
 
-        while let Some(row) = rows.next()? {
-            let provider_id: String = row.get(0)?;
-            let env_name: String = row.get(1)?;
-            let ciphertext: Vec<u8> = row.get(2)?;
+        for (provider_id, env_name, ciphertext) in rows {
             secrets
-                .entry(ProviderId::from(provider_id))
+                .entry(provider_id)
                 .or_default()
                 .insert(env_name, ciphertext);
         }
@@ -304,19 +283,12 @@ impl DbRead<'_> {
         &self,
         provider_id: &ProviderId,
     ) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
+        query_collect(
+            self.raw(),
             "SELECT env_name, ciphertext FROM provider_secrets WHERE provider_id = ?1",
-        )?;
-        let mut rows = statement.query([provider_id.as_str()])?;
-        let mut secrets = BTreeMap::new();
-
-        while let Some(row) = rows.next()? {
-            let env_name: String = row.get(0)?;
-            let ciphertext: Vec<u8> = row.get(1)?;
-            secrets.insert(env_name, ciphertext);
-        }
-
-        Ok(secrets)
+            [provider_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
     }
 }
 
@@ -329,20 +301,20 @@ impl DbWrite<'_> {
         let options_json = serialize_provider_options(&provider.options)?;
         let env_json = serde_json::to_string(&provider.env)?;
 
-        let models_json = match &provider.models {
-            Some(models) => Some(serde_json::to_string(models)?),
-            None => None,
-        };
+        let models_json = provider
+            .models
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
-        let cache_ttl_json = match provider
+        let cache_ttl_json = provider
             .prompt_cache_ttl
             .and_then(PromptCacheTtl::normalize)
-        {
-            Some(ttl) => Some(serde_json::to_string(&ttl)?),
-            None => None,
-        };
+            .map(|ttl| serde_json::to_string(&ttl))
+            .transpose()?;
 
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "INSERT INTO providers (
                id, kind, name, icon, accent_color, enabled, is_builtin,
                options_json, env_json, models_json, cache_ttl_json, sort_order, updated_at_ms
@@ -360,33 +332,32 @@ impl DbWrite<'_> {
                cache_ttl_json = excluded.cache_ttl_json,
                sort_order = excluded.sort_order,
                updated_at_ms = excluded.updated_at_ms",
+            params![
+                provider.id.as_str(),
+                provider.ty().as_str(),
+                provider.name,
+                provider.icon,
+                provider.accent_color.as_deref(),
+                i64::from(provider.enabled),
+                i64::from(provider.is_builtin),
+                options_json,
+                env_json,
+                models_json.as_deref(),
+                cache_ttl_json.as_deref(),
+                i64::from(provider.sort_order),
+                u64_to_i64(updated_at_ms),
+            ],
         )?;
-
-        statement.execute(params![
-            provider.id.as_str(),
-            provider.ty().as_str(),
-            provider.name,
-            provider.icon,
-            provider.accent_color.as_deref(),
-            i64::from(provider.enabled),
-            i64::from(provider.is_builtin),
-            options_json,
-            env_json,
-            models_json.as_deref(),
-            cache_ttl_json.as_deref(),
-            i64::from(provider.sort_order),
-            u64_to_i64(updated_at_ms),
-        ])?;
 
         Ok(())
     }
 
     pub fn delete_provider(&mut self, provider_id: &ProviderId) -> Result<bool, StorageError> {
-        Ok(exec_cached(
+        exec_changed(
             self.raw(),
             "DELETE FROM providers WHERE id = ?1",
             [provider_id.as_str()],
-        )? > 0)
+        )
     }
 
     pub fn set_provider_model_cache(
@@ -397,19 +368,15 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         let models_json = serde_json::to_string(models)?;
 
-        let mut statement = self.raw().prepare_cached(
+        exec_cached(
+            self.raw(),
             "INSERT INTO provider_model_cache (provider_id, models_json, updated_at_ms)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(provider_id) DO UPDATE SET
                models_json = excluded.models_json,
                updated_at_ms = excluded.updated_at_ms",
+            params![provider_id.as_str(), models_json, u64_to_i64(updated_at_ms)],
         )?;
-
-        statement.execute(params![
-            provider_id.as_str(),
-            models_json,
-            u64_to_i64(updated_at_ms)
-        ])?;
 
         Ok(())
     }
@@ -453,13 +420,9 @@ impl DbWrite<'_> {
             tx.upsert_provider(&sanitized, updated_at_ms)?;
             tx.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, updated_at_ms)
         })?;
+
         let mut redacted = sanitized.clone();
-        redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
-        let redacted_api = redact_custom_api_for_client(
-            redacted.options.custom_api(),
-            &prepared.encrypted_secrets,
-        );
-        redacted.options.set_custom_api(redacted_api);
+        redact_provider(&mut redacted, &prepared.encrypted_secrets);
 
         Ok(SavedProviderSecrets {
             sanitized,
@@ -515,9 +478,7 @@ impl DbWrite<'_> {
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
         self.transaction(|tx| {
-            tx.raw()
-                .prepare_cached("DELETE FROM global_secrets")?
-                .execute([])?;
+            exec_cached(tx.raw(), "DELETE FROM global_secrets", [])?;
 
             if secrets.is_empty() {
                 return Ok(());
@@ -544,10 +505,11 @@ impl DbWrite<'_> {
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
         self.transaction(|tx| {
-            let mut delete_stmt = tx
-                .raw()
-                .prepare_cached("DELETE FROM provider_secrets WHERE provider_id = ?1")?;
-            delete_stmt.execute([provider_id.as_str()])?;
+            exec_cached(
+                tx.raw(),
+                "DELETE FROM provider_secrets WHERE provider_id = ?1",
+                [provider_id.as_str()],
+            )?;
 
             if secrets.is_empty() {
                 return Ok(());

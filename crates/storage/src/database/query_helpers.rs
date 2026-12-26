@@ -15,6 +15,23 @@ use super::{
 };
 use crate::error::StorageError;
 
+/// Prepares and caches `sql`, maps every returned row, and collects them into `C`.
+pub(super) fn query_collect<C, T, P>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    mapper: impl FnMut(&Row<'_>) -> SqliteResult<T>,
+) -> Result<C, StorageError>
+where
+    C: FromIterator<T>,
+    P: Params,
+{
+    let mut statement = conn.prepare_cached(sql)?;
+    let rows = statement.query_map(params, mapper)?;
+    rows.collect::<SqliteResult<C>>()
+        .map_err(StorageError::from)
+}
+
 /// Prepares and caches `sql`, maps every returned row, and collects them into a `Vec`.
 pub(super) fn query_all<T, P: Params>(
     conn: &Connection,
@@ -22,10 +39,28 @@ pub(super) fn query_all<T, P: Params>(
     params: P,
     mapper: impl FnMut(&Row<'_>) -> SqliteResult<T>,
 ) -> Result<Vec<T>, StorageError> {
-    let mut statement = conn.prepare_cached(sql)?;
-    let rows = statement.query_map(params, mapper)?;
-    rows.collect::<SqliteResult<Vec<_>>>()
+    query_collect(conn, sql, params, mapper)
+}
+
+/// Prepares and caches `sql`, mapping the single expected row.
+pub(super) fn query_row_cached<T, P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    mapper: impl FnOnce(&Row<'_>) -> SqliteResult<T>,
+) -> Result<T, StorageError> {
+    conn.prepare_cached(sql)?
+        .query_row(params, mapper)
         .map_err(StorageError::from)
+}
+
+/// Prepares and caches `sql`, returning the single column-0 scalar value.
+pub(super) fn query_scalar<T: FromSql, P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<T, StorageError> {
+    query_row_cached(conn, sql, params, |row| row.get(0))
 }
 
 /// Prepares and caches `sql`, returning `Ok(None)` when no row matches.
@@ -42,6 +77,35 @@ pub(super) fn query_opt<T, P: Params>(
         .map_err(StorageError::from)
 }
 
+/// Prepares and caches `sql`, returning the optional column-0 scalar value.
+pub(super) fn query_opt_scalar<T: FromSql, P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Option<T>, StorageError> {
+    query_opt(conn, sql, params, |row| row.get(0))
+}
+
+/// Prepares and caches an existence query (`SELECT 1 FROM ... LIMIT 1`).
+pub(super) fn exists_cached<P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<bool, StorageError> {
+    Ok(query_opt_scalar::<i64, _>(conn, sql, params)? == Some(1))
+}
+
+/// Prepares and caches a single-column text query and wraps each value into `Id`.
+pub(super) fn query_ids<Id: From<String>, P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<Id>, StorageError> {
+    query_all(conn, sql, params, |row| {
+        Ok(Id::from(row.get::<_, String>(0)?))
+    })
+}
+
 /// Prepares and caches `sql` and executes it, returning the number of affected rows.
 pub(super) fn exec_cached<P: Params>(
     conn: &Connection,
@@ -49,6 +113,15 @@ pub(super) fn exec_cached<P: Params>(
     params: P,
 ) -> Result<usize, StorageError> {
     Ok(conn.prepare_cached(sql)?.execute(params)?)
+}
+
+/// Prepares and caches `sql`, returning `true` if at least one row was affected.
+pub(super) fn exec_changed<P: Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<bool, StorageError> {
+    Ok(exec_cached(conn, sql, params)? > 0)
 }
 
 /// Tolerantly decodes a JSON column value, logging a structured warning and returning `None` on
@@ -223,32 +296,33 @@ impl UpdateBuilder {
         self
     }
 
+    fn patch_value<T>(
+        &mut self,
+        column: &'static str,
+        patch: &FieldPatch<T>,
+        map: impl FnOnce(&T) -> SqlValue,
+    ) -> &mut Self {
+        match patch {
+            FieldPatch::Unchanged => self,
+            FieldPatch::Clear => self.set(column, SqlValue::Null),
+            FieldPatch::Set(value) => self.set(column, map(value)),
+        }
+    }
+
     pub(super) fn patch_text<T: AsRef<str>>(
         &mut self,
         column: &'static str,
         patch: &FieldPatch<T>,
     ) -> &mut Self {
-        match patch {
-            FieldPatch::Unchanged => self,
-            FieldPatch::Clear => self.set(column, SqlValue::Null),
-            FieldPatch::Set(value) => self.set_text(column, value.as_ref()),
-        }
+        self.patch_value(column, patch, |v| SqlValue::Text(v.as_ref().to_string()))
     }
 
     pub(super) fn patch_u32(&mut self, column: &'static str, patch: FieldPatch<u32>) -> &mut Self {
-        match patch {
-            FieldPatch::Unchanged => self,
-            FieldPatch::Clear => self.set(column, SqlValue::Null),
-            FieldPatch::Set(value) => self.set(column, SqlValue::Integer(i64::from(value))),
-        }
+        self.patch_value(column, &patch, |v| SqlValue::Integer(i64::from(*v)))
     }
 
     pub(super) fn patch_u64(&mut self, column: &'static str, patch: FieldPatch<u64>) -> &mut Self {
-        match patch {
-            FieldPatch::Unchanged => self,
-            FieldPatch::Clear => self.set(column, SqlValue::Null),
-            FieldPatch::Set(value) => self.set(column, SqlValue::Integer(u64_to_i64(value))),
-        }
+        self.patch_value(column, &patch, |v| SqlValue::Integer(u64_to_i64(*v)))
     }
 
     pub(super) fn set_opt_json<T: Serialize>(
@@ -312,12 +386,12 @@ pub(super) struct BackfillCursor {
 
 impl BackfillCursor {
     pub(super) fn read(conn: &Connection, state_key: &str) -> Result<Self, StorageError> {
-        let raw: Option<String> = conn
-            .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?
-            .query_row([state_key], |row| row.get(0))
-            .optional()?;
-
-        let Some(raw) = raw else {
+        let Some(raw): Option<String> = query_opt_scalar(
+            conn,
+            "SELECT value_json FROM app_state WHERE key = ?1",
+            [state_key],
+        )?
+        else {
             return Ok(Self {
                 done: true,
                 before_rowid: None,
@@ -347,16 +421,16 @@ impl BackfillCursor {
 
     pub(super) fn write(&self, conn: &Connection, state_key: &str) -> Result<(), StorageError> {
         let encoded = serde_json::to_string(self)?;
-        let updated_at = u64_to_i64(now_ms());
 
-        conn.prepare_cached(
+        exec_cached(
+            conn,
             "INSERT INTO app_state (key, value_json, updated_at_ms)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET
                value_json = excluded.value_json,
                updated_at_ms = excluded.updated_at_ms",
-        )?
-        .execute(params![state_key, encoded, updated_at])?;
+            params![state_key, encoded, u64_to_i64(now_ms())],
+        )?;
 
         Ok(())
     }
@@ -422,10 +496,11 @@ pub(super) fn run_transcript_rowid_backfill<R>(
         let remaining_items = if reached_end {
             0
         } else {
-            let count: i64 = tx
-                .raw()
-                .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
-                .query_row([min_rowid], |row| row.get(0))?;
+            let count: i64 = query_scalar(
+                tx.raw(),
+                "SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1",
+                [min_rowid],
+            )?;
             count.max(0) as usize
         };
 

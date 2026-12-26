@@ -15,20 +15,17 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nmd_storage::records::StoredWebTransportCert;
 use nmd_storage::secret_cipher::SecretCipher;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, mpsc, watch};
-use tokio::task::{JoinHandle, yield_now};
+use tokio::sync::mpsc;
+use tokio::task::yield_now;
 use tokio::time::timeout;
-use tracing::debug;
 use wtransport::endpoint::endpoint_side;
 use wtransport::tls::self_signed::time::{Duration as TimeDuration, OffsetDateTime};
 use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
 use wtransport::{Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt};
 
 use crate::error::RemoteTransportError;
+use crate::lan::{LAN_PATH_V3, LanListenerHandle};
 
-const MAX_UNAUTHENTICATED_HANDSHAKES: usize = 16;
-const WT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
-const WT_PATH_V3: &str = "/v3";
 const WT_CERT_KEY_AAD: &[u8] = b"remote:wt_cert_private_key";
 
 /// W3C WebTransport caps `serverCertificateHashes` cert validity at 14 days; use 13 days for margin.
@@ -59,8 +56,7 @@ pub struct WtCertRotationOutcome {
 
 /// Computes the canonical Base64URL (no-pad) 32-byte SHA-256 hash of a DER-encoded X.509 cert.
 pub fn cert_sha256_b64url(cert_der: &[u8]) -> String {
-    let digest = Sha256::digest(cert_der);
-    URL_SAFE_NO_PAD.encode(digest)
+    URL_SAFE_NO_PAD.encode(Sha256::digest(cert_der))
 }
 
 /// Returns advertised hashes (`[current]` or `[current, next]` during the Day-7..Day-12 overlap).
@@ -70,14 +66,11 @@ pub fn advertised_cert_hashes(
 ) -> Vec<String> {
     let mut hashes = Vec::new();
 
-    if let Some(curr) = current {
-        hashes.push(cert_sha256_b64url(&curr.cert_der));
-    }
+    for cert in [current, next].into_iter().flatten() {
+        let hash = cert_sha256_b64url(&cert.cert_der);
 
-    if let Some(upcoming) = next {
-        let h = cert_sha256_b64url(&upcoming.cert_der);
-        if !hashes.contains(&h) {
-            hashes.push(h);
+        if !hashes.contains(&hash) {
+            hashes.push(hash);
         }
     }
 
@@ -104,14 +97,11 @@ pub fn generate_wt_cert(now_ms: u64) -> Result<GeneratedWtCert, RemoteTransportE
         .ok_or_else(|| {
             RemoteTransportError::Config("generated WebTransport cert chain is empty".into())
         })?;
-    let cert_der = cert.der().to_vec();
-    let key_der = identity.private_key().secret_der().to_vec();
-    let expires_at_ms = now_ms.saturating_add(WT_CERT_VALIDITY_MS);
 
     Ok(GeneratedWtCert {
-        cert_der,
-        key_der,
-        expires_at_ms,
+        cert_der: cert.der().to_vec(),
+        key_der: identity.private_key().secret_der().to_vec(),
+        expires_at_ms: now_ms.saturating_add(WT_CERT_VALIDITY_MS),
     })
 }
 
@@ -145,10 +135,10 @@ pub fn unseal_wt_identity(
     let cert = Certificate::from_der(stored.cert_der.clone()).map_err(|err| {
         RemoteTransportError::Storage(format!("corrupt WebTransport cert: {err}"))
     })?;
-    let private_key = PrivateKey::from_der_pkcs8(key_der);
+
     Ok(Identity::new(
         CertificateChain::new(vec![cert]),
-        private_key,
+        PrivateKey::from_der_pkcs8(key_der),
     ))
 }
 
@@ -169,14 +159,14 @@ where
 
     let (curr, mut next_slot, mut changed, current_replaced) = match current {
         Some(c) if is_valid(&c, WT_CERT_SWITCH_REMAINING_MS) => (c, valid_next, false, false),
+        // Missing, expired, or within 24h of expiry: promote valid `next` or mint fresh cert.
         _ => {
-            // Missing, expired, or within 24h of expiry: promote valid `next` or mint fresh cert.
-            if let Some(promoted) = valid_next {
-                (promoted, None, true, true)
-            } else {
-                let fresh = generate_sealed(now_ms)?;
-                (fresh, None, true, true)
-            }
+            let promoted = match valid_next {
+                Some(cert) => cert,
+                None => generate_sealed(now_ms)?,
+            };
+
+            (promoted, None, true, true)
         }
     };
 
@@ -214,21 +204,16 @@ impl LanWebTransportReloadHandle {
     pub fn reload_identity(&self, identity: Identity) -> Result<(), RemoteTransportError> {
         let config = build_server_config(self.bound_addr, identity);
 
-        self.endpoint.reload_config(config, false).map_err(|err| {
-            RemoteTransportError::Io(io::Error::new(
-                err.kind(),
-                format!("WebTransport certificate reload failed: {err}"),
-            ))
-        })
+        self.endpoint
+            .reload_config(config, false)
+            .map_err(|err| wt_io_error(err, "WebTransport certificate reload failed"))
     }
 }
 
 /// Running LAN WebTransport (HTTP/3 QUIC) server sharing the configured UDP `lan_port`.
 pub struct LanWebTransportServer {
+    listener: LanListenerHandle,
     endpoint: Option<Arc<Endpoint<endpoint_side::Server>>>,
-    bound_addr: SocketAddr,
-    shutdown_tx: watch::Sender<bool>,
-    task: Option<JoinHandle<()>>,
 }
 
 impl LanWebTransportServer {
@@ -240,83 +225,44 @@ impl LanWebTransportServer {
         let config = build_server_config(bind_addr, identity);
 
         let endpoint = Endpoint::server(config).map_err(|err| {
-            RemoteTransportError::Io(io::Error::new(
-                err.kind(),
-                format!("WebTransport UDP bind {bind_addr} failed: {err}"),
-            ))
+            wt_io_error(err, &format!("WebTransport UDP bind {bind_addr} failed"))
         })?;
         let bound_addr = endpoint.local_addr()?;
         let endpoint = Arc::new(endpoint);
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let handshake_slots = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_HANDSHAKES));
-
         let accept_endpoint = Arc::clone(&endpoint);
 
-        let task = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
+        let listener = LanListenerHandle::spawn(
+            bound_addr,
+            incoming_tx,
+            "webtransport",
+            move || {
+                let accept_endpoint = Arc::clone(&accept_endpoint);
+                async move { Some(accept_endpoint.accept().await) }
+            },
+            |incoming| async move {
+                let request = incoming.await.ok()?;
 
-                    changed = shutdown_rx.changed() => {
-                        if changed.is_err() || *shutdown_rx.borrow() {
-                            break;
-                        }
-                    }
-
-                    incoming = accept_endpoint.accept() => {
-                        let Ok(permit) = Arc::clone(&handshake_slots).try_acquire_owned() else {
-                            debug!("dropped LAN WebTransport session: unauthenticated cap reached");
-                            continue;
-                        };
-
-                        let tx = incoming_tx.clone();
-
-                        tokio::spawn(async move {
-                            let accepted = timeout(WT_ACCEPT_TIMEOUT, async {
-                                let request = incoming.await.ok()?;
-
-                                if request.path() != WT_PATH_V3 {
-                                    request.not_found().await;
-                                    return None;
-                                }
-
-                                let peer_addr = request.remote_address();
-                                let connection = request.accept().await.ok()?;
-                                let (send, recv) = connection.accept_bi().await.ok()?;
-
-                                Some(IncomingWebTransportStream {
-                                    connection,
-                                    send,
-                                    recv,
-                                    peer_addr,
-                                })
-                            })
-                            .await;
-
-                            drop(permit);
-
-                            match accepted {
-                                Ok(Some(stream)) => {
-                                    let _ = tx.send(stream).await;
-                                }
-                                Ok(None) => {
-                                    debug!("LAN WebTransport session rejected or closed before bidi stream");
-                                }
-                                Err(_) => {
-                                    debug!("LAN WebTransport session timed out awaiting bidi stream");
-                                }
-                            }
-                        });
-                    }
+                if request.path() != LAN_PATH_V3 {
+                    request.not_found().await;
+                    return None;
                 }
-            }
-        });
+
+                let peer_addr = request.remote_address();
+                let connection = request.accept().await.ok()?;
+                let (send, recv) = connection.accept_bi().await.ok()?;
+
+                Some(IncomingWebTransportStream {
+                    connection,
+                    send,
+                    recv,
+                    peer_addr,
+                })
+            },
+        );
 
         Ok(Self {
+            listener,
             endpoint: Some(endpoint),
-            bound_addr,
-            shutdown_tx,
-            task: Some(task),
         })
     }
 
@@ -326,38 +272,34 @@ impl LanWebTransportServer {
             .as_ref()
             .map(|endpoint| LanWebTransportReloadHandle {
                 endpoint: Arc::clone(endpoint),
-                bound_addr: self.bound_addr,
+                bound_addr: self.listener.local_addr(),
             })
     }
 
     /// Hot-reloads the server TLS certificate on Day-12 cutover without interrupting active sessions.
     pub fn reload_identity(&self, identity: Identity) -> Result<(), RemoteTransportError> {
-        let Some(handle) = self.reload_handle() else {
-            return Err(RemoteTransportError::Io(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "WebTransport endpoint already shut down",
-            )));
-        };
-
-        handle.reload_identity(identity)
+        self.reload_handle()
+            .ok_or_else(|| {
+                RemoteTransportError::Io(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "WebTransport endpoint already shut down",
+                ))
+            })?
+            .reload_identity(identity)
     }
 
     pub fn local_addr(&self) -> SocketAddr {
-        self.bound_addr
+        self.listener.local_addr()
     }
 
     pub fn stop(&self) {
-        let _ = self.shutdown_tx.send(true);
+        self.listener.stop();
     }
 
     /// Stops the accept task before closing the QUIC endpoint so `wtransport::Endpoint::accept`
     /// never panics on a closed endpoint, then waits for the UDP socket to be released.
     pub async fn shutdown(mut self) {
-        self.stop();
-
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
+        self.listener.shutdown().await;
 
         if let Some(endpoint) = self.endpoint.take() {
             endpoint.close(VarInt::from_u32(1000), b"shutdown");
@@ -369,13 +311,8 @@ impl LanWebTransportServer {
     }
 }
 
-impl Drop for LanWebTransportServer {
-    fn drop(&mut self) {
-        self.stop();
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
+fn wt_io_error(err: io::Error, context: &str) -> RemoteTransportError {
+    RemoteTransportError::Io(io::Error::new(err.kind(), format!("{context}: {err}")))
 }
 
 fn build_server_config(bind_addr: SocketAddr, identity: Identity) -> ServerConfig {

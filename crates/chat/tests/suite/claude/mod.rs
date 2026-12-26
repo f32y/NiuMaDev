@@ -6,38 +6,41 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{ProviderId, WorkspaceId};
+use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{
-    AgentClient, ClientEvent, OpenSessionRequest, PermissionDecision, QuestionDecision, UrlDecision,
+    AgentClient, ClientEvent, OpenSessionRequest, QuestionDecision, UrlDecision,
 };
 use nmd_chat::claude::{ClaudeClient, ClaudeStreamConnector};
-use nmd_chat::runtime::{
-    AgentClientFactory, ChatRuntime, CreateChatRequest, ForkChatRequest, ResumeChatRequest,
-    RewindChatRequest,
-};
+use nmd_chat::runtime::{AgentClientFactory, ChatRuntime};
 use nmd_chat::stdio_transport::{
-    MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioLineTransport, StdioTransportConfig,
-    WriteCancelOutcome,
+    MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioTransportConfig, WriteCancelOutcome,
 };
 use nmd_protocol::chat::{
-    ChatPhase, FileReference, FileReferenceType, PermissionOptionType, QueuePauseReason,
-    RewindScope, SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem, TurnOutcome,
+    ChatPhase, FileReference, FileReferenceType, PermissionOptionType, RewindScope,
+    SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem,
 };
-use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
 use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
-use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time::{sleep, timeout};
 
 use self::fake_cli::{
     FakeClaudeState, InMemoryClaudeConnector, InMemoryClaudeFactory, extract_flag_value,
 };
-use crate::common::conformance::assert_driver_lifecycle_conformance;
-use crate::common::{start_runtime_env, wait_for_turn_count as wait_for_turns, wait_until_phase};
+use crate::common::conformance::{
+    assert_driver_lifecycle_conformance, assert_slow_cancel_pauses_queue,
+};
+use crate::common::duplex::start_duplex_stdio_transport;
+use crate::common::{
+    DEFAULT_WAIT, assistant_text, config_value, create_chat_req, fork_chat_req, make_provider,
+    resume_chat_req, rewind_chat_req, select_permission, start_runtime_env, submit_and_wait,
+    thought_text, upsert_workspace_additional_dirs, wait_for_slot, wait_for_title,
+    wait_for_turn_count as wait_for_turns, wait_until, wait_until_phase,
+};
 
 struct ClaudeHarness {
     _temp: TempDir,
@@ -49,29 +52,64 @@ struct ClaudeHarness {
     state: Arc<Mutex<FakeClaudeState>>,
 }
 
+impl ClaudeHarness {
+    fn cwd(&self) -> String {
+        self.workspace_dir.to_string_lossy().to_string()
+    }
+
+    async fn create_chat(
+        &self,
+        title: Option<&str>,
+        allow_html_file_read: bool,
+    ) -> Arc<ActiveChat> {
+        let mut req = create_chat_req(
+            self.workspace_id.clone(),
+            self.provider.clone(),
+            self.cwd(),
+            title,
+        );
+        req.allow_html_file_read = allow_html_file_read;
+
+        self.runtime.create_chat(req).await.expect("create chat")
+    }
+
+    async fn resume_chat(&self, chat_id: ChatId, allow_html_file_read: bool) -> Arc<ActiveChat> {
+        let mut req = resume_chat_req(chat_id, self.provider.clone());
+        req.allow_html_file_read = allow_html_file_read;
+        self.runtime.resume_chat(req).await.expect("resume chat")
+    }
+
+    async fn fork_chat(
+        &self,
+        source_chat_id: ChatId,
+        max_seq_inclusive: Option<usize>,
+        allow_html_file_read: bool,
+    ) -> Arc<ActiveChat> {
+        let mut req = fork_chat_req(source_chat_id, self.provider.clone(), max_seq_inclusive);
+        req.allow_html_file_read = allow_html_file_read;
+        self.runtime.fork_chat(req).await.expect("fork chat")
+    }
+}
+
 async fn setup_claude_harness() -> ClaudeHarness {
     let state = Arc::new(Mutex::new(FakeClaudeState::new()));
     let factory: Arc<dyn AgentClientFactory> = Arc::new(InMemoryClaudeFactory {
         state: Arc::clone(&state),
     });
 
-    let provider = ProviderConfig {
-        id: ProviderId::from("claude"),
-        name: "Claude Code".to_string(),
-        icon: "claude".to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: true,
-        options: ProviderOptions::Claude(ClaudeProviderOptions {
+    let provider = make_provider(
+        "claude",
+        "Claude Code",
+        "claude",
+        true,
+        1,
+        ProviderOptions::Claude(ClaudeProviderOptions {
             binary_path: "claude".to_string(),
             allow_bypass_permissions: true,
             ..ClaudeProviderOptions::default()
         }),
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 1,
-    };
+        Vec::new(),
+    );
 
     let env = start_runtime_env(
         "ws-claude",
@@ -94,6 +132,13 @@ async fn setup_claude_harness() -> ClaudeHarness {
     }
 }
 
+fn current_thought_level(chat: &Arc<ActiveChat>) -> Option<String> {
+    chat.config_options()
+        .into_iter()
+        .find(|opt| opt.is_thought_level())
+        .map(|opt| opt.current_value)
+}
+
 #[tokio::test]
 async fn stdio_transport_enforces_frame_cap_queue_cap_and_isolates_caller_errors() {
     let worst_case_images_b64 = (MAX_IMAGE_BLOB_BYTES * MAX_ATTACHMENTS_PER_MESSAGE * 4) / 3;
@@ -101,21 +146,18 @@ async fn stdio_transport_enforces_frame_cap_queue_cap_and_isolates_caller_errors
         MAX_STDIO_FRAME_BYTES > worst_case_images_b64,
         "MAX_STDIO_FRAME_BYTES must exceed maximum valid five-image Base64 prompt"
     );
-    let (local_stream, peer_stream) = duplex(1024);
-    let (local_read, local_write) = split(local_stream);
-    let (peer_read, mut peer_write) = split(peer_stream);
 
     let config = StdioTransportConfig {
         max_frame_bytes: 64,
         max_write_queue_items: 2,
         read_channel_capacity: 16,
     };
-    let (transport, mut incoming_rx) = StdioLineTransport::start(local_read, local_write, config);
+    let (transport, mut incoming_rx, peer_read, mut peer_write) =
+        start_duplex_stdio_transport(1024, config);
 
     // 1. Outgoing frame above max_frame_bytes is rejected without tearing down the transport.
-    let too_big = "a".repeat(65);
     let err = transport
-        .write_line(&too_big)
+        .write_line(&"a".repeat(65))
         .await
         .expect_err("oversized outbound line must fail");
     assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
@@ -165,26 +207,19 @@ async fn stdio_transport_enforces_frame_cap_queue_cap_and_isolates_caller_errors
 #[tokio::test]
 async fn stdio_transport_cancellation_while_queued_removes_frame_before_transmission() {
     // Tiny duplex pipe (16 bytes) guarantees the writer blocks on a 40-byte frame while peer is not reading.
-    let (local_stream, peer_stream) = duplex(16);
-    let (local_read, local_write) = split(local_stream);
-    let (peer_read, _peer_write) = split(peer_stream);
-
     let config = StdioTransportConfig {
         max_frame_bytes: MAX_STDIO_FRAME_BYTES,
         max_write_queue_items: 2,
         read_channel_capacity: 8,
     };
-    let (transport, _incoming_rx) = StdioLineTransport::start(local_read, local_write, config);
+    let (transport, _incoming_rx, peer_read, _peer_write) =
+        start_duplex_stdio_transport(16, config);
 
-    // Frame 1 fills the 16-byte duplex pipe and blocks inside writer_task.
     let first = transport
         .enqueue_line(&"1".repeat(40))
         .expect("enqueue first frame");
-
-    // Yield briefly so writer_task pops frame 1 and blocks on write_all.
     sleep(Duration::from_millis(20)).await;
 
-    // Frame 2 and Frame 3 occupy the 2-slot write queue.
     let second = transport
         .enqueue_line("frame-two-cancelled")
         .expect("enqueue second frame");
@@ -192,16 +227,16 @@ async fn stdio_transport_cancellation_while_queued_removes_frame_before_transmis
         .enqueue_line("frame-three-kept")
         .expect("enqueue third frame");
 
-    // Frame 4 overflows the 2-slot queue -> Busy error only for caller, transport stays alive.
     let overflow_err = transport
         .enqueue_line("frame-four-overflow")
         .err()
         .expect("queue overflow must reject caller");
     assert_eq!(overflow_err.code(), DomainErrorCode::Busy);
 
-    // Cancel Frame 2 while it is still sitting in the queue.
-    let cancel_outcome = second.cancel_token.cancel();
-    assert_eq!(cancel_outcome, WriteCancelOutcome::RemovedFromQueue);
+    assert_eq!(
+        second.cancel_token.cancel(),
+        WriteCancelOutcome::RemovedFromQueue
+    );
     assert!(second.completion.await.expect("ack sent").is_err());
 
     // Drain peer side: Frame 1 and Frame 3 must arrive; Frame 2 must never have been written.
@@ -240,20 +275,7 @@ async fn stdio_transport_cancellation_while_queued_removes_frame_before_transmis
 #[tokio::test]
 async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
     let harness = setup_claude_harness().await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: Some("Claude E2E".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_session: None,
-        })
-        .await
-        .expect("create claude chat");
+    let chat = harness.create_chat(Some("Claude E2E"), true).await;
     let chat_id = chat.chat_id();
 
     let (snap0, _) = harness
@@ -261,68 +283,21 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
         .attach_chat(&chat_id, None)
         .await
         .expect("attach");
-
     assert_eq!(snap0.slots.phase, ChatPhase::Ready);
     assert_eq!(snap0.slots.supports_images, Some(true));
-    assert!(
-        snap0
-            .slots
-            .config_options
-            .iter()
-            .any(|opt| opt.id == "mode")
-    );
-    assert!(
-        snap0
-            .slots
-            .config_options
-            .iter()
-            .any(|opt| opt.id == "model")
-    );
-    assert!(
-        snap0
-            .slots
-            .config_options
-            .iter()
-            .any(|opt| opt.id == "thought_level")
-    );
+
+    for opt_id in ["mode", "model", "thought_level"] {
+        assert!(config_value(&snap0.slots.config_options, opt_id).is_some());
+    }
+
     assert_eq!(snap0.slots.commands.len(), 1);
     assert_eq!(snap0.slots.commands[0].name, "compact");
 
     // 1. Streaming deltas + deduplication + TodoWrite plan + Edit diff + unknown message tolerance.
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "stream_diff_plan".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit stream_diff_plan");
-
-    wait_for_turns(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
+    submit_and_wait(&harness.runtime, &chat, "stream_diff_plan", 1).await;
     let (snap1, _) = chat.attach(None);
-
-    let assistant_text: String = snap1
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
-            _ => None,
-        })
-        .collect();
-
-    let thought_text: String = snap1
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::Thought(item) => Some(item.text.as_str()),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(assistant_text, "Hello from Claude!");
-    assert_eq!(thought_text, "Analyzing codebase...");
+    assert_eq!(assistant_text(&snap1), "Hello from Claude!");
+    assert_eq!(thought_text(&snap1), "Analyzing codebase...");
     assert_eq!(snap1.slots.plan.len(), 2);
     assert_eq!(snap1.slots.usage.map(|u| u.window_tokens), Some(200_000));
 
@@ -358,88 +333,50 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 
     // 2. Serialized config updates + error rollback safety: rejected model must not corrupt mode.
     harness.state.lock().reject_next_model = Some("broken-model".to_string());
-    let mode_fut =
+
+    let (mode_res, bad_model_res, effort_res) = tokio::join!(
         harness
             .runtime
-            .set_config_option(&chat_id, "mode".to_string(), "acceptEdits".to_string());
-
-    let bad_model_fut = harness.runtime.set_config_option(
-        &chat_id,
-        "model".to_string(),
-        "broken-model".to_string(),
+            .set_config_option(&chat_id, "mode".to_string(), "acceptEdits".to_string()),
+        harness.runtime.set_config_option(
+            &chat_id,
+            "model".to_string(),
+            "broken-model".to_string()
+        ),
+        harness.runtime.set_config_option(
+            &chat_id,
+            "thought_level".to_string(),
+            "high".to_string()
+        ),
     );
 
-    let effort_fut = harness.runtime.set_config_option(
-        &chat_id,
-        "thought_level".to_string(),
-        "high".to_string(),
-    );
-    let (mode_res, bad_model_res, effort_res) = tokio::join!(mode_fut, bad_model_fut, effort_fut);
     assert!(mode_res.is_ok());
     assert!(bad_model_res.is_err());
     assert!(effort_res.is_ok());
+
     let (snap_cfg, _) = chat.attach(None);
-
-    let mode_val = snap_cfg
-        .slots
-        .config_options
-        .iter()
-        .find(|opt| opt.id == "mode")
-        .map(|opt| opt.current_value.as_str());
-
-    let model_val = snap_cfg
-        .slots
-        .config_options
-        .iter()
-        .find(|opt| opt.id == "model")
-        .map(|opt| opt.current_value.as_str());
-
-    assert_eq!(mode_val, Some("acceptEdits"));
-    assert_eq!(model_val, Some("claude-sonnet-4-6"));
+    assert_eq!(
+        config_value(&snap_cfg.slots.config_options, "mode"),
+        Some("acceptEdits")
+    );
+    assert_eq!(
+        config_value(&snap_cfg.slots.config_options, "model"),
+        Some("claude-sonnet-4-6")
+    );
 
     // 3. Hibernate -> Resume (--resume) -> Native Fork (--resume + --fork-session)
     //    -> Truncated Fork (fresh --session-id with handoff digest).
     harness.runtime.hibernate_chat(&chat_id).await;
     assert_eq!(chat.phase(), ChatPhase::Idle);
 
-    let resumed = harness
-        .runtime
-        .resume_chat(ResumeChatRequest {
-            chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_context: None,
-        })
-        .await
-        .expect("resume claude chat");
+    let resumed = harness.resume_chat(chat_id.clone(), true).await;
     assert!(resumed.is_live());
     let source_item_count = resumed.attach(None).0.items.len();
 
-    let native_forked = harness
-        .runtime
-        .fork_chat(ForkChatRequest {
-            source_chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            max_seq_inclusive: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-        })
-        .await
-        .expect("native fork claude chat");
+    let native_forked = harness.fork_chat(chat_id.clone(), None, true).await;
     assert_eq!(native_forked.attach(None).0.items.len(), source_item_count);
 
-    let truncated_forked = harness
-        .runtime
-        .fork_chat(ForkChatRequest {
-            source_chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            max_seq_inclusive: Some(2),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-        })
-        .await
-        .expect("truncated fork claude chat");
+    let truncated_forked = harness.fork_chat(chat_id, Some(2), true).await;
     assert_eq!(truncated_forked.attach(None).0.items.len(), 3);
 
     let truncated_record = harness
@@ -470,90 +407,42 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 #[tokio::test]
 async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interrupt() {
     let harness = setup_claude_harness().await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
+
     harness
         .runtime
         .submit_prompt(&chat_id, "interactions".to_string(), Vec::new(), Vec::new())
         .expect("submit interactions");
 
     // 1. Approve Bash permission with allow_always.
-    let perm_id = {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    let perm_id = wait_for_slot(&chat, "permission", |slots| {
+        let perm = slots.pending_permissions.first()?;
+        assert_eq!(slots.phase, ChatPhase::AwaitingPermission);
+        assert!(
+            perm.options
+                .iter()
+                .any(|opt| opt.option_type == PermissionOptionType::AllowAlways)
+        );
 
-        loop {
-            let (snap, _) = chat.attach(None);
-
-            if let Some(perm) = snap.slots.pending_permissions.first() {
-                assert_eq!(snap.slots.phase, ChatPhase::AwaitingPermission);
-                assert!(
-                    perm.options
-                        .iter()
-                        .any(|opt| opt.option_type == PermissionOptionType::AllowAlways)
-                );
-
-                break perm.permission_request_id.clone();
-            }
-
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for permission"
-            );
-            sleep(Duration::from_millis(10)).await;
-        }
-    };
+        Some(perm.permission_request_id.clone())
+    })
+    .await;
 
     harness
         .runtime
-        .respond_permission(
-            &chat_id,
-            &perm_id,
-            PermissionDecision::Selected {
-                option_id: "allow_always".to_string(),
-            },
-        )
+        .respond_permission(&chat_id, &perm_id, select_permission("allow_always"))
         .expect("respond permission");
 
     // 2. Answer AskUserQuestion selecting option opt_0 ("Tokio").
-    let ask_id = {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    let ask_id = wait_for_slot(&chat, "AskUserQuestion", |slots| {
+        let q = slots.pending_questions.as_ref()?.first()?;
+        assert_eq!(q.questions[0].prompt, "Select target runtime");
+        Some(q.question_request_id.clone())
+    })
+    .await;
 
-        loop {
-            let (snap, _) = chat.attach(None);
-
-            if let Some(q) = snap
-                .slots
-                .pending_questions
-                .as_ref()
-                .and_then(|list| list.first())
-            {
-                assert_eq!(q.questions[0].prompt, "Select target runtime");
-                break q.question_request_id.clone();
-            }
-
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for AskUserQuestion"
-            );
-            sleep(Duration::from_millis(10)).await;
-        }
-    };
-
-    let mut answers = BTreeMap::new();
-    answers.insert("q_0".to_string(), Value::String("opt_0".to_string()));
+    let answers = BTreeMap::from([("q_0".to_string(), Value::String("opt_0".to_string()))]);
 
     harness
         .runtime
@@ -562,29 +451,12 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
         .expect("respond AskUserQuestion");
 
     // 3. Accept URL elicitation.
-    let url_id = {
-        let deadline = Instant::now() + Duration::from_secs(5);
-
-        loop {
-            let (snap, _) = chat.attach(None);
-
-            if let Some(url) = snap
-                .slots
-                .pending_url_elicitations
-                .as_ref()
-                .and_then(|list| list.first())
-            {
-                assert_eq!(url.display_host, "github.com");
-                break url.elicitation_request_id.clone();
-            }
-
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for URL elicitation"
-            );
-            sleep(Duration::from_millis(10)).await;
-        }
-    };
+    let url_id = wait_for_slot(&chat, "URL elicitation", |slots| {
+        let url = slots.pending_url_elicitations.as_ref()?.first()?;
+        assert_eq!(url.display_host, "github.com");
+        Some(url.elicitation_request_id.clone())
+    })
+    .await;
 
     harness
         .runtime
@@ -596,70 +468,30 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
     {
         let guard = harness.state.lock();
         let perm = guard.last_permission_reply.as_ref().expect("perm reply");
-        assert_eq!(perm["behavior"], Value::String("allow".to_string()));
+        assert_eq!(perm["behavior"], json!("allow"));
         assert!(perm["updatedPermissions"].is_array());
         let ask = guard.last_ask_reply.as_ref().expect("ask reply");
-        assert_eq!(ask["behavior"], Value::String("allow".to_string()));
+        assert_eq!(ask["behavior"], json!("allow"));
         assert_eq!(
             ask["updatedInput"]["answers"]["Select target runtime"],
-            Value::String("Tokio".to_string())
+            json!("Tokio")
         );
         let url = guard.last_elicitation_reply.as_ref().expect("url reply");
-        assert_eq!(url["action"], Value::String("accept".to_string()));
+        assert_eq!(url["action"], json!("accept"));
     }
 
     // 4. Slow turn + queued follow-up + cancel_turn -> interrupt sent & queue paused.
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "slow_interrupt".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("start slow_interrupt");
+    assert_slow_cancel_pauses_queue(
+        &harness.runtime,
+        &chat,
+        "slow_interrupt",
+        "processing...",
+        "queued_turn",
+        2,
+    )
+    .await;
 
-    let start_deadline = Instant::now() + Duration::from_secs(5);
-
-    loop {
-        let (snap, _) = chat.attach(None);
-        let started = snap.items.iter().any(|item| {
-            matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("processing..."))
-        });
-
-        if started {
-            break;
-        }
-
-        assert!(
-            Instant::now() < start_deadline,
-            "timed out waiting for stream"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "queued_turn".to_string(), Vec::new(), Vec::new())
-        .expect("queue follow-up");
-
-    harness
-        .runtime
-        .cancel_turn(&chat_id)
-        .await
-        .expect("cancel turn");
-
-    wait_for_turns(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
     assert_eq!(harness.state.lock().received_interrupts, 1);
-    let (snap_paused, _) = chat.attach(None);
-    assert_eq!(
-        snap_paused.slots.queue_paused_reason,
-        Some(QueuePauseReason::Cancelled)
-    );
-    assert!(snap_paused.items.iter().any(|item| {
-        matches!(item, TranscriptItem::TurnStatus(st) if st.status == TurnOutcome::Cancelled)
-    }));
 
     // 5. Auth error -> ChatPhase::AuthRequired.
     harness
@@ -683,20 +515,7 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
         .put(&png_bytes, "image/png")
         .expect("store 3 MiB png blob");
 
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
-    let chat_id = chat.chat_id();
+    let chat = harness.create_chat(None, false).await;
 
     let file_ref = FileReference {
         relative_path: "src/lib.rs".to_string(),
@@ -707,7 +526,7 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
     harness
         .runtime
         .submit_prompt(
-            &chat_id,
+            &chat.chat_id(),
             "inspect_screenshot".to_string(),
             vec![blob_ref],
             vec![file_ref],
@@ -719,8 +538,10 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
 
     {
         let guard = harness.state.lock();
-        let expected_b64_len = (3 * 1024 * 1024 / 3) * 4;
-        assert_eq!(guard.last_user_image_base64_len, Some(expected_b64_len));
+        assert_eq!(
+            guard.last_user_image_base64_len,
+            Some((3 * 1024 * 1024 / 3) * 4)
+        );
         assert!(guard.last_user_has_references);
     }
 
@@ -730,21 +551,9 @@ async fn claude_client_handles_large_image_attachment_and_file_references() {
 #[tokio::test]
 async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cleanly() {
     let harness = setup_claude_harness().await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create chat");
+    let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
+
     harness
         .runtime
         .submit_prompt(&chat_id, "interactions".to_string(), Vec::new(), Vec::new())
@@ -764,34 +573,20 @@ async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cle
 #[tokio::test]
 async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() {
     let harness = setup_claude_harness().await;
-
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: Some("Claude Rewind".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create claude chat");
+    let chat = harness.create_chat(Some("Claude Rewind"), false).await;
     let chat_id = chat.chat_id();
     let initial_ext_id = chat.external_chat_id();
 
-    let initial_args = harness.state.lock().spawned_args[0].clone();
-
     assert!(
-        initial_args
+        harness.state.lock().spawned_args[0]
             .iter()
             .any(|arg| arg == "--replay-user-messages"),
         "Claude CLI args must request user message replay UUIDs"
     );
 
-    let (snap0, _) = chat.attach(None);
-    let caps = snap0
+    let caps = chat
+        .attach(None)
+        .0
         .slots
         .rewind_capabilities
         .expect("Claude rewind capabilities exposed in slots");
@@ -799,25 +594,18 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
     assert!(caps.files);
 
     for (prompt, turns) in [("turn_one_prompt", 1), ("turn_two_prompt", 2)] {
-        harness
-            .runtime
-            .submit_prompt(&chat_id, prompt.to_string(), Vec::new(), Vec::new())
-            .expect("submit prompt");
-        wait_for_turns(&chat, turns).await;
-        wait_until_phase(&chat, ChatPhase::Ready).await;
+        submit_and_wait(&harness.runtime, &chat, prompt, turns).await;
     }
 
     // 1. FilesOnly rewind reverts tracked files without modifying transcript or restarting CLI.
     let files_only = harness
         .runtime
-        .rewind_chat(RewindChatRequest {
-            chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            target_turn: 2,
-            scope: RewindScope::FilesOnly,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-        })
+        .rewind_chat(rewind_chat_req(
+            chat_id.clone(),
+            harness.provider.clone(),
+            2,
+            RewindScope::FilesOnly,
+        ))
         .await
         .expect("files-only rewind");
 
@@ -845,14 +633,12 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
     // 2. ConversationAndFiles runs rewind_files first, then restarts with --resume-session-at.
     let both = harness
         .runtime
-        .rewind_chat(RewindChatRequest {
-            chat_id: chat_id.clone(),
-            provider: harness.provider.clone(),
-            target_turn: 2,
-            scope: RewindScope::ConversationAndFiles,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-        })
+        .rewind_chat(rewind_chat_req(
+            chat_id.clone(),
+            harness.provider.clone(),
+            2,
+            RewindScope::ConversationAndFiles,
+        ))
         .await
         .expect("conversation + files rewind");
 
@@ -884,9 +670,8 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
     assert!(restart_args.iter().any(|arg| arg == "--fork-session"));
     assert_ne!(chat.external_chat_id(), initial_ext_id);
 
-    let (after_snap, _) = chat.attach(None);
     assert!(
-        after_snap.items.iter().all(|item| item.turn() < 2),
+        chat.attach(None).0.items.iter().all(|item| item.turn() < 2),
         "turn 2 items must be truncated from active transcript"
     );
 
@@ -912,10 +697,7 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
                 "description": "Compact conversation history",
                 "argumentHint": "[instructions]"
             },
-            {
-                "name": "commit",
-                "description": "Create a commit"
-            }
+            { "name": "commit", "description": "Create a commit" }
         ]));
 
         guard.system_init_slash_commands = Some(json!(["compact", "review"]));
@@ -959,27 +741,45 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
     .expect("timed out waiting for CommandsUpdated");
 
     assert_eq!(updated.len(), 4);
-    assert_eq!(updated[0].name, "compact");
-    assert_eq!(updated[0].description, "Compact conversation history");
-    assert_eq!(updated[0].argument_hint.as_deref(), Some("[instructions]"));
-    assert_eq!(updated[0].command_type, SlashCommandType::Command);
 
-    assert_eq!(updated[1].name, "commit");
-    assert_eq!(updated[1].description, "Create a commit");
-    assert_eq!(updated[1].command_type, SlashCommandType::Skill);
+    for (idx, (name, desc, hint, kind)) in [
+        (
+            "compact",
+            Some("Compact conversation history"),
+            Some("[instructions]"),
+            SlashCommandType::Command,
+        ),
+        (
+            "commit",
+            Some("Create a commit"),
+            None,
+            SlashCommandType::Skill,
+        ),
+        ("review", None, None, SlashCommandType::Command),
+        ("deploy", None, None, SlashCommandType::Skill),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(updated[idx].name, name);
 
-    assert_eq!(updated[2].name, "review");
-    assert_eq!(updated[2].command_type, SlashCommandType::Command);
+        if let Some(d) = desc {
+            assert_eq!(updated[idx].description, d);
+        }
+        if let Some(h) = hint {
+            assert_eq!(updated[idx].argument_hint.as_deref(), Some(h));
+        }
 
-    assert_eq!(updated[3].name, "deploy");
-    assert_eq!(updated[3].command_type, SlashCommandType::Skill);
+        assert_eq!(updated[idx].command_type, kind);
+    }
+
     client.close().await;
 }
 
 #[tokio::test]
 async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind() {
     let harness = setup_claude_harness().await;
-    let root = harness.workspace_dir.to_string_lossy().to_string();
+    let root = harness.cwd();
 
     let extra_a = harness
         .workspace_dir
@@ -993,33 +793,20 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
         .to_string_lossy()
         .to_string();
 
-    harness
-        .runtime
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: harness.workspace_id.clone(),
-                name: "Claude Dirs".to_string(),
-                root_path: root.clone(),
-                additional_dirs: vec![
-                    extra_a.clone(),
-                    " ".to_string(),
-                    root.clone(),
-                    extra_a.clone(),
-                    extra_b.clone(),
-                ],
-                trust_policy: None,
-                default_provider_id: None,
-                workspace_type: WorkspaceType::Standard,
-                bot_id: None,
-                temporary: false,
-                pinned: false,
-                created_at_ms: 1,
-                updated_at_ms: 2,
-            },
-            None,
-        )
-        .await
-        .expect("update workspace");
+    upsert_workspace_additional_dirs(
+        &harness.runtime,
+        &harness.workspace_id,
+        "Claude Dirs",
+        &root,
+        vec![
+            extra_a.clone(),
+            " ".to_string(),
+            root.clone(),
+            extra_a.clone(),
+            extra_b.clone(),
+        ],
+    )
+    .await;
 
     let extract_add_dirs = |args: &[String]| -> Vec<String> {
         args.windows(2)
@@ -1028,22 +815,12 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
             .collect()
     };
 
-    let expected = vec![extra_a.clone(), extra_b.clone()];
+    let expected = vec![extra_a, extra_b];
 
     // 1. create_chat
     let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: root.clone(),
-            title: Some("Claude Additional Dirs".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_session: None,
-        })
-        .await
-        .expect("create claude chat");
+        .create_chat(Some("Claude Additional Dirs"), true)
+        .await;
 
     assert_eq!(
         extract_add_dirs(&harness.state.lock().spawned_args[0]),
@@ -1051,41 +828,10 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
         "create_chat must forward --add-dir"
     );
 
-    // Run 1 turn so rewind & native fork can run.
-    chat.submit_prompt("turn one".to_string(), Vec::new(), Vec::new())
-        .expect("submit turn 1");
-
-    timeout(Duration::from_secs(5), async {
-        loop {
-            let (snap, _) = chat.attach(None);
-
-            if snap.slots.phase == ChatPhase::Ready
-                && snap
-                    .items
-                    .iter()
-                    .any(|item| matches!(item, TranscriptItem::AssistantMessage(_)))
-            {
-                break;
-            }
-
-            sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await
-    .expect("turn 1 ready");
+    submit_and_wait(&harness.runtime, &chat, "turn one", 1).await;
 
     // 2. fork_chat
-    let _forked = harness
-        .runtime
-        .fork_chat(ForkChatRequest {
-            source_chat_id: chat.chat_id(),
-            provider: harness.provider.clone(),
-            max_seq_inclusive: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-        })
-        .await
-        .expect("fork claude chat");
+    let _forked = harness.fork_chat(chat.chat_id(), None, true).await;
 
     assert_eq!(
         extract_add_dirs(&harness.state.lock().spawned_args[1]),
@@ -1094,16 +840,17 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
     );
 
     // 3. rewind_chat (restarts Claude CLI process)
+    let mut rewind_req = rewind_chat_req(
+        chat.chat_id(),
+        harness.provider.clone(),
+        1,
+        RewindScope::ConversationOnly,
+    );
+    rewind_req.allow_html_file_read = true;
+
     harness
         .runtime
-        .rewind_chat(RewindChatRequest {
-            chat_id: chat.chat_id(),
-            provider: harness.provider.clone(),
-            target_turn: 1,
-            scope: RewindScope::ConversationOnly,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-        })
+        .rewind_chat(rewind_req)
         .await
         .expect("rewind claude chat");
 
@@ -1116,18 +863,7 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
     // 4. hibernate & resume_chat
     let chat_id = chat.chat_id();
     harness.runtime.hibernate_chat(&chat_id).await;
-
-    let _resumed = harness
-        .runtime
-        .resume_chat(ResumeChatRequest {
-            chat_id,
-            provider: harness.provider.clone(),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: true,
-            bot_context: None,
-        })
-        .await
-        .expect("resume claude chat");
+    let _resumed = harness.resume_chat(chat_id, true).await;
 
     assert_eq!(
         extract_add_dirs(&harness.state.lock().spawned_args[3]),
@@ -1143,53 +879,23 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     let harness = setup_claude_harness().await;
     harness.state.lock().enable_title_generation = true;
 
-    let chat = harness
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness.workspace_id.clone(),
-            provider: harness.provider.clone(),
-            cwd: harness.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create untitled Claude chat");
+    let chat = harness.create_chat(None, false).await;
     let chat_id = chat.chat_id();
     assert_eq!(chat.attach(None).0.slots.title, "");
 
     // 1. Slash command must not trigger title generation.
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "/compact".to_string(), Vec::new(), Vec::new())
-        .expect("submit slash command");
-    wait_for_turns(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
+    submit_and_wait(&harness.runtime, &chat, "/compact", 1).await;
     assert!(harness.state.lock().title_generation_requests.is_empty());
     assert_eq!(chat.attach(None).0.slots.title, "");
 
     // 2. Normal prompt triggers generate_session_title(persist=true) and updates title + SQLite.
-    let prompt2 = "Help debug the Rust borrow checker error in active_chat.rs".to_string();
-    harness
-        .runtime
-        .submit_prompt(&chat_id, prompt2.clone(), Vec::new(), Vec::new())
-        .expect("submit naming prompt");
-    wait_for_turns(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-    let title_deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < title_deadline {
-        if chat.attach(None).0.slots.title == "Debug Rust borrow checker" {
-            break;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
-
+    let prompt2 = "Help debug the Rust borrow checker error in active_chat.rs";
+    submit_and_wait(&harness.runtime, &chat, prompt2, 2).await;
+    wait_for_title(&chat, "Debug Rust borrow checker").await;
     assert_eq!(chat.attach(None).0.slots.title, "Debug Rust borrow checker");
     assert_eq!(
         harness.state.lock().title_generation_requests,
-        vec![(prompt2, true)]
+        vec![(prompt2.to_string(), true)]
     );
 
     let stored = harness
@@ -1201,21 +907,17 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     assert_eq!(stored.title, "Debug Rust borrow checker");
     assert_eq!(stored.custom_title, None);
 
-    // 3. Subsequent prompt must NOT call generate_session_title again once named.
+    // 3. Subsequent prompt must not call generate_session_title again once named.
     let calls_after_named = harness.state.lock().title_generation_requests.len();
 
-    harness
-        .runtime
-        .submit_prompt(
-            &chat_id,
-            "Explain how the fix handles lifetime elision".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit follow-up prompt");
+    submit_and_wait(
+        &harness.runtime,
+        &chat,
+        "Explain how the fix handles lifetime elision",
+        3,
+    )
+    .await;
 
-    wait_for_turns(&chat, 3).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
     assert_eq!(
         harness.state.lock().title_generation_requests.len(),
         calls_after_named
@@ -1228,15 +930,10 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
         .await
         .expect("rename Claude chat");
 
-    let rename_deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < rename_deadline {
-        if !harness.state.lock().rename_session_requests.is_empty() {
-            break;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
-
+    wait_until("rename_session request", DEFAULT_WAIT, || {
+        !harness.state.lock().rename_session_requests.is_empty()
+    })
+    .await;
     assert_eq!(
         harness.state.lock().rename_session_requests,
         vec!["Pinned Claude Title".to_string()]
@@ -1247,131 +944,42 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
 
 #[tokio::test]
 async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_error() {
-    // 1. Null title response (e.g., third-party endpoint incompatible with output_config.format)
-    //    falls back to provisional_title_from_prompt and syncs via rename_session.
-    let harness_null = setup_claude_harness().await;
-    harness_null.state.lock().enable_title_generation = true;
+    // 1. Null title response on short prompt, and 2. Control request error both fall back
+    // to provisional_title_from_prompt and sync via rename_session.
+    for (enable_title_gen, prompt) in [
+        (true, "查一下登录超时"),
+        (false, "Fix Claude custom endpoint timeout"),
+    ] {
+        let harness = setup_claude_harness().await;
+        harness.state.lock().enable_title_generation = enable_title_gen;
+        let chat = harness.create_chat(None, false).await;
 
-    let chat_null = harness_null
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness_null.workspace_id.clone(),
-            provider: harness_null.provider.clone(),
-            cwd: harness_null.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
+        submit_and_wait(&harness.runtime, &chat, prompt, 1).await;
+
+        wait_until("provisional fallback title", DEFAULT_WAIT, || {
+            chat.attach(None).0.slots.title == prompt
+                && !harness.state.lock().rename_session_requests.is_empty()
         })
-        .await
-        .expect("create untitled chat for null fallback");
-    let null_chat_id = chat_null.chat_id();
+        .await;
 
-    harness_null
-        .runtime
-        .submit_prompt(
-            &null_chat_id,
-            "查一下登录超时".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit short prompt returning null title");
-
-    wait_for_turns(&chat_null, 1).await;
-    wait_until_phase(&chat_null, ChatPhase::Ready).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        if chat_null.attach(None).0.slots.title == "查一下登录超时"
-            && !harness_null.state.lock().rename_session_requests.is_empty()
-        {
-            break;
-        }
-
-        sleep(Duration::from_millis(10)).await;
+        assert_eq!(chat.attach(None).0.slots.title, prompt);
+        assert_eq!(
+            harness.state.lock().rename_session_requests,
+            vec![prompt.to_string()]
+        );
+        harness.runtime.shutdown().await;
     }
-
-    assert_eq!(chat_null.attach(None).0.slots.title, "查一下登录超时");
-    assert_eq!(
-        harness_null.state.lock().rename_session_requests,
-        vec!["查一下登录超时".to_string()]
-    );
-    harness_null.runtime.shutdown().await;
-
-    // 2. Control request error also falls back to provisional_title_from_prompt.
-    let harness_err = setup_claude_harness().await;
-    harness_err.state.lock().enable_title_generation = false;
-
-    let chat_err = harness_err
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness_err.workspace_id.clone(),
-            provider: harness_err.provider.clone(),
-            cwd: harness_err.workspace_dir.to_string_lossy().to_string(),
-            title: None,
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create untitled chat for error fallback");
-    let err_chat_id = chat_err.chat_id();
-
-    harness_err
-        .runtime
-        .submit_prompt(
-            &err_chat_id,
-            "Fix Claude custom endpoint timeout".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("submit prompt when title generation errors");
-
-    wait_for_turns(&chat_err, 1).await;
-    wait_until_phase(&chat_err, ChatPhase::Ready).await;
-    let err_deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < err_deadline {
-        if chat_err.attach(None).0.slots.title == "Fix Claude custom endpoint timeout"
-            && !harness_err.state.lock().rename_session_requests.is_empty()
-        {
-            break;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    assert_eq!(
-        chat_err.attach(None).0.slots.title,
-        "Fix Claude custom endpoint timeout"
-    );
-    assert_eq!(
-        harness_err.state.lock().rename_session_requests,
-        vec!["Fix Claude custom endpoint timeout".to_string()]
-    );
-    harness_err.runtime.shutdown().await;
 }
 
 #[tokio::test]
 async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() {
-    // 1. Back-to-back `system/init` with CLI default effort "medium" must not clobber an
-    //    explicit `set_config_option` ("low" or alias "reasoning_effort"="high").
+    // 1. Back-to-back `system/init` with CLI default effort "medium" must not clobber a
+    //    `set_config_option` ("low" or alias "reasoning_effort"="high").
     let harness_early = setup_claude_harness().await;
     harness_early.state.lock().system_init_effort = Some("medium".to_string());
-
     let chat_early = harness_early
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness_early.workspace_id.clone(),
-            provider: harness_early.provider.clone(),
-            cwd: harness_early.workspace_dir.to_string_lossy().to_string(),
-            title: Some("Early init race".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create early-init chat");
+        .create_chat(Some("Early init race"), false)
+        .await;
     let early_id = chat_early.chat_id();
 
     harness_early
@@ -1382,19 +990,12 @@ async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() 
 
     sleep(Duration::from_millis(50)).await;
 
-    let early_effort = chat_early
-        .config_options()
-        .into_iter()
-        .find(|opt| opt.is_thought_level())
-        .map(|opt| opt.current_value);
-
     assert_eq!(
-        early_effort.as_deref(),
+        current_thought_level(&chat_early).as_deref(),
         Some("low"),
-        "early system/init event queued before set_config_option must not overwrite explicit effort"
+        "early system/init event queued before set_config_option must not overwrite effort"
     );
 
-    // Alias "reasoning_effort" is also accepted by ClaudeClient.
     harness_early
         .runtime
         .set_config_option(
@@ -1405,114 +1006,45 @@ async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() 
         .await
         .expect("set high effort via alias");
 
-    let alias_effort = chat_early
-        .config_options()
-        .into_iter()
-        .find(|opt| opt.is_thought_level())
-        .map(|opt| opt.current_value);
-    assert_eq!(alias_effort.as_deref(), Some("high"));
+    assert_eq!(current_thought_level(&chat_early).as_deref(), Some("high"));
     assert_eq!(
         harness_early.state.lock().applied_effort_levels,
         vec!["low".to_string(), "high".to_string()]
     );
     harness_early.runtime.shutdown().await;
 
-    // 2. Delayed `system/init` emitted on first prompt with stale CLI default "medium" must
-    //    not revert an explicit pre-turn effort ("high").
-    let harness_delayed = setup_claude_harness().await;
+    // 2. Delayed `system/init` preserves pre-turn override ("high"), and 3. adopts CLI default
+    //    ("medium") when no override was set.
+    for (title, set_override, expected) in [
+        ("Delayed init effort", Some("high"), "high"),
+        ("Unset init effort", None, "medium"),
+    ] {
+        let harness = setup_claude_harness().await;
 
-    {
-        let mut guard = harness_delayed.state.lock();
-        guard.system_init_effort = Some("medium".to_string());
-        guard.delay_system_init_until_prompt = true;
+        {
+            let mut guard = harness.state.lock();
+            guard.system_init_effort = Some("medium".to_string());
+            guard.delay_system_init_until_prompt = true;
+        }
+
+        let chat = harness.create_chat(Some(title), false).await;
+
+        if let Some(level) = set_override {
+            harness
+                .runtime
+                .set_config_option(
+                    &chat.chat_id(),
+                    "thought_level".to_string(),
+                    level.to_string(),
+                )
+                .await
+                .expect("set effort");
+        }
+
+        submit_and_wait(&harness.runtime, &chat, "hello", 1).await;
+        assert_eq!(current_thought_level(&chat).as_deref(), Some(expected));
+        harness.runtime.shutdown().await;
     }
-
-    let chat_delayed = harness_delayed
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness_delayed.workspace_id.clone(),
-            provider: harness_delayed.provider.clone(),
-            cwd: harness_delayed.workspace_dir.to_string_lossy().to_string(),
-            title: Some("Delayed init effort".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create delayed-init chat");
-    let delayed_id = chat_delayed.chat_id();
-
-    harness_delayed
-        .runtime
-        .set_config_option(&delayed_id, "thought_level".to_string(), "high".to_string())
-        .await
-        .expect("set high effort");
-
-    harness_delayed
-        .runtime
-        .submit_prompt(&delayed_id, "hello".to_string(), Vec::new(), Vec::new())
-        .expect("submit prompt");
-    wait_for_turns(&chat_delayed, 1).await;
-    wait_until_phase(&chat_delayed, ChatPhase::Ready).await;
-
-    let delayed_effort = chat_delayed
-        .config_options()
-        .into_iter()
-        .find(|opt| opt.is_thought_level())
-        .map(|opt| opt.current_value);
-
-    assert_eq!(
-        delayed_effort.as_deref(),
-        Some("high"),
-        "delayed system/init with CLI default 'medium' must not overwrite explicit effort 'high'"
-    );
-
-    harness_delayed.runtime.shutdown().await;
-
-    // 3. Without an explicit effort override, delayed `system/init` still adopts real CLI effort.
-    let harness_default = setup_claude_harness().await;
-
-    {
-        let mut guard = harness_default.state.lock();
-        guard.system_init_effort = Some("medium".to_string());
-        guard.delay_system_init_until_prompt = true;
-    }
-
-    let chat_default = harness_default
-        .runtime
-        .create_chat(CreateChatRequest {
-            workspace_id: harness_default.workspace_id.clone(),
-            provider: harness_default.provider.clone(),
-            cwd: harness_default.workspace_dir.to_string_lossy().to_string(),
-            title: Some("Unset init effort".to_string()),
-            mcp_servers: Vec::new(),
-            allow_html_file_read: false,
-            bot_session: None,
-        })
-        .await
-        .expect("create default-init chat");
-    let default_id = chat_default.chat_id();
-    harness_default
-        .runtime
-        .submit_prompt(&default_id, "hello".to_string(), Vec::new(), Vec::new())
-        .expect("submit prompt");
-
-    wait_for_turns(&chat_default, 1).await;
-    wait_until_phase(&chat_default, ChatPhase::Ready).await;
-
-    let observed_effort = chat_default
-        .config_options()
-        .into_iter()
-        .find(|opt| opt.is_thought_level())
-        .map(|opt| opt.current_value);
-
-    assert_eq!(
-        observed_effort.as_deref(),
-        Some("medium"),
-        "system/init should still populate CLI effort when no effort override was applied"
-    );
-
-    harness_default.runtime.shutdown().await;
 }
 
 #[tokio::test]
