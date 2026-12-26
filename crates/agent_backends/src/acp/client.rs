@@ -29,8 +29,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::acp::background_tasks::normalize_summary_only_acp_background_task;
-use crate::acp::dialect::{AcpDialect, AcpDialectPlugin, create_dialect_plugin};
+use crate::acp::dialect::{
+    AcpDialect, AcpDialectPlugin, create_dialect_plugin, normalize_summary_only_acp_background_task,
+};
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
     build_url_elicitation_response, extract_acp_prompt_usage_metrics,

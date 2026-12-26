@@ -1,19 +1,50 @@
-//! Tool classification and normalized field extraction for ACP background tasks.
+//! Tool classification and normalized field extraction for Antigravity background tasks.
 
 use nmd_agent_core::agent_client::ClientEvent;
 use nmd_agent_core::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
-use nmd_protocol::chat::{BackgroundTaskStatus, BackgroundTaskType, ToolCallStatus, ToolCallType};
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_protocol::chat::{BackgroundTaskType, ToolCallStatus, ToolCallType};
 use serde_json::{Map, Value};
 
-pub(super) fn is_active_status(status: BackgroundTaskStatus) -> bool {
-    status.is_active()
+const ANTIGRAVITY_BG_TOOLS: &[&str] = &["run_command", "run_workflow", "schedule", "manage_task"];
+
+const NON_BACKGROUND_TOOLS: &[&str] = &[
+    "read_file",
+    "view_file",
+    "write_file",
+    "edit_file",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "search_web",
+    "invoke_subagent",
+    "define_subagent",
+    "manage_subagents",
+    "send_message",
+    "swarm",
+    "ask_question",
+    "update_steps",
+    "call_mcp_tool",
+    "mcp_call",
+    "list_resources",
+    "read_resource",
+];
+
+const MCP_SERVER_KEYS: &[&str] = &["ServerName", "serverName", "server_name"];
+
+const BG_INPUT_KEYS: &[&str] = &[
+    "CommandLine",
+    "ScriptPath",
+    "DurationSeconds",
+    "CronExpression",
+];
+
+pub(super) fn has_any_key(obj: &Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter().any(|key| obj.contains_key(*key))
 }
 
 pub(super) fn is_antigravity_bg_tool_name(lower_name: &str) -> bool {
-    matches!(
-        lower_name,
-        "run_command" | "run_workflow" | "schedule" | "manage_task"
-    )
+    ANTIGRAVITY_BG_TOOLS.contains(&lower_name)
 }
 
 pub(super) fn is_non_background_tool_kind(ty: Option<ToolCallType>) -> bool {
@@ -34,29 +65,7 @@ pub(super) fn is_non_background_tool_kind(ty: Option<ToolCallType>) -> bool {
 
 pub(super) fn is_known_non_background_tool_name(lower_name: &str) -> bool {
     let bare = lower_name.rsplit(':').next().unwrap_or(lower_name);
-
-    matches!(
-        bare,
-        "read_file"
-            | "view_file"
-            | "write_file"
-            | "edit_file"
-            | "grep_search"
-            | "find_by_name"
-            | "list_dir"
-            | "search_web"
-            | "invoke_subagent"
-            | "define_subagent"
-            | "manage_subagents"
-            | "send_message"
-            | "swarm"
-            | "ask_question"
-            | "update_steps"
-            | "call_mcp_tool"
-            | "mcp_call"
-            | "list_resources"
-            | "read_resource"
-    )
+    NON_BACKGROUND_TOOLS.contains(&bare)
 }
 
 pub(super) fn is_mcp_tool_call(
@@ -64,56 +73,36 @@ pub(super) fn is_mcp_tool_call(
     lower_name: &str,
     raw_input: Option<&Value>,
 ) -> bool {
-    if parse_mcp_tool_name(lower_name).is_some() {
-        return true;
-    }
-    if extract_mcp_target_from_acp_fields(Some(update), None).is_some() {
-        return true;
-    }
-
-    raw_input.and_then(Value::as_object).is_some_and(|obj| {
-        obj.contains_key("ServerName")
-            || obj.contains_key("serverName")
-            || obj.contains_key("server_name")
-    })
+    parse_mcp_tool_name(lower_name).is_some()
+        || extract_mcp_target_from_acp_fields(Some(update), None).is_some()
+        || raw_input
+            .and_then(Value::as_object)
+            .is_some_and(|obj| has_any_key(obj, MCP_SERVER_KEYS))
 }
 
 pub(super) fn is_manage_task_input(raw_input: Option<&Value>) -> bool {
     let Some(obj) = raw_input.and_then(Value::as_object) else {
         return false;
     };
-    let Some(action) = non_empty_str(obj.get("Action").or_else(|| obj.get("action"))) else {
+    let Some(action) = extract_str_ref_any(obj, &["Action", "action"]) else {
         return false;
     };
 
-    let lower_action = action.to_ascii_lowercase();
-
-    if lower_action == "list" {
-        return !obj.contains_key("CommandLine")
-            && !obj.contains_key("ScriptPath")
-            && !obj.contains_key("ServerName")
-            && !obj.contains_key("serverName")
-            && !obj.contains_key("server_name");
+    if action.eq_ignore_ascii_case("list") {
+        return !has_any_key(obj, &["CommandLine", "ScriptPath"])
+            && !has_any_key(obj, MCP_SERVER_KEYS);
     }
 
-    matches!(lower_action.as_str(), "kill" | "status" | "send_input")
-        && non_empty_str(
-            obj.get("TaskId")
-                .or_else(|| obj.get("taskId"))
-                .or_else(|| obj.get("task_id")),
-        )
-        .is_some()
+    ["kill", "status", "send_input"]
+        .iter()
+        .any(|kind| action.eq_ignore_ascii_case(kind))
+        && extract_str_ref_any(obj, &["TaskId", "taskId", "task_id"]).is_some()
 }
 
 pub(super) fn is_background_capable_input(raw_input: Option<&Value>) -> bool {
-    let Some(obj) = raw_input.and_then(Value::as_object) else {
-        return false;
-    };
-
-    obj.contains_key("CommandLine")
-        || obj.contains_key("ScriptPath")
-        || obj.contains_key("DurationSeconds")
-        || obj.contains_key("CronExpression")
+    raw_input
+        .and_then(Value::as_object)
+        .is_some_and(|obj| has_any_key(obj, BG_INPUT_KEYS))
 }
 
 pub(super) fn resolve_task_kind(
@@ -121,14 +110,12 @@ pub(super) fn resolve_task_kind(
     input_obj: Option<&Map<String, Value>>,
 ) -> BackgroundTaskType {
     if lower_name == "run_workflow"
-        || input_obj.is_some_and(|obj| obj.contains_key("ScriptPath") || obj.contains_key("Script"))
+        || input_obj.is_some_and(|obj| has_any_key(obj, &["ScriptPath", "Script"]))
     {
         return BackgroundTaskType::Workflow;
     }
     if lower_name == "schedule"
-        || input_obj.is_some_and(|obj| {
-            obj.contains_key("DurationSeconds") || obj.contains_key("CronExpression")
-        })
+        || input_obj.is_some_and(|obj| has_any_key(obj, &["DurationSeconds", "CronExpression"]))
     {
         return BackgroundTaskType::Monitor;
     }
@@ -136,30 +123,13 @@ pub(super) fn resolve_task_kind(
     BackgroundTaskType::Command
 }
 
-pub(super) fn non_empty_str(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
 pub(super) fn extract_raw_tool_name(update: &Map<String, Value>) -> Option<String> {
-    for key in ["name", "toolName"] {
-        if let Some(val) = non_empty_str(update.get(key)) {
-            return Some(val);
-        }
-    }
-
-    if let Some(meta) = update.get("_meta").and_then(Value::as_object) {
-        for key in ["toolName", "name"] {
-            if let Some(val) = non_empty_str(meta.get(key)) {
-                return Some(val);
-            }
-        }
-    }
-
-    None
+    extract_str_any(update, &["name", "toolName"]).or_else(|| {
+        update
+            .get("_meta")
+            .and_then(Value::as_object)
+            .and_then(|meta| extract_str_any(meta, &["toolName", "name"]))
+    })
 }
 
 #[derive(Default)]
@@ -192,20 +162,17 @@ pub(super) fn extract_normalized_tool_fields(
             }
             ClientEvent::ToolCallUpdated(data) if data.tool_call_id.as_str() == tool_call_id => {
                 if data.name.is_some() {
-                    fields.name = data.name.clone();
+                    fields.name.clone_from(&data.name);
                 }
-                if data.tool_type.is_some() {
-                    fields.ty = data.tool_type;
-                }
-                if data.status.is_some() {
-                    fields.status = data.status;
-                }
+
+                fields.ty = data.tool_type.or(fields.ty);
+                fields.status = data.status.or(fields.status);
+
                 if data.output_text.is_some() {
-                    fields.output = data.output_text.clone();
+                    fields.output.clone_from(&data.output_text);
                 }
-                if data.exit_code.is_some() {
-                    fields.exit_code = data.exit_code;
-                }
+
+                fields.exit_code = data.exit_code.or(fields.exit_code);
             }
             _ => {}
         }
@@ -215,18 +182,14 @@ pub(super) fn extract_normalized_tool_fields(
 }
 
 pub(super) fn extract_notification_text(update: &Map<String, Value>) -> String {
-    if let Some(content) = update.get("content") {
-        if let Some(text) = content.as_str() {
-            return text.to_string();
-        }
-        if let Some(text) = content.get("text").and_then(Value::as_str) {
-            return text.to_string();
-        }
-    }
-
     update
-        .get("text")
-        .and_then(Value::as_str)
+        .get("content")
+        .and_then(|content| {
+            content
+                .as_str()
+                .or_else(|| content.get("text").and_then(Value::as_str))
+        })
+        .or_else(|| update.get("text").and_then(Value::as_str))
         .unwrap_or_default()
         .to_string()
 }

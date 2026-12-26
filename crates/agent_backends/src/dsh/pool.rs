@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::backend_pool::{
-    BootstrapOutcome, HasProviderId, MultiplexedBackendHost, MultiplexedProtocol, PooledServer,
-    ProtocolEventOutcome, RouteDispatcher, SharedBackendPool,
+    BootstrapFuture, BootstrapOutcome, HasProviderId, MultiplexedBackendHost, MultiplexedProtocol,
+    PooledServer, ProtocolEventOutcome, RouteDispatcher, SessionRouteTable, SharedBackendPool,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
@@ -194,10 +194,9 @@ impl DshServerConnector for ProcessDshConnector {
 
             let patch_path = write_dsh_patch_file(&patch_spec.yaml, None)?;
 
-            let raw_command = if cfg.key.binary_path.trim().is_empty() {
-                DSH_DEFAULT_COMMAND
-            } else {
-                cfg.key.binary_path.trim()
+            let raw_command = match cfg.key.binary_path.trim() {
+                "" => DSH_DEFAULT_COMMAND,
+                cmd => cmd,
             };
 
             let parsed = parse_dsh_command_line(raw_command);
@@ -284,14 +283,9 @@ impl DshServerConnector for ProcessDshConnector {
                             return Err(ChatError::auth_required(stderr));
                         }
 
-                        let detail = if stderr.is_empty() {
-                            String::new()
-                        } else {
-                            format!(": {stderr}")
-                        };
-
                         return Err(ChatError::internal(format!(
-                            "DeepSeek Harness exited before printing web launch URL{detail}"
+                            "DeepSeek Harness exited before printing web launch URL{}",
+                            stderr_suffix(&stderr)
                         )));
                     }
 
@@ -302,27 +296,23 @@ impl DshServerConnector for ProcessDshConnector {
             })
             .await;
 
-            let launch_url = match launch_url_result {
-                Ok(Ok(url)) => url,
-                Ok(Err(error)) => {
+            let launch_url_outcome = match launch_url_result {
+                Ok(res) => res,
+                Err(_) => {
+                    let stderr = process.recent_stderr().join("\n");
+                    Err(ChatError::internal(format!(
+                        "Timed out waiting for DeepSeek Harness web startup{}",
+                        stderr_suffix(&stderr)
+                    )))
+                }
+            };
+
+            let launch_url = match launch_url_outcome {
+                Ok(url) => url,
+                Err(error) => {
                     process.terminate(DEFAULT_TERMINATE_GRACE).await;
                     remove_dsh_patch_file(&patch_path);
                     return Err(error);
-                }
-                Err(_) => {
-                    let stderr = process.recent_stderr().join("\n");
-                    process.terminate(DEFAULT_TERMINATE_GRACE).await;
-                    remove_dsh_patch_file(&patch_path);
-
-                    let detail = if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {stderr}")
-                    };
-
-                    return Err(ChatError::internal(format!(
-                        "Timed out waiting for DeepSeek Harness web startup{detail}"
-                    )));
                 }
             };
 
@@ -373,22 +363,97 @@ struct DshReady {
     rpc: Arc<DshRpcClient>,
 }
 
+type DshSubscribers = HashMap<u64, mpsc::UnboundedSender<DshServerMessage>>;
+
 #[derive(Default)]
 struct DshRoutes {
-    session_routes: HashMap<String, u64>,
-    child_session_routes: HashMap<String, u64>,
+    sessions: SessionRouteTable,
     projections_by_session: HashMap<String, Map<String, Value>>,
     jobs_by_session: HashMap<String, Vec<Value>>,
     pending_waterfall_owners: HashMap<String, u64>,
 }
 
 impl DshRoutes {
-    fn resolve_subscriber(&self, session_id: &str) -> Option<u64> {
-        self.session_routes
-            .get(session_id)
-            .or_else(|| self.child_session_routes.get(session_id))
-            .copied()
+    fn adopt_baseline(&mut self, running: &mut DshRunning) {
+        if let Some(baseline) = running.initial_baseline.take() {
+            self.projections_by_session = baseline.projections;
+            self.jobs_by_session = baseline.jobs;
+        }
     }
+
+    fn subscriber_for<'a>(
+        &self,
+        subscribers: &'a DshSubscribers,
+        session_id: &str,
+    ) -> Option<&'a mpsc::UnboundedSender<DshServerMessage>> {
+        self.sessions
+            .resolve(session_id)
+            .and_then(|sub| subscribers.get(&sub))
+    }
+}
+
+fn stderr_suffix(stderr: &str) -> String {
+    if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    }
+}
+
+fn live_or_baseline<V: Clone>(
+    live: &HashMap<String, V>,
+    fallback: Option<&HashMap<String, V>>,
+) -> HashMap<String, V> {
+    if live.is_empty()
+        && let Some(base) = fallback
+    {
+        base.clone()
+    } else {
+        live.clone()
+    }
+}
+
+fn broadcast_dsh(subscribers: &DshSubscribers, mut make_msg: impl FnMut() -> DshServerMessage) {
+    for tx in subscribers.values() {
+        let _ = tx.send(make_msg());
+    }
+}
+
+async fn post_waterfall_result(
+    rpc: &DshRpcClient,
+    client_id: &str,
+    event_id: &str,
+    outcome: Value,
+) {
+    let _ = rpc
+        .call_raw_payload(
+            "$events/result",
+            json!({
+                "clientId": client_id,
+                "eventId": event_id,
+                "outcome": outcome,
+            }),
+        )
+        .await;
+}
+
+fn spawn_catalog_refresh<T: Send + 'static>(
+    rpc: &Arc<DshRpcClient>,
+    dispatcher: &RouteDispatcher<DshProtocol>,
+    endpoint: &'static str,
+    parse: fn(&Value) -> Option<T>,
+    wrap: fn(T) -> DshRouteCmd,
+) {
+    let rpc = Arc::clone(rpc);
+    let disp = dispatcher.clone();
+
+    tokio::spawn(async move {
+        if let Ok(val) = rpc.call(endpoint, json!({})).await
+            && let Some(fresh) = parse(&val)
+        {
+            disp.send(wrap(fresh));
+        }
+    });
 }
 
 enum DshRouteCmd {
@@ -464,39 +529,30 @@ impl MultiplexedProtocol for DshProtocol {
         DshServerMessage::ServerClosed { reason }
     }
 
-    fn bootstrap(
-        &self,
-        config: Self::Config,
-    ) -> BoxFuture<'static, Result<BootstrapOutcome<Self::Running, Self::Ready>, ChatError>> {
+    fn bootstrap(&self, config: Self::Config) -> BootstrapFuture<Self::Running, Self::Ready> {
         let connector = Arc::clone(&self.connector);
 
         Box::pin(async move {
             let backend = connector.connect(&config).await?;
 
-            let auth = match exchange_dsh_launch_token(
-                &backend.launch_url,
-                DEFAULT_DSH_HTTP_TIMEOUT,
+            let (rpc, ws_closed_rx) = match connect_dsh_rpc(&backend.launch_url).await {
+                Ok(pair) => pair,
+                Err(error) => {
+                    backend.terminate().await;
+                    return Err(error);
+                }
+            };
+
+            let (events_stream, events_rx, ready_info) = match open_stream_and_wait(
+                &rpc,
+                "$events",
+                "ready",
+                "ready frame",
+                parse_events_ready,
             )
             .await
             {
-                Ok(auth) => auth,
-                Err(error) => {
-                    backend.terminate().await;
-                    return Err(error);
-                }
-            };
-
-            let (rpc, ws_closed_rx) =
-                match DshRpcClient::connect(auth, DEFAULT_DSH_HTTP_TIMEOUT).await {
-                    Ok(pair) => pair,
-                    Err(error) => {
-                        backend.terminate().await;
-                        return Err(error);
-                    }
-                };
-
-            let (events_stream, mut events_rx) = match rpc.open_stream("$events", json!({})) {
-                Ok(pair) => pair,
+                Ok(res) => res,
                 Err(error) => {
                     rpc.close().await;
                     backend.terminate().await;
@@ -504,8 +560,16 @@ impl MultiplexedProtocol for DshProtocol {
                 }
             };
 
-            let ready_info = match wait_for_events_ready(&mut events_rx).await {
-                Ok(info) => info,
+            let (control_stream, control_rx, baseline) = match open_stream_and_wait(
+                &rpc,
+                "session/control",
+                "baseline",
+                "baseline",
+                parse_control_baseline,
+            )
+            .await
+            {
+                Ok(res) => res,
                 Err(error) => {
                     events_stream.cancel();
                     rpc.close().await;
@@ -514,37 +578,17 @@ impl MultiplexedProtocol for DshProtocol {
                 }
             };
 
-            let (control_stream, mut control_rx) =
-                match rpc.open_stream("session/control", json!({})) {
-                    Ok(pair) => pair,
-                    Err(error) => {
-                        events_stream.cancel();
-                        rpc.close().await;
-                        backend.terminate().await;
-                        return Err(error);
-                    }
-                };
+            let models = rpc
+                .call("session/modelCatalog", json!({}))
+                .await
+                .ok()
+                .and_then(|val| parse_dsh_model_catalog(&val));
 
-            let baseline = match wait_for_control_baseline(&mut control_rx).await {
-                Ok(base) => base,
-                Err(error) => {
-                    control_stream.cancel();
-                    events_stream.cancel();
-                    rpc.close().await;
-                    backend.terminate().await;
-                    return Err(error);
-                }
-            };
-
-            let models = match rpc.call("session/modelCatalog", json!({})).await {
-                Ok(val) => parse_dsh_model_catalog(&val),
-                Err(_) => None,
-            };
-
-            let permissions = match rpc.call("permissionPresets/catalog", json!({})).await {
-                Ok(val) => parse_dsh_permission_catalog(&val),
-                Err(_) => None,
-            };
+            let permissions = rpc
+                .call("permissionPresets/catalog", json!({}))
+                .await
+                .ok()
+                .and_then(|val| parse_dsh_permission_catalog(&val));
 
             let catalog = DshCatalog {
                 base_url: rpc.base_url().to_string(),
@@ -593,27 +637,14 @@ impl MultiplexedProtocol for DshProtocol {
     ) -> Self::Snapshot {
         let baseline = running.and_then(|r| r.initial_baseline.as_ref());
 
-        let projections_by_session = if routes.projections_by_session.is_empty()
-            && let Some(base) = baseline
-        {
-            base.projections.clone()
-        } else {
-            routes.projections_by_session.clone()
-        };
-
-        let jobs_by_session = if routes.jobs_by_session.is_empty()
-            && let Some(base) = baseline
-        {
-            base.jobs.clone()
-        } else {
-            routes.jobs_by_session.clone()
-        };
-
         DshSnapshot {
             rpc: running.map(|r| Arc::clone(&r.rpc)),
             event_client_id: running.map(|r| r.event_client_id.clone()),
-            projections_by_session,
-            jobs_by_session,
+            projections_by_session: live_or_baseline(
+                &routes.projections_by_session,
+                baseline.map(|b| &b.projections),
+            ),
+            jobs_by_session: live_or_baseline(&routes.jobs_by_session, baseline.map(|b| &b.jobs)),
         }
     }
 
@@ -632,9 +663,7 @@ impl MultiplexedProtocol for DshProtocol {
                             Some(DshStreamEvent::Item(frame)) => {
                                 return Some(DshRawEvent::EventsFrame(frame));
                             }
-                            _ => {
-                                running.events_rx = None;
-                            }
+                            _ => running.events_rx = None,
                         }
                     }
 
@@ -643,9 +672,7 @@ impl MultiplexedProtocol for DshProtocol {
                             Some(DshStreamEvent::Item(frame)) => {
                                 return Some(DshRawEvent::ControlFrame(frame));
                             }
-                            _ => {
-                                running.control_rx = None;
-                            }
+                            _ => running.control_rx = None,
                         }
                     }
                 }
@@ -657,14 +684,11 @@ impl MultiplexedProtocol for DshProtocol {
         running: &mut Self::Running,
         _ready: &mut Self::Ready,
         routes: &mut Self::Routes,
-        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        subscribers: &DshSubscribers,
         event: Self::Event,
         dispatcher: &RouteDispatcher<Self>,
     ) -> ProtocolEventOutcome {
-        if let Some(baseline) = running.initial_baseline.take() {
-            routes.projections_by_session = baseline.projections;
-            routes.jobs_by_session = baseline.jobs;
-        }
+        routes.adopt_baseline(running);
 
         match event {
             DshRawEvent::WsClosed(reason) => ProtocolEventOutcome::Closed { reason },
@@ -695,14 +719,11 @@ impl MultiplexedProtocol for DshProtocol {
         running: Option<&mut Self::Running>,
         ready: Option<&mut Self::Ready>,
         routes: &mut Self::Routes,
-        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        subscribers: &DshSubscribers,
         cmd: Self::RouteCmd,
     ) -> bool {
-        if let Some(running) = running
-            && let Some(baseline) = running.initial_baseline.take()
-        {
-            routes.projections_by_session = baseline.projections;
-            routes.jobs_by_session = baseline.jobs;
+        if let Some(running) = running {
+            routes.adopt_baseline(running);
         }
 
         match cmd {
@@ -711,8 +732,7 @@ impl MultiplexedProtocol for DshProtocol {
                 subscriber_id,
             } => {
                 if subscribers.contains_key(&subscriber_id) {
-                    routes.child_session_routes.remove(&session_id);
-                    routes.session_routes.insert(session_id, subscriber_id);
+                    routes.sessions.register_primary(session_id, subscriber_id);
                 }
             }
             DshRouteCmd::RegisterChildSession {
@@ -720,26 +740,22 @@ impl MultiplexedProtocol for DshProtocol {
                 subscriber_id,
             } => {
                 if subscribers.contains_key(&subscriber_id)
-                    && !routes.session_routes.contains_key(&child_session_id)
+                    && routes.sessions.resolve_primary(&child_session_id).is_none()
                 {
                     routes
-                        .child_session_routes
-                        .insert(child_session_id, subscriber_id);
+                        .sessions
+                        .register_child(child_session_id, subscriber_id);
                 }
             }
             DshRouteCmd::UnregisterChildSessions { subscriber_id } => {
-                routes
-                    .child_session_routes
-                    .retain(|_, &mut owner| owner != subscriber_id);
+                routes.sessions.unregister_children(subscriber_id);
             }
             DshRouteCmd::UnregisterSession {
                 session_id,
                 subscriber_id,
-            } => {
-                if routes.session_routes.get(&session_id) == Some(&subscriber_id) {
-                    routes.session_routes.remove(&session_id);
-                }
-            }
+            } => routes
+                .sessions
+                .unregister_primary(&session_id, subscriber_id),
             DshRouteCmd::RemoveWaterfallOwner { event_id } => {
                 routes.pending_waterfall_owners.remove(&event_id);
             }
@@ -747,17 +763,17 @@ impl MultiplexedProtocol for DshProtocol {
                 if let Some(ready) = ready {
                     ready.catalog.models = Some(fresh.clone());
                 }
-                for tx in subscribers.values() {
-                    let _ = tx.send(DshServerMessage::ModelCatalogUpdated(fresh.clone()));
-                }
+                broadcast_dsh(subscribers, || {
+                    DshServerMessage::ModelCatalogUpdated(fresh.clone())
+                });
             }
             DshRouteCmd::PermissionCatalogRefreshed(fresh) => {
                 if let Some(ready) = ready {
                     ready.catalog.permissions = Some(fresh.clone());
                 }
-                for tx in subscribers.values() {
-                    let _ = tx.send(DshServerMessage::PermissionCatalogUpdated(fresh.clone()));
-                }
+                broadcast_dsh(subscribers, || {
+                    DshServerMessage::PermissionCatalogUpdated(fresh.clone())
+                });
             }
         }
 
@@ -765,20 +781,14 @@ impl MultiplexedProtocol for DshProtocol {
     }
 
     fn on_subscriber_detached(routes: &mut Self::Routes, subscriber_id: u64) {
-        routes
-            .session_routes
-            .retain(|_, &mut owner| owner != subscriber_id);
-        routes
-            .child_session_routes
-            .retain(|_, &mut owner| owner != subscriber_id);
+        routes.sessions.remove_subscriber(subscriber_id);
         routes
             .pending_waterfall_owners
             .retain(|_, &mut owner| owner != subscriber_id);
     }
 
     fn clear_routes_on_teardown(routes: &mut Self::Routes, clear_caches: bool) {
-        routes.session_routes.clear();
-        routes.child_session_routes.clear();
+        routes.sessions.clear();
         routes.pending_waterfall_owners.clear();
 
         if clear_caches {
@@ -801,7 +811,7 @@ fn handle_events_frame(
     rpc: &Arc<DshRpcClient>,
     client_id: &str,
     routes: &mut DshRoutes,
-    subscribers: &HashMap<u64, mpsc::UnboundedSender<DshServerMessage>>,
+    subscribers: &DshSubscribers,
     frame: Value,
     dispatcher: &RouteDispatcher<DshProtocol>,
 ) {
@@ -820,34 +830,25 @@ fn handle_events_frame(
                 | "settings/document-updated"
                 | "credentials/record-updated"
                 | "credentials/reference-updated" => {
-                    let rpc_clone = Arc::clone(rpc);
-                    let disp = dispatcher.clone();
-
-                    tokio::spawn(async move {
-                        if let Ok(val) = rpc_clone.call("session/modelCatalog", json!({})).await
-                            && let Some(fresh) = parse_dsh_model_catalog(&val)
-                        {
-                            disp.send(DshRouteCmd::ModelCatalogRefreshed(fresh));
-                        }
-                    });
+                    spawn_catalog_refresh(
+                        rpc,
+                        dispatcher,
+                        "session/modelCatalog",
+                        parse_dsh_model_catalog,
+                        DshRouteCmd::ModelCatalogRefreshed,
+                    );
                 }
                 "permission-presets/catalog-changed" => {
-                    let rpc_clone = Arc::clone(rpc);
-                    let disp = dispatcher.clone();
-
-                    tokio::spawn(async move {
-                        if let Ok(val) =
-                            rpc_clone.call("permissionPresets/catalog", json!({})).await
-                            && let Some(fresh) = parse_dsh_permission_catalog(&val)
-                        {
-                            disp.send(DshRouteCmd::PermissionCatalogRefreshed(fresh));
-                        }
-                    });
+                    spawn_catalog_refresh(
+                        rpc,
+                        dispatcher,
+                        "permissionPresets/catalog",
+                        parse_dsh_permission_catalog,
+                        DshRouteCmd::PermissionCatalogRefreshed,
+                    );
                 }
                 "commands/change" => {
-                    for tx in subscribers.values() {
-                        let _ = tx.send(DshServerMessage::CommandsChanged);
-                    }
+                    broadcast_dsh(subscribers, || DshServerMessage::CommandsChanged)
                 }
                 "api-session/error" => {
                     if let Some(items) = args
@@ -855,9 +856,7 @@ fn handle_events_frame(
                             items.first().and_then(Value::as_str),
                             items.get(1).and_then(Value::as_str),
                         )
-                        && let Some(tx) = routes
-                            .resolve_subscriber(sid)
-                            .and_then(|sub| subscribers.get(&sub))
+                        && let Some(tx) = routes.subscriber_for(subscribers, sid)
                     {
                         let _ = tx.send(DshServerMessage::SessionError {
                             session_id: sid.to_string(),
@@ -869,26 +868,18 @@ fn handle_events_frame(
             }
         }
         "waterfall" => {
-            let event_name = frame
-                .get("event")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-
-            let event_id = frame
-                .get("eventId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-
-            let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("");
-            let request = frame.get("request").cloned().unwrap_or(Value::Null);
+            let str_field = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or("");
+            let event_id = str_field("eventId").to_string();
 
             if event_id.is_empty() {
                 return;
             }
 
-            if let Some(sub_id) = routes.resolve_subscriber(agent_id)
+            let event_name = str_field("event").to_string();
+            let agent_id = str_field("agentId");
+            let request = frame.get("request").cloned().unwrap_or(Value::Null);
+
+            if let Some(sub_id) = routes.sessions.resolve(agent_id)
                 && let Some(tx) = subscribers.get(&sub_id)
             {
                 routes
@@ -906,15 +897,7 @@ fn handle_events_frame(
                 let cid = client_id.to_string();
 
                 tokio::spawn(async move {
-                    let _ = rpc_clone
-                        .call_raw_payload(
-                            "$events/result",
-                            json!({
-                                "clientId": cid,
-                                "eventId": event_id,
-                                "outcome": { "kind": "next" },
-                            }),
-                        )
+                    post_waterfall_result(&rpc_clone, &cid, &event_id, json!({ "kind": "next" }))
                         .await;
                 });
             }
@@ -937,7 +920,7 @@ fn handle_events_frame(
 
 fn handle_control_frame(
     routes: &mut DshRoutes,
-    subscribers: &HashMap<u64, mpsc::UnboundedSender<DshServerMessage>>,
+    subscribers: &DshSubscribers,
     frame: Value,
 ) -> bool {
     let Some(frame_type) = frame.get("type").and_then(Value::as_str) else {
@@ -960,9 +943,9 @@ fn handle_control_frame(
                 .insert(session_id.to_string(), jobs.clone());
 
             if let Some(tx) = routes
-                .session_routes
-                .get(session_id)
-                .and_then(|sub| subscribers.get(sub))
+                .sessions
+                .resolve_primary(session_id)
+                .and_then(|sub| subscribers.get(&sub))
             {
                 let _ = tx.send(DshServerMessage::JobsUpdated { jobs });
             }
@@ -998,10 +981,7 @@ fn handle_control_frame(
                 entry.insert(k.clone(), v.clone());
             }
 
-            if let Some(tx) = routes
-                .resolve_subscriber(session_id)
-                .and_then(|sub| subscribers.get(&sub))
-            {
+            if let Some(tx) = routes.subscriber_for(subscribers, session_id) {
                 for (key, value) in updates {
                     let _ = tx.send(DshServerMessage::ProjectionUpdated {
                         session_id: session_id.to_string(),
@@ -1026,21 +1006,16 @@ fn handle_control_frame(
                 return false;
             }
 
-            if let Some(tx) = routes
-                .resolve_subscriber(session_id)
-                .and_then(|sub| subscribers.get(&sub))
-            {
+            if let Some(tx) = routes.subscriber_for(subscribers, session_id) {
                 let _ = tx.send(DshServerMessage::SessionStatusUpdated {
                     session_id: session_id.to_string(),
                     status,
                 });
             } else if status.eq_ignore_ascii_case("running") {
-                for tx in subscribers.values() {
-                    let _ = tx.send(DshServerMessage::SessionStatusUpdated {
-                        session_id: session_id.to_string(),
-                        status: status.clone(),
-                    });
-                }
+                broadcast_dsh(subscribers, || DshServerMessage::SessionStatusUpdated {
+                    session_id: session_id.to_string(),
+                    status: status.clone(),
+                });
             }
 
             false
@@ -1173,16 +1148,7 @@ impl DshSharedServer {
             return;
         }
 
-        let _ = rpc
-            .call_raw_payload(
-                "$events/result",
-                json!({
-                    "clientId": client_id,
-                    "eventId": event_id,
-                    "outcome": outcome,
-                }),
-            )
-            .await;
+        post_waterfall_result(&rpc, &client_id, event_id, outcome).await;
     }
 
     pub async fn shutdown(&self) {
@@ -1280,115 +1246,118 @@ struct EventsReadyInfo {
     host_home: Option<String>,
 }
 
-async fn wait_for_events_ready(
-    events_rx: &mut mpsc::UnboundedReceiver<DshStreamEvent>,
-) -> Result<EventsReadyInfo, ChatError> {
-    timeout(STREAM_HANDSHAKE_TIMEOUT, async {
-        while let Some(ev) = events_rx.recv().await {
-            match ev {
-                DshStreamEvent::Item(val) => {
-                    if val.get("type").and_then(Value::as_str) == Some("ready") {
-                        let client_id = val
-                            .get("clientId")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-
-                        if client_id.is_empty() {
-                            return Err(ChatError::internal(
-                                "DSH $events ready frame missing clientId",
-                            ));
-                        }
-
-                        let host_home = val
-                            .get("host")
-                            .and_then(|h| h.get("home"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-
-                        return Ok(EventsReadyInfo {
-                            client_id,
-                            host_home,
-                        });
-                    }
-                }
-                DshStreamEvent::End => {
-                    return Err(ChatError::internal(
-                        "DSH $events stream ended before ready frame",
-                    ));
-                }
-                DshStreamEvent::Error(err) => return Err(err.to_chat_error()),
-            }
-        }
-
-        Err(ChatError::internal(
-            "DSH $events channel closed before ready frame",
-        ))
-    })
-    .await
-    .map_err(|_| ChatError::internal("Timed out waiting for DSH $events ready frame"))?
-}
-
 struct ControlBaselineData {
     projections: HashMap<String, Map<String, Value>>,
     jobs: HashMap<String, Vec<Value>>,
 }
 
-async fn wait_for_control_baseline(
-    control_rx: &mut mpsc::UnboundedReceiver<DshStreamEvent>,
-) -> Result<ControlBaselineData, ChatError> {
-    timeout(STREAM_HANDSHAKE_TIMEOUT, async {
-        while let Some(ev) = control_rx.recv().await {
+async fn connect_dsh_rpc(
+    launch_url: &str,
+) -> Result<(Arc<DshRpcClient>, mpsc::UnboundedReceiver<String>), ChatError> {
+    let auth = exchange_dsh_launch_token(launch_url, DEFAULT_DSH_HTTP_TIMEOUT).await?;
+    DshRpcClient::connect(auth, DEFAULT_DSH_HTTP_TIMEOUT).await
+}
+
+async fn open_stream_and_wait<T>(
+    rpc: &DshRpcClient,
+    endpoint: &str,
+    expected_type: &str,
+    frame_label: &str,
+    parse: impl FnOnce(&Value) -> Result<T, ChatError>,
+) -> Result<(DshStreamHandle, mpsc::UnboundedReceiver<DshStreamEvent>, T), ChatError> {
+    let (stream, mut rx) = rpc.open_stream(endpoint, json!({}))?;
+
+    let frame = timeout(STREAM_HANDSHAKE_TIMEOUT, async {
+        while let Some(ev) = rx.recv().await {
             match ev {
-                DshStreamEvent::Item(val) => {
-                    if val.get("type").and_then(Value::as_str) == Some("baseline") {
-                        let mut projections = HashMap::new();
-                        let mut jobs = HashMap::new();
-
-                        if let Some(raw_proj) = val
-                            .get("value")
-                            .and_then(|v| v.get("projections"))
-                            .and_then(Value::as_object)
-                        {
-                            for (sid, block) in raw_proj {
-                                if let Some(values) =
-                                    block.get("values").and_then(Value::as_object).cloned()
-                                {
-                                    projections.insert(sid.clone(), values);
-                                }
-                            }
-                        }
-
-                        if let Some(raw_jobs) = val
-                            .get("value")
-                            .and_then(|v| v.get("jobs"))
-                            .and_then(Value::as_object)
-                        {
-                            for (sid, arr) in raw_jobs {
-                                if let Some(items) = arr.as_array() {
-                                    jobs.insert(sid.clone(), items.clone());
-                                }
-                            }
-                        }
-
-                        return Ok(ControlBaselineData { projections, jobs });
-                    }
+                DshStreamEvent::Item(val)
+                    if val.get("type").and_then(Value::as_str) == Some(expected_type) =>
+                {
+                    return parse(&val);
                 }
+                DshStreamEvent::Item(_) => {}
                 DshStreamEvent::End => {
-                    return Err(ChatError::internal(
-                        "DSH session/control stream ended before baseline",
-                    ));
+                    return Err(ChatError::internal(format!(
+                        "DSH {endpoint} stream ended before {frame_label}"
+                    )));
                 }
                 DshStreamEvent::Error(err) => return Err(err.to_chat_error()),
             }
         }
 
-        Err(ChatError::internal(
-            "DSH session/control channel closed before baseline",
-        ))
+        Err(ChatError::internal(format!(
+            "DSH {endpoint} channel closed before {frame_label}"
+        )))
     })
     .await
-    .map_err(|_| ChatError::internal("Timed out waiting for DSH session/control baseline"))?
+    .map_err(|_| {
+        ChatError::internal(format!(
+            "Timed out waiting for DSH {endpoint} {frame_label}"
+        ))
+    })
+    .and_then(|inner| inner);
+
+    match frame {
+        Ok(data) => Ok((stream, rx, data)),
+        Err(error) => {
+            stream.cancel();
+            Err(error)
+        }
+    }
+}
+
+fn parse_events_ready(val: &Value) -> Result<EventsReadyInfo, ChatError> {
+    let client_id = val
+        .get("clientId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    if client_id.is_empty() {
+        return Err(ChatError::internal(
+            "DSH $events ready frame missing clientId",
+        ));
+    }
+
+    let host_home = val
+        .get("host")
+        .and_then(|h| h.get("home"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    Ok(EventsReadyInfo {
+        client_id,
+        host_home,
+    })
+}
+
+fn parse_control_baseline(val: &Value) -> Result<ControlBaselineData, ChatError> {
+    let value = val.get("value");
+
+    let projections = value
+        .and_then(|v| v.get("projections"))
+        .and_then(Value::as_object)
+        .map(|raw| {
+            raw.iter()
+                .filter_map(|(sid, block)| {
+                    let values = block.get("values").and_then(Value::as_object)?.clone();
+                    Some((sid.clone(), values))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let jobs = value
+        .and_then(|v| v.get("jobs"))
+        .and_then(Value::as_object)
+        .map(|raw| {
+            raw.iter()
+                .filter_map(|(sid, arr)| Some((sid.clone(), arr.as_array()?.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(ControlBaselineData { projections, jobs })
 }
 
 fn build_dsh_spawn_program_and_args(
@@ -1397,7 +1366,7 @@ fn build_dsh_spawn_program_and_args(
     web_cli_args: &[String],
     env: &BTreeMap<String, String>,
 ) -> (PathBuf, Vec<String>) {
-    let mut combined_args = Vec::with_capacity(prefix_args.len() + web_cli_args.len());
+    let mut combined_args = Vec::with_capacity(prefix_args.len() + web_cli_args.len() + 1);
     combined_args.extend(prefix_args.iter().cloned());
     combined_args.extend(web_cli_args.iter().cloned());
 
@@ -1405,10 +1374,8 @@ fn build_dsh_spawn_program_and_args(
     if let Some((node_bin, script_path)) =
         LoginShellEnv::unwrap_windows_npm_shim_with_env(resolved, env)
     {
-        let mut args = Vec::with_capacity(combined_args.len() + 1);
-        args.push(script_path.to_string_lossy().into_owned());
-        args.extend(combined_args);
-        return (node_bin, args);
+        combined_args.insert(0, script_path.to_string_lossy().into_owned());
+        return (node_bin, combined_args);
     }
 
     let canonical = fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
@@ -1416,10 +1383,8 @@ fn build_dsh_spawn_program_and_args(
 
     if is_dsh_js_entrypoint(&canonical_str) {
         let node_bin = resolve_node_for_dsh_script(resolved, env);
-        let mut args = Vec::with_capacity(combined_args.len() + 1);
-        args.push(canonical_str.into_owned());
-        args.extend(combined_args);
-        return (node_bin, args);
+        combined_args.insert(0, canonical_str.into_owned());
+        return (node_bin, combined_args);
     }
 
     (resolved.to_path_buf(), combined_args)

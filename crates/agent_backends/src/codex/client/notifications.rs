@@ -15,7 +15,6 @@ use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, non_empty_trimmed, parse_map_ref, parse_value_ref,
 };
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus, ToolCallType};
 use parking_lot::Mutex;
@@ -803,26 +802,25 @@ pub(super) fn handle_child_thread_notification(
         return;
     }
 
-    match method {
+    let base = SubagentDelta::new(subagent_id).with_parent(parent_subagent_id);
+
+    let delta = match method {
         "thread/started" => {
             let meta = params
                 .get("thread")
                 .and_then(parse_value_ref::<CodexThreadMetadataDto>)
                 .unwrap_or_default();
 
-            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id,
-                parent_subagent_id,
-                label: meta.name.or(meta.agent_nickname),
-                agent_type: meta.agent_role,
-                model: meta.model,
-                effort: meta.reasoning_effort,
-                status: Some(SubagentStatus::Running),
-                started_at_ms: Some(now_ms()),
-                can_stop: Some(true),
-                has_transcript: Some(true),
-                ..SubagentDelta::default()
-            }));
+            Some(
+                base.with_label(meta.name.or(meta.agent_nickname))
+                    .with_agent_type(meta.agent_role)
+                    .with_model(meta.model)
+                    .with_effort(meta.reasoning_effort)
+                    .with_status(SubagentStatus::Running)
+                    .with_started_at(Some(now_ms()))
+                    .with_can_stop(true)
+                    .with_has_transcript(true),
+            )
         }
         "turn/started" => {
             if let Some(turn_id) = parse_value_ref::<CodexTurnIdParamsDto>(params)
@@ -838,15 +836,12 @@ pub(super) fn handle_child_thread_notification(
                 child.streamed_reasoning_items.clear();
             }
 
-            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id,
-                parent_subagent_id,
-                status: Some(SubagentStatus::Running),
-                can_stop: Some(true),
-                has_transcript: Some(true),
-                reopen: true,
-                ..SubagentDelta::default()
-            }));
+            Some(
+                base.with_status(SubagentStatus::Running)
+                    .with_can_stop(true)
+                    .with_has_transcript(true)
+                    .with_reopen(true),
+            )
         }
         "turn/completed" => {
             if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
@@ -863,58 +858,34 @@ pub(super) fn handle_child_thread_notification(
 
             let (status, error) = match raw_status {
                 "interrupted" => (SubagentStatus::Stopped, None),
-                "failed" => {
-                    let message = turn
-                        .and_then(|dto| dto.error)
-                        .and_then(CodexErrorFieldDto::into_message)
-                        .or_else(|| Some("Codex subagent failed".to_string()));
-
-                    (SubagentStatus::Failed, message)
-                }
+                "failed" => (
+                    SubagentStatus::Failed,
+                    Some(
+                        turn.and_then(|dto| dto.error)
+                            .and_then(CodexErrorFieldDto::into_message)
+                            .unwrap_or_else(|| "Codex subagent failed".to_string()),
+                    ),
+                ),
                 _ => (SubagentStatus::Completed, None),
             };
 
-            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id,
-                parent_subagent_id,
-                status: Some(status),
-                settled_at_ms: Some(now_ms()),
-                current_operation: FieldPatch::Clear,
-                error,
-                can_stop: Some(false),
-                has_transcript: Some(true),
-                ..SubagentDelta::default()
-            }));
+            Some(
+                base.settle(status, now_ms())
+                    .with_error(error)
+                    .with_has_transcript(true),
+            )
         }
-        "thread/tokenUsage/updated" => {
-            if let Some(total) = params
-                .get("tokenUsage")
-                .and_then(extract_codex_subagent_total_tokens)
-            {
-                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id,
-                    parent_subagent_id,
-                    tokens: Some(total),
-                    ..SubagentDelta::default()
-                }));
-            }
-        }
-        "thread/name/updated" => {
-            if let Some(name) = parse_value_ref::<CodexThreadNameUpdatedDto>(params)
-                .and_then(|dto| dto.name.or(dto.thread_name))
-            {
-                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id,
-                    parent_subagent_id,
-                    label: Some(name),
-                    ..SubagentDelta::default()
-                }));
-            }
-        }
+        "thread/tokenUsage/updated" => params
+            .get("tokenUsage")
+            .and_then(extract_codex_subagent_total_tokens)
+            .map(|total| base.with_tokens(Some(total))),
+        "thread/name/updated" => parse_value_ref::<CodexThreadNameUpdatedDto>(params)
+            .and_then(|dto| dto.name.or(dto.thread_name))
+            .map(|name| base.with_label(Some(name))),
         "error" => {
             let dto = parse_value_ref::<CodexErrorNotificationDto>(params).unwrap_or_default();
 
-            if !dto.will_retry {
+            (!dto.will_retry).then(|| {
                 if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
                     child.active_turn_id = None;
                 }
@@ -923,24 +894,21 @@ pub(super) fn handle_child_thread_notification(
                     .error_message()
                     .unwrap_or_else(|| "Codex subagent failed".to_string());
 
-                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id,
-                    parent_subagent_id,
-                    status: Some(SubagentStatus::Failed),
-                    settled_at_ms: Some(now_ms()),
-                    current_operation: FieldPatch::Clear,
-                    error: Some(message),
-                    can_stop: Some(false),
-                    ..SubagentDelta::default()
-                }));
-            }
+                base.settle(SubagentStatus::Failed, now_ms())
+                    .with_error(Some(message))
+            })
         }
         "serverRequest/resolved" => {
             if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value) {
                 state.lock().pending_server_requests.cancel(&req_id);
             }
+            None
         }
-        _ => {}
+        _ => None,
+    };
+
+    if let Some(delta) = delta {
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
     }
 }
 

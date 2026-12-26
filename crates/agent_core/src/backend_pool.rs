@@ -125,6 +125,55 @@ impl<K, S> SharedBackendPool<K, S> {
     }
 }
 
+/// Shared primary + child session routing table mapping backend session/thread IDs
+/// to multiplexed subscriber IDs.
+#[derive(Default)]
+pub struct SessionRouteTable {
+    primary: HashMap<String, u64>,
+    children: HashMap<String, u64>,
+}
+
+impl SessionRouteTable {
+    pub fn register_primary(&mut self, id: String, subscriber_id: u64) {
+        self.primary.insert(id, subscriber_id);
+    }
+
+    pub fn unregister_primary(&mut self, id: &str, subscriber_id: u64) {
+        if self.primary.get(id) == Some(&subscriber_id) {
+            self.primary.remove(id);
+        }
+    }
+
+    pub fn register_child(&mut self, child_id: String, subscriber_id: u64) {
+        self.children.insert(child_id, subscriber_id);
+    }
+
+    pub fn unregister_children(&mut self, subscriber_id: u64) {
+        self.children.retain(|_, sub| *sub != subscriber_id);
+    }
+
+    pub fn resolve(&self, id: &str) -> Option<u64> {
+        self.primary
+            .get(id)
+            .or_else(|| self.children.get(id))
+            .copied()
+    }
+
+    pub fn resolve_primary(&self, id: &str) -> Option<u64> {
+        self.primary.get(id).copied()
+    }
+
+    pub fn remove_subscriber(&mut self, subscriber_id: u64) {
+        self.primary.retain(|_, sub| *sub != subscriber_id);
+        self.children.retain(|_, sub| *sub != subscriber_id);
+    }
+
+    pub fn clear(&mut self) {
+        self.primary.clear();
+        self.children.clear();
+    }
+}
+
 /// Outcome of connecting and handshaking a shared multiplexed backend process.
 pub enum BootstrapOutcome<Running, Ready> {
     /// Backend process is live and ready to multiplex requests and events.

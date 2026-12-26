@@ -534,10 +534,9 @@ impl SubagentHistorySink {
                     if let Some(model) = meta.model {
                         self.observed_model = Some(model);
                     }
-                    if let Some(tokens) = meta.tokens {
-                        self.latest_tokens =
-                            Some(self.latest_tokens.map_or(tokens, |prev| prev.max(tokens)));
-                    }
+
+                    self.latest_tokens = self.latest_tokens.max(meta.tokens);
+
                     if let Some(msg) = meta.last_send_message {
                         self.last_send_message = Some(msg);
                     }
@@ -591,15 +590,12 @@ impl SubagentHistorySink {
                         .push(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                             tool_call_id: ToolCallId::from(result.call_id),
                             name: result.name,
-                            title: None,
-                            tool_type: None,
                             status: result.status,
-                            locations: Vec::new(),
                             diffs: result.diffs,
                             images: result.images,
-                            input_text: None,
                             output_text: result.output_text,
                             exit_code: result.exit_code,
+                            ..ToolCallUpdateData::default()
                         }));
                 }
                 _ => {}
@@ -632,20 +628,14 @@ impl SubagentHistorySink {
                 (self.observed_model.is_some()
                     || self.latest_tokens.is_some()
                     || last_msg.is_some())
-                .then(SubagentDelta::default)
+                .then(|| SubagentDelta::new(subagent_id.clone()))
             })
             .map(|mut delta| {
                 delta.subagent_id = subagent_id.clone();
-                delta.has_transcript = Some(true);
                 delta.model = delta.model.or(self.observed_model);
-
-                if let Some(tokens) = self.latest_tokens {
-                    delta.tokens = Some(delta.tokens.map_or(tokens, |prev| prev.max(tokens)));
-                }
-
+                delta.tokens = delta.tokens.max(self.latest_tokens);
                 delta.last_message = delta.last_message.or(last_msg);
-
-                delta
+                delta.with_has_transcript(true)
             });
 
         let is_terminal = summary_patch

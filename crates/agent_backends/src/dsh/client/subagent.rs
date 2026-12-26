@@ -9,7 +9,7 @@ use nmd_agent_core::agent_client::{
 };
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use parking_lot::Mutex;
@@ -196,12 +196,7 @@ pub(super) fn discover_dsh_subagent_tree(
             if out.len() >= MAX_DSH_SUBAGENTS {
                 break;
             }
-            let Some(sid) = obj
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-            else {
+            let Some(sid) = extract_str_ref_any(obj, &["sessionId"]) else {
                 continue;
             };
             if !visited.insert(sid.to_string()) {
@@ -215,15 +210,7 @@ pub(super) fn discover_dsh_subagent_tree(
 
             let label = proj_values
                 .and_then(|vals| extract_dsh_session_title(&Value::Object(vals.clone())))
-                .or_else(|| {
-                    obj.get("title")
-                        .or_else(|| obj.get("label"))
-                        .or_else(|| obj.get("name"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                        .map(str::to_string)
-                });
+                .or_else(|| extract_str_any(obj, &["title", "label", "name"]));
 
             let model_sel = proj_values
                 .and_then(|vals| vals.get("modelSelection"))
@@ -233,40 +220,38 @@ pub(super) fn discover_dsh_subagent_tree(
                 .get("status")
                 .and_then(Value::as_str)
                 .and_then(SubagentStatus::parse_known)
-                .or(Some(SubagentStatus::Completed));
-            let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
-            let started_at_ms = obj.get("createdAt").and_then(Value::as_u64);
-
-            let settled_at_ms = is_terminal.then(|| {
-                obj.get("updatedAt")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(now_ms)
-            });
+                .unwrap_or(SubagentStatus::Completed);
 
             let parent_subagent_id = (current_parent != root_session_id)
                 .then(|| SubagentId::from(current_parent.as_str()));
 
-            out.push(DiscoveredDshSubagent {
-                parent_session_id: current_parent.clone(),
-                delta: SubagentDelta {
-                    subagent_id: SubagentId::from(sid),
-                    parent_subagent_id,
-                    label,
-                    agent_type: obj
-                        .get("agentType")
+            let base = SubagentDelta::new(sid)
+                .with_parent(parent_subagent_id)
+                .with_label(label)
+                .with_agent_type(
+                    obj.get("agentType")
                         .or_else(|| obj.get("role"))
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    model: model_sel.as_ref().map(|sel| sel.model.clone()),
-                    effort: model_sel.and_then(|sel| sel.reasoning_effort),
-                    status,
-                    started_at_ms,
-                    settled_at_ms,
-                    current_operation: FieldPatch::clear_if(is_terminal),
-                    can_stop: Some(status.is_some_and(SubagentStatus::is_active)),
-                    has_transcript: Some(true),
-                    ..SubagentDelta::default()
-                },
+                )
+                .with_model(model_sel.as_ref().map(|sel| sel.model.clone()))
+                .with_effort(model_sel.and_then(|sel| sel.reasoning_effort))
+                .with_started_at(obj.get("createdAt").and_then(Value::as_u64))
+                .with_has_transcript(true);
+
+            let delta = if status.is_terminal() {
+                let settled_at = obj
+                    .get("updatedAt")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(now_ms);
+                base.settle(status, settled_at)
+            } else {
+                base.with_status(status).with_can_stop(status.is_active())
+            };
+
+            out.push(DiscoveredDshSubagent {
+                parent_session_id: current_parent.clone(),
+                delta,
             });
 
             queue.push_back((sid.to_string(), depth + 1));
@@ -494,15 +479,14 @@ pub(super) fn handle_child_session_event(
 
     match event_type {
         "turn/start" => {
-            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id: subagent_id.clone(),
-                parent_subagent_id,
-                status: Some(SubagentStatus::Running),
-                can_stop: Some(true),
-                has_transcript: Some(true),
-                reopen: true,
-                ..SubagentDelta::default()
-            }));
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(
+                SubagentDelta::new(subagent_id.clone())
+                    .with_parent(parent_subagent_id)
+                    .with_status(SubagentStatus::Running)
+                    .with_can_stop(true)
+                    .with_has_transcript(true)
+                    .with_reopen(true),
+            ));
         }
         "turn/end" => {
             let reason = data.and_then(|d| d.get("reason"));
@@ -531,17 +515,13 @@ pub(super) fn handle_child_session_event(
                 _ => (SubagentStatus::Completed, None),
             };
 
-            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id: subagent_id.clone(),
-                parent_subagent_id,
-                status: Some(status),
-                settled_at_ms: Some(now_ms()),
-                current_operation: FieldPatch::Clear,
-                error,
-                can_stop: Some(false),
-                has_transcript: Some(true),
-                ..SubagentDelta::default()
-            }));
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(
+                SubagentDelta::new(subagent_id.clone())
+                    .with_parent(parent_subagent_id)
+                    .settle(status, now_ms())
+                    .with_error(error)
+                    .with_has_transcript(true),
+            ));
         }
         "user/message" | "assistant/message" | "tool/call" | "tool/result" => {
             let target = TranscriptTarget::Subagent {
@@ -579,13 +559,12 @@ pub(super) fn handle_child_session_event(
                     .then(|| truncate_chars(&text_parts.join("\n"), MAX_DSH_SUMMARY_CHARS));
 
                 if tokens.is_some() || last_message.is_some() {
-                    let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id,
-                        tokens,
-                        last_message,
-                        ..SubagentDelta::default()
-                    }));
+                    let _ = events_tx.send(ClientEvent::SubagentUpserted(
+                        SubagentDelta::new(subagent_id.clone())
+                            .with_parent(parent_subagent_id)
+                            .with_tokens(tokens)
+                            .with_last_message(last_message),
+                    ));
                 }
             }
 
@@ -605,34 +584,23 @@ pub(super) fn handle_child_projection_update(
     value: &Value,
 ) {
     let parent_subagent_id = resolve_dsh_parent_subagent(&state.lock(), session_id);
-    let subagent_id = SubagentId::from(session_id);
+    let base = SubagentDelta::new(session_id).with_parent(parent_subagent_id);
 
-    match key {
-        "modelSelection" => {
-            if let Some(sel) = parse_dsh_model_selection(value) {
-                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id,
-                    parent_subagent_id,
-                    model: Some(sel.model),
-                    effort: sel.reasoning_effort,
-                    ..SubagentDelta::default()
-                }));
-            }
-        }
+    let delta = match key {
+        "modelSelection" => parse_dsh_model_selection(value).map(|sel| {
+            base.with_model(Some(sel.model))
+                .with_effort(sel.reasoning_effort)
+        }),
         "title" | "sessionTitle" | "summary" => {
             let mut map = Map::new();
             map.insert(key.to_string(), value.clone());
-
-            if let Some(title) = extract_dsh_session_title(&Value::Object(map)) {
-                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id,
-                    parent_subagent_id,
-                    label: Some(title),
-                    ..SubagentDelta::default()
-                }));
-            }
+            extract_dsh_session_title(&Value::Object(map)).map(|title| base.with_label(Some(title)))
         }
-        _ => {}
+        _ => None,
+    };
+
+    if let Some(delta) = delta {
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
     }
 }
 
@@ -723,16 +691,16 @@ pub(super) fn normalize_dsh_subagent_history(
         return None;
     }
 
-    let summary_patch = Some(SubagentDelta {
-        subagent_id: subagent_id.clone(),
-        label,
-        model: model_sel.as_ref().map(|sel| sel.model.clone()),
-        effort: model_sel.and_then(|sel| sel.reasoning_effort),
-        last_message: last_assistant_text
-            .map(|text| truncate_chars(text.trim(), MAX_DSH_SUMMARY_CHARS)),
-        has_transcript: Some(true),
-        ..SubagentDelta::default()
-    });
+    let summary_patch = Some(
+        SubagentDelta::new(subagent_id.clone())
+            .with_label(label)
+            .with_model(model_sel.as_ref().map(|sel| sel.model.clone()))
+            .with_effort(model_sel.and_then(|sel| sel.reasoning_effort))
+            .with_last_message(
+                last_assistant_text.map(|text| truncate_chars(text.trim(), MAX_DSH_SUMMARY_CHARS)),
+            )
+            .with_has_transcript(true),
+    );
 
     Some(LoadedSubagentHistory {
         events,

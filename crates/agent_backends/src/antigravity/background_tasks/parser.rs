@@ -2,11 +2,91 @@
 
 use std::collections::HashSet;
 
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_protocol::chat::{BackgroundTaskStatus, ToolCallStatus};
 use serde_json::{Map, Value};
 
 use super::MAX_ANNOUNCEMENT_LINES;
-use super::classify::non_empty_str;
+
+const MAX_SETTLEMENT_PREVIEW_CHARS: usize = 4096;
+
+const BG_ANNOUNCEMENT_PHRASES: &[&str] = &[
+    "running as a background task",
+    "running in the background",
+    "running in background",
+    "continuing in the background",
+    "continuing running in the background",
+    "continues in the background",
+    "continues running in the background",
+    "daemon started",
+];
+
+const CODE_LINE_PREFIXES: &[&str] = &[
+    "let ", "const ", "var ", "fn ", "pub ", "assert", "format!", "json!", "expect(", "return ",
+];
+
+const TASK_LOG_PATH_MARKERS: &[&str] = &[".system_generated/tasks/", ".system_generated\\tasks\\"];
+
+const EXIT_CODE_MARKERS: &[&str] = &[
+    "command exited with code ",
+    "command exited with status ",
+    "process exited with code ",
+    "exit code: ",
+];
+
+const TERMINAL_STATUS_WORDS: &[&str] = &[
+    "finished",
+    "completed",
+    "stopped",
+    "killed",
+    "exited",
+    "failed",
+    "canceled",
+    "cancelled",
+    "terminated",
+    "done",
+];
+
+const EMPTY_TASK_LIST_PHRASES: &[&str] = &[
+    "0 background task",
+    "no running",
+    "no active background",
+    "no background task",
+];
+
+const STOPPED_WORDS: &[&str] = &["stopped", "killed", "cancelled", "canceled", "terminated"];
+const FAILED_WORDS: &[&str] = &["failed", "error"];
+const SETTLEMENT_BODY_PREFIXES: &[&str] = &["with result:", "with output:", "with error:"];
+const MESSAGE_BOUNDARY_MARKERS: &[&str] = &["</system_message>", "\n[message]"];
+
+const SETTLEMENT_VERBS: &[(&str, Option<BackgroundTaskStatus>)] = &[
+    ("finished", None),
+    ("completed", None),
+    ("exited", None),
+    ("succeeded", Some(BackgroundTaskStatus::Completed)),
+    ("ended", None),
+    ("was canceled", Some(BackgroundTaskStatus::Stopped)),
+    ("was cancelled", Some(BackgroundTaskStatus::Stopped)),
+    ("was killed", Some(BackgroundTaskStatus::Stopped)),
+    ("was stopped", Some(BackgroundTaskStatus::Stopped)),
+    ("was terminated", Some(BackgroundTaskStatus::Stopped)),
+    ("canceled", Some(BackgroundTaskStatus::Stopped)),
+    ("cancelled", Some(BackgroundTaskStatus::Stopped)),
+    ("killed", Some(BackgroundTaskStatus::Stopped)),
+    ("stopped", Some(BackgroundTaskStatus::Stopped)),
+    ("terminated", Some(BackgroundTaskStatus::Stopped)),
+    ("failed", Some(BackgroundTaskStatus::Failed)),
+    ("timed out", Some(BackgroundTaskStatus::Failed)),
+];
+
+pub(super) struct ParsedTaskSettlement {
+    pub(super) task_id: String,
+    pub(super) status: BackgroundTaskStatus,
+    pub(super) exit_code: Option<i32>,
+    pub(super) output_preview: Option<String>,
+    pub(super) log_file_name: Option<String>,
+}
 
 pub(super) fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
     haystack
@@ -27,37 +107,24 @@ pub(super) fn announcement_prefix(text: &str) -> &str {
     text
 }
 
-pub(super) const BG_ANNOUNCEMENT_PHRASES: &[&str] = &[
-    "running as a background task",
-    "running in the background",
-    "running in background",
-    "continuing in the background",
-    "continuing running in the background",
-    "continues in the background",
-    "continues running in the background",
-    "daemon started",
-];
-
 // Real harness announcements begin with prose lines near the top of tool output,
 // not line-numbered slices, diffs, JSON fields, or source statements.
-pub(super) fn is_announcement_prose_line(trimmed: &str) -> bool {
-    let Some(first) = trimmed.chars().next() else {
-        return false;
-    };
-    if !first.is_ascii_alphabetic() {
+fn is_announcement_prose_line(trimmed: &str) -> bool {
+    if !trimmed
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic())
+    {
         return false;
     }
 
     let lower = trimmed.to_ascii_lowercase();
-
-    ![
-        "let ", "const ", "var ", "fn ", "pub ", "assert", "format!", "json!", "expect(", "return ",
-    ]
-    .iter()
-    .any(|prefix| lower.starts_with(prefix))
+    !CODE_LINE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
-pub(super) fn is_outside_quotes(prefix: &str) -> bool {
+fn is_outside_quotes(prefix: &str) -> bool {
     let mut in_double = false;
     let mut in_single = false;
     let mut in_backtick = false;
@@ -96,7 +163,7 @@ pub(super) fn is_outside_quotes(prefix: &str) -> bool {
     !in_double && !in_single && !in_backtick
 }
 
-pub(super) fn announcement_prose_lines(text: &str) -> impl Iterator<Item = &str> {
+fn announcement_prose_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -104,7 +171,7 @@ pub(super) fn announcement_prose_lines(text: &str) -> impl Iterator<Item = &str>
         .filter(|line| is_announcement_prose_line(line))
 }
 
-pub(super) fn line_has_unquoted_phrase(trimmed: &str, phrase: &str) -> bool {
+fn line_has_unquoted_phrase(trimmed: &str, phrase: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     let mut offset = 0;
 
@@ -132,8 +199,15 @@ pub(super) fn has_daemon_announcement_phrase(text: &str) -> bool {
         .any(|trimmed| line_has_unquoted_phrase(trimmed, "daemon started"))
 }
 
-pub(super) fn is_valid_task_id_char(ch: char) -> bool {
+fn is_valid_task_id_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '/' | '-')
+}
+
+fn take_task_id(text: &str) -> String {
+    text.chars()
+        .take_while(|ch| is_valid_task_id_char(*ch))
+        .take(160)
+        .collect()
 }
 
 pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
@@ -158,23 +232,11 @@ pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
                 if let Some(rest) = separated
                     && rest.len() >= 2
                     && rest[..2].eq_ignore_ascii_case("id")
+                    && let Some(after_sep) = rest[2..].trim_start().strip_prefix([':', '='])
                 {
-                    let after_id = rest[2..].trim_start();
-
-                    if let Some(after_sep) = after_id
-                        .strip_prefix(':')
-                        .or_else(|| after_id.strip_prefix('='))
-                    {
-                        let candidate: String = after_sep
-                            .trim_start()
-                            .chars()
-                            .take_while(|ch| is_valid_task_id_char(*ch))
-                            .take(160)
-                            .collect();
-
-                        if !candidate.is_empty() {
-                            return Some(candidate);
-                        }
+                    let candidate = take_task_id(after_sep.trim_start());
+                    if !candidate.is_empty() {
+                        return Some(candidate);
                     }
                 }
             }
@@ -187,15 +249,13 @@ pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
 }
 
 pub(super) fn extract_log_name_from_obj(obj: &Map<String, Value>) -> Option<String> {
-    let candidate =
-        non_empty_str(obj.get("logFile")).or_else(|| non_empty_str(obj.get("outputFile")))?;
-    if is_valid_log_filename(&candidate) {
-        return Some(candidate);
-    }
-    extract_log_name_from_path(&candidate)
+    let candidate = extract_str_ref_any(obj, &["logFile", "outputFile"])?;
+    is_valid_log_filename(candidate)
+        .then(|| candidate.to_string())
+        .or_else(|| extract_log_name_from_path(candidate))
 }
 
-pub(super) fn is_valid_log_filename(name: &str) -> bool {
+fn is_valid_log_filename(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name.ends_with(".log")
@@ -205,14 +265,12 @@ pub(super) fn is_valid_log_filename(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-pub(super) fn extract_log_name_from_path(text: &str) -> Option<String> {
+fn extract_log_name_from_path(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
 
-    for marker in [".system_generated/tasks/", ".system_generated\\tasks\\"] {
+    for marker in TASK_LOG_PATH_MARKERS {
         if let Some(idx) = lower.find(marker) {
-            let rest = &text[idx + marker.len()..];
-
-            let candidate: String = rest
+            let candidate: String = text[idx + marker.len()..]
                 .chars()
                 .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(*ch, '.' | '_' | '-'))
                 .take(128)
@@ -231,7 +289,7 @@ pub(super) fn extract_validated_log_name(text: &str) -> Option<String> {
     for trimmed in announcement_prose_lines(text) {
         let lower = trimmed.to_ascii_lowercase();
 
-        for marker in [".system_generated/tasks/", ".system_generated\\tasks\\"] {
+        for marker in TASK_LOG_PATH_MARKERS {
             if let Some(idx) = lower.find(marker)
                 && trimmed.is_char_boundary(idx)
                 && is_outside_quotes(&trimmed[..idx])
@@ -249,16 +307,10 @@ pub(super) fn parse_sync_exit_code(text: &str) -> Option<i32> {
     let prefix = announcement_prefix(text);
     let lower = prefix.to_ascii_lowercase();
 
-    for marker in [
-        "command exited with code ",
-        "command exited with status ",
-        "process exited with code ",
-        "exit code: ",
-    ] {
+    for marker in EXIT_CODE_MARKERS {
         if let Some(idx) = lower.find(marker) {
-            let rest = prefix[idx + marker.len()..].trim_start();
-
-            let digits: String = rest
+            let digits: String = prefix[idx + marker.len()..]
+                .trim_start()
                 .chars()
                 .enumerate()
                 .take_while(|(i, ch)| ch.is_ascii_digit() || (*i == 0 && *ch == '-'))
@@ -281,43 +333,27 @@ pub(super) fn map_tool_status_to_task_status(
     match status? {
         ToolCallStatus::Cancelled => Some(BackgroundTaskStatus::Stopped),
         ToolCallStatus::Failed => Some(BackgroundTaskStatus::Failed),
-        ToolCallStatus::Completed => {
-            if exit_code.is_some_and(|code| code != 0) {
-                Some(BackgroundTaskStatus::Failed)
-            } else {
-                Some(BackgroundTaskStatus::Completed)
-            }
+        ToolCallStatus::Completed if exit_code.is_some_and(|code| code != 0) => {
+            Some(BackgroundTaskStatus::Failed)
         }
+        ToolCallStatus::Completed => Some(BackgroundTaskStatus::Completed),
         ToolCallStatus::Pending | ToolCallStatus::InProgress => None,
     }
 }
 
 pub(super) fn has_terminal_status_word(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-
-    [
-        "finished",
-        "completed",
-        "stopped",
-        "killed",
-        "exited",
-        "failed",
-        "canceled",
-        "cancelled",
-        "terminated",
-        "done",
-    ]
-    .iter()
-    .any(|word| contains_word(&lower, word))
+    TERMINAL_STATUS_WORDS
+        .iter()
+        .any(|word| contains_word(&lower, word))
 }
 
 pub(super) fn parse_running_task_ids_from_list(text: &str) -> Option<HashSet<String>> {
     let lower = text.to_ascii_lowercase();
 
-    if lower.contains("0 background task")
-        || lower.contains("no running")
-        || lower.contains("no active background")
-        || lower.contains("no background task")
+    if EMPTY_TASK_LIST_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
     {
         return Some(HashSet::new());
     }
@@ -331,28 +367,17 @@ pub(super) fn parse_running_task_ids_from_list(text: &str) -> Option<HashSet<Str
 
     let parsed: Value = serde_json::from_str(&text[start..=end]).ok()?;
     let items = parsed.as_array()?;
-
-    if items.is_empty() {
-        return Some(HashSet::new());
-    }
-
-    let mut running_ids = HashSet::new();
+    let mut running_ids = HashSet::with_capacity(items.len());
 
     for item in items {
         let obj = item.as_object()?;
-
-        let id = non_empty_str(
-            obj.get("taskId")
-                .or_else(|| obj.get("task_id"))
-                .or_else(|| obj.get("id")),
-        )?;
-        running_ids.insert(id);
+        running_ids.insert(extract_str_any(obj, &["taskId", "task_id", "id"])?);
     }
 
     Some(running_ids)
 }
 
-pub(super) fn contains_word(lower_text: &str, word: &str) -> bool {
+fn contains_word(lower_text: &str, word: &str) -> bool {
     let bytes = lower_text.as_bytes();
     let mut offset = 0;
 
@@ -385,64 +410,25 @@ pub(super) fn parse_completion_from_snippet(snippet: &str) -> (BackgroundTaskSta
 
     let lower = snippet.to_ascii_lowercase();
 
-    for word in ["stopped", "killed", "cancelled", "canceled", "terminated"] {
-        if contains_word(&lower, word) {
-            return (BackgroundTaskStatus::Stopped, None);
-        }
+    if STOPPED_WORDS.iter().any(|word| contains_word(&lower, word)) {
+        return (BackgroundTaskStatus::Stopped, None);
     }
-
-    for word in ["failed", "error"] {
-        if contains_word(&lower, word) {
-            return (BackgroundTaskStatus::Failed, None);
-        }
+    if FAILED_WORDS.iter().any(|word| contains_word(&lower, word)) {
+        return (BackgroundTaskStatus::Failed, None);
     }
 
     (BackgroundTaskStatus::Completed, None)
 }
 
-pub(super) fn match_settlement_verb(
-    after_ws_lower: &str,
-) -> Option<(usize, Option<BackgroundTaskStatus>)> {
-    for (verb, forced) in [
-        ("finished", None),
-        ("completed", None),
-        ("exited", None),
-        ("succeeded", Some(BackgroundTaskStatus::Completed)),
-        ("ended", None),
-        ("was canceled", Some(BackgroundTaskStatus::Stopped)),
-        ("was cancelled", Some(BackgroundTaskStatus::Stopped)),
-        ("was killed", Some(BackgroundTaskStatus::Stopped)),
-        ("was stopped", Some(BackgroundTaskStatus::Stopped)),
-        ("was terminated", Some(BackgroundTaskStatus::Stopped)),
-        ("canceled", Some(BackgroundTaskStatus::Stopped)),
-        ("cancelled", Some(BackgroundTaskStatus::Stopped)),
-        ("killed", Some(BackgroundTaskStatus::Stopped)),
-        ("stopped", Some(BackgroundTaskStatus::Stopped)),
-        ("terminated", Some(BackgroundTaskStatus::Stopped)),
-        ("failed", Some(BackgroundTaskStatus::Failed)),
-        ("timed out", Some(BackgroundTaskStatus::Failed)),
-    ] {
-        if let Some(rest) = after_ws_lower.strip_prefix(verb)
-            && (rest.is_empty() || !rest.as_bytes()[0].is_ascii_alphanumeric())
-        {
-            return Some((verb.len(), forced));
-        }
-    }
-
-    None
+fn match_settlement_verb(after_ws_lower: &str) -> Option<(usize, Option<BackgroundTaskStatus>)> {
+    SETTLEMENT_VERBS.iter().find_map(|&(verb, forced)| {
+        let rest = after_ws_lower.strip_prefix(verb)?;
+        (rest.is_empty() || !rest.as_bytes()[0].is_ascii_alphanumeric())
+            .then_some((verb.len(), forced))
+    })
 }
 
-pub(super) const MAX_SETTLEMENT_PREVIEW_CHARS: usize = 4096;
-
-pub(super) struct ParsedTaskSettlement {
-    pub(super) task_id: String,
-    pub(super) status: BackgroundTaskStatus,
-    pub(super) exit_code: Option<i32>,
-    pub(super) output_preview: Option<String>,
-    pub(super) log_file_name: Option<String>,
-}
-
-pub(super) fn parse_u64_field(value: Option<&Value>) -> Option<u64> {
+fn parse_u64_field(value: Option<&Value>) -> Option<u64> {
     match value? {
         Value::Number(num) => num.as_u64(),
         Value::String(text) => text.trim().parse::<u64>().ok(),
@@ -450,25 +436,13 @@ pub(super) fn parse_u64_field(value: Option<&Value>) -> Option<u64> {
     }
 }
 
-pub(super) fn format_duration_seconds(total_secs: u64) -> String {
-    let hours = total_secs / 3600;
-    let mins = (total_secs % 3600) / 60;
-    let secs = total_secs % 60;
-
-    if hours > 0 {
-        if mins > 0 {
-            format!("{hours}h {mins}m")
-        } else {
-            format!("{hours}h")
-        }
-    } else if mins > 0 {
-        if secs > 0 {
-            format!("{mins}m {secs}s")
-        } else {
-            format!("{mins}m")
-        }
-    } else {
-        format!("{secs}s")
+fn format_duration_seconds(total_secs: u64) -> String {
+    match (total_secs / 3600, (total_secs % 3600) / 60, total_secs % 60) {
+        (h, 0, _) if h > 0 => format!("{h}h"),
+        (h, m, _) if h > 0 => format!("{h}h {m}m"),
+        (0, m, 0) if m > 0 => format!("{m}m"),
+        (0, m, s) if m > 0 => format!("{m}m {s}s"),
+        (_, _, s) => format!("{s}s"),
     }
 }
 
@@ -478,13 +452,10 @@ pub(super) fn is_one_shot_schedule_input(input_obj: Option<&Map<String, Value>>)
     };
 
     let has_duration = parse_u64_field(obj.get("DurationSeconds")).is_some();
-    let has_cron = non_empty_str(obj.get("CronExpression")).is_some();
+    let has_cron = extract_str_ref_any(obj, &["CronExpression"]).is_some();
 
-    if has_duration && !has_cron {
-        return true;
-    }
-
-    has_cron && parse_u64_field(obj.get("MaxIterations")) == Some(1)
+    (has_duration && !has_cron)
+        || (has_cron && parse_u64_field(obj.get("MaxIterations")) == Some(1))
 }
 
 pub(super) fn format_schedule_summary(input_obj: Option<&Map<String, Value>>) -> Option<String> {
@@ -494,14 +465,14 @@ pub(super) fn format_schedule_summary(input_obj: Option<&Map<String, Value>>) ->
     if let Some(secs) = parse_u64_field(obj.get("DurationSeconds")) {
         let mut header = format!("Timer: {}", format_duration_seconds(secs));
 
-        if let Some(cond) = non_empty_str(obj.get("TimerCondition"))
+        if let Some(cond) = extract_str_ref_any(obj, &["TimerCondition"])
             && !cond.eq_ignore_ascii_case("never")
         {
             header.push_str(&format!(" (cancel on: {cond})"));
         }
 
         lines.push(header);
-    } else if let Some(cron) = non_empty_str(obj.get("CronExpression")) {
+    } else if let Some(cron) = extract_str_ref_any(obj, &["CronExpression"]) {
         let mut header = format!("Cron: {cron}");
         if let Some(max_iter) = parse_u64_field(obj.get("MaxIterations")) {
             header.push_str(&format!(" (max iterations: {max_iter})"));
@@ -509,7 +480,7 @@ pub(super) fn format_schedule_summary(input_obj: Option<&Map<String, Value>>) ->
         lines.push(header);
     }
 
-    if let Some(prompt) = non_empty_str(obj.get("Prompt")) {
+    if let Some(prompt) = extract_str_ref_any(obj, &["Prompt"]) {
         lines.push(format!("Prompt: {prompt}"));
     }
 
@@ -521,56 +492,44 @@ pub(super) fn is_still_running_notice(text: &str) -> bool {
 }
 
 pub(super) fn extract_log_name_anywhere(text: &str) -> Option<String> {
-    for line in text.lines() {
-        if let Some(name) = extract_log_name_from_path(line) {
-            return Some(name);
-        }
-    }
-
-    None
-}
-
-fn truncate_preview(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let preview: String = chars.by_ref().take(max_chars).collect();
-
-    if chars.next().is_some() {
-        format!("{preview}...")
-    } else {
-        preview
-    }
+    text.lines().find_map(extract_log_name_from_path)
 }
 
 fn clean_settlement_output_preview(raw_tail: &str) -> Option<String> {
     let mut body = raw_tail.trim_start();
     let lower = body.to_ascii_lowercase();
 
-    for prefix in ["with result:", "with output:", "with error:"] {
+    for prefix in SETTLEMENT_BODY_PREFIXES {
         if lower.starts_with(prefix) && body.is_char_boundary(prefix.len()) {
             body = &body[prefix.len()..];
             break;
         }
     }
 
-    body = body.trim_start_matches([':', '.']).trim();
-
     let kept_lines: Vec<&str> = body
+        .trim_start_matches([':', '.'])
+        .trim()
         .lines()
         .filter(|line| {
             let trimmed = line.trim();
-            let trimmed_lower = trimmed.to_ascii_lowercase();
-            !(trimmed_lower.starts_with("log:") && extract_log_name_from_path(trimmed).is_some())
+            !(trimmed
+                .get(..4)
+                .is_some_and(|head| head.eq_ignore_ascii_case("log:"))
+                && extract_log_name_from_path(trimmed).is_some())
         })
         .collect();
-    let cleaned = kept_lines.join("\n").trim().to_string();
-    (!cleaned.is_empty()).then(|| truncate_preview(&cleaned, MAX_SETTLEMENT_PREVIEW_CHARS))
+    let cleaned = kept_lines.join("\n");
+    let cleaned = cleaned.trim();
+
+    (!cleaned.is_empty())
+        .then(|| truncate_chars_ascii_ellipsis(cleaned, MAX_SETTLEMENT_PREVIEW_CHARS))
 }
 
 fn slice_until_message_boundary(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
     let mut end = text.len();
 
-    for marker in ["</system_message>", "\n[message]"] {
+    for marker in MESSAGE_BOUNDARY_MARKERS {
         if let Some(pos) = lower.find(marker)
             && pos < end
             && text.is_char_boundary(pos)
@@ -608,11 +567,7 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
                 trimmed.strip_prefix('"').unwrap_or(trimmed)
             };
 
-            let task_id: String = unquoted
-                .chars()
-                .take_while(|ch| is_valid_task_id_char(*ch))
-                .take(160)
-                .collect();
+            let task_id = take_task_id(unquoted);
 
             if task_id.is_empty() {
                 continue;
@@ -636,8 +591,7 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
                 continue;
             };
 
-            let snippet_start = &after_ws[matched_len..];
-            let bounded_tail = slice_until_message_boundary(snippet_start);
+            let bounded_tail = slice_until_message_boundary(&after_ws[matched_len..]);
             let snippet: String = bounded_tail.chars().take(600).collect();
 
             let (status, exit_code) = match forced_status {
@@ -645,15 +599,12 @@ pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskS
                 None => parse_completion_from_snippet(&snippet),
             };
 
-            let log_file_name = extract_log_name_anywhere(bounded_tail);
-            let output_preview = clean_settlement_output_preview(bounded_tail);
-
             results.push(ParsedTaskSettlement {
                 task_id,
                 status,
                 exit_code,
-                output_preview,
-                log_file_name,
+                output_preview: clean_settlement_output_preview(bounded_tail),
+                log_file_name: extract_log_name_anywhere(bounded_tail),
             });
         }
     }
@@ -671,22 +622,16 @@ pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, Str
     while idx < lines.len() {
         let trimmed = lines[idx].trim();
 
-        if !trimmed.starts_with("[Message]") {
-            idx += 1;
-            continue;
-        }
-        let Some(sender_pos) = trimmed.find(" sender=") else {
+        let Some(sender_pos) = trimmed
+            .starts_with("[Message]")
+            .then(|| trimmed.find(" sender="))
+            .flatten()
+        else {
             idx += 1;
             continue;
         };
 
-        let after_sender = &trimmed[sender_pos + " sender=".len()..];
-
-        let sender_id: String = after_sender
-            .chars()
-            .take_while(|ch| is_valid_task_id_char(*ch))
-            .take(160)
-            .collect();
+        let sender_id = take_task_id(&trimmed[sender_pos + " sender=".len()..]);
 
         if sender_id.is_empty() {
             idx += 1;
@@ -717,8 +662,7 @@ pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, Str
             idx += 1;
         }
 
-        let content = content_parts.join("\n").trim().to_string();
-        results.push((sender_id, content));
+        results.push((sender_id, content_parts.join("\n").trim().to_string()));
     }
 
     results

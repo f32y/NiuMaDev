@@ -8,7 +8,6 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use serde::Deserialize;
@@ -272,7 +271,6 @@ pub fn normalize_codex_collab_subagent_deltas(
                 item_status
             };
 
-            let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
             let state_message = state
                 .message
                 .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
@@ -293,52 +291,38 @@ pub fn normalize_codex_collab_subagent_deltas(
                 .or_else(|| dto.agent_nickname.clone())
                 .or_else(|| agent_type.clone());
 
-            let error = if status == Some(SubagentStatus::Failed) {
-                state_error.or_else(|| state_message.clone())
+            let (last_message, error) = if status == Some(SubagentStatus::Failed) {
+                (None, state_error.or(state_message))
             } else {
-                state_error
+                (state_message, state_error)
             };
 
-            let last_message = if status == Some(SubagentStatus::Failed) {
-                None
-            } else {
-                state_message
-            };
+            let delta = SubagentDelta::new(tid)
+                .with_parent(parent_subagent_id.clone())
+                .with_label(label)
+                .with_agent_type(agent_type)
+                .with_model(state.model.or_else(|| dto.model.clone()))
+                .with_effort(
+                    state
+                        .reasoning_effort
+                        .or(state.effort)
+                        .or_else(|| item_effort.clone()),
+                )
+                .with_started_at((!phase_completed || is_spawn).then_some(now))
+                .with_last_message(last_message)
+                .with_error(error)
+                .with_has_transcript(true)
+                .with_initial_prompt(
+                    (is_spawn && !is_reopen)
+                        .then(|| dto.prompt.clone())
+                        .flatten(),
+                )
+                .with_reopen(is_reopen);
 
-            let can_stop = if is_terminal {
-                Some(false)
-            } else if status.is_some_and(SubagentStatus::is_active) {
-                Some(true)
-            } else {
-                None
-            };
-
-            SubagentDelta {
-                subagent_id: SubagentId::from(tid),
-                parent_subagent_id: parent_subagent_id.clone(),
-                turn: None,
-                label,
-                agent_type,
-                model: state.model.or_else(|| dto.model.clone()),
-                effort: state
-                    .reasoning_effort
-                    .or(state.effort)
-                    .or_else(|| item_effort.clone()),
-                status,
-                started_at_ms: (!phase_completed || is_spawn).then_some(now),
-                settled_at_ms: is_terminal.then_some(now),
-                tokens: None,
-                tool_count: None,
-                current_operation: FieldPatch::clear_if(is_terminal),
-                last_message,
-                error,
-                is_background: None,
-                can_stop,
-                has_transcript: Some(true),
-                initial_prompt: (is_spawn && !is_reopen)
-                    .then(|| dto.prompt.clone())
-                    .flatten(),
-                reopen: is_reopen,
+            match status {
+                Some(s) if s.is_terminal() => delta.settle(s, now),
+                Some(s) if s.is_active() => delta.with_status(s).with_can_stop(true),
+                other => delta.with_opt_status(other),
             }
         })
         .collect()
@@ -418,16 +402,17 @@ pub fn normalize_codex_thread_read_history(
         return None;
     }
 
-    let summary_patch = Some(SubagentDelta {
-        subagent_id: subagent_id.clone(),
-        label,
-        model,
-        effort,
-        last_message: last_assistant_text
-            .map(|text| truncate_chars(text.trim(), MAX_RAW_INPUT_PREVIEW_CHARS)),
-        has_transcript: Some(true),
-        ..SubagentDelta::default()
-    });
+    let summary_patch = Some(
+        SubagentDelta::new(subagent_id.clone())
+            .with_label(label)
+            .with_model(model)
+            .with_effort(effort)
+            .with_last_message(
+                last_assistant_text
+                    .map(|text| truncate_chars(text.trim(), MAX_RAW_INPUT_PREVIEW_CHARS)),
+            )
+            .with_has_transcript(true),
+    );
 
     Some(LoadedSubagentHistory {
         events,

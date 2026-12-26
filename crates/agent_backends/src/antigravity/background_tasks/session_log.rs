@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 
 use nmd_agent_core::jsonl::{for_each_jsonl_tail_line, parse_jsonl_bytes};
+use nmd_agent_core::utils::extract_str_ref_any;
 use serde_json::Value;
 
 use super::SESSION_LOG_TAIL_BYTES;
-use crate::acp::subagent_loader::{find_antigravity_brain_log, is_valid_antigravity_id};
+use crate::antigravity::subagent_loader::{find_antigravity_brain_log, is_valid_antigravity_id};
 
 /// Reads recent `SYSTEM_MESSAGE` and task-control settlement entries from the tail of an
 /// Antigravity session's `transcript.jsonl` (falling back to `transcript_full.jsonl`) so tasks
@@ -41,10 +42,8 @@ pub fn read_antigravity_session_notification_texts(
             return true;
         }
         let Some(content) = rec
-            .get("content")
-            .or_else(|| rec.get("text"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .as_object()
+            .and_then(|obj| extract_str_ref_any(obj, &["content", "text"]))
         else {
             return true;
         };

@@ -2,38 +2,66 @@ use nmd_agent_core::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
 use nmd_agent_core::utils::extract_str_any;
-use nmd_base::FieldPatch;
 use nmd_base::id::SubagentId;
-use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
+use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
 
 const MAX_SUMMARY_CHARS: usize = 4_000;
 const MAX_OPERATION_CHARS: usize = 160;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GenericSubagentKind {
+    Update,
+    Started,
+    Progress,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+impl GenericSubagentKind {
+    fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "subagent_update" => Some(Self::Update),
+            "subagent_spawned" | "subagent_started" | "subagent.started" | "subagent.spawned" => {
+                Some(Self::Started)
+            }
+            "subagent_progress" | "subagent_updated" | "subagent.progress" | "subagent.updated" => {
+                Some(Self::Progress)
+            }
+            "subagent_finished" | "subagent_completed" | "subagent.finished"
+            | "subagent.completed" => Some(Self::Completed),
+            "subagent_failed" | "subagent.failed" => Some(Self::Failed),
+            "subagent_stopped" | "subagent_cancelled" | "subagent.stopped"
+            | "subagent.cancelled" => Some(Self::Stopped),
+            _ => None,
+        }
+    }
+
+    fn default_status(self) -> Option<SubagentStatus> {
+        match self {
+            Self::Started => Some(SubagentStatus::Running),
+            Self::Completed => Some(SubagentStatus::Completed),
+            Self::Failed => Some(SubagentStatus::Failed),
+            Self::Stopped => Some(SubagentStatus::Stopped),
+            Self::Update | Self::Progress => None,
+        }
+    }
+}
+
+fn get_any<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| obj.get(*key))
+}
+
+fn get_u32(obj: &Map<String, Value>, keys: &[&str]) -> Option<u32> {
+    get_any(obj, keys)
+        .and_then(Value::as_u64)
+        .and_then(|val| u32::try_from(val).ok())
+}
+
 /// Returns true when `session_update` is one of the generic ACP subagent summary notification kinds.
 pub fn is_generic_acp_subagent_update_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "subagent_update"
-            | "subagent_spawned"
-            | "subagent_started"
-            | "subagent.started"
-            | "subagent.spawned"
-            | "subagent_progress"
-            | "subagent_updated"
-            | "subagent.progress"
-            | "subagent.updated"
-            | "subagent_finished"
-            | "subagent_completed"
-            | "subagent.finished"
-            | "subagent.completed"
-            | "subagent_failed"
-            | "subagent.failed"
-            | "subagent_stopped"
-            | "subagent_cancelled"
-            | "subagent.stopped"
-            | "subagent.cancelled"
-    )
+    GenericSubagentKind::parse(kind).is_some()
 }
 
 /// Normalizes any generic ACP `subagent_*` / `subagent.*` or `subagent_update` summary payload.
@@ -41,9 +69,7 @@ pub fn normalize_generic_acp_subagent_update(
     kind: &str,
     update: &Map<String, Value>,
 ) -> Option<SubagentDelta> {
-    if !is_generic_acp_subagent_update_kind(kind) {
-        return None;
-    }
+    let kind_tag = GenericSubagentKind::parse(kind)?;
 
     let subagent_id = extract_str_any(
         update,
@@ -57,159 +83,105 @@ pub fn normalize_generic_acp_subagent_update(
         ],
     )?;
 
-    let parent_subagent_id = extract_str_any(
-        update,
-        &[
-            "parentSubagentId",
-            "parent_subagent_id",
-            "parentSessionId",
-            "parent_session_id",
-        ],
-    )
-    .map(SubagentId::from);
-
-    let default_status =
-        match kind {
-            "subagent_spawned" | "subagent_started" | "subagent.started" | "subagent.spawned" => {
-                Some(SubagentStatus::Running)
-            }
-            "subagent_finished" | "subagent_completed" | "subagent.finished"
-            | "subagent.completed" => Some(SubagentStatus::Completed),
-            "subagent_failed" | "subagent.failed" => Some(SubagentStatus::Failed),
-            "subagent_stopped" | "subagent_cancelled" | "subagent.stopped"
-            | "subagent.cancelled" => Some(SubagentStatus::Stopped),
-            _ => None,
-        };
-
     let status = update
         .get("status")
         .and_then(Value::as_str)
         .map(SubagentStatus::parse)
-        .or(default_status);
-    let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
+        .or_else(|| kind_tag.default_status());
+
     let now = now_ms();
 
-    let label = extract_str_any(update, &["label", "title", "name", "role"]);
-    let agent_type = extract_str_any(update, &["agentType", "agent_type", "typeName"]);
-    let model = extract_str_any(update, &["model"]);
-    let effort = extract_str_any(update, &["effort", "reasoningEffort"]);
-    let error = extract_str_any(update, &["error", "errorMessage", "error_message"])
-        .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS));
-
-    let last_message = extract_str_any(
-        update,
-        &["lastMessage", "last_message", "summary", "result"],
-    )
-    .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS));
-
-    let current_operation = if is_terminal {
-        FieldPatch::Clear
-    } else if let Some(op_obj) = update
-        .get("currentOperation")
-        .or_else(|| update.get("current_operation"))
-        .and_then(Value::as_object)
-    {
-        let summary =
-            extract_str_any(op_obj, &["summary", "title", "label", "message"]).unwrap_or_default();
-
-        if summary.is_empty() {
-            FieldPatch::Unchanged
-        } else {
-            let op_kind = extract_str_any(op_obj, &["kind", "tool", "name"])
-                .unwrap_or_else(|| "tool".to_string());
-            FieldPatch::Set(SubagentOperation {
-                tool_name: op_kind,
-                summary: Some(truncate_chars(&summary, MAX_OPERATION_CHARS)),
-            })
-        }
-    } else if matches!(
-        kind,
-        "subagent_progress" | "subagent_updated" | "subagent.progress" | "subagent.updated"
-    ) && let Some(progress) =
-        extract_str_any(update, &["progress", "message", "operation"])
-    {
-        FieldPatch::Set(SubagentOperation {
-            tool_name: "progress".to_string(),
-            summary: Some(truncate_chars(&progress, MAX_OPERATION_CHARS)),
-        })
-    } else {
-        FieldPatch::Unchanged
-    };
-
-    let started_at_ms = update
-        .get("startedAtMs")
-        .or_else(|| update.get("started_at_ms"))
+    let started_at_ms = get_any(update, &["startedAtMs", "started_at_ms"])
         .and_then(Value::as_u64)
-        .or_else(|| {
-            matches!(
-                kind,
-                "subagent_spawned" | "subagent_started" | "subagent.started" | "subagent.spawned"
-            )
-            .then_some(now)
-        });
-
-    let settled_at_ms = update
-        .get("settledAtMs")
-        .or_else(|| update.get("settled_at_ms"))
-        .and_then(Value::as_u64)
-        .or_else(|| is_terminal.then_some(now));
-
-    let has_transcript = update
-        .get("hasTranscript")
-        .or_else(|| update.get("has_transcript"))
+        .or_else(|| (kind_tag == GenericSubagentKind::Started).then_some(now));
+    let explicit_settled_at =
+        get_any(update, &["settledAtMs", "settled_at_ms"]).and_then(Value::as_u64);
+    let has_transcript = get_any(update, &["hasTranscript", "has_transcript"])
         .and_then(Value::as_bool)
-        .or(Some(false));
+        .unwrap_or(false);
 
-    let can_stop = if is_terminal {
-        Some(false)
+    let mut delta = SubagentDelta::new(subagent_id)
+        .with_parent(
+            extract_str_any(
+                update,
+                &[
+                    "parentSubagentId",
+                    "parent_subagent_id",
+                    "parentSessionId",
+                    "parent_session_id",
+                ],
+            )
+            .map(SubagentId::from),
+        )
+        .with_label(extract_str_any(update, &["label", "title", "name", "role"]))
+        .with_agent_type(extract_str_any(
+            update,
+            &["agentType", "agent_type", "typeName"],
+        ))
+        .with_model(extract_str_any(update, &["model"]))
+        .with_effort(extract_str_any(update, &["effort", "reasoningEffort"]))
+        .with_started_at(started_at_ms)
+        .with_tokens(update.get("tokens").and_then(Value::as_u64))
+        .with_tool_count(get_u32(update, &["toolCount", "tool_count"]))
+        .with_last_message(
+            extract_str_any(
+                update,
+                &["lastMessage", "last_message", "summary", "result"],
+            )
+            .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS)),
+        )
+        .with_error(
+            extract_str_any(update, &["error", "errorMessage", "error_message"])
+                .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS)),
+        )
+        .with_has_transcript(has_transcript)
+        .with_initial_prompt(extract_str_any(
+            update,
+            &["prompt", "initialPrompt", "initial_prompt"],
+        ));
+    delta.turn = get_u32(update, &["turn"]);
+    delta.is_background =
+        get_any(update, &["isBackground", "is_background"]).and_then(Value::as_bool);
+
+    if let Some(terminal) = status.filter(|s| s.is_terminal()) {
+        delta = delta.settle(terminal, explicit_settled_at.unwrap_or(now));
     } else {
-        update
-            .get("canStop")
-            .or_else(|| update.get("can_stop"))
-            .and_then(Value::as_bool)
-    };
+        delta = delta
+            .with_opt_status(status)
+            .with_settled_at(explicit_settled_at);
+        delta.can_stop = get_any(update, &["canStop", "can_stop"]).and_then(Value::as_bool);
 
-    Some(SubagentDelta {
-        subagent_id: SubagentId::from(subagent_id),
-        parent_subagent_id,
-        turn: update
-            .get("turn")
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok()),
-        label,
-        agent_type,
-        model,
-        effort,
-        status,
-        started_at_ms,
-        settled_at_ms,
-        tokens: update.get("tokens").and_then(Value::as_u64),
-        tool_count: update
-            .get("toolCount")
-            .or_else(|| update.get("tool_count"))
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok()),
-        current_operation,
-        last_message,
-        error,
-        is_background: update
-            .get("isBackground")
-            .or_else(|| update.get("is_background"))
-            .and_then(Value::as_bool),
-        can_stop,
-        has_transcript,
-        initial_prompt: extract_str_any(update, &["prompt", "initialPrompt", "initial_prompt"]),
-        reopen: false,
-    })
+        let operation = if let Some(op_obj) =
+            get_any(update, &["currentOperation", "current_operation"]).and_then(Value::as_object)
+        {
+            extract_str_any(op_obj, &["summary", "title", "label", "message"]).map(|summary| {
+                let tool = extract_str_any(op_obj, &["kind", "tool", "name"])
+                    .unwrap_or_else(|| "tool".to_string());
+                (tool, summary)
+            })
+        } else if kind_tag == GenericSubagentKind::Progress {
+            extract_str_any(update, &["progress", "message", "operation"])
+                .map(|progress| ("progress".to_string(), progress))
+        } else {
+            None
+        };
+
+        if let Some((tool_name, summary)) = operation {
+            delta = delta.with_tool_operation(
+                tool_name,
+                Some(truncate_chars(&summary, MAX_OPERATION_CHARS)),
+            );
+        }
+    }
+
+    Some(delta)
 }
 
 /// Extracts subagent attribution metadata from `_meta` fields (including Cognition/Devin
 /// `cognition.ai/subagent_*` and generic `subagentId` / `childSessionId` fields).
 pub fn extract_meta_subagent_id(meta: Option<&Map<String, Value>>) -> Option<SubagentId> {
-    let obj = meta?;
-
     extract_str_any(
-        obj,
+        meta?,
         &[
             "cognition.ai/subagent_id",
             "cognition.ai/subagentId",
@@ -226,43 +198,38 @@ pub fn extract_meta_subagent_id(meta: Option<&Map<String, Value>>) -> Option<Sub
 pub fn extract_meta_subagent_delta(meta: Option<&Map<String, Value>>) -> Option<SubagentDelta> {
     let obj = meta?;
     let subagent_id = extract_meta_subagent_id(Some(obj))?;
-
-    let parent_subagent_id = extract_str_any(
-        obj,
-        &[
-            "cognition.ai/parent_subagent_id",
-            "parentSubagentId",
-            "parent_subagent_id",
-        ],
-    )
-    .map(SubagentId::from);
-
-    let label = extract_str_any(
-        obj,
-        &[
-            "cognition.ai/subagent_label",
-            "cognition.ai/subagent_name",
-            "subagentLabel",
-            "subagent_label",
-        ],
-    );
-
-    let agent_type = extract_str_any(
-        obj,
-        &["cognition.ai/subagent_type", "subagentType", "agentType"],
-    );
     let status = extract_str_any(obj, &["cognition.ai/subagent_status", "subagentStatus"])
-        .map(|raw| SubagentStatus::parse(&raw));
+        .map_or(SubagentStatus::Running, |raw| SubagentStatus::parse(&raw));
 
-    Some(SubagentDelta {
-        subagent_id,
-        parent_subagent_id,
-        label,
-        agent_type,
-        status: status.or(Some(SubagentStatus::Running)),
-        has_transcript: Some(true),
-        ..SubagentDelta::default()
-    })
+    Some(
+        SubagentDelta::new(subagent_id)
+            .with_parent(
+                extract_str_any(
+                    obj,
+                    &[
+                        "cognition.ai/parent_subagent_id",
+                        "parentSubagentId",
+                        "parent_subagent_id",
+                    ],
+                )
+                .map(SubagentId::from),
+            )
+            .with_label(extract_str_any(
+                obj,
+                &[
+                    "cognition.ai/subagent_label",
+                    "cognition.ai/subagent_name",
+                    "subagentLabel",
+                    "subagent_label",
+                ],
+            ))
+            .with_agent_type(extract_str_any(
+                obj,
+                &["cognition.ai/subagent_type", "subagentType", "agentType"],
+            ))
+            .with_status(status)
+            .with_has_transcript(true),
+    )
 }
 
 /// Normalizes OpenCode `opencode/session/child_update` and `session/child_update` notifications
@@ -296,7 +263,6 @@ pub fn normalize_opencode_child_update(
     let model = extract_str_any(obj, &["model"]);
     let status = extract_str_any(obj, &["status"]).map(|s| SubagentStatus::parse(&s));
     let error = extract_str_any(obj, &["error"]);
-    let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
 
     if label.is_some()
         || agent_type.is_some()
@@ -306,22 +272,25 @@ pub fn normalize_opencode_child_update(
         || inner_events.is_empty()
     {
         let now = now_ms();
+        let resolved_status = status.unwrap_or(SubagentStatus::Running);
 
-        out.push(ClientEvent::SubagentUpserted(SubagentDelta {
-            subagent_id: subagent_id.clone(),
-            parent_subagent_id: parent_subagent_id.clone(),
-            label,
-            agent_type,
-            model,
-            status: status.or(Some(SubagentStatus::Running)),
-            started_at_ms: (!is_terminal).then_some(now),
-            settled_at_ms: is_terminal.then_some(now),
-            current_operation: FieldPatch::clear_if(is_terminal),
-            error,
-            can_stop: Some(false),
-            has_transcript: Some(true),
-            ..SubagentDelta::default()
-        }));
+        let base = SubagentDelta::new(subagent_id.clone())
+            .with_parent(parent_subagent_id.clone())
+            .with_label(label)
+            .with_agent_type(agent_type)
+            .with_model(model)
+            .with_error(error)
+            .with_has_transcript(true);
+
+        let delta = if resolved_status.is_terminal() {
+            base.settle(resolved_status, now)
+        } else {
+            base.with_status(resolved_status)
+                .with_started_at(Some(now))
+                .with_can_stop(false)
+        };
+
+        out.push(ClientEvent::SubagentUpserted(delta));
     }
 
     for event in inner_events {

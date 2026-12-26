@@ -474,11 +474,133 @@ pub struct SubagentDelta {
 }
 
 impl SubagentDelta {
-    pub fn new(subagent_id: SubagentId) -> Self {
+    pub fn new(subagent_id: impl Into<SubagentId>) -> Self {
         Self {
-            subagent_id,
+            subagent_id: subagent_id.into(),
             ..Self::default()
         }
+    }
+
+    pub fn with_parent(mut self, parent: Option<SubagentId>) -> Self {
+        self.parent_subagent_id = parent;
+        self
+    }
+
+    pub fn with_label(mut self, label: Option<String>) -> Self {
+        self.label = label;
+        self
+    }
+
+    pub fn with_agent_type(mut self, agent_type: Option<String>) -> Self {
+        self.agent_type = agent_type;
+        self
+    }
+
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model;
+        self
+    }
+
+    pub fn with_effort(mut self, effort: Option<String>) -> Self {
+        self.effort = effort;
+        self
+    }
+
+    pub fn with_status(mut self, status: SubagentStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    pub fn with_opt_status(mut self, status: Option<SubagentStatus>) -> Self {
+        self.status = status;
+        self
+    }
+
+    pub fn with_started_at(mut self, started_at_ms: Option<u64>) -> Self {
+        self.started_at_ms = started_at_ms;
+        self
+    }
+
+    pub fn with_settled_at(mut self, settled_at_ms: Option<u64>) -> Self {
+        self.settled_at_ms = settled_at_ms;
+        self
+    }
+
+    pub fn with_tokens(mut self, tokens: Option<u64>) -> Self {
+        self.tokens = tokens;
+        self
+    }
+
+    pub fn with_tool_count(mut self, tool_count: Option<u32>) -> Self {
+        self.tool_count = tool_count;
+        self
+    }
+
+    pub fn with_operation(mut self, operation: FieldPatch<SubagentOperation>) -> Self {
+        self.current_operation = operation;
+        self
+    }
+
+    pub fn with_tool_operation(
+        mut self,
+        tool_name: impl Into<String>,
+        summary: Option<String>,
+    ) -> Self {
+        self.current_operation = FieldPatch::Set(SubagentOperation {
+            tool_name: tool_name.into(),
+            summary,
+        });
+        self
+    }
+
+    pub fn clear_operation(mut self) -> Self {
+        self.current_operation = FieldPatch::Clear;
+        self
+    }
+
+    pub fn with_last_message(mut self, message: Option<String>) -> Self {
+        self.last_message = message;
+        self
+    }
+
+    pub fn with_error(mut self, error: Option<String>) -> Self {
+        self.error = error;
+        self
+    }
+
+    pub fn with_background(mut self, is_background: bool) -> Self {
+        self.is_background = Some(is_background);
+        self
+    }
+
+    pub fn with_can_stop(mut self, can_stop: bool) -> Self {
+        self.can_stop = Some(can_stop);
+        self
+    }
+
+    pub fn with_has_transcript(mut self, has_transcript: bool) -> Self {
+        self.has_transcript = Some(has_transcript);
+        self
+    }
+
+    pub fn with_initial_prompt(mut self, prompt: Option<String>) -> Self {
+        self.initial_prompt = prompt;
+        self
+    }
+
+    pub fn with_reopen(mut self, reopen: bool) -> Self {
+        self.reopen = reopen;
+        self
+    }
+
+    /// Marks the subagent as settled with a terminal status, clearing the active operation
+    /// and disabling stop actions.
+    pub fn settle(mut self, status: SubagentStatus, settled_at_ms: u64) -> Self {
+        self.status = Some(status);
+        self.settled_at_ms = Some(settled_at_ms);
+        self.current_operation = FieldPatch::Clear;
+        self.can_stop = Some(false);
+        self
     }
 }
 

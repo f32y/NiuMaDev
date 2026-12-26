@@ -9,10 +9,10 @@ use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::provider_env::get_env_value;
 use nmd_agent_core::time::parse_timestamp_ms;
-use nmd_base::FieldPatch;
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::id::SubagentId;
 use nmd_platform::path::{resolve_home_dir as default_home_dir, resolve_home_dir_from_lookup};
-use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
+use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
 
 use crate::session_logs::claude::{
@@ -172,26 +172,15 @@ impl ClaudeSubagentTracker {
         request_obj: &Map<String, Value>,
         tool_use_id: &str,
     ) -> Option<SubagentId> {
-        for key in ["agentID", "agent_id", "agentId", "task_id", "taskId"] {
-            if let Some(raw) = request_obj
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-            {
-                if self.excluded_task_ids.contains(raw) {
-                    return None;
-                }
-                return Some(SubagentId::from(raw));
-            }
+        if let Some(raw) = extract_str_ref_any(
+            request_obj,
+            &["agentID", "agent_id", "agentId", "task_id", "taskId"],
+        ) {
+            return (!self.excluded_task_ids.contains(raw)).then(|| SubagentId::from(raw));
         }
 
         for key in ["parent_tool_use_id", "parentToolUseId"] {
-            if let Some(raw) = request_obj
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
+            if let Some(raw) = extract_str_ref_any(request_obj, &[key])
                 && let Some(subagent_id) = self.tool_use_to_subagent.get(raw)
             {
                 return Some(subagent_id.clone());
@@ -247,50 +236,22 @@ impl ClaudeSubagentTracker {
             .or_else(|| self.tool_use_parent.get(tool_use_id).and_then(Clone::clone));
         self.tool_use_parent
             .insert(tool_use_id.to_string(), resolved_parent.clone());
+
         let obj = input.and_then(Value::as_object);
-
-        let resume_id = obj
-            .and_then(|map| map.get("resume"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty());
+        let resume_id = obj.and_then(|map| extract_str_ref_any(map, &["resume"]));
         let is_resume = resume_id.is_some();
-
-        let description = obj
-            .and_then(|map| {
-                map.get("description")
-                    .or_else(|| map.get("name"))
-                    .or_else(|| map.get("title"))
-            })
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let subagent_type = obj
-            .and_then(|map| map.get("subagent_type").or_else(|| map.get("agent_type")))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
+        let description =
+            obj.and_then(|map| extract_str_any(map, &["description", "name", "title"]));
+        let subagent_type =
+            obj.and_then(|map| extract_str_any(map, &["subagent_type", "agent_type"]));
         let model = obj
             .and_then(|map| map.get("model"))
             .and_then(Value::as_str)
             .and_then(normalize_claude_model_name);
 
-        let prompt = obj
-            .and_then(|map| map.get("prompt"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
+        let prompt = obj.and_then(|map| extract_str_any(map, &["prompt"]));
         let run_in_background = obj
-            .and_then(|map| {
-                map.get("run_in_background")
-                    .or_else(|| map.get("runInBackground"))
-            })
+            .and_then(|map| get_any(map, &["run_in_background", "runInBackground"]))
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
@@ -337,30 +298,31 @@ impl ClaudeSubagentTracker {
         let label = description.or_else(|| subagent_type.clone());
         let is_provisional = is_provisional_subagent_id(subagent_id.as_str());
 
-        events.push(ClientEvent::SubagentUpserted(SubagentDelta {
-            subagent_id: subagent_id.clone(),
-            parent_subagent_id: resolved_parent.clone(),
-            turn: None,
-            label,
-            agent_type: subagent_type,
-            model,
-            effort: None,
-            status: Some(SubagentStatus::Running),
-            started_at_ms: (!is_resume).then_some(now),
-            settled_at_ms: None,
-            tokens: None,
-            tool_count: None,
-            current_operation: FieldPatch::Unchanged,
-            last_message: None,
-            error: None,
-            is_background: run_in_background.then_some(true),
-            can_stop: Some(!is_provisional),
-            has_transcript: Some(true),
-            initial_prompt: (!is_resume).then(|| prompt.clone()).flatten(),
-            reopen: is_resume,
-        }));
+        let (initial_prompt, follow_up) = if is_resume {
+            (None, prompt)
+        } else {
+            (prompt, None)
+        };
 
-        if is_resume && let Some(follow_up) = prompt {
+        let mut delta = SubagentDelta::new(subagent_id.clone())
+            .with_parent(resolved_parent.clone())
+            .with_label(label)
+            .with_agent_type(subagent_type)
+            .with_model(model)
+            .with_status(SubagentStatus::Running)
+            .with_started_at((!is_resume).then_some(now))
+            .with_can_stop(!is_provisional)
+            .with_has_transcript(true)
+            .with_initial_prompt(initial_prompt)
+            .with_reopen(is_resume);
+
+        if run_in_background {
+            delta = delta.with_background(true);
+        }
+
+        events.push(ClientEvent::SubagentUpserted(delta));
+
+        if let Some(follow_up) = follow_up {
             events.push(ClientEvent::SubagentTranscript {
                 subagent_id,
                 parent_subagent_id: resolved_parent,
@@ -381,30 +343,16 @@ impl ClaudeSubagentTracker {
         message: &Value,
         now: u64,
     ) -> TaskSystemDecision {
-        let Some(task_id) = message
-            .get("task_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
+        let Some(msg) = message.as_object() else {
+            return TaskSystemDecision::Ignore;
+        };
+        let Some(task_id) = extract_str_ref_any(msg, &["task_id"]) else {
             return TaskSystemDecision::Ignore;
         };
 
-        let tool_use_id = message
-            .get("tool_use_id")
-            .or_else(|| message.get("toolUseId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty());
-
-        let is_ambient = message
-            .get("ambient")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let skip_transcript = message
-            .get("skip_transcript")
-            .or_else(|| message.get("skipTranscript"))
+        let tool_use_id = extract_str_ref_any(msg, &["tool_use_id", "toolUseId"]);
+        let is_ambient = msg.get("ambient").and_then(Value::as_bool).unwrap_or(false);
+        let skip_transcript = get_any(msg, &["skip_transcript", "skipTranscript"])
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
@@ -413,12 +361,7 @@ impl ClaudeSubagentTracker {
             return TaskSystemDecision::Ignore;
         }
 
-        let task_type = message
-            .get("task_type")
-            .or_else(|| message.get("taskType"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+        let task_type = extract_str_ref_any(msg, &["task_type", "taskType"]).unwrap_or("");
 
         if is_non_subagent_task_type(task_type) {
             self.mark_excluded(task_id, tool_use_id);
@@ -428,20 +371,12 @@ impl ClaudeSubagentTracker {
             return TaskSystemDecision::BackgroundTask;
         }
 
-        let subagent_type = message
-            .get("subagent_type")
-            .or_else(|| message.get("subagentType"))
-            .or_else(|| message.get("agent_type"))
-            .or_else(|| message.get("agentType"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let has_spawn_depth = message
-            .get("spawn_depth")
-            .or_else(|| message.get("spawnDepth"))
-            .is_some_and(|val| !val.is_null());
+        let subagent_type = extract_str_any(
+            msg,
+            &["subagent_type", "subagentType", "agent_type", "agentType"],
+        );
+        let has_spawn_depth =
+            get_any(msg, &["spawn_depth", "spawnDepth"]).is_some_and(|val| !val.is_null());
         let canonical_id = SubagentId::from(task_id);
         let is_known_by_tool = tool_use_id.is_some_and(|tid| {
             self.tool_use_to_subagent.contains_key(tid) && !self.excluded_tool_use_ids.contains(tid)
@@ -479,14 +414,11 @@ impl ClaudeSubagentTracker {
             .or_default()
             .known = true;
 
-        let explicit_parent = message
-            .get("parent_task_id")
-            .or_else(|| message.get("parentTaskId"))
-            .or_else(|| message.get("parent_subagent_id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(SubagentId::from);
+        let explicit_parent = extract_str_ref_any(
+            msg,
+            &["parent_task_id", "parentTaskId", "parent_subagent_id"],
+        )
+        .map(SubagentId::from);
 
         let parent_subagent_id = explicit_parent
             .or_else(|| {
@@ -509,20 +441,16 @@ impl ClaudeSubagentTracker {
                 .parent = Some(parent_id.clone());
         }
 
-        let raw_status = message
-            .get("status")
-            .and_then(Value::as_str)
+        let raw_status = extract_str_ref_any(msg, &["status"])
             .unwrap_or("")
-            .trim()
             .to_ascii_lowercase();
         let status = map_claude_task_status(&raw_status, subtype);
-        let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
 
-        let is_background = message
-            .get("is_backgrounded")
-            .or_else(|| message.get("isBackgrounded"))
-            .or_else(|| message.get("run_in_background"))
-            .and_then(Value::as_bool);
+        let is_background = get_any(
+            msg,
+            &["is_backgrounded", "isBackgrounded", "run_in_background"],
+        )
+        .and_then(Value::as_bool);
 
         if is_background == Some(true) {
             self.subagents
@@ -531,84 +459,37 @@ impl ClaudeSubagentTracker {
                 .background = true;
         }
 
-        let tokens = extract_usage_total_tokens(message.get("usage")).or_else(|| {
-            message
-                .get("total_tokens")
-                .or_else(|| message.get("totalTokens"))
-                .and_then(Value::as_u64)
-        });
+        let tokens = extract_usage_total_tokens(msg.get("usage"))
+            .or_else(|| get_any(msg, &["total_tokens", "totalTokens"]).and_then(Value::as_u64));
+        let description = extract_str_any(msg, &["description"]);
+        let summary_text = extract_str_any(msg, &["summary"]);
+        let error_text = extract_str_any(msg, &["error"]);
+        let end_time = get_any(msg, &["end_time", "endTime"]).and_then(parse_timestamp_ms);
+        let last_tool_name = extract_str_any(msg, &["last_tool_name", "lastToolName"]);
 
-        let description = message
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let summary_text = message
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let error_text = message
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let end_time = message
-            .get("end_time")
-            .or_else(|| message.get("endTime"))
-            .and_then(parse_timestamp_ms);
-
-        let last_tool_name = message
-            .get("last_tool_name")
-            .or_else(|| message.get("lastToolName"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let current_operation = if is_terminal {
-            FieldPatch::Clear
-        } else if subtype == "task_progress" {
-            let op_summary = summary_text
-                .clone()
-                .or_else(|| description.clone())
-                .or_else(|| last_tool_name.clone());
-
-            match op_summary {
-                Some(summary) => FieldPatch::Set(SubagentOperation {
-                    tool_name: last_tool_name.clone().unwrap_or_else(|| "tool".to_string()),
-                    summary: Some(truncate_chars(&summary, MAX_OPERATION_SUMMARY_CHARS)),
-                }),
-                None => FieldPatch::Unchanged,
-            }
-        } else {
-            FieldPatch::Unchanged
-        };
-
-        let label = match subtype {
-            "task_started" | "task_updated" => description,
-            _ => None,
-        };
-
-        let last_message = if subtype == "task_notification" {
-            summary_text
-                .or_else(|| {
-                    message
-                        .get("result")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                        .map(str::to_string)
-                })
-                .map(|text| truncate_chars(&text, MAX_RESULT_PREVIEW_CHARS))
-        } else {
-            None
+        let (label, last_message, progress_op) = match subtype {
+            "task_started" | "task_updated" => (description, None, None),
+            "task_notification" => (
+                None,
+                summary_text
+                    .or_else(|| extract_str_any(msg, &["result"]))
+                    .map(|text| truncate_chars(&text, MAX_RESULT_PREVIEW_CHARS)),
+                None,
+            ),
+            "task_progress" => (
+                None,
+                None,
+                summary_text
+                    .or(description)
+                    .or_else(|| last_tool_name.clone())
+                    .map(|summary| {
+                        (
+                            last_tool_name.unwrap_or_else(|| "tool".to_string()),
+                            truncate_chars(&summary, MAX_OPERATION_SUMMARY_CHARS),
+                        )
+                    }),
+            ),
+            _ => (None, None, None),
         };
 
         let agent_type = subagent_type.or_else(|| {
@@ -616,42 +497,38 @@ impl ClaudeSubagentTracker {
                 .then(|| task_type.to_string())
         });
 
-        let can_stop = if is_terminal {
-            Some(false)
-        } else if subtype == "task_started" || status == Some(SubagentStatus::Running) {
-            Some(true)
+        let mut delta = SubagentDelta::new(canonical_id)
+            .with_parent(parent_subagent_id)
+            .with_label(label)
+            .with_agent_type(agent_type)
+            .with_model(
+                msg.get("model")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_claude_model_name),
+            )
+            .with_started_at((subtype == "task_started").then_some(now))
+            .with_tokens(tokens)
+            .with_last_message(last_message)
+            .with_error(error_text)
+            .with_has_transcript(true);
+        delta.is_background = is_background;
+
+        delta = if let Some(terminal) = status.filter(|s| s.is_terminal()) {
+            delta.settle(terminal, end_time.unwrap_or(now))
         } else {
-            None
+            let mut active = delta.with_opt_status(status);
+
+            if subtype == "task_started" || status == Some(SubagentStatus::Running) {
+                active = active.with_can_stop(true);
+            }
+            if let Some((tool_name, summary)) = progress_op {
+                active = active.with_tool_operation(tool_name, Some(summary));
+            }
+
+            active
         };
 
-        let started_at_ms = (subtype == "task_started").then_some(now);
-        let settled_at_ms = is_terminal.then(|| end_time.unwrap_or(now));
-
-        events.push(ClientEvent::SubagentUpserted(SubagentDelta {
-            subagent_id: canonical_id,
-            parent_subagent_id,
-            turn: None,
-            label,
-            agent_type,
-            model: message
-                .get("model")
-                .and_then(Value::as_str)
-                .and_then(normalize_claude_model_name),
-            effort: None,
-            status,
-            started_at_ms,
-            settled_at_ms,
-            tokens,
-            tool_count: None,
-            current_operation,
-            last_message,
-            error: error_text,
-            is_background,
-            can_stop,
-            has_transcript: Some(true),
-            initial_prompt: None,
-            reopen: false,
-        }));
+        events.push(ClientEvent::SubagentUpserted(delta));
 
         TaskSystemDecision::Subagent(events)
     }
@@ -679,15 +556,7 @@ impl ClaudeSubagentTracker {
         let structured = tool_use_result.and_then(Value::as_object);
 
         if let Some(agent_id) = structured
-            .and_then(|obj| {
-                obj.get("agentId")
-                    .or_else(|| obj.get("agent_id"))
-                    .or_else(|| obj.get("taskId"))
-                    .or_else(|| obj.get("task_id"))
-            })
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
+            .and_then(|obj| extract_str_ref_any(obj, &["agentId", "agent_id", "taskId", "task_id"]))
         {
             let target_id = SubagentId::from(agent_id);
 
@@ -705,8 +574,7 @@ impl ClaudeSubagentTracker {
             .insert(tool_use_id.to_string(), current_id.clone());
 
         let is_async = structured.is_some_and(|obj| {
-            obj.get("isAsync")
-                .or_else(|| obj.get("is_async"))
+            get_any(obj, &["isAsync", "is_async"])
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
                 || obj.get("status").and_then(Value::as_str) == Some("async_launched")
@@ -722,8 +590,7 @@ impl ClaudeSubagentTracker {
         };
 
         let total_tokens = structured.and_then(|obj| {
-            obj.get("totalTokens")
-                .or_else(|| obj.get("total_tokens"))
+            get_any(obj, &["totalTokens", "total_tokens"])
                 .and_then(Value::as_u64)
                 .or_else(|| extract_usage_total_tokens(obj.get("usage")))
         });
@@ -731,64 +598,28 @@ impl ClaudeSubagentTracker {
         let parent_subagent_id =
             stored_parent.or_else(|| self.tool_use_parent.get(tool_use_id).and_then(Clone::clone));
 
-        if is_bg && !is_error {
-            events.push(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id: current_id.clone(),
-                parent_subagent_id,
-                turn: None,
-                label: None,
-                agent_type: None,
-                model: None,
-                effort: None,
-                status: None,
-                started_at_ms: None,
-                settled_at_ms: None,
-                tokens: total_tokens,
-                tool_count: None,
-                current_operation: FieldPatch::Unchanged,
-                last_message: None,
-                error: None,
-                is_background: Some(true),
-                can_stop: Some(!is_provisional_subagent_id(current_id.as_str())),
-                has_transcript: Some(true),
-                initial_prompt: None,
-                reopen: false,
-            }));
+        let can_stop_bg = !is_provisional_subagent_id(current_id.as_str());
+        let base = SubagentDelta::new(current_id)
+            .with_parent(parent_subagent_id)
+            .with_tokens(total_tokens)
+            .with_has_transcript(true);
 
-            return events;
-        }
-
-        let output_text = extract_subagent_result_text(content, tool_use_result)
-            .map(|text| truncate_chars(&text, MAX_RESULT_PREVIEW_CHARS));
-
-        let status = if is_error {
-            SubagentStatus::Failed
+        let delta = if is_bg && !is_error {
+            base.with_background(true).with_can_stop(can_stop_bg)
         } else {
-            SubagentStatus::Completed
+            let output_text = extract_subagent_result_text(content, tool_use_result)
+                .map(|text| truncate_chars(&text, MAX_RESULT_PREVIEW_CHARS));
+
+            if is_error {
+                base.settle(SubagentStatus::Failed, now)
+                    .with_error(output_text)
+            } else {
+                base.settle(SubagentStatus::Completed, now)
+                    .with_last_message(output_text)
+            }
         };
 
-        events.push(ClientEvent::SubagentUpserted(SubagentDelta {
-            subagent_id: current_id,
-            parent_subagent_id,
-            turn: None,
-            label: None,
-            agent_type: None,
-            model: None,
-            effort: None,
-            status: Some(status),
-            started_at_ms: None,
-            settled_at_ms: Some(now),
-            tokens: total_tokens,
-            tool_count: None,
-            current_operation: FieldPatch::Clear,
-            last_message: (!is_error).then(|| output_text.clone()).flatten(),
-            error: is_error.then_some(output_text).flatten(),
-            is_background: None,
-            can_stop: Some(false),
-            has_transcript: Some(true),
-            initial_prompt: None,
-            reopen: false,
-        }));
+        events.push(ClientEvent::SubagentUpserted(delta));
 
         events
     }
@@ -809,12 +640,11 @@ impl ClaudeSubagentTracker {
         entry.observed_model = Some(model.clone());
         let parent_subagent_id = entry.parent.clone();
 
-        Some(ClientEvent::SubagentUpserted(SubagentDelta {
-            subagent_id: subagent_id.clone(),
-            parent_subagent_id,
-            model: Some(model),
-            ..SubagentDelta::default()
-        }))
+        Some(ClientEvent::SubagentUpserted(
+            SubagentDelta::new(subagent_id.clone())
+                .with_parent(parent_subagent_id)
+                .with_model(Some(model)),
+        ))
     }
 
     fn mark_excluded(&mut self, task_id: &str, tool_use_id: Option<&str>) {
@@ -971,16 +801,14 @@ fn find_claude_subagent_jsonl(
         }
     };
 
-    if let Some(dir) = config_dir_override
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        push_root(PathBuf::from(dir));
-    }
-
-    if let Some(dir) = get_env_value(env_overrides, "CLAUDE_CONFIG_DIR")
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
+    for dir in [
+        config_dir_override,
+        get_env_value(env_overrides, "CLAUDE_CONFIG_DIR"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|val| !val.is_empty())
     {
         push_root(PathBuf::from(dir));
     }
@@ -1071,28 +899,21 @@ fn map_claude_task_status(raw_status: &str, subtype: &str) -> Option<SubagentSta
     SubagentStatus::parse_known(raw_status)
 }
 
+fn get_any<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| obj.get(*key))
+}
+
 fn extract_subagent_result_text(
     content: Option<&Value>,
     tool_use_result: Option<&Value>,
 ) -> Option<String> {
-    if let Some(obj) = tool_use_result.and_then(Value::as_object) {
-        if let Some(text) = extract_text_from_value(obj.get("content")) {
-            return Some(text);
-        }
-
-        for key in ["result", "summary", "text", "error"] {
-            if let Some(text) = obj
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-            {
-                return Some(text.to_string());
-            }
-        }
-    }
-
-    extract_text_from_value(content)
+    tool_use_result
+        .and_then(Value::as_object)
+        .and_then(|obj| {
+            extract_text_from_value(obj.get("content"))
+                .or_else(|| extract_str_any(obj, &["result", "summary", "text", "error"]))
+        })
+        .or_else(|| extract_text_from_value(content))
 }
 
 fn extract_text_from_value(value: Option<&Value>) -> Option<String> {
@@ -1102,17 +923,14 @@ fn extract_text_from_value(value: Option<&Value>) -> Option<String> {
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         }
         Some(Value::Array(blocks)) => {
-            let mut parts = Vec::new();
-
-            for block in blocks {
-                if let Some(obj) = block.as_object()
-                    && obj.get("type").and_then(Value::as_str) == Some("text")
-                    && let Some(text) = obj.get("text").and_then(Value::as_str)
-                    && !text.trim().is_empty()
-                {
-                    parts.push(text.trim().to_string());
-                }
-            }
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|block| {
+                    let obj = block.as_object()?;
+                    (obj.get("type").and_then(Value::as_str) == Some("text"))
+                        .then(|| extract_str_ref_any(obj, &["text"]))?
+                })
+                .collect();
 
             (!parts.is_empty()).then(|| parts.join("\n"))
         }

@@ -1,17 +1,16 @@
 pub use nmd_agent_core::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, normalize_chat_title,
 };
-use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
+use nmd_agent_core::jsonl::{for_each_jsonl_line, for_each_jsonl_tail_line, parse_jsonl_bytes};
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::{now_ms, parse_timestamp_ms};
-use nmd_agent_core::utils::extract_str_any;
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::FieldPatch;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
@@ -28,6 +27,10 @@ const MAX_DISCOVERY_DEPTH: usize = 4;
 const MAX_SUBAGENT_LOG_LINES: usize = 5_000;
 const MAX_PREVIEW_CHARS: usize = 4_000;
 const LOG_TAIL_ENRICH_BYTES: u64 = 64 * 1024;
+
+const CONVERSATION_ID_KEYS: &[&str] = &["conversationId", "conversation_id", "subagentId"];
+const KILL_ID_KEYS: &[&str] = &["ConversationIds", "conversationIds", "conversation_ids"];
+const SPEC_CONTAINER_KEYS: &[&str] = &["subagentDescriptor", "descriptor", "spec"];
 
 /// Reads an Antigravity session's generated title from `cache/conversation_metadata.json` or
 /// `conversations/<id>.meta` as a fallback when the CLI does not emit ACP `session_info_update`.
@@ -49,11 +52,10 @@ pub fn read_antigravity_cached_session_title(
                 .and_then(Value::as_object)
                 .or_else(|| parsed.as_object())
                 .and_then(|map| map.get(session_id))
+            && let Some(title) =
+                extract_antigravity_non_placeholder_title(entry.get("summary").unwrap_or(entry))
         {
-            let summary = entry.get("summary").unwrap_or(entry);
-            if let Some(title) = extract_antigravity_non_placeholder_title(summary) {
-                return Some(title);
-            }
+            return Some(title);
         }
 
         let meta_path = root
@@ -73,16 +75,12 @@ pub fn read_antigravity_cached_session_title(
 
 fn extract_antigravity_non_placeholder_title(value: &Value) -> Option<String> {
     let raw = value
-        .get("Title")
-        .or_else(|| value.get("title"))
-        .and_then(Value::as_str)?;
+        .as_object()
+        .and_then(|obj| extract_str_ref_any(obj, &["Title", "title"]))?;
     let clean = normalize_chat_title(raw);
 
-    if clean.is_empty() || clean == "New Chat" || clean == "Antigravity Session" {
-        return None;
-    }
-
-    Some(clean)
+    (!clean.is_empty() && !matches!(clean.as_str(), "New Chat" | "Antigravity Session"))
+        .then_some(clean)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -103,6 +101,7 @@ pub struct AntigravitySubagentObserver {
     tools_by_id: HashMap<String, TrackedSubagentTool>,
 }
 
+#[derive(Default)]
 pub struct ObservedAntigravityUpdate {
     pub events: Vec<ClientEvent>,
     pub should_scan_brain: bool,
@@ -123,33 +122,24 @@ impl AntigravitySubagentObserver {
             .unwrap_or("");
 
         if !matches!(kind, "tool_call" | "tool_call_update") {
-            return ObservedAntigravityUpdate {
-                events: Vec::new(),
-                should_scan_brain: false,
-            };
+            return ObservedAntigravityUpdate::default();
         }
         let Some(tool_call_id) = update
             .get("toolCallId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
         else {
-            return ObservedAntigravityUpdate {
-                events: Vec::new(),
-                should_scan_brain: false,
-            };
+            return ObservedAntigravityUpdate::default();
         };
 
-        let explicit_name = update
-            .get("name")
-            .or_else(|| update.get("toolName"))
+        let explicit_name = extract_str_ref_any(update, &["name", "toolName"])
             .or_else(|| {
                 update
                     .get("_meta")
                     .and_then(Value::as_object)
-                    .and_then(|meta| meta.get("toolName").or_else(|| meta.get("name")))
+                    .and_then(|meta| extract_str_ref_any(meta, &["toolName", "name"]))
             })
-            .or_else(|| update.get("title"))
-            .and_then(Value::as_str);
+            .or_else(|| extract_str_ref_any(update, &["title"]));
 
         let tool_name = explicit_name
             .map(str::to_string)
@@ -161,10 +151,7 @@ impl AntigravitySubagentObserver {
             .unwrap_or_default();
 
         if !is_antigravity_subagent_tool(&tool_name) {
-            return ObservedAntigravityUpdate {
-                events: Vec::new(),
-                should_scan_brain: false,
-            };
+            return ObservedAntigravityUpdate::default();
         }
 
         let tracked = self
@@ -180,11 +167,9 @@ impl AntigravitySubagentObserver {
                 tracked.action = Some(action.to_ascii_lowercase());
             }
 
-            if let Some(ids) = input
-                .get("ConversationIds")
-                .or_else(|| input.get("conversationIds"))
-                .or_else(|| input.get("conversation_ids"))
-                .and_then(Value::as_array)
+            if let Some(ids) = KILL_ID_KEYS
+                .iter()
+                .find_map(|key| input.get(*key).and_then(Value::as_array))
             {
                 let parsed: Vec<String> = ids
                     .iter()
@@ -219,9 +204,7 @@ impl AntigravitySubagentObserver {
         }
 
         let tracked_snapshot = tracked.clone();
-
         let status_str = update.get("status").and_then(Value::as_str).unwrap_or("");
-
         let is_settled = matches!(status_str, "completed" | "failed" | "cancelled");
 
         if is_settled {
@@ -240,14 +223,9 @@ impl AntigravitySubagentObserver {
             let now = now_ms();
 
             for id in &tracked_snapshot.kill_ids {
-                events.push(ClientEvent::SubagentUpserted(SubagentDelta {
-                    subagent_id: SubagentId::from(id.clone()),
-                    status: Some(SubagentStatus::Stopped),
-                    settled_at_ms: Some(now),
-                    current_operation: FieldPatch::Clear,
-                    can_stop: Some(false),
-                    ..SubagentDelta::default()
-                }));
+                events.push(ClientEvent::SubagentUpserted(
+                    SubagentDelta::new(id.clone()).settle(SubagentStatus::Stopped, now),
+                ));
             }
 
             return ObservedAntigravityUpdate {
@@ -267,31 +245,27 @@ impl AntigravitySubagentObserver {
             )
             && is_valid_antigravity_id(&conv_id)
         {
-            let now = now_ms();
             let label = tracked_snapshot
                 .role
                 .clone()
                 .or_else(|| tracked_snapshot.agent_type.clone());
 
             let status = match SubagentStatus::parse_known(status_str) {
-                Some(SubagentStatus::Failed) => Some(SubagentStatus::Failed),
-                Some(SubagentStatus::Stopped) => Some(SubagentStatus::Stopped),
-                _ => Some(SubagentStatus::Running),
+                Some(s @ (SubagentStatus::Failed | SubagentStatus::Stopped)) => s,
+                _ => SubagentStatus::Running,
             };
 
-            events.push(ClientEvent::SubagentUpserted(SubagentDelta {
-                subagent_id: SubagentId::from(conv_id),
-                parent_subagent_id: None,
-                label,
-                agent_type: tracked_snapshot.agent_type,
-                model: tracked_snapshot.model,
-                status,
-                started_at_ms: Some(now),
-                can_stop: Some(false),
-                has_transcript: Some(true),
-                initial_prompt: tracked_snapshot.prompt,
-                ..SubagentDelta::default()
-            }));
+            events.push(ClientEvent::SubagentUpserted(
+                SubagentDelta::new(conv_id)
+                    .with_label(label)
+                    .with_agent_type(tracked_snapshot.agent_type)
+                    .with_model(tracked_snapshot.model)
+                    .with_status(status)
+                    .with_started_at(Some(now_ms()))
+                    .with_can_stop(false)
+                    .with_has_transcript(true)
+                    .with_initial_prompt(tracked_snapshot.prompt),
+            ));
         }
 
         ObservedAntigravityUpdate {
@@ -489,18 +463,22 @@ fn find_antigravity_descriptor(
     parent_session_id: &str,
     subagent_id: &str,
 ) -> Option<SubagentDelta> {
-    if is_valid_antigravity_id(parent_session_id) {
-        let discovered = discover_antigravity_brain_subagents(roots, parent_session_id);
-
-        if let Some(found) = discovered
+    is_valid_antigravity_id(parent_session_id).then(|| {
+        discover_antigravity_brain_subagents(roots, parent_session_id)
             .into_iter()
             .find(|delta| delta.subagent_id.as_str() == subagent_id)
-        {
-            return Some(found);
-        }
-    }
+    })?
+}
 
-    None
+fn first_str_in(objs: &[Option<&Map<String, Value>>], keys: &[&str]) -> Option<String> {
+    objs.iter()
+        .flatten()
+        .find_map(|obj| extract_str_any(obj, keys))
+}
+
+fn first_timestamp_ms(obj: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| obj.get(*key).and_then(parse_timestamp_ms))
 }
 
 fn parse_antigravity_descriptor(
@@ -509,47 +487,34 @@ fn parse_antigravity_descriptor(
     parent_subagent_id: Option<SubagentId>,
 ) -> Option<SubagentDelta> {
     let obj = value.as_object()?;
-
-    let spec = obj
-        .get("subagentDescriptor")
-        .or_else(|| obj.get("descriptor"))
-        .or_else(|| obj.get("spec"))
-        .and_then(Value::as_object);
-
+    let spec = SPEC_CONTAINER_KEYS
+        .iter()
+        .find_map(|key| obj.get(*key).and_then(Value::as_object));
     let result = obj.get("result").and_then(Value::as_object);
+    let obj_spec = [Some(obj), spec];
+    let all = [Some(obj), result, spec];
 
-    let id = extract_str_any(
-        obj,
+    let id = first_str_in(
+        &[Some(obj), result],
         &["conversationId", "conversation_id", "subagentId", "id"],
     )
-    .or_else(|| {
-        result.and_then(|res| extract_str_any(res, &["conversationId", "conversation_id", "id"]))
-    })
-    .or_else(|| {
-        path.file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(str::to_string)
-    })?;
+    .or_else(|| path.file_stem()?.to_str().map(str::to_string))?;
 
-    let label = extract_str_any(obj, &["role", "Role", "label", "name", "title"])
-        .or_else(|| spec.and_then(|s| extract_str_any(s, &["role", "Role", "label", "name"])));
-    let agent_type = extract_str_any(obj, &["typeName", "TypeName", "agentType", "agent_type"])
-        .or_else(|| spec.and_then(|s| extract_str_any(s, &["typeName", "TypeName", "agentType"])));
-    let model = extract_str_any(obj, &["model", "Model"])
-        .or_else(|| spec.and_then(|s| extract_str_any(s, &["model", "Model"])))
+    let label = first_str_in(&obj_spec, &["role", "Role", "label", "name", "title"]);
+    let agent_type = first_str_in(
+        &obj_spec,
+        &["typeName", "TypeName", "agentType", "agent_type"],
+    );
+    let model = first_str_in(&obj_spec, &["model", "Model"])
         .filter(|val| !val.eq_ignore_ascii_case("inherit"));
-    let prompt = extract_str_any(obj, &["prompt", "Prompt", "brief"])
-        .or_else(|| spec.and_then(|s| extract_str_any(s, &["prompt", "Prompt", "brief"])));
+    let prompt = first_str_in(&obj_spec, &["prompt", "Prompt", "brief"]);
 
-    let running = obj
-        .get("running")
-        .and_then(Value::as_bool)
-        .or_else(|| result.and_then(|r| r.get("running").and_then(Value::as_bool)))
-        .or_else(|| spec.and_then(|s| s.get("running").and_then(Value::as_bool)));
+    let running = all
+        .iter()
+        .flatten()
+        .find_map(|m| m.get("running").and_then(Value::as_bool));
 
-    let status = extract_str_any(obj, &["status", "state"])
-        .or_else(|| result.and_then(|r| extract_str_any(r, &["status", "state"])))
-        .or_else(|| spec.and_then(|s| extract_str_any(s, &["status", "state"])))
+    let status = first_str_in(&all, &["status", "state"])
         .map(|raw| SubagentStatus::parse(&raw))
         .or_else(|| {
             running.map(|is_running| {
@@ -562,94 +527,52 @@ fn parse_antigravity_descriptor(
         });
     let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
 
-    let started_at_ms = obj
-        .get("startedAt")
-        .or_else(|| obj.get("started_at"))
-        .or_else(|| obj.get("createdAt"))
-        .or_else(|| obj.get("created_at"))
-        .and_then(parse_timestamp_ms);
+    let started_at_ms =
+        first_timestamp_ms(obj, &["startedAt", "started_at", "createdAt", "created_at"]);
 
-    let settled_at_ms = obj
-        .get("settledAt")
-        .or_else(|| obj.get("settled_at"))
-        .or_else(|| obj.get("completedAt"))
-        .or_else(|| obj.get("updatedAt"))
-        .and_then(parse_timestamp_ms)
-        .or_else(|| is_terminal.then(now_ms));
+    let settled_at_ms = first_timestamp_ms(
+        obj,
+        &["settledAt", "settled_at", "completedAt", "updatedAt"],
+    )
+    .or_else(|| is_terminal.then(now_ms));
 
     let error = extract_str_any(obj, &["error", "errorMessage"])
         .map(|val| truncate_chars(&val, MAX_PREVIEW_CHARS));
     let last_message = extract_str_any(obj, &["lastMessage", "summary", "finalMessage"])
         .map(|val| truncate_chars(&val, MAX_PREVIEW_CHARS));
 
-    Some(SubagentDelta {
-        subagent_id: SubagentId::from(id),
-        parent_subagent_id,
-        label,
-        agent_type,
-        model,
-        status,
-        started_at_ms,
-        settled_at_ms,
-        tokens: obj.get("tokens").and_then(Value::as_u64),
-        current_operation: FieldPatch::clear_if(is_terminal),
-        last_message,
-        error,
-        can_stop: Some(false),
-        has_transcript: Some(true),
-        initial_prompt: prompt,
-        ..SubagentDelta::default()
-    })
+    Some(
+        SubagentDelta::new(id)
+            .with_parent(parent_subagent_id)
+            .with_label(label)
+            .with_agent_type(agent_type)
+            .with_model(model)
+            .with_opt_status(status)
+            .with_started_at(started_at_ms)
+            .with_settled_at(settled_at_ms)
+            .with_tokens(obj.get("tokens").and_then(Value::as_u64))
+            .with_operation(FieldPatch::clear_if(is_terminal))
+            .with_last_message(last_message)
+            .with_error(error)
+            .with_can_stop(false)
+            .with_has_transcript(true)
+            .with_initial_prompt(prompt),
+    )
 }
 
 fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &mut SubagentDelta) {
     let Some(log_path) = find_antigravity_brain_log(roots, subagent_id) else {
         return;
     };
-    let Ok(mut file) = File::open(&log_path) else {
-        return;
-    };
-    let Ok(meta) = file.metadata() else {
-        return;
-    };
-
-    let file_len = meta.len();
-
-    if file_len == 0 {
-        return;
-    }
 
     if delta.started_at_ms.is_none() {
-        let mut reader = BufReader::new(&file);
-        let mut first_line = String::new();
-
-        if reader.read_line(&mut first_line).is_ok()
-            && let Some(rec) = parse_jsonl_bytes(first_line.as_bytes())
-        {
-            delta.started_at_ms = extract_ag_timestamp_ms(&rec);
-        }
+        let _ = for_each_jsonl_line(&log_path, None, |line, _| {
+            if let Some(rec) = parse_jsonl_bytes(line) {
+                delta.started_at_ms = extract_ag_timestamp_ms(&rec);
+            }
+            false
+        });
     }
-
-    let seek_pos = file_len.saturating_sub(LOG_TAIL_ENRICH_BYTES);
-
-    if file.seek(SeekFrom::Start(seek_pos)).is_err() {
-        return;
-    }
-
-    let mut tail_buf = Vec::new();
-
-    if file.read_to_end(&mut tail_buf).is_err() {
-        return;
-    }
-
-    let tail_slice = if seek_pos > 0 {
-        match tail_buf.iter().position(|&b| b == b'\n') {
-            Some(nl) => &tail_buf[nl + 1..],
-            None => &tail_buf[..],
-        }
-    } else {
-        &tail_buf[..]
-    };
 
     let mut decode_state = AgDecodeState::default();
     let mut records = Vec::new();
@@ -660,12 +583,9 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
     let mut last_ts: Option<u64> = None;
     let mut tail_state = PlannerTailState::Reset;
 
-    for raw_line in tail_slice.split(|&b| b == b'\n') {
-        if raw_line.is_empty() {
-            continue;
-        }
+    let _ = for_each_jsonl_tail_line(&log_path, LOG_TAIL_ENRICH_BYTES, |raw_line| {
         let Some(rec) = parse_jsonl_bytes(raw_line) else {
-            continue;
+            return true;
         };
 
         records.clear();
@@ -701,7 +621,9 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
                 _ => {}
             }
         }
-    }
+
+        true
+    });
 
     if delta.model.is_none() {
         delta.model = last_model;
@@ -744,7 +666,7 @@ fn extract_conversation_id_from_tool_payload(
     content: Option<&Value>,
 ) -> Option<String> {
     if let Some(obj) = raw_output.and_then(Value::as_object)
-        && let Some(id) = extract_str_any(obj, &["conversationId", "conversation_id", "subagentId"])
+        && let Some(id) = extract_str_any(obj, CONVERSATION_ID_KEYS)
     {
         return Some(id);
     }
@@ -754,38 +676,29 @@ fn extract_conversation_id_from_tool_payload(
         return Some(id);
     }
 
-    if let Some(entries) = content.and_then(Value::as_array) {
-        for entry in entries {
-            let text = entry.get("text").and_then(Value::as_str).or_else(|| {
-                entry
-                    .get("content")
-                    .and_then(|inner| inner.get("text"))
-                    .and_then(Value::as_str)
-            });
+    content.and_then(Value::as_array)?.iter().find_map(|entry| {
+        let text = entry.get("text").and_then(Value::as_str).or_else(|| {
+            entry
+                .get("content")
+                .and_then(|inner| inner.get("text"))
+                .and_then(Value::as_str)
+        })?;
 
-            if let Some(text) = text
-                && let Some(id) = scan_conversation_id_in_text(text)
-            {
-                return Some(id);
-            }
-        }
-    }
-
-    None
+        scan_conversation_id_in_text(text)
+    })
 }
 
 fn scan_conversation_id_in_text(text: &str) -> Option<String> {
     if let Ok(parsed) = serde_json::from_str::<Value>(text)
         && let Some(obj) = parsed.as_object()
-        && let Some(id) = extract_str_any(obj, &["conversationId", "conversation_id", "subagentId"])
+        && let Some(id) = extract_str_any(obj, CONVERSATION_ID_KEYS)
     {
         return Some(id);
     }
 
     for marker in ["\"conversationId\"", "conversationId:", "conversation_id:"] {
         if let Some(idx) = text.find(marker) {
-            let rest = &text[idx + marker.len()..];
-            let trimmed = rest.trim_start_matches([':', ' ', '"', '\'']);
+            let trimmed = text[idx + marker.len()..].trim_start_matches([':', ' ', '"', '\'']);
             let token: String = trimmed
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -1146,7 +1059,7 @@ mod tests {
 
     #[test]
     fn read_antigravity_cached_session_title_reads_metadata_and_skips_placeholders() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempdir().expect("tempdir");
         let root = dir.path().join("antigravity-cli");
         fs::create_dir_all(root.join("cache")).expect("create cache dir");
         fs::create_dir_all(root.join("conversations")).expect("create conversations dir");

@@ -5,3 +5,5 @@ pub mod claude;
 pub mod codex;
 pub mod dsh;
 pub mod session_logs;
+
+pub(crate) mod antigravity;
