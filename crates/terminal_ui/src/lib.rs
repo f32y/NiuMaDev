@@ -13,12 +13,10 @@ pub use crate::pane::{TerminalPane, TerminalPaneEvent, TerminalPaneMemoryStats, 
 
 pub mod terminal_theme;
 
-mod block_list;
 mod config;
 mod display_line;
 mod drawer;
 mod elements;
-mod frame_cache;
 mod graphics;
 mod overlays;
 mod paint;

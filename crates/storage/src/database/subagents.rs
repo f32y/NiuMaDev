@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 
 use nmd_base::id::{ChatId, SubagentId};
-use nmd_protocol::chat::{SubagentStatus, SubagentSummary, TranscriptItem};
+use nmd_protocol::chat::{SubagentSummary, TranscriptItem};
 use rusqlite::{Connection, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 use tracing::warn;
 
-use super::query_helpers::{RowCursor, exec_cached, exists_cached, query_all, query_scalar};
+use super::query_helpers::{
+    RowCursor, exec_cached, exists_cached, query_all, query_opt_scalar, query_scalar,
+};
 use super::transcripts::{
     build_keyset_page, decode_transcript_payload_rows, insert_media_refs_for_item,
     query_seq_payload_rows, replace_media_refs_for_item,
@@ -16,6 +18,10 @@ use crate::error::StorageError;
 use crate::records::{StoredSubagentRecord, TranscriptPage};
 
 const MEDIA_SOURCE_SUBAGENT: &str = "subagent";
+
+const INSERT_SUBAGENT_ITEM_SQL: &str = "INSERT INTO subagent_transcript_items (
+  chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,46 +79,11 @@ fn delete_subagent_media_refs(
 
 fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
     let mut c = RowCursor::new(row);
-    let subagent_id: SubagentId = c.id()?;
-    let parent_subagent_id: Option<SubagentId> = c.opt_id()?;
-    let turn = c.u32_clamped()?;
-    let label = c.text()?;
-    let agent_type = c.opt_non_empty_text()?;
-    let model = c.opt_non_empty_text()?;
-    let effort = c.opt_non_empty_text()?;
-    let status = SubagentStatus::parse(&c.text()?);
-    let tokens = c.opt_u64_ms()?;
-    let tool_count = c.opt_u32_clamped()?;
-    let started_at_ms = c.u64_ms()?;
-    let settled_at_ms = c.opt_u64_ms()?;
-    let last_message = c.opt_text()?;
-    let error = c.opt_text()?;
-    let is_background = c.bool_nonzero()?;
-    let can_stop = c.bool_nonzero()?;
-    let has_transcript = c.bool_nonzero()?;
+    let summary: SubagentSummary = c.json()?;
     let updated_at_ms = c.u64_ms()?;
 
     Ok(StoredSubagentRecord {
-        summary: SubagentSummary {
-            subagent_id,
-            parent_subagent_id,
-            turn,
-            label,
-            agent_type,
-            model,
-            effort,
-            status,
-            started_at_ms,
-            settled_at_ms,
-            tokens,
-            tool_count,
-            current_operation: None,
-            last_message,
-            error,
-            is_background,
-            can_stop,
-            has_transcript,
-        },
+        summary,
         updated_at_ms,
     })
 }
@@ -140,11 +111,7 @@ impl DbRead<'_> {
     ) -> Result<Vec<StoredSubagentRecord>, StorageError> {
         query_all(
             self.raw(),
-            "SELECT
-               subagent_id, parent_subagent_id, turn, label,
-               agent_type, model, effort, status, tokens, tool_count,
-               started_at_ms, settled_at_ms, last_message, error,
-               is_background, can_stop, has_transcript, updated_at_ms
+            "SELECT payload_json, updated_at_ms
              FROM chat_subagents
              WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, subagent_id ASC",
@@ -255,52 +222,37 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         let updated_at = u64_to_i64(updated_at_ms.unwrap_or_else(now_ms));
 
+        let mut stored = summary.clone();
+        stored.current_operation = None;
+
+        if stored.last_message.is_none()
+            && let Some(raw) = query_opt_scalar::<String, _>(
+                self.raw(),
+                "SELECT payload_json FROM chat_subagents WHERE chat_id = ?1 AND subagent_id = ?2",
+                params![chat_id.as_str(), stored.subagent_id.as_str()],
+            )?
+            && let Ok(prev) = serde_json::from_str::<SubagentSummary>(&raw)
+        {
+            stored.last_message = prev.last_message;
+        }
+
+        let payload_json = serde_json::to_string(&stored)?;
+
         exec_cached(
             self.raw(),
             "INSERT INTO chat_subagents (
-               chat_id, subagent_id, parent_subagent_id, turn, label,
-               agent_type, model, effort, status, tokens, tool_count,
-               started_at_ms, settled_at_ms, last_message, error,
-               is_background, can_stop, has_transcript, updated_at_ms
+               chat_id, subagent_id, started_at_ms, payload_json, updated_at_ms
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(chat_id, subagent_id) DO UPDATE SET
-               parent_subagent_id = excluded.parent_subagent_id,
-               turn = excluded.turn,
-               label = excluded.label,
-               agent_type = excluded.agent_type,
-               model = excluded.model,
-               effort = excluded.effort,
-               status = excluded.status,
-               tokens = excluded.tokens,
-               tool_count = excluded.tool_count,
                started_at_ms = excluded.started_at_ms,
-               settled_at_ms = excluded.settled_at_ms,
-               last_message = COALESCE(excluded.last_message, chat_subagents.last_message),
-               error = excluded.error,
-               is_background = excluded.is_background,
-               can_stop = excluded.can_stop,
-               has_transcript = excluded.has_transcript,
+               payload_json = excluded.payload_json,
                updated_at_ms = excluded.updated_at_ms",
             params![
                 chat_id.as_str(),
-                summary.subagent_id.as_str(),
-                summary.parent_subagent_id.as_deref(),
-                i64::from(summary.turn),
-                summary.label,
-                summary.agent_type.as_deref(),
-                summary.model.as_deref(),
-                summary.effort.as_deref(),
-                summary.status.as_str(),
-                summary.tokens.map(u64_to_i64),
-                summary.tool_count.map(i64::from),
-                u64_to_i64(summary.started_at_ms),
-                summary.settled_at_ms.map(u64_to_i64),
-                summary.last_message.as_deref(),
-                summary.error.as_deref(),
-                i64::from(summary.is_background),
-                i64::from(summary.can_stop),
-                i64::from(summary.has_transcript),
+                stored.subagent_id.as_str(),
+                u64_to_i64(stored.started_at_ms),
+                payload_json,
                 updated_at,
             ],
         )?;
@@ -369,12 +321,7 @@ impl DbWrite<'_> {
             delete_subagent_items(tx.raw(), chat_id, subagent_id)?;
             delete_subagent_media_refs(tx.raw(), chat_id, subagent_id)?;
 
-            let mut insert_stmt = tx.raw().prepare_cached(
-                "INSERT INTO subagent_transcript_items (
-                   chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
+            let mut insert_stmt = tx.raw().prepare_cached(INSERT_SUBAGENT_ITEM_SQL)?;
 
             for (seq, raw_item) in items.iter().enumerate() {
                 let sanitized = raw_item.without_streaming();
@@ -418,8 +365,8 @@ impl DbWrite<'_> {
             exec_cached(
                 tx.raw(),
                 "UPDATE chat_subagents
-                 SET parent_subagent_id = ?1
-                 WHERE chat_id = ?2 AND parent_subagent_id = ?3",
+                 SET payload_json = json_set(payload_json, '$.parentSubagentId', ?1)
+                 WHERE chat_id = ?2 AND json_extract(payload_json, '$.parentSubagentId') = ?3",
                 params![
                     to_subagent_id.as_str(),
                     chat_id.as_str(),
@@ -438,7 +385,8 @@ impl DbWrite<'_> {
                 exec_cached(
                     tx.raw(),
                     "UPDATE chat_subagents
-                     SET subagent_id = ?1
+                     SET subagent_id = ?1,
+                         payload_json = json_set(payload_json, '$.subagentId', ?1)
                      WHERE chat_id = ?2 AND subagent_id = ?3",
                     params![
                         to_subagent_id.as_str(),
@@ -480,12 +428,7 @@ impl DbWrite<'_> {
             delete_subagent_items(tx.raw(), chat_id, to_subagent_id)?;
             delete_subagent_media_refs(tx.raw(), chat_id, to_subagent_id)?;
 
-            let mut insert = tx.raw().prepare_cached(
-                "INSERT INTO subagent_transcript_items (
-                   chat_id, subagent_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
+            let mut insert = tx.raw().prepare_cached(INSERT_SUBAGENT_ITEM_SQL)?;
 
             for (seq, row) in merged.iter().enumerate() {
                 insert.execute(params![
@@ -554,16 +497,9 @@ impl DbWrite<'_> {
 
         let mut copy_summary = self.raw().prepare_cached(
             "INSERT OR REPLACE INTO chat_subagents (
-               chat_id, subagent_id, parent_subagent_id, turn, label,
-               agent_type, model, effort, status, tokens, tool_count,
-               started_at_ms, settled_at_ms, last_message, error,
-               is_background, can_stop, has_transcript, updated_at_ms
+               chat_id, subagent_id, started_at_ms, payload_json, updated_at_ms
              )
-             SELECT
-               ?1, subagent_id, parent_subagent_id, turn, label,
-               agent_type, model, effort, status, tokens, tool_count,
-               started_at_ms, settled_at_ms, last_message, error,
-               is_background, can_stop, has_transcript, updated_at_ms
+             SELECT ?1, subagent_id, started_at_ms, payload_json, updated_at_ms
              FROM chat_subagents
              WHERE chat_id = ?2 AND subagent_id = ?3",
         )?;

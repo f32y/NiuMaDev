@@ -15,14 +15,13 @@ use gpui::{
     Task, Window, px,
 };
 use nmd_terminal::{
-    BlockEntry, BlockHandle, BlockSnapshot, ImageDelta, LinkTarget, PaneController, ProgressReport,
-    PublishedFrame, SearchMatch, TerminalEvent, TerminalEventReceiver, TerminalSession, WakeHook,
-    WakeReceiver, WakeSignal, wake_channel,
+    BlockEntry, BlockHandle, BlockListMirror, BlockSnapshot, ImageDelta, LinkTarget,
+    PaneController, ProgressReport, PublishedFrame, SearchMatch, TerminalEvent,
+    TerminalEventReceiver, TerminalSession, WakeHook, WakeReceiver, WakeSignal, wake_channel,
 };
 use nmd_ui::{TextInputEvent, TextInputView};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::block_list::BlockListMirror;
 use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
 use crate::elements::{BlockCatalogSnapshot, TerminalRenderState};
 use crate::graphics::{GenerationStore, ImageReleases, ReleaseQueue, decode_delta_added};
@@ -30,7 +29,7 @@ use crate::overlays::BlockPillAction;
 use crate::pane::links::LinkProbeState;
 use crate::pane::render::alignment_for_prompt;
 use crate::pane::search::FindWorkerState;
-use crate::viewport::{ViewportMode, resolve_viewport_mode};
+use crate::viewport::{HitTestResult, ViewportMode, resolve_viewport_mode};
 
 /// Creates a paired `WakeHook` (for `SessionConfig::wake`) and `(WakeSignal, WakeReceiver)`
 /// for coalesced `Termio` -> `TerminalPane` UI wakeups.
@@ -165,24 +164,19 @@ impl TerminalPane {
                 .height(px(26.0))
         });
 
-        let subscriptions =
-            vec![
-                cx.subscribe(&find_input, |this, _input, event, cx| match event {
-                    TextInputEvent::Changed(value) => {
-                        this.controller.set_find_query(value.to_string());
-                        this.schedule_find_refresh(false, cx);
-                        cx.notify();
-                    }
-                    TextInputEvent::Submit(_) => this.find_next(cx),
-                    TextInputEvent::Escape => {
-                        this.close_find_state();
-                        cx.notify();
-                    }
-                }),
-            ];
+        let subscriptions = vec![cx.subscribe(&find_input, |this, _, event, cx| match event {
+            TextInputEvent::Changed(value) => {
+                this.controller.set_find_query(value.to_string());
+                this.schedule_find_refresh(false, cx);
+                cx.notify();
+            }
+            TextInputEvent::Submit(_) => this.find_next(cx),
+            TextInputEvent::Escape => {
+                this.close_find_state();
+                cx.notify();
+            }
+        })];
 
-        // Pump host/lifecycle/image events from the `Termio` actor onto the GPUI foreground thread,
-        // draining any queued burst inside a single entity update.
         let mut tasks = vec![cx.spawn(async move |weak, cx| {
             while let Some(first) = events.recv().await {
                 let mut batch = vec![first];
@@ -206,7 +200,7 @@ impl TerminalPane {
 
         let wake_signal = wake.as_ref().map(|(signal, _)| signal.clone());
 
-        if let Some((_wake_signal, mut wake_rx)) = wake {
+        if let Some((_, mut wake_rx)) = wake {
             tasks.push(cx.spawn(async move |weak, cx| {
                 while wake_rx.next().await.is_some() {
                     if weak
@@ -271,6 +265,7 @@ impl TerminalPane {
     pub fn estimated_ui_memory_bytes(&self) -> TerminalPaneMemoryStats {
         let (history_ui, block_ui) = self.render_state.borrow().estimated_memory_bytes();
         let live_images = self.generations.borrow().estimated_bytes();
+
         TerminalPaneMemoryStats {
             history_ui_bytes: history_ui.saturating_add(live_images),
             block_ui_bytes: block_ui,
@@ -332,6 +327,7 @@ impl TerminalPane {
         if self.visible != visible {
             self.visible = visible;
             self.session.set_visible(visible);
+
             if visible && self.dirty_while_hidden {
                 self.dirty_while_hidden = false;
                 cx.notify();
@@ -368,11 +364,37 @@ impl TerminalPane {
         self.viewport_mode(frame, blocks) == ViewportMode::BlockList
     }
 
-    pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
+    fn hit_test(&self, position: Point<Pixels>, clamp_vertical: bool) -> Option<HitTestResult> {
+        self.render_state
+            .borrow()
+            .hit_map
+            .hit_test(position, clamp_vertical)
+    }
+
+    fn hovered_block_id(&self, position: Point<Pixels>) -> Option<u64> {
+        self.render_state
+            .borrow()
+            .hit_map
+            .hovered_block_id(position)
+    }
+
+    fn block_has_command(blocks: &BlockSnapshot, block_id: u64) -> bool {
+        blocks
+            .find_by_id(block_id)
+            .is_some_and(|entry| entry.meta.command.is_some())
+    }
+
+    fn reset_interaction_state(&mut self) {
         self.controller.clear_selection();
+        self.controller.hovered_link = None;
+        self.controller.last_link_probe = None;
         self.controller.active_block_id = None;
-        self.find_worker.reset_on_clear();
         self.pending_block_click = None;
+    }
+
+    pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
+        self.reset_interaction_state();
+        self.find_worker.reset_on_clear();
         self.link_probe.reset_on_clear();
 
         {
@@ -384,7 +406,6 @@ impl TerminalPane {
 
         self.kitty_deltas.seq = self.kitty_deltas.seq.wrapping_add(1);
         self.kitty_deltas.latest_seq.clear();
-
         self.session.clear();
         self.list_state.scroll_to_end();
         cx.emit(TerminalPaneEvent::ClearRequested);
@@ -430,7 +451,6 @@ impl TerminalPane {
         &mut self,
         block_id: u64,
         action: BlockPillAction,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(entry): Option<BlockEntry> =
@@ -446,7 +466,7 @@ impl TerminalPane {
                 }
             }
             BlockPillAction::CopyOutput => {
-                self.with_block_plain_output(entry.handle, cx, |_this, output, cx| {
+                self.with_block_plain_output(entry.handle, cx, |_, output, cx| {
                     if let Some(output) = output {
                         cx.write_to_clipboard(ClipboardItem::new_string(output));
                     }
@@ -463,11 +483,10 @@ impl TerminalPane {
                 }
             }
             BlockPillAction::CustomAction(action_id) => {
-                let command = entry.meta.command;
                 let cwd = entry.meta.cwd.or_else(|| self.last_cwd.clone());
-                let exit_code = entry.meta.exit_code;
+                let (command, exit_code) = (entry.meta.command, entry.meta.exit_code);
 
-                self.with_block_plain_output(entry.handle, cx, move |_this, output, cx| {
+                self.with_block_plain_output(entry.handle, cx, move |_, output, cx| {
                     cx.emit(TerminalPaneEvent::CustomBlockAction {
                         action_id,
                         command,
@@ -505,12 +524,8 @@ impl TerminalPane {
 
     fn handle_terminal_event(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
         match event {
+            TerminalEvent::FrameReady if self.wake_signal.is_some() => {}
             TerminalEvent::FrameReady => {
-                // When a coalescing wake channel is attached, `wake_task` already drives frame
-                // redraws and find invalidation; skip duplicate `notify()` here.
-                if self.wake_signal.is_some() {
-                    return;
-                }
                 self.mark_find_dirty_if_active();
                 self.notify_if_visible(cx);
             }
@@ -521,7 +536,7 @@ impl TerminalPane {
             }
             TerminalEvent::BusyChanged(busy) => cx.emit(TerminalPaneEvent::BusyChanged(busy)),
             TerminalEvent::Bell => cx.emit(TerminalPaneEvent::Bell),
-            TerminalEvent::ClipboardWrite(_kind, text) => {
+            TerminalEvent::ClipboardWrite(_, text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             TerminalEvent::DesktopNotification { title, body } => {
@@ -531,11 +546,7 @@ impl TerminalPane {
                 cx.emit(TerminalPaneEvent::ProgressReport(report));
             }
             TerminalEvent::AltScreenChanged(_) => {
-                self.controller.clear_selection();
-                self.controller.hovered_link = None;
-                self.controller.last_link_probe = None;
-                self.controller.active_block_id = None;
-                self.pending_block_click = None;
+                self.reset_interaction_state();
                 self.notify_if_visible(cx);
             }
             TerminalEvent::PromptBoundaryTrusted(_) => {}
@@ -558,20 +569,17 @@ impl TerminalPane {
             self.controller.active_block_id = None;
         }
 
-        let mut state = self.render_state.borrow_mut();
-        state.live_scrollback_rows.clear();
-        state.last_live_scrollback_request = None;
+        {
+            let mut state = self.render_state.borrow_mut();
+            state.live_scrollback_rows.clear();
+            state.last_live_scrollback_request = None;
 
-        if state.frozen.has_cached_entries() {
-            let live_ids: FxHashSet<u64> = blocks
-                .entries()
-                .iter()
-                .map(|entry| entry.handle.id())
-                .collect();
-            state.frozen.retain_blocks(&live_ids);
+            if state.frozen.has_cached_entries() {
+                let live_ids: FxHashSet<u64> =
+                    blocks.entries().iter().map(|e| e.handle.id()).collect();
+                state.frozen.retain_blocks(&live_ids);
+            }
         }
-
-        drop(state);
 
         self.mark_find_dirty_if_active();
         self.notify_if_visible(cx);
@@ -581,11 +589,12 @@ impl TerminalPane {
         self.kitty_deltas.seq = self.kitty_deltas.seq.wrapping_add(1);
         let seq = self.kitty_deltas.seq;
 
-        for &(id, _) in &delta.added {
-            self.kitty_deltas.latest_seq.insert(id, seq);
-        }
-
-        for &id in &delta.removed {
+        for id in delta
+            .added
+            .iter()
+            .map(|&(id, _)| id)
+            .chain(delta.removed.iter().copied())
+        {
             self.kitty_deltas.latest_seq.insert(id, seq);
         }
 
@@ -612,7 +621,7 @@ impl TerminalPane {
             let _ = weak.update(cx, |this, cx| {
                 this.kitty_deltas.inflight_decodes =
                     this.kitty_deltas.inflight_decodes.saturating_sub(1);
-                let mut inserted_any = false;
+                let mut inserted = false;
 
                 {
                     let mut store = this.generations.borrow_mut();
@@ -620,14 +629,14 @@ impl TerminalPane {
                     for item in decoded {
                         if this.kitty_deltas.latest_seq.get(&item.id).copied() == Some(seq) {
                             store.insert_decoded(item);
-                            inserted_any = true;
+                            inserted = true;
                         }
                     }
                 }
 
                 this.prune_kitty_seq_if_idle();
 
-                if inserted_any {
+                if inserted {
                     this.notify_if_visible(cx);
                 }
             });
@@ -650,9 +659,8 @@ impl TerminalPane {
         let was_scrolled_up = !self.list_state.is_following_tail()
             || !self.list_state.is_scrolled_to_end().unwrap_or(true)
             || {
-                let frame = self.session.latest_frame();
-                let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
-                frame.scrollbar.offset < max_off
+                let sb = self.session.latest_frame().scrollbar;
+                sb.offset < sb.total.saturating_sub(sb.len)
             };
 
         self.scroll_to_bottom();
@@ -678,13 +686,11 @@ impl TerminalPane {
 
         self.window_hooks_attached = true;
 
-        // Detach a window-owned Kitty atlas release drain so dropped `ImageGeneration`s
-        // release GPU textures via `window.drop_image` even if this pane is hidden or destroyed.
         if let Some(mut rx) = self.release_queue.borrow_mut().attach() {
             window
                 .spawn(cx, async move |cx| {
                     while let Some(image) = rx.next().await {
-                        let _ = cx.update(|window, _app| {
+                        let _ = cx.update(|window, _| {
                             let _ = window.drop_image(image);
                         });
                     }
@@ -692,7 +698,7 @@ impl TerminalPane {
                 .detach();
         }
 
-        let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _window, cx| {
+        let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _, cx| {
             if !this.focused {
                 this.focused = true;
                 this.session.send_focus(true);
@@ -700,7 +706,7 @@ impl TerminalPane {
             }
         });
 
-        let blur_sub = cx.on_blur(&self.focus_handle, window, |this, _window, cx| {
+        let blur_sub = cx.on_blur(&self.focus_handle, window, |this, _, cx| {
             this.handle_blur(cx);
         });
         self._subscriptions.extend([focus_sub, blur_sub]);

@@ -139,7 +139,9 @@ pub(super) fn delete_search_docs_for_temporary_workspaces(
          WHERE chat_id IN (
            SELECT chat_id FROM chats
            WHERE workspace_id IN (
-             SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
+             SELECT id FROM workspaces
+             WHERE COALESCE(json_extract(payload_json, '$.temporary'), 0) = 1
+               AND workspace_type = 'standard'
            )
          )",
     )?
@@ -228,10 +230,10 @@ fn search_workspaces(
     limit: usize,
 ) -> Result<Vec<WorkspaceSearchHit>, StorageError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, root_path
+        "SELECT id, COALESCE(json_extract(payload_json, '$.name'), ''), root_path
          FROM workspaces
          WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
-         ORDER BY sort_order ASC, created_at_ms ASC",
+         ORDER BY sort_order ASC, COALESCE(json_extract(payload_json, '$.createdAtMs'), 0) ASC",
     )?;
     let mut rows = stmt.query([])?;
     let mut hits = Vec::new();
@@ -437,7 +439,8 @@ fn load_candidate_chats(
     append_chat_filter_clauses(query, &mut clauses, &mut values);
 
     let sql = format!(
-        "SELECT c.chat_id, c.workspace_id, w.name, c.provider_id, c.provider_kind,
+        "SELECT c.chat_id, c.workspace_id, COALESCE(json_extract(w.payload_json, '$.name'), ''),
+                c.provider_id, c.provider_kind,
                 c.cwd, c.title, c.custom_title, c.lifecycle, c.updated_at_ms
          FROM chats c
          JOIN workspaces w ON w.id = c.workspace_id

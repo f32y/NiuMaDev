@@ -7,17 +7,16 @@ pub use crate::core::MobileCore;
 pub use crate::diagnostics::{clear_diagnostic_log, diagnostic_log};
 pub use crate::error::MobileError;
 pub use crate::records::{
-    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver, FeedBlocker,
-    FeedEntryRecord, HostStatus, NetworkMode, PairedHostRecordView, PromptIntent,
-    ProviderQuotaRecord, ProviderRecord, PushEnvironment, PushRegistrationRecord, PushType,
-    QuotaExtraUsageRecord, QuotaWindowRecord, RewindScope, StateObserver, UrlAction,
-    WorkspaceRecord,
+    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver, NetworkMode,
+    PromptIntent, ProviderRecord, PushEnvironment, PushRegistrationRecord, PushType, RewindScope,
+    StateObserver, UrlAction, WorkspaceRecord,
 };
 
+#[macro_use]
+mod records;
 mod chat;
 mod core;
 mod diagnostics;
 mod error;
-mod records;
 
 uniffi::setup_scaffolding!();

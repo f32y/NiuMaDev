@@ -176,15 +176,35 @@ fn v12_to_v13_migration_preserves_existing_workspaces_and_adds_bot_tables() {
         let raw = Connection::open(&db_path).expect("open raw sqlite");
 
         raw.execute_batch(
-            "DROP TABLE bot_memory_history;
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE bot_memory_history;
              DROP TABLE bot_automation_runs;
              DROP TABLE bot_automations;
              DROP TABLE bot_item_events;
              DROP TABLE bot_items;
              DROP TABLE bots;
-             ALTER TABLE workspaces DROP COLUMN bot_id;
-             ALTER TABLE workspaces DROP COLUMN workspace_type;
-             PRAGMA user_version = 12;",
+             DROP TABLE workspaces;
+             CREATE TABLE workspaces (
+               id                   TEXT PRIMARY KEY,
+               name                 TEXT NOT NULL,
+               root_path            TEXT NOT NULL,
+               root_path_key        TEXT NOT NULL UNIQUE,
+               additional_dirs_json TEXT NOT NULL DEFAULT '[]',
+               trust_policy         TEXT,
+               default_provider_id  TEXT REFERENCES providers(id) ON DELETE SET NULL,
+               temporary            INTEGER NOT NULL DEFAULT 0,
+               pinned               INTEGER NOT NULL DEFAULT 0,
+               sort_order           INTEGER NOT NULL DEFAULT 0,
+               created_at_ms        INTEGER NOT NULL,
+               updated_at_ms        INTEGER NOT NULL,
+               removed_at_ms        INTEGER
+             );
+             INSERT INTO workspaces (
+               id, name, root_path, root_path_key, additional_dirs_json,
+               temporary, pinned, sort_order, created_at_ms, updated_at_ms
+             ) VALUES ('ws-std', 'Workspace', '/repo/std', '/repo/std', '[]', 0, 0, 0, 100, 100);
+             PRAGMA user_version = 12;
+             PRAGMA foreign_keys = ON;",
         )
         .expect("downgrade to v12");
     }

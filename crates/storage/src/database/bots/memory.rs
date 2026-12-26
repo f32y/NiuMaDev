@@ -5,7 +5,7 @@ use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
 use rusqlite::{Result as SqliteResult, Row, params};
 
 use super::clamp_usize_limit;
-use crate::database::query_helpers::{RowCursor, query_all, query_opt};
+use crate::database::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 
@@ -84,26 +84,27 @@ impl DbWrite<'_> {
         retention_limit: usize,
     ) -> Result<BotMemoryHistoryEntry, StorageError> {
         self.transaction(|tx| {
-            let mut statement = tx.raw().prepare_cached(
+            exec_cached(
+                tx.raw(),
                 "INSERT INTO bot_memory_history (
                    bot_id, author_type, author_chat_id, summary, before_text, after_text, created_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    bot_id.as_str(),
+                    author_type.as_str(),
+                    author_chat_id.map(ChatId::as_str),
+                    summary,
+                    before_text,
+                    after_text,
+                    u64_to_i64(created_at_ms),
+                ],
             )?;
-
-            statement.execute(params![
-                bot_id.as_str(),
-                author_type.as_str(),
-                author_chat_id.map(ChatId::as_str),
-                summary,
-                before_text,
-                after_text,
-                u64_to_i64(created_at_ms),
-            ])?;
 
             let id = tx.raw().last_insert_rowid();
 
             if retention_limit > 0 {
-                let mut prune = tx.raw().prepare_cached(
+                exec_cached(
+                    tx.raw(),
                     "DELETE FROM bot_memory_history
                      WHERE bot_id = ?1
                        AND id NOT IN (
@@ -112,9 +113,8 @@ impl DbWrite<'_> {
                          ORDER BY id DESC
                          LIMIT ?2
                        )",
+                    params![bot_id.as_str(), clamp_usize_limit(retention_limit)],
                 )?;
-
-                prune.execute(params![bot_id.as_str(), clamp_usize_limit(retention_limit)])?;
             }
 
             Ok(BotMemoryHistoryEntry {

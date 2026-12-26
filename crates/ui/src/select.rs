@@ -1,19 +1,23 @@
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, AnyView, App, CursorStyle, Div, ElementId, Entity, FontWeight, Global,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div,
-    point, px, svg,
+    AnyElement, AnyView, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px, svg,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
-use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
-use crate::popover_menu::popover_surface_div;
-use crate::styled_ext::Disableable;
-use crate::theme::ActiveTheme;
+use crate::overlay_host::{
+    OVERLAY_PRIORITY_SELECT, OverlayAction, TransientOverlayKind, active_overlay_matches,
+    aligned_dropdown_root, anchored_overlay, close_presence_overlay, dismiss_active_overlay,
+    dropdown_placement, dropdown_trigger_pill, menu_option_row, menu_popover_surface,
+    menu_trailing_with_check, open_presence_overlay,
+};
+use crate::overlay_transition::AnimatedPresence;
+use crate::styled_ext::{Disableable, h_stack, v_stack};
+use crate::theme::{ActiveTheme, Theme};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
@@ -37,31 +41,68 @@ enum SelectLeading {
 }
 
 impl SelectLeading {
-    fn render(
-        self,
-        icon_size: Pixels,
-        svg_size: Pixels,
-        icon_color: Hsla,
-        svg_color: Hsla,
-        border_color: Hsla,
-    ) -> AnyElement {
+    fn render(self, sizes: (f32, f32), warn: bool, disabled: bool, theme: &Theme) -> AnyElement {
+        let icon_color = if !disabled && warn {
+            theme.warn
+        } else {
+            theme.fg_muted
+        };
+
+        let svg_color = if disabled {
+            theme.fg_muted
+        } else {
+            theme.fg_primary
+        };
+
         match self {
             Self::Icon(icon) => Icon::new(icon)
-                .size(icon_size)
+                .size(px(sizes.0))
                 .color(icon_color)
                 .into_any_element(),
             Self::SvgPath(path) => svg()
                 .path(path)
-                .size(svg_size)
+                .size(px(sizes.1))
                 .flex_shrink_0()
                 .text_color(svg_color)
                 .into_any_element(),
-            Self::ColorDot(color) => render_color_dot(color, border_color).into_any_element(),
+            Self::ColorDot(color) => div()
+                .size(px(12.0))
+                .rounded_full()
+                .bg(color)
+                .border_1()
+                .border_color(theme.border_strong)
+                .flex_shrink_0()
+                .into_any_element(),
             Self::SplitColorDot(left, right) => {
-                render_split_color_dot(left, right, border_color).into_any_element()
+                render_split_color_dot(left, right, theme.border_strong).into_any_element()
             }
         }
     }
+}
+
+macro_rules! impl_leading_and_warn_setters {
+    () => {
+        pub fn leading_icon(mut self, icon: IconName) -> Self {
+            self.leading = Some(SelectLeading::Icon(icon));
+            self
+        }
+        pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
+            self.leading = Some(SelectLeading::SvgPath(path.into()));
+            self
+        }
+        pub fn leading_color(mut self, color: Hsla) -> Self {
+            self.leading = Some(SelectLeading::ColorDot(color));
+            self
+        }
+        pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
+            self.leading = Some(SelectLeading::SplitColorDot(left, right));
+            self
+        }
+        pub fn warn_highlight(mut self, warn: bool) -> Self {
+            self.warn_highlight = warn;
+            self
+        }
+    };
 }
 
 #[derive(Clone, Debug)]
@@ -89,27 +130,9 @@ impl SelectOption {
         description: impl Into<SharedString>,
     ) -> Self {
         Self {
-            label: label.into(),
             description: Some(description.into()),
-            trailing_mono: None,
-            leading: None,
-            warn_highlight: false,
+            ..Self::new(label)
         }
-    }
-
-    pub fn leading_icon(mut self, icon: IconName) -> Self {
-        self.leading = Some(SelectLeading::Icon(icon));
-        self
-    }
-
-    pub fn leading_color(mut self, color: Hsla) -> Self {
-        self.leading = Some(SelectLeading::ColorDot(color));
-        self
-    }
-
-    pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
-        self.leading = Some(SelectLeading::SplitColorDot(left, right));
-        self
     }
 
     pub fn trailing_mono(mut self, text: impl Into<SharedString>) -> Self {
@@ -117,124 +140,22 @@ impl SelectOption {
         self
     }
 
-    pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
-        self.leading = Some(SelectLeading::SvgPath(path.into()));
-        self
-    }
-
-    pub fn warn_highlight(mut self, warn: bool) -> Self {
-        self.warn_highlight = warn;
-        self
-    }
+    impl_leading_and_warn_setters!();
 }
-
-#[derive(Default)]
-struct UncontrolledSelectState {
-    presence: AnimatedPresence<()>,
-}
-
-#[derive(Default)]
-pub(crate) struct ActiveAutoSelect {
-    active: Option<(SharedString, WeakEntity<UncontrolledSelectState>)>,
-}
-
-impl Global for ActiveAutoSelect {}
 
 /// Returns whether any uncontrolled `Select::auto` dropdown is currently open.
 pub fn has_active_select(cx: &App) -> bool {
-    cx.try_global::<ActiveAutoSelect>()
-        .and_then(|slot| slot.active.as_ref())
-        .and_then(|(_, weak)| weak.upgrade())
-        .is_some_and(|entity| entity.read(cx).presence.is_open())
+    active_overlay_matches(TransientOverlayKind::AutoSelect, None, cx)
 }
 
 /// Returns whether the uncontrolled `Select::auto` with the given `id` is currently open.
 pub fn is_select_open(id: &str, cx: &App) -> bool {
-    cx.try_global::<ActiveAutoSelect>()
-        .and_then(|slot| slot.active.as_ref())
-        .filter(|(active_id, _)| active_id.as_ref() == id)
-        .and_then(|(_, weak)| weak.upgrade())
-        .is_some_and(|entity| entity.read(cx).presence.is_open())
+    active_overlay_matches(TransientOverlayKind::AutoSelect, Some(id), cx)
 }
 
 /// Closes whichever uncontrolled `Select::auto` dropdown is open, returning `true` if one was closed.
 pub fn dismiss_active_select(cx: &mut App) -> bool {
-    let active = cx
-        .try_global::<ActiveAutoSelect>()
-        .and_then(|slot| slot.active.as_ref())
-        .map(|(_, weak)| weak.clone());
-
-    let Some(weak) = active else {
-        return false;
-    };
-
-    cx.default_global::<ActiveAutoSelect>().active = None;
-
-    let Some(entity) = weak.upgrade() else {
-        return false;
-    };
-
-    entity.update(cx, |state, cx| {
-        if !state.presence.is_open() {
-            return false;
-        }
-
-        state.presence.close(
-            OverlayMotion::POPOVER_EXIT_DURATION,
-            |state| &mut state.presence,
-            cx,
-        );
-
-        true
-    })
-}
-
-fn open_auto_select(id: SharedString, state: &Entity<UncontrolledSelectState>, cx: &mut App) {
-    let previous = cx
-        .default_global::<ActiveAutoSelect>()
-        .active
-        .replace((id, state.downgrade()));
-
-    if let Some((_, prev_weak)) = previous
-        && let Some(prev_entity) = prev_weak.upgrade()
-        && prev_entity.entity_id() != state.entity_id()
-    {
-        prev_entity.update(cx, |prev, cx| {
-            prev.presence.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |prev| &mut prev.presence,
-                cx,
-            );
-        });
-    }
-
-    state.update(cx, |state, cx| {
-        state.presence.open((), cx);
-    });
-}
-
-fn close_auto_select(state: &Entity<UncontrolledSelectState>, cx: &mut App) {
-    let target_id = state.entity_id();
-
-    if cx.has_global::<ActiveAutoSelect>() {
-        let slot = cx.default_global::<ActiveAutoSelect>();
-
-        if slot
-            .active
-            .as_ref()
-            .is_some_and(|(_, weak)| weak.entity_id() == target_id)
-        {
-            slot.active = None;
-        }
-    }
-
-    state.update(cx, |state, cx| {
-        state.presence.close(
-            OverlayMotion::POPOVER_EXIT_DURATION,
-            |state| &mut state.presence,
-            cx,
-        );
-    });
+    dismiss_active_overlay(TransientOverlayKind::AutoSelect, cx)
 }
 
 enum SelectOpenMode {
@@ -298,10 +219,7 @@ impl Select {
         current: &T,
         on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> Self {
-        let selected_index = values
-            .iter()
-            .position(|value| value == current)
-            .unwrap_or(0);
+        let selected_index = values.iter().position(|v| v == current).unwrap_or(0);
 
         Self::auto(id, options, selected_index).on_select(move |&index, window, cx| {
             if let Some(value) = values.get(index) {
@@ -336,60 +254,17 @@ impl Select {
         }
     }
 
-    pub fn align(mut self, align: SelectAlign) -> Self {
-        self.align = align;
-        self
-    }
+    define_setters!(@val
+        align(SelectAlign) => align;
+        compact(bool) => compact;
+        open_upward(bool) => open_upward;
+        min_width(Pixels) => min_width;
+        priority(usize) => priority;
+    );
 
-    pub fn compact(mut self, compact: bool) -> Self {
-        self.compact = compact;
-        self
-    }
+    define_setters!(@opt menu_width(Pixels) => menu_width;);
 
-    pub fn open_upward(mut self, open_upward: bool) -> Self {
-        self.open_upward = open_upward;
-        self
-    }
-
-    pub fn warn_highlight(mut self, warn: bool) -> Self {
-        self.warn_highlight = warn;
-        self
-    }
-
-    pub fn leading_icon(mut self, icon: IconName) -> Self {
-        self.leading = Some(SelectLeading::Icon(icon));
-        self
-    }
-
-    pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
-        self.leading = Some(SelectLeading::SvgPath(path.into()));
-        self
-    }
-
-    pub fn leading_color(mut self, color: Hsla) -> Self {
-        self.leading = Some(SelectLeading::ColorDot(color));
-        self
-    }
-
-    pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
-        self.leading = Some(SelectLeading::SplitColorDot(left, right));
-        self
-    }
-
-    pub fn min_width(mut self, width: Pixels) -> Self {
-        self.min_width = width;
-        self
-    }
-
-    pub fn menu_width(mut self, width: Pixels) -> Self {
-        self.menu_width = Some(width);
-        self
-    }
-
-    pub fn priority(mut self, priority: usize) -> Self {
-        self.priority = priority;
-        self
-    }
+    impl_leading_and_warn_setters!();
 
     pub fn mounted(mut self, mounted: bool) -> Self {
         if let SelectOpenMode::Controlled {
@@ -439,22 +314,27 @@ impl RenderOnce for Select {
                 let state = window.use_keyed_state(
                     (ElementId::from(self.id.clone()), "select-auto-state"),
                     cx,
-                    |_window, _cx| UncontrolledSelectState::default(),
+                    |_, _| AnimatedPresence::<()>::closed(),
                 );
 
                 let (open, mounted) = {
-                    let guard = state.read(cx);
-                    (guard.presence.is_open(), guard.presence.is_mounted())
+                    let g = state.read(cx);
+                    (g.is_open(), g.is_mounted())
                 };
 
-                let select_id = self.id.clone();
-                let user_handler = self.on_open_change;
+                let (select_id, user_handler) = (self.id.clone(), self.on_open_change);
 
                 let auto_handler: OpenChangeHandler = Rc::new(move |&next_open, window, cx| {
                     if next_open {
-                        open_auto_select(select_id.clone(), &state, cx);
+                        open_presence_overlay(
+                            TransientOverlayKind::AutoSelect,
+                            select_id.clone(),
+                            &state,
+                            (),
+                            cx,
+                        );
                     } else {
-                        close_auto_select(&state, cx);
+                        close_presence_overlay(&state, cx);
                     }
 
                     if let Some(handler) = &user_handler {
@@ -467,367 +347,177 @@ impl RenderOnce for Select {
         };
 
         let theme = cx.theme();
+        let selected_opt = self.options.get(self.selected_index);
+        let selected_label = selected_opt.map(|o| o.label.clone()).unwrap_or_default();
+        let leading = self
+            .leading
+            .or_else(|| selected_opt.and_then(|o| o.leading.clone()));
 
-        let selected_label = self
-            .options
-            .get(self.selected_index)
-            .map(|opt| opt.label.clone())
-            .unwrap_or_default();
+        let trigger_left = h_stack(if self.compact { 5.0 } else { 8.0 })
+            .min_w_0()
+            .when_some(leading, |el, l| {
+                el.child(l.render((13.0, 14.0), self.warn_highlight, self.disabled, theme))
+            })
+            .child(div().truncate().child(selected_label));
 
-        let hover_bg = if self.compact {
-            theme.bg_control
-        } else {
-            theme.bg_control_hover
+        let wrap_open = |target: bool| -> Option<OverlayAction> {
+            on_open_change.as_ref().map(|h| {
+                let h = Rc::clone(h);
+                Rc::new(move |w: &mut Window, cx: &mut App| h(&target, w, cx)) as OverlayAction
+            })
         };
 
-        let trigger_bg = if self.compact {
-            if is_open {
-                theme.bg_control
-            } else {
-                Hsla::transparent_black()
-            }
-        } else if is_open {
-            theme.bg_control_hover
-        } else {
-            theme.bg_control
-        };
-
-        let trigger_debug_id = self.id.clone();
-
-        let mut trigger = div()
-            .id(self.id.clone())
-            .debug_selector(move || trigger_debug_id.to_string())
-            .flex()
-            .items_center()
-            .justify_between()
-            .rounded_full()
-            .bg(trigger_bg)
-            .flex_shrink_0();
-
-        if self.compact {
-            let compact_fg = if self.disabled {
-                theme.fg_muted
-            } else if self.warn_highlight {
-                theme.warn
-            } else {
-                theme.fg_secondary
-            };
-
-            trigger = trigger
-                .gap(px(5.0))
-                .h(px(28.0))
-                .px(px(9.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(compact_fg);
-        } else {
-            trigger = trigger
-                .gap(px(10.0))
-                .min_w(self.min_width)
-                .h(px(32.0))
-                .pl(px(14.0))
-                .pr(px(11.0))
-                .text_size(px(13.0))
-                .text_color(if self.disabled {
-                    theme.fg_muted
-                } else if self.warn_highlight {
-                    theme.warn
-                } else {
-                    theme.fg_primary
-                });
-        }
-
-        let effective_leading = self.leading.or_else(|| {
-            self.options
-                .get(self.selected_index)
-                .and_then(|opt| opt.leading.clone())
+        let trigger = dropdown_trigger_pill(
+            self.id.clone(),
+            is_open,
+            self.disabled,
+            self.compact,
+            self.warn_highlight,
+            self.min_width,
+            None,
+            trigger_left.into_any_element(),
+            wrap_open(true),
+            theme,
+        )
+        .when_some(self.tooltip, |t, builder| {
+            t.tooltip(move |w, cx| builder(w, cx))
         });
 
-        let mut trigger_left = div()
-            .flex()
-            .items_center()
-            .gap(px(if self.compact { 5.0 } else { 8.0 }))
-            .min_w_0();
+        let root = aligned_dropdown_root(self.align).child(trigger);
 
-        if let Some(leading) = effective_leading {
-            let icon_color = if !self.disabled && self.warn_highlight {
-                theme.warn
+        if !is_mounted || self.disabled {
+            return root;
+        }
+
+        let menu_min_width = self.menu_width.unwrap_or_else(|| {
+            if self.options.iter().any(|opt| opt.description.is_some()) {
+                px(268.0)
             } else {
-                theme.fg_muted
-            };
+                self.min_width.max(px(172.0))
+            }
+        });
 
-            let svg_color = if self.disabled {
-                theme.fg_muted
+        let menu_debug_id = self.id.clone();
+
+        let mut menu =
+            menu_popover_surface(theme, is_open, false, menu_min_width, wrap_open(false))
+                .debug_selector(move || format!("select-menu:{menu_debug_id}"));
+
+        for (index, option) in self.options.into_iter().enumerate() {
+            let is_selected = index == self.selected_index;
+
+            let label_color = if option.warn_highlight {
+                theme.warn
             } else {
                 theme.fg_primary
             };
 
-            trigger_left = trigger_left.child(leading.render(
-                px(13.0),
-                px(14.0),
-                icon_color,
-                svg_color,
-                theme.border_strong,
-            ));
-        }
-
-        trigger_left = trigger_left.child(div().truncate().child(selected_label));
-
-        trigger = trigger.child(trigger_left).child(
-            Icon::new(IconName::ChevronDown)
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        );
-
-        if let Some(builder) = self.tooltip {
-            trigger = trigger.tooltip(move |window, cx| builder(window, cx));
-        }
-
-        if self.disabled {
-            trigger = trigger
-                .opacity(0.48)
-                .cursor(CursorStyle::OperationNotAllowed);
-        } else {
-            trigger = trigger.cursor_pointer().hover(move |s| s.bg(hover_bg));
-
-            if !is_open && let Some(on_open_change) = on_open_change.as_ref().map(Rc::clone) {
-                trigger = trigger.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                    cx.stop_propagation();
-                    on_open_change(&true, window, cx);
-                });
-            }
-        }
-
-        let mut root = div().flex().flex_col();
-        root = match self.align {
-            SelectAlign::Left => root.items_start(),
-            SelectAlign::Right => root.items_end(),
-        };
-        root = root.child(trigger);
-
-        if is_mounted && !self.disabled {
-            let menu_min_width = self.menu_width.unwrap_or_else(|| {
-                if self.options.iter().any(|opt| opt.description.is_some()) {
-                    px(268.0)
-                } else {
-                    self.min_width.max(px(172.0))
-                }
-            });
-
-            let row_hover_bg = theme.bg_control;
-            let menu_debug_id = self.id.clone();
-
-            let mut menu = popover_surface_div(theme)
-                .debug_selector(move || format!("select-menu:{menu_debug_id}"))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .min_w(menu_min_width)
-                .p(px(5.0));
-
-            if is_open {
-                menu = menu
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    });
-
-                if let Some(on_dismiss) = on_open_change.as_ref().map(Rc::clone) {
-                    menu = menu.on_mouse_down_out(move |_event, window, cx| {
-                        on_dismiss(&false, window, cx);
-                    });
-                }
-            }
-
-            for (index, option) in self.options.into_iter().enumerate() {
-                let is_selected = index == self.selected_index;
-                let on_select = self.on_select.as_ref().map(Rc::clone);
-                let on_close = on_open_change.as_ref().map(Rc::clone);
-
-                let label_color = if option.warn_highlight {
-                    theme.warn
-                } else {
-                    theme.fg_primary
-                };
-
-                let mut text_col = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(label_color)
-                            .child(option.label),
-                    );
-
-                if let Some(description) = option.description {
-                    text_col = text_col.child(
+            let text_col = v_stack(2.0)
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(label_color)
+                        .child(option.label),
+                )
+                .when_some(option.description, |col, desc| {
+                    col.child(
                         div()
                             .text_size(px(12.0))
                             .line_height(px(16.0))
                             .text_color(theme.fg_muted)
-                            .child(description),
-                    );
-                }
+                            .child(desc),
+                    )
+                });
 
-                let mut content = div().flex().items_center().gap(px(8.0)).flex_1().min_w_0();
+            let content = h_stack(8.0)
+                .flex_1()
+                .min_w_0()
+                .when_some(option.leading, |el, l| {
+                    el.child(l.render((14.0, 15.0), option.warn_highlight, false, theme))
+                })
+                .child(text_col);
 
-                if let Some(leading) = option.leading {
-                    let icon_color = if option.warn_highlight {
-                        theme.warn
-                    } else {
-                        theme.fg_muted
-                    };
+            let mono_el = option.trailing_mono.map(|mono| {
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(mono)
+                    .into_any_element()
+            });
+            let trailing =
+                menu_trailing_with_check(8.0, mono_el, is_selected.then_some(label_color));
+            let item_debug_id = self.id.clone();
 
-                    content = content.child(leading.render(
-                        px(14.0),
-                        px(15.0),
-                        icon_color,
-                        theme.fg_primary,
-                        theme.border_strong,
-                    ));
-                }
+            let item = menu_option_row(
+                (self.id.clone(), index),
+                px(12.0),
+                content,
+                Some(trailing),
+                is_selected.then_some(theme.bg_control),
+                Some(theme.bg_control),
+            )
+            .debug_selector(move || format!("select-item:{item_debug_id}:{index}"))
+            .py(px(8.0))
+            .cursor_pointer()
+            .when(is_open, |row| {
+                let on_select = self.on_select.as_ref().map(Rc::clone);
+                let on_close = on_open_change.as_ref().map(Rc::clone);
 
-                content = content.child(text_col);
-                let mut trailing = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+                row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
 
-                if let Some(mono) = option.trailing_mono {
-                    trailing = trailing.child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(mono),
-                    );
-                }
+                    if let Some(handler) = &on_select {
+                        handler(&index, window, cx);
+                    }
 
-                let item_debug_id = self.id.clone();
+                    if let Some(close) = &on_close {
+                        close(&false, window, cx);
+                    }
+                })
+            });
 
-                let mut item = div()
-                    .id((self.id.clone(), index))
-                    .debug_selector(move || format!("select-item:{item_debug_id}:{index}"))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
-                    .cursor_pointer()
-                    .child(content);
-
-                if is_selected {
-                    trailing = trailing
-                        .child(Icon::new(IconName::Check).size(px(14.0)).color(label_color));
-                    item = item.bg(theme.bg_control).child(trailing);
-                } else {
-                    item = item.hover(move |s| s.bg(row_hover_bg)).child(trailing);
-                }
-
-                if is_open {
-                    item = item.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                        cx.stop_propagation();
-
-                        if let Some(handler) = &on_select {
-                            handler(&index, window, cx);
-                        }
-                        if let Some(close) = &on_close {
-                            close(&false, window, cx);
-                        }
-                    });
-                }
-
-                menu = menu.child(item);
-            }
-
-            root = root.child(render_anchored_dropdown_sheet(
-                (ElementId::from(self.id), "select-sheet"),
-                self.align,
-                self.open_upward,
-                is_open,
-                self.priority,
-                menu,
-            ));
+            menu = menu.child(item);
         }
 
-        root
+        root.child(anchored_overlay(
+            (ElementId::from(self.id), "select-sheet"),
+            dropdown_placement(self.align, self.open_upward),
+            is_open,
+            self.priority,
+            px(8.0),
+            menu,
+        ))
     }
 }
 
-/// Wraps a dropdown sheet surface in a zero-size anchor, deferred overlay layer, and popover motion.
-pub(crate) fn render_anchored_dropdown_sheet(
-    transition_id: impl Into<ElementId>,
-    align: SelectAlign,
-    open_upward: bool,
-    is_open: bool,
-    priority: usize,
-    sheet: impl IntoElement,
-) -> Div {
-    let (corner, pivot, offset_y, anim_offset_y) = match (align, open_upward) {
-        (SelectAlign::Left, false) => (Anchor::TopLeft, point(0.0, 0.0), px(6.0), px(-4.0)),
-        (SelectAlign::Right, false) => (Anchor::TopRight, point(1.0, 0.0), px(6.0), px(-4.0)),
-        (SelectAlign::Left, true) => (Anchor::BottomLeft, point(0.0, 1.0), px(-34.0), px(4.0)),
-        (SelectAlign::Right, true) => (Anchor::BottomRight, point(1.0, 1.0), px(-34.0), px(4.0)),
-    };
-
-    let animated_menu = overlay_surface_transition(
-        transition_id,
-        is_open,
-        OverlayMotion::popover(pivot, anim_offset_y),
-        sheet,
-    );
-
-    div().relative().size_0().child(
-        deferred(
-            anchored()
-                .anchor(corner)
-                .offset(point(px(0.0), offset_y))
-                .snap_to_window_with_margin(px(8.0))
-                .child(animated_menu),
-        )
-        .with_priority(priority),
-    )
-}
-
-fn render_color_dot(color: Hsla, border_color: Hsla) -> Div {
-    div()
-        .size(px(12.0))
-        .rounded_full()
-        .bg(color)
-        .border_1()
-        .border_color(border_color)
-        .flex_shrink_0()
-}
-
 fn render_split_color_dot(left: Hsla, right: Hsla, border_color: Hsla) -> Div {
-    div()
-        .relative()
-        .size(px(14.0))
-        .flex_shrink_0()
-        .child(div().absolute().inset_0().rounded_full().bg(left))
+    let half = div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .w(px(7.0))
+        .h(px(14.0))
+        .overflow_hidden()
         .child(
             div()
                 .absolute()
                 .top_0()
                 .right_0()
-                .w(px(7.0))
-                .h(px(14.0))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .size(px(14.0))
-                        .rounded_full()
-                        .bg(right),
-                ),
-        )
+                .size(px(14.0))
+                .rounded_full()
+                .bg(right),
+        );
+
+    div()
+        .relative()
+        .size(px(14.0))
+        .flex_shrink_0()
+        .child(div().absolute().inset_0().rounded_full().bg(left))
+        .child(half)
         .child(
             div()
                 .absolute()

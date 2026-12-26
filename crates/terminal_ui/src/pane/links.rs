@@ -15,9 +15,17 @@ use crate::viewport::{HitTestResult, HoveredLink};
 const LINK_PATH_CACHE_TTL: Duration = Duration::from_secs(5);
 const LINK_PATH_CACHE_CAPACITY: usize = 256;
 
+type PathCacheKey = (String, Option<PathBuf>);
+
+#[derive(Clone, Copy)]
+enum LinkAction {
+    Hover,
+    Open,
+}
+
 #[derive(Default)]
 pub(super) struct LinkProbeState {
-    path_cache: FxHashMap<(String, Option<PathBuf>), (Instant, Option<PathBuf>)>,
+    path_cache: FxHashMap<PathCacheKey, (Instant, Option<PathBuf>)>,
     seq: u64,
     task: Option<Task<()>>,
 }
@@ -34,50 +42,29 @@ impl LinkProbeState {
         self.seq
     }
 
-    fn store_or_detach(&mut self, task: Task<()>, track_hover_task: bool) {
-        if track_hover_task {
-            self.task = Some(task);
-        } else {
-            task.detach();
-        }
-    }
+    fn lookup_cached(&mut self, key: &PathCacheKey) -> Option<Option<PathBuf>> {
+        let (stored_at, resolved) = self.path_cache.get(key)?;
 
-    fn lookup_cached_path(
-        &mut self,
-        raw_path: &str,
-        workspace_root: Option<&PathBuf>,
-    ) -> Option<Option<PathBuf>> {
-        let key = (raw_path.to_string(), workspace_root.cloned());
-
-        if let Some((stored_at, resolved)) = self.path_cache.get(&key) {
-            if stored_at.elapsed() <= LINK_PATH_CACHE_TTL {
-                return Some(resolved.clone());
-            }
-            self.path_cache.remove(&key);
+        if stored_at.elapsed() <= LINK_PATH_CACHE_TTL {
+            return Some(resolved.clone());
         }
 
+        self.path_cache.remove(key);
         None
     }
 
-    fn insert_cached_path(
-        &mut self,
-        raw_path: String,
-        workspace_root: Option<PathBuf>,
-        resolved: Option<PathBuf>,
-    ) {
+    fn insert_cached(&mut self, key: PathCacheKey, resolved: Option<PathBuf>) {
         if self.path_cache.len() >= LINK_PATH_CACHE_CAPACITY {
             let now = Instant::now();
-            self.path_cache.retain(|_, (stored_at, _)| {
-                now.saturating_duration_since(*stored_at) <= LINK_PATH_CACHE_TTL
-            });
+            self.path_cache
+                .retain(|_, (t, _)| now.saturating_duration_since(*t) <= LINK_PATH_CACHE_TTL);
 
             if self.path_cache.len() >= LINK_PATH_CACHE_CAPACITY {
                 self.path_cache.clear();
             }
         }
 
-        self.path_cache
-            .insert((raw_path, workspace_root), (Instant::now(), resolved));
+        self.path_cache.insert(key, (Instant::now(), resolved));
     }
 }
 
@@ -99,7 +86,7 @@ impl TerminalPane {
             return self.clear_hover_link();
         }
 
-        let hit = self.render_state.borrow().hit_map.hit_test(position, false);
+        let hit = self.hit_test(position, false);
         let probe = hit.map(|h| (h.point, h.block_id, frame.revision));
 
         if probe == self.controller.last_link_probe {
@@ -112,22 +99,11 @@ impl TerminalPane {
             return self.clear_hover_link();
         };
 
-        // Short-circuit when sweeping across columns already covered by the resolved link
-        // on an immutable frozen block (or same live frame revision).
         if self.hovered_link_covers_hit(hit).is_some() {
             return false;
         }
 
-        let (changed, _) = self.resolve_link_at(hit, frame, true, cx, |this, next_link, _cx| {
-            if this.controller.hovered_link != next_link {
-                this.controller.hovered_link = next_link;
-                true
-            } else {
-                false
-            }
-        });
-
-        changed
+        self.resolve_link_at(hit, frame, LinkAction::Hover, cx)
     }
 
     /// Handles Cmd/Ctrl+Click without blocking the UI thread on filesystem stats or frozen reads.
@@ -138,22 +114,16 @@ impl TerminalPane {
         frame: &PublishedFrame,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(hit) = self.render_state.borrow().hit_map.hit_test(position, false) else {
+        let Some(hit) = self.hit_test(position, false) else {
             return false;
         };
+
         if let Some(link) = self.hovered_link_covers_hit(hit) {
             cx.emit(TerminalPaneEvent::OpenLink(link.target));
             return true;
         }
 
-        let (_, handled) = self.resolve_link_at(hit, frame, false, cx, |_this, next_link, cx| {
-            if let Some(link) = next_link {
-                cx.emit(TerminalPaneEvent::OpenLink(link.target));
-            }
-            false
-        });
-
-        handled
+        self.resolve_link_at(hit, frame, LinkAction::Open, cx)
     }
 
     fn hovered_link_covers_hit(&self, hit: HitTestResult) -> Option<HoveredLink> {
@@ -168,69 +138,92 @@ impl TerminalPane {
         covers.then(|| link.clone())
     }
 
-    fn finish_async_link_probe<F>(
+    fn apply_link_result(
         &mut self,
-        seq: Option<u64>,
+        action: LinkAction,
         next_link: Option<HoveredLink>,
         cx: &mut Context<Self>,
-        on_resolved: F,
-    ) where
-        F: FnOnce(&mut Self, Option<HoveredLink>, &mut Context<Self>) -> bool,
-    {
-        if let Some(expected) = seq {
-            if self.link_probe.seq != expected {
-                return;
+    ) -> bool {
+        match action {
+            LinkAction::Hover => {
+                let changed = self.controller.hovered_link != next_link;
+                self.controller.hovered_link = next_link;
+                changed
             }
-            self.link_probe.task = None;
-        }
-
-        if on_resolved(self, next_link, cx) {
-            cx.notify();
+            LinkAction::Open => next_link.is_some_and(|link| {
+                cx.emit(TerminalPaneEvent::OpenLink(link.target));
+                true
+            }),
         }
     }
 
-    /// Shared sync/async link resolver backing both hover probing and Cmd/Ctrl+Click opening.
-    ///
+    fn spawn_link_probe<T: Send + 'static>(
+        &mut self,
+        action: LinkAction,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        finish: impl FnOnce(&mut Self, T) -> Option<HoveredLink> + 'static,
+    ) -> bool {
+        let is_hover = matches!(action, LinkAction::Hover);
+        let seq = is_hover.then(|| self.link_probe.bump_seq());
+
+        let task = cx.spawn(async move |weak, cx| {
+            let result = cx.background_spawn(async move { work() }).await;
+
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(expected) = seq {
+                    if this.link_probe.seq != expected {
+                        return;
+                    }
+                    this.link_probe.task = None;
+                }
+
+                let next = finish(this, result);
+
+                if this.apply_link_result(action, next, cx) && is_hover {
+                    cx.notify();
+                }
+            });
+        });
+
+        if is_hover {
+            self.link_probe.task = Some(task);
+            false
+        } else {
+            task.detach();
+            true
+        }
+    }
+
     /// Resolves live URLs and TTL-cached paths synchronously without I/O, and offloads frozen-block
     /// `BlockReader` reads and uncached filesystem stats to `background_executor`.
-    fn resolve_link_at<F>(
+    fn resolve_link_at(
         &mut self,
         hit: HitTestResult,
         frame: &PublishedFrame,
-        track_hover_task: bool,
+        action: LinkAction,
         cx: &mut Context<Self>,
-        on_resolved: F,
-    ) -> (bool, bool)
-    where
-        F: FnOnce(&mut Self, Option<HoveredLink>, &mut Context<Self>) -> bool + 'static,
-    {
-        let seq = track_hover_task.then(|| self.link_probe.bump_seq());
+    ) -> bool {
         let workspace_root = self.config.workspace_root.clone();
 
         if let Some(block_id) = hit.block_id {
             let blocks = self.session.block_snapshot();
             let reader = self.session.block_reader().clone();
 
-            let task = cx.spawn(async move |weak, cx| {
-                let next_link = cx
-                    .background_spawn(async move {
-                        resolve_frozen_link_blocking(
-                            hit,
-                            block_id,
-                            &blocks,
-                            &reader,
-                            workspace_root.as_deref(),
-                        )
-                    })
-                    .await;
-
-                let _ = weak.update(cx, |this, cx| {
-                    this.finish_async_link_probe(seq, next_link, cx, on_resolved);
-                });
-            });
-            self.link_probe.store_or_detach(task, track_hover_task);
-
-            return (false, true);
+            return self.spawn_link_probe(
+                action,
+                cx,
+                move || {
+                    resolve_frozen_link_blocking(
+                        hit,
+                        block_id,
+                        &blocks,
+                        &reader,
+                        workspace_root.as_deref(),
+                    )
+                },
+                |_, link| link,
+            );
         }
 
         let next_link = match parse_live_link_candidate(hit, frame) {
@@ -245,51 +238,49 @@ impl TerminalPane {
                 column,
                 segments,
             }) => {
-                if let Some(cached) = self
-                    .link_probe
-                    .lookup_cached_path(&raw_path, workspace_root.as_ref())
-                {
-                    cached.map(|path| HoveredLink {
-                        target: LinkTarget::WorkspaceFile { path, line, column },
-                        segments: map_link_segments(hit.point.line, segments),
-                    })
+                let segments = map_link_segments(hit.point.line, segments);
+                let cache_key = (raw_path.clone(), workspace_root.clone());
+
+                if let Some(cached) = self.link_probe.lookup_cached(&cache_key) {
+                    cached.map(|path| file_link(path, line, column, segments))
                 } else {
-                    let mapped_segments = map_link_segments(hit.point.line, segments);
-                    let raw_for_cache = raw_path.clone();
-                    let root_for_cache = workspace_root.clone();
-
-                    let task = cx.spawn(async move |weak, cx| {
-                        let resolved = cx
-                            .background_spawn(async move {
-                                resolve_existing_file(&raw_path, workspace_root.as_deref())
-                            })
-                            .await;
-
-                        let _ = weak.update(cx, |this, cx| {
-                            this.link_probe.insert_cached_path(
-                                raw_for_cache,
-                                root_for_cache,
-                                resolved.clone(),
-                            );
-
-                            let next_link = resolved.map(|path| HoveredLink {
-                                target: LinkTarget::WorkspaceFile { path, line, column },
-                                segments: mapped_segments,
-                            });
-                            this.finish_async_link_probe(seq, next_link, cx, on_resolved);
-                        });
-                    });
-                    self.link_probe.store_or_detach(task, track_hover_task);
-
-                    return (false, true);
+                    return self.spawn_link_probe(
+                        action,
+                        cx,
+                        move || resolve_existing_file(&raw_path, workspace_root.as_deref()),
+                        move |this, resolved| {
+                            this.link_probe.insert_cached(cache_key, resolved.clone());
+                            resolved.map(|path| file_link(path, line, column, segments))
+                        },
+                    );
                 }
             }
         };
 
-        let found_sync = next_link.is_some();
-        let changed = on_resolved(self, next_link, cx);
-        (changed, found_sync)
+        if matches!(action, LinkAction::Hover) {
+            self.link_probe.bump_seq();
+        }
+
+        self.apply_link_result(action, next_link, cx)
     }
+}
+
+fn file_link(
+    path: PathBuf,
+    line: Option<u32>,
+    column: Option<u32>,
+    segments: Vec<(usize, u16, u16)>,
+) -> HoveredLink {
+    HoveredLink {
+        target: LinkTarget::WorkspaceFile { path, line, column },
+        segments,
+    }
+}
+
+fn offset_row(base_row: usize, delta: i64, row_count: usize) -> Option<usize> {
+    usize::try_from(base_row as i64 + delta)
+        .ok()
+        .filter(|&i| i < row_count)
 }
 
 fn row_link_input(snap: &SnapshotRow, cols: u16) -> RowLinkInput {
@@ -300,28 +291,25 @@ fn row_link_input(snap: &SnapshotRow, cols: u16) -> RowLinkInput {
     }
 }
 
-fn parse_live_link_candidate(hit: HitTestResult, frame: &PublishedFrame) -> Option<LinkCandidate> {
-    let base_row = hit.local_row as i64;
-    let row_count = frame.live_block_row_count() as i64;
-
-    parse_link_candidate(hit.point.col as usize, |delta| {
-        let target = base_row + delta;
-        if target < 0 || target >= row_count {
-            return None;
-        }
-        let snap = frame.live_block_row(target as usize)?;
-        Some(row_link_input(snap, frame.cols))
-    })
-}
-
-fn map_link_segments(anchor_line: usize, segments: Vec<RowSegment>) -> Vec<(usize, u16, u16)> {
+fn map_link_segments(anchor: usize, segments: Vec<RowSegment>) -> Vec<(usize, u16, u16)> {
     segments
         .into_iter()
-        .filter_map(|seg| {
-            let line = anchor_line.checked_add_signed(seg.delta as isize)?;
-            Some((line, seg.col as u16, seg.cols as u16))
+        .filter_map(|s| {
+            Some((
+                anchor.checked_add_signed(s.delta as isize)?,
+                s.col as u16,
+                s.cols as u16,
+            ))
         })
         .collect()
+}
+
+fn parse_live_link_candidate(hit: HitTestResult, frame: &PublishedFrame) -> Option<LinkCandidate> {
+    let count = frame.live_block_row_count();
+    parse_link_candidate(hit.point.col as usize, |delta| {
+        let row = frame.live_block_row(offset_row(hit.local_row, delta, count)?)?;
+        Some(row_link_input(row, frame.cols))
+    })
 }
 
 fn resolve_frozen_link_blocking(
@@ -331,35 +319,25 @@ fn resolve_frozen_link_blocking(
     reader: &BlockReader,
     workspace_root: Option<&Path>,
 ) -> Option<HoveredLink> {
-    const LINK_WRAP_WINDOW: i64 = 8;
+    const WINDOW: i64 = 8;
 
-    let window_rows: [Option<RowLinkInput>; 17] = {
+    let rows: [Option<RowLinkInput>; 17] = {
         let palette = reader.palette();
         let entry = blocks.find_by_id(block_id)?;
         let block_ref = reader.acquire(entry.handle)?;
         let cols = block_ref.cols();
-        let base_row = hit.local_row as i64;
-        let row_count = entry.rows as i64;
 
         array::from_fn(|slot| {
-            let target = base_row + (slot as i64 - LINK_WRAP_WINDOW);
-
-            if target < 0 || target >= row_count {
-                return None;
-            }
-
-            let snap = block_ref
-                .read_row(target as usize, &palette)
-                .ok()
-                .flatten()?;
-
-            Some(row_link_input(&snap, cols))
+            let idx = offset_row(hit.local_row, slot as i64 - WINDOW, entry.rows)?;
+            Some(row_link_input(
+                &block_ref.read_row(idx, &palette).ok().flatten()?,
+                cols,
+            ))
         })
     };
 
     let resolved = resolve_link(hit.point.col as usize, workspace_root, |delta| {
-        let slot = usize::try_from(delta + LINK_WRAP_WINDOW).ok()?;
-        window_rows.get(slot)?.clone()
+        rows.get(usize::try_from(delta + WINDOW).ok()?)?.clone()
     })?;
 
     Some(HoveredLink {

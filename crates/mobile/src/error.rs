@@ -1,5 +1,8 @@
 use nmd_remote::RemoteTransportError;
 use nmd_remote_core::RemoteCoreError;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Debug, Error, uniffi::Error)]
@@ -46,4 +49,16 @@ impl From<RemoteTransportError> for MobileError {
             },
         }
     }
+}
+
+pub(crate) fn decode_json<T: DeserializeOwned>(value: Value) -> Result<T, MobileError> {
+    serde_json::from_value(value).map_err(|err| MobileError::Internal {
+        message: err.to_string(),
+    })
+}
+
+pub(crate) fn encode_json<T: Serialize>(value: &T) -> Result<String, MobileError> {
+    serde_json::to_string(value).map_err(|err| MobileError::Internal {
+        message: err.to_string(),
+    })
 }

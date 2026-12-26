@@ -1,7 +1,5 @@
 use nmd_base::id::DeviceId;
-use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
-use rusqlite::types::Type;
-use rusqlite::{Error as SqlError, Result as SqliteResult, Row, params};
+use rusqlite::{Result as SqliteResult, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::query_helpers::{RowCursor, exec_cached, exec_changed, query_all, query_opt};
@@ -11,10 +9,6 @@ use crate::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, StoredRemoteHostConfig,
     StoredRemotePairedDevice, StoredWebTransportCert,
 };
-
-const REMOTE_PAIRED_DEVICE_COLUMNS: &str = "device_id, public_key_b64, name, platform, app_version,
-  paired_at_ms, last_seen_at_ms, last_hello_ms,
-  push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +54,7 @@ fn assemble_wt_cert(
     key_der_enc: Option<Vec<u8>>,
 ) -> Option<StoredWebTransportCert> {
     let meta = meta?;
+
     Some(StoredWebTransportCert {
         cert_der: meta.cert_der,
         key_der_enc: key_der_enc?,
@@ -69,9 +64,7 @@ fn assemble_wt_cert(
 
 fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostConfig> {
     let mut c = RowCursor::new(row);
-    let config_json = c.text()?;
-    let payload: RemoteHostConfigPayload = serde_json::from_str(&config_json)
-        .map_err(|err| SqlError::FromSqlConversionFailure(0, Type::Text, Box::new(err)))?;
+    let payload: RemoteHostConfigPayload = c.json()?;
     let relay_access_key_enc: Option<Vec<u8>> = c.next()?;
     let relay_host_token_enc: Option<Vec<u8>> = c.next()?;
     let device_private_key_enc: Vec<u8> = c.next()?;
@@ -101,25 +94,10 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
 
 fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePairedDevice> {
     let mut c = RowCursor::new(row);
-
-    Ok(StoredRemotePairedDevice {
-        device_id: c.id()?,
-        public_key_b64: c.text()?,
-        name: c.text()?,
-        platform: RemoteDevicePlatform::parse(&c.text()?),
-        app_version: c.text()?,
-        paired_at_ms: c.u64_ms()?,
-        last_seen_at_ms: c.u64_ms()?,
-        last_hello_ms: c.u64_ms()?,
-        push_endpoint: c.opt_text()?,
-        push_token: c.opt_text()?,
-        push_environment: c
-            .opt_text()?
-            .as_deref()
-            .and_then(RemotePushEnvironment::parse),
-        push_key_enc: c.next()?,
-        push_types: c.json_array::<RemotePushType>("remote_paired_devices.push_kinds_json")?,
-    })
+    let mut device: StoredRemotePairedDevice = c.json()?;
+    device.paired_at_ms = c.u64_ms()?;
+    device.push_key_enc = c.next()?;
+    Ok(device)
 }
 
 impl DbRead<'_> {
@@ -139,25 +117,24 @@ impl DbRead<'_> {
     pub fn list_remote_paired_devices(
         &self,
     ) -> Result<Vec<StoredRemotePairedDevice>, StorageError> {
-        let sql = format!(
-            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
+        query_all(
+            self.raw(),
+            "SELECT payload_json, paired_at_ms, push_key_enc
              FROM remote_paired_devices
-             ORDER BY last_seen_at_ms DESC, paired_at_ms DESC"
-        );
-        query_all(self.raw(), &sql, [], map_remote_paired_device_row)
+             ORDER BY last_seen_at_ms DESC, paired_at_ms DESC",
+            [],
+            map_remote_paired_device_row,
+        )
     }
 
     pub fn get_remote_paired_device(
         &self,
         device_id: &DeviceId,
     ) -> Result<Option<StoredRemotePairedDevice>, StorageError> {
-        let sql = format!(
-            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS} FROM remote_paired_devices WHERE device_id = ?1"
-        );
-
         query_opt(
             self.raw(),
-            &sql,
+            "SELECT payload_json, paired_at_ms, push_key_enc
+             FROM remote_paired_devices WHERE device_id = ?1",
             [device_id.as_str()],
             map_remote_paired_device_row,
         )
@@ -167,13 +144,10 @@ impl DbRead<'_> {
         &self,
         public_key_b64: &str,
     ) -> Result<Option<StoredRemotePairedDevice>, StorageError> {
-        let sql = format!(
-            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS} FROM remote_paired_devices WHERE public_key_b64 = ?1"
-        );
-
         query_opt(
             self.raw(),
-            &sql,
+            "SELECT payload_json, paired_at_ms, push_key_enc
+             FROM remote_paired_devices WHERE public_key_b64 = ?1",
             [public_key_b64],
             map_remote_paired_device_row,
         )
@@ -247,46 +221,65 @@ impl DbWrite<'_> {
         &mut self,
         device: &StoredRemotePairedDevice,
     ) -> Result<(), StorageError> {
-        let push_kinds_json = serde_json::to_string(&device.push_types)?;
+        let payload_json = serde_json::to_string(device)?;
 
         exec_cached(
             self.raw(),
             "INSERT INTO remote_paired_devices (
-               device_id, public_key_b64, name, platform, app_version,
-               paired_at_ms, last_seen_at_ms, last_hello_ms,
-               push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json
+               device_id, public_key_b64, paired_at_ms, last_seen_at_ms,
+               last_hello_ms, push_key_enc, payload_json
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(device_id) DO UPDATE SET
                public_key_b64 = excluded.public_key_b64,
-               name = excluded.name,
-               platform = excluded.platform,
-               app_version = excluded.app_version,
                last_seen_at_ms = excluded.last_seen_at_ms,
                last_hello_ms = excluded.last_hello_ms,
-               push_endpoint = excluded.push_endpoint,
-               push_token = excluded.push_token,
-               push_environment = excluded.push_environment,
                push_key_enc = excluded.push_key_enc,
-               push_kinds_json = excluded.push_kinds_json",
+               payload_json = excluded.payload_json",
             params![
                 device.device_id.as_str(),
                 device.public_key_b64,
-                device.name,
-                device.platform.as_str(),
-                device.app_version,
                 u64_to_i64(device.paired_at_ms),
                 u64_to_i64(device.last_seen_at_ms),
                 u64_to_i64(device.last_hello_ms),
-                device.push_endpoint.as_deref(),
-                device.push_token.as_deref(),
-                device.push_environment.map(RemotePushEnvironment::as_str),
                 device.push_key_enc.as_deref(),
-                push_kinds_json,
+                payload_json,
             ],
         )?;
 
         Ok(())
+    }
+
+    fn mutate_paired_device(
+        &mut self,
+        device_id: &DeviceId,
+        mutate: impl FnOnce(&mut StoredRemotePairedDevice) -> bool,
+    ) -> Result<bool, StorageError> {
+        self.transaction(|tx| {
+            let Some(mut device) = tx.read().get_remote_paired_device(device_id)? else {
+                return Ok(false);
+            };
+
+            if !mutate(&mut device) {
+                return Ok(false);
+            }
+
+            let payload_json = serde_json::to_string(&device)?;
+
+            exec_changed(
+                tx.raw(),
+                "UPDATE remote_paired_devices
+                 SET last_seen_at_ms = ?1, last_hello_ms = ?2, push_key_enc = ?3, payload_json = ?4
+                 WHERE device_id = ?5",
+                params![
+                    u64_to_i64(device.last_seen_at_ms),
+                    u64_to_i64(device.last_hello_ms),
+                    device.push_key_enc.as_deref(),
+                    payload_json,
+                    device.device_id.as_str(),
+                ],
+            )
+        })
     }
 
     /// Atomically updates paired-device metadata and advances `last_hello_ms` only when the
@@ -296,43 +289,33 @@ impl DbWrite<'_> {
         &mut self,
         update: &RemoteDeviceHandshakeUpdate,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE remote_paired_devices
-             SET name = ?1, platform = ?2, app_version = ?3, last_seen_at_ms = ?4, last_hello_ms = ?5
-             WHERE device_id = ?6 AND last_hello_ms < ?5",
-            params![
-                update.name,
-                update.platform.as_str(),
-                update.app_version,
-                u64_to_i64(update.last_seen_at_ms),
-                u64_to_i64(update.last_hello_ms),
-                update.device_id.as_str(),
-            ],
-        )
+        self.mutate_paired_device(&update.device_id, |device| {
+            if device.last_hello_ms >= update.last_hello_ms {
+                return false;
+            }
+
+            device.name = update.name.clone();
+            device.platform = update.platform;
+            device.app_version = update.app_version.clone();
+            device.last_seen_at_ms = update.last_seen_at_ms;
+            device.last_hello_ms = update.last_hello_ms;
+
+            true
+        })
     }
 
     pub fn update_remote_paired_device_push(
         &mut self,
         update: &RemoteDevicePushUpdate,
     ) -> Result<bool, StorageError> {
-        let push_kinds_json = serde_json::to_string(&update.push_types)?;
-
-        exec_changed(
-            self.raw(),
-            "UPDATE remote_paired_devices
-             SET push_endpoint = ?1, push_token = ?2, push_environment = ?3,
-                 push_key_enc = ?4, push_kinds_json = ?5
-             WHERE device_id = ?6",
-            params![
-                update.push_endpoint.as_deref(),
-                update.push_token.as_deref(),
-                update.push_environment.map(RemotePushEnvironment::as_str),
-                update.push_key_enc.as_deref(),
-                push_kinds_json,
-                update.device_id.as_str(),
-            ],
-        )
+        self.mutate_paired_device(&update.device_id, |device| {
+            device.push_endpoint = update.push_endpoint.clone();
+            device.push_token = update.push_token.clone();
+            device.push_environment = update.push_environment;
+            device.push_key_enc = update.push_key_enc.clone();
+            device.push_types = update.push_types.clone();
+            true
+        })
     }
 
     pub fn delete_remote_paired_device(

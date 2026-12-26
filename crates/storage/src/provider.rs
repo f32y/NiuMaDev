@@ -466,6 +466,7 @@ impl ProviderApiConfig {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityProviderOptions {
+    #[serde(default)]
     pub binary_path: String,
     #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
@@ -473,6 +474,7 @@ pub struct AntigravityProviderOptions {
     pub auto_allow_mcp_in_auto_mode: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    #[serde(default)]
     pub debug_log: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_api: Option<ProviderApiConfig>,
@@ -481,12 +483,15 @@ pub struct AntigravityProviderOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeProviderOptions {
+    #[serde(default)]
     pub binary_path: String,
+    #[serde(default)]
     pub config_dir: String,
     #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    #[serde(default)]
     pub debug_log: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_api: Option<ProviderApiConfig>,
@@ -495,12 +500,15 @@ pub struct ClaudeProviderOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexProviderOptions {
+    #[serde(default)]
     pub binary_path: String,
+    #[serde(default)]
     pub home_path: String,
     #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    #[serde(default)]
     pub debug_log: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_api: Option<ProviderApiConfig>,
@@ -509,12 +517,15 @@ pub struct CodexProviderOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DshProviderOptions {
+    #[serde(default)]
     pub binary_path: String,
+    #[serde(default)]
     pub home_path: String,
     #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    #[serde(default)]
     pub debug_log: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_api: Option<ProviderApiConfig>,
@@ -525,9 +536,11 @@ pub struct DshProviderOptions {
 pub struct AcpProviderOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
     pub debug_log: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_api: Option<ProviderApiConfig>,

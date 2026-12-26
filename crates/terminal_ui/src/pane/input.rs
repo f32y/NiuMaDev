@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Context, EntityInputHandler, ExternalPaths, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
-    Pixels, Point, ScrollDelta, ScrollEvent, UTF16Selection, Window, px,
+    App, Bounds, Context, EntityInputHandler, ExternalPaths, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OperatingSystem, Pixels, Point, ScrollDelta, ScrollEvent, UTF16Selection, Window, px,
 };
 use nmd_terminal::{
     AutoScrollDir, KeyAction, KeyGuardDecision, KeyInput, MouseAction, MouseButton,
@@ -20,6 +20,7 @@ impl TerminalPane {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+
         if text.is_empty() {
             return;
         }
@@ -35,7 +36,7 @@ impl TerminalPane {
     pub(super) fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.context_menu.is_some() {
@@ -48,8 +49,9 @@ impl TerminalPane {
             return;
         }
 
-        let key = TerminalKey::from_key_name(&event.keystroke.key);
-        let mods = gpui_modifiers_to_terminal(event.keystroke.modifiers);
+        let ks = &event.keystroke;
+        let key = TerminalKey::from_key_name(&ks.key);
+        let mods = gpui_modifiers_to_terminal(ks.modifiers);
         let os = cx.platform_info().os;
 
         let platform = match os {
@@ -75,21 +77,19 @@ impl TerminalPane {
             KeyGuardDecision::EncodeToPty => {}
         }
 
-        // Do not hijack macOS Cmd shortcuts unless the action system left them unhandled;
-        // pure Cmd+key sequences without an action should not send stray chars to the shell.
-        if os == OperatingSystem::Mac
-            && event.keystroke.modifiers.platform
-            && !event.keystroke.modifiers.control
-        {
+        // Pure macOS Cmd shortcuts left unhandled by actions must not send stray bytes to the shell.
+        if os == OperatingSystem::Mac && ks.modifiers.platform && !ks.modifiers.control {
             return;
         }
 
-        let text = event.keystroke.key_char.clone();
-        let unshifted = unshifted_codepoint(&event.keystroke.key);
-
-        if key == TerminalKey::Unidentified && text.as_deref().is_none_or(str::is_empty) {
+        if key == TerminalKey::Unidentified && ks.key_char.as_deref().is_none_or(str::is_empty) {
             return;
         }
+
+        let had_selection = self.controller.selection.is_some();
+        self.controller.record_key_press(key);
+        self.controller.clear_selection();
+        self.scroll_to_bottom();
 
         let action = if event.is_held {
             KeyAction::Repeat
@@ -97,33 +97,10 @@ impl TerminalPane {
             KeyAction::Press
         };
 
-        let consumed_modifiers = if text.is_some() && mods.contains(TerminalModifiers::SHIFT) {
-            TerminalModifiers::SHIFT
-        } else {
-            TerminalModifiers::empty()
-        };
-
-        let key_input = KeyInput {
-            key,
-            action,
-            modifiers: mods,
-            consumed_modifiers,
-            text,
-            unshifted_codepoint: unshifted,
-            composing: false,
-        };
-
-        let had_selection = self.controller.selection.is_some();
-        self.controller.record_key_press(key);
-        self.controller.clear_selection();
-        self.scroll_to_bottom();
-        self.session.send_key(key_input, self.option_as_alt(cx));
-
-        // Stop propagation immediately so Windows does not also synthesize a duplicate WM_CHAR.
+        self.send_keystroke(ks, key, action, true, cx);
         cx.stop_propagation();
 
-        // Only force an immediate redraw when local selection state cleared; PTY echo wakes
-        // the pane once output arrives, avoiding an extra redundant frame per keystroke.
+        // Only force an immediate redraw when local selection cleared; PTY echo wakes on output.
         if had_selection {
             cx.notify();
         }
@@ -132,30 +109,19 @@ impl TerminalPane {
     pub(super) fn handle_key_up(
         &mut self,
         event: &KeyUpEvent,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = TerminalKey::from_key_name(&event.keystroke.key);
 
-        if !self.controller.take_key_release(key)
-            || !self
+        if self.controller.take_key_release(key)
+            && self
                 .session
                 .modes()
                 .contains(TerminalModes::REPORT_EVENT_TYPES)
         {
-            return;
+            self.send_keystroke(&event.keystroke, key, KeyAction::Release, false, cx);
         }
-
-        let key_input = KeyInput {
-            key,
-            action: KeyAction::Release,
-            modifiers: gpui_modifiers_to_terminal(event.keystroke.modifiers),
-            consumed_modifiers: TerminalModifiers::empty(),
-            text: None,
-            unshifted_codepoint: unshifted_codepoint(&event.keystroke.key),
-            composing: false,
-        };
-        self.session.send_key(key_input, self.option_as_alt(cx));
     }
 
     pub(super) fn handle_mouse_down(
@@ -172,179 +138,103 @@ impl TerminalPane {
         }
 
         self.pending_block_click = None;
+
+        let Some(term_btn) = gpui_button_to_terminal(event.button) else {
+            return;
+        };
+
+        let (pos, mods) = (event.position, event.modifiers);
         let frame = self.session.latest_frame();
 
-        match event.button {
-            GpuiMouseButton::Right => {
-                if self.try_report_mouse(
-                    MouseAction::Press,
-                    Some(MouseButton::Right),
-                    event.position,
-                    event.modifiers,
-                    &frame,
-                ) {
-                    return;
-                }
-
-                let hovered_block = self.hovered_block_at(event.position);
-
-                let block_has_command = hovered_block.is_some_and(|id| {
-                    self.session
-                        .block_snapshot()
-                        .find_by_id(id)
-                        .is_some_and(|e| e.meta.command.is_some())
-                });
-
-                self.context_menu_counter = self.context_menu_counter.wrapping_add(1);
-
-                self.context_menu = Some(TerminalContextMenuState {
-                    position: event.position,
-                    block_id: hovered_block,
-                    block_has_command,
-                    transition_key: self.context_menu_counter,
-                });
-
-                cx.notify();
-
-                return;
-            }
-            GpuiMouseButton::Middle => {
-                let _ = self.try_report_mouse(
-                    MouseAction::Press,
-                    Some(MouseButton::Middle),
-                    event.position,
-                    event.modifiers,
-                    &frame,
-                );
-
-                return;
-            }
-            GpuiMouseButton::Left => {}
-            _ => return,
-        }
-
-        // Cmd/Ctrl + Click opens hovered link (resolving uncached file paths / frozen blocks off-thread).
-        if nmd_ui::is_primary_modifier(event.modifiers, cx.platform_info().os)
-            && self.open_link_at_click(event.position, &frame, cx)
+        if event.button == GpuiMouseButton::Left
+            && nmd_ui::is_primary_modifier(mods, cx.platform_info().os)
+            && self.open_link_at_click(pos, &frame, cx)
         {
             return;
         }
-        if self.try_report_mouse(
-            MouseAction::Press,
-            Some(MouseButton::Left),
-            event.position,
-            event.modifiers,
-            &frame,
-        ) {
+
+        if self.report_mouse(MouseAction::Press, Some(term_btn), pos, mods, &frame) {
             return;
         }
 
-        if !dismissed_menu && event.click_count == 1 && !event.modifiers.alt {
-            self.pending_block_click = Some(self.hovered_block_at(event.position));
+        if event.button == GpuiMouseButton::Right {
+            let block_id = self.hovered_block_id(pos);
+            let blocks = self.session.block_snapshot();
+            self.context_menu_counter = self.context_menu_counter.wrapping_add(1);
+
+            self.context_menu = Some(TerminalContextMenuState {
+                position: pos,
+                block_id,
+                block_has_command: block_id.is_some_and(|id| Self::block_has_command(&blocks, id)),
+                transition_key: self.context_menu_counter,
+            });
+
+            cx.notify();
+
+            return;
         }
 
-        let hit = self
-            .render_state
-            .borrow()
-            .hit_map
-            .hit_test(event.position, true);
+        if event.button != GpuiMouseButton::Left {
+            return;
+        }
 
-        if let Some(hit) = hit {
-            let prev_selection = self.controller.selection;
+        if !dismissed_menu && event.click_count == 1 && !mods.alt {
+            self.pending_block_click = Some(self.hovered_block_id(pos));
+        }
 
-            if event.click_count <= 1 {
-                self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
-                self.controller
-                    .start_simple_selection(hit.point, event.modifiers.alt);
+        let Some(hit) = self.hit_test(pos, true) else {
+            return;
+        };
+
+        let prev_selection = self.controller.selection;
+
+        if event.click_count <= 1 {
+            self.selection_expand_seq = self.selection_expand_seq.wrapping_add(1);
+            self.controller.start_simple_selection(hit.point, mods.alt);
+        } else {
+            let mode = if event.click_count >= 3 {
+                SelectionMode::Line
             } else {
-                let mode = if event.click_count >= 3 {
-                    SelectionMode::Line
-                } else {
-                    SelectionMode::Word
-                };
+                SelectionMode::Word
+            };
 
-                self.expand_selection_at(
-                    &frame,
-                    hit.point,
-                    mode,
-                    SelectionExpandOp::Start {
-                        click_count: event.click_count,
-                        alt_held: event.modifiers.alt,
-                    },
-                    cx,
-                );
-            }
+            let op = SelectionExpandOp::Start {
+                click_count: event.click_count,
+                alt_held: mods.alt,
+            };
+            self.expand_selection_at(&frame, hit.point, mode, op, cx);
+        }
 
-            if self.controller.selection != prev_selection {
-                cx.notify();
-            }
+        if self.controller.selection != prev_selection {
+            cx.notify();
         }
     }
 
     pub(super) fn handle_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (pos, mods) = (event.position, event.modifiers);
         let frame = self.session.latest_frame();
 
         if self.controller.drag.active {
-            let prev_selection = self.controller.selection;
-            let mut scrolled = false;
+            let prev = self.controller.selection;
 
-            let hit = self
-                .render_state
-                .borrow()
-                .hit_map
-                .hit_test(event.position, true);
-
-            if let Some(hit) = hit
+            if let Some(hit) = self.hit_test(pos, true)
                 && self.controller.drag.last_point != Some(hit.point)
             {
-                if matches!(
-                    self.controller.drag.mode,
-                    SelectionMode::Char | SelectionMode::Block
-                ) {
+                let mode = self.controller.drag.mode;
+
+                if matches!(mode, SelectionMode::Char | SelectionMode::Block) {
                     self.controller.update_simple_selection_drag(hit.point);
                 } else {
-                    let mode = self.controller.drag.mode;
                     self.expand_selection_at(&frame, hit.point, mode, SelectionExpandOp::Drag, cx);
                 }
             }
 
-            // Edge auto-scroll while dragging outside the viewport bounds.
-            let auto_scroll_ctx = {
-                let state = self.render_state.borrow();
-                state
-                    .hit_map
-                    .pane_bounds
-                    .map(|bounds| (bounds, state.hit_map.mode, state.last_cell.height_px))
-            };
-
-            if let Some((bounds, mode, cell_height_px)) = auto_scroll_ctx {
-                let signed_lines = match self.controller.drag_auto_scroll(
-                    f32::from(event.position.y),
-                    f32::from(bounds.top()),
-                    f32::from(bounds.bottom()),
-                ) {
-                    AutoScrollDir::Up(lines) => Some(-lines),
-                    AutoScrollDir::Down(lines) => Some(lines),
-                    AutoScrollDir::None => None,
-                };
-
-                if let Some(delta) = signed_lines {
-                    if mode == ViewportMode::BlockList {
-                        self.list_state.scroll_by(px(delta * cell_height_px));
-                    } else {
-                        self.session.scroll_delta(-(delta.round() as isize));
-                    }
-
-                    scrolled = true;
-                }
-            }
-
-            if self.controller.selection != prev_selection || scrolled {
+            if self.apply_drag_auto_scroll(pos) || self.controller.selection != prev {
                 cx.notify();
             }
 
@@ -354,58 +244,74 @@ impl TerminalPane {
         let button = event.pressed_button.and_then(gpui_button_to_terminal);
 
         if button.is_some() || frame.modes.contains(TerminalModes::MOUSE_MOTION) {
-            let _ = self.try_report_mouse(
-                MouseAction::Motion,
-                button,
-                event.position,
-                event.modifiers,
-                &frame,
-            );
+            let _ = self.report_mouse(MouseAction::Motion, button, pos, mods, &frame);
         }
 
-        if self.update_hovered_link(event.position, event.modifiers, &frame, cx) {
+        if self.update_hovered_link(pos, mods, &frame, cx) {
             cx.notify();
         }
+    }
+
+    fn apply_drag_auto_scroll(&mut self, pos: Point<Pixels>) -> bool {
+        let ctx = {
+            let s = self.render_state.borrow();
+            s.hit_map
+                .pane_bounds
+                .map(|b| (b, s.hit_map.mode, s.last_cell.height_px))
+        };
+
+        let Some((bounds, mode, cell_h)) = ctx else {
+            return false;
+        };
+
+        let delta = match self.controller.drag_auto_scroll(
+            f32::from(pos.y),
+            f32::from(bounds.top()),
+            f32::from(bounds.bottom()),
+        ) {
+            AutoScrollDir::Up(lines) => -lines,
+            AutoScrollDir::Down(lines) => lines,
+            AutoScrollDir::None => return false,
+        };
+
+        if mode == ViewportMode::BlockList {
+            self.list_state.scroll_by(px(delta * cell_h));
+        } else {
+            self.session.scroll_delta(-(delta.round() as isize));
+        }
+
+        true
     }
 
     pub(super) fn handle_mouse_up(
         &mut self,
         event: &MouseUpEvent,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (pos, mods) = (event.position, event.modifiers);
         let frame = self.session.latest_frame();
 
-        if let Some(button) = gpui_button_to_terminal(event.button) {
-            let _ = self.try_report_mouse(
-                MouseAction::Release,
-                Some(button),
-                event.position,
-                event.modifiers,
-                &frame,
-            );
+        if let Some(btn) = gpui_button_to_terminal(event.button) {
+            let _ = self.report_mouse(MouseAction::Release, Some(btn), pos, mods, &frame);
         }
 
-        let mut should_notify = false;
+        let mut notify = false;
 
         if self.controller.drag.active {
             self.controller.finish_selection_drag();
-            if self.controller.active_block_id.is_some() {
-                should_notify = true;
-            }
+            notify |= self.controller.active_block_id.is_some();
         }
 
         if event.button == GpuiMouseButton::Left
-            && let Some(down_block) = self.pending_block_click.take()
+            && let Some(down) = self.pending_block_click.take()
             && self.controller.selection.is_none()
         {
-            let up_block = self.hovered_block_at(event.position);
-            if up_block == down_block && self.controller.toggle_active_block(up_block) {
-                should_notify = true;
-            }
+            let up = self.hovered_block_id(pos);
+            notify |= up == down && self.controller.toggle_active_block(up);
         }
 
-        if should_notify {
+        if notify {
             cx.notify();
         }
     }
@@ -413,63 +319,55 @@ impl TerminalPane {
     pub(crate) fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let frame = self.session.latest_frame();
 
-        let (mode, cell) = {
-            let state = self.render_state.borrow();
-            (state.hit_map.mode, state.last_cell)
+        let (mode, cell, (col, row)) = {
+            let s = self.render_state.borrow();
+            let hit = s
+                .hit_map
+                .hit_test_live_cell(event.position, frame.cols, frame.rows)
+                .unwrap_or((0, 0));
+            (s.hit_map.mode, s.last_cell, hit)
         };
 
-        // In BlockList mode without mouse reporting, GPUI's `List` handles smooth scrolling directly.
         if mode == ViewportMode::BlockList
             && !PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
         {
             return;
         }
 
-        let delta_lines = match event.delta {
-            ScrollDelta::Lines(delta) => delta.y * 3.0,
-            ScrollDelta::Pixels(delta) => f32::from(delta.y) / cell.height_px.max(1.0),
+        let delta = match event.delta {
+            ScrollDelta::Lines(d) => d.y * 3.0,
+            ScrollDelta::Pixels(d) => f32::from(d.y) / cell.height_px.max(1.0),
         };
 
-        let (col, row) = self
-            .render_state
-            .borrow()
-            .hit_map
-            .hit_test_live_cell(event.position, frame.cols, frame.rows)
-            .unwrap_or((0, 0));
+        let (cw, ch) = cell.cell_size_u16();
+        let mods = gpui_modifiers_to_terminal(event.modifiers);
 
-        let outcome = self.controller.route_wheel(
-            delta_lines,
+        match self.controller.route_wheel(
+            delta,
             &frame,
             col,
             row,
-            cell.width_px.round().max(1.0) as u16,
-            cell.height_px.round().max(1.0) as u16,
-            gpui_modifiers_to_terminal(event.modifiers),
+            cw,
+            ch,
+            mods,
             event.modifiers.shift,
-        );
-
-        match outcome {
-            WheelOutcome::None => {}
+        ) {
+            WheelOutcome::None => return,
             WheelOutcome::MouseReport(events) => {
                 for ev in events {
                     self.session.send_mouse(ev);
                 }
-                cx.stop_propagation();
             }
-            WheelOutcome::AltScreenArrows(bytes) => {
-                self.session.send_input(bytes);
-                cx.stop_propagation();
-            }
-            WheelOutcome::ScrollLines(lines) => {
-                self.session.scroll_delta(lines);
-                cx.stop_propagation();
-            }
+            WheelOutcome::AltScreenArrows(bytes) => self.session.send_input(bytes),
+            WheelOutcome::ScrollLines(lines) => self.session.scroll_delta(lines),
         }
+
+        cx.stop_propagation();
     }
 
     pub(super) fn handle_drop_paths(
@@ -483,7 +381,7 @@ impl TerminalPane {
         let escaped: Vec<String> = paths
             .paths()
             .iter()
-            .map(|path| escape_path_for_shell(path, shell))
+            .map(|p| escape_path_for_shell(p, shell))
             .collect();
 
         if escaped.is_empty() {
@@ -500,15 +398,15 @@ impl TerminalPane {
     }
 
     pub(super) fn send_tab_key(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let changed = self.prepare_for_input();
+
         let modifiers = if shift {
             TerminalModifiers::SHIFT
         } else {
             TerminalModifiers::empty()
         };
 
-        let changed = self.prepare_for_input();
-
-        self.session.send_key(
+        self.send_key_input(
             KeyInput {
                 key: TerminalKey::Tab,
                 action: KeyAction::Press,
@@ -518,12 +416,54 @@ impl TerminalPane {
                 unshifted_codepoint: Some('\t'),
                 composing: false,
             },
-            self.option_as_alt(cx),
+            cx,
         );
 
         if changed {
             cx.notify();
         }
+    }
+
+    fn send_keystroke(
+        &self,
+        ks: &Keystroke,
+        key: TerminalKey,
+        action: KeyAction,
+        with_text: bool,
+        cx: &App,
+    ) {
+        let modifiers = gpui_modifiers_to_terminal(ks.modifiers);
+        let text = with_text.then(|| ks.key_char.clone()).flatten();
+
+        let consumed_modifiers = if text.is_some() && modifiers.contains(TerminalModifiers::SHIFT) {
+            TerminalModifiers::SHIFT
+        } else {
+            TerminalModifiers::empty()
+        };
+
+        self.send_key_input(
+            KeyInput {
+                key,
+                action,
+                modifiers,
+                consumed_modifiers,
+                text,
+                unshifted_codepoint: unshifted_codepoint(&ks.key),
+                composing: false,
+            },
+            cx,
+        );
+    }
+
+    fn send_key_input(&self, input: KeyInput, cx: &App) {
+        let option_as_alt =
+            if cx.platform_info().os == OperatingSystem::Mac && self.config.option_as_meta {
+                OptionAsAlt::True
+            } else {
+                OptionAsAlt::False
+            };
+
+        self.session.send_key(input, option_as_alt);
     }
 
     fn prepare_for_input(&mut self) -> bool {
@@ -533,82 +473,59 @@ impl TerminalPane {
         had_selection || scrolled
     }
 
-    fn hovered_block_at(&self, position: Point<Pixels>) -> Option<u64> {
-        self.render_state
-            .borrow()
-            .hit_map
-            .hovered_block(position)
-            .and_then(|c| c.block_id)
-    }
-
-    fn try_report_mouse(
+    fn report_mouse(
         &self,
         action: MouseAction,
         button: Option<MouseButton>,
-        position: Point<Pixels>,
-        modifiers: Modifiers,
+        pos: Point<Pixels>,
+        mods: Modifiers,
         frame: &PublishedFrame,
     ) -> bool {
-        if !PaneController::should_report_mouse(frame.modes, modifiers.shift) {
+        if !PaneController::should_report_mouse(frame.modes, mods.shift) {
             return false;
         }
 
-        let state = self.render_state.borrow();
+        let s = self.render_state.borrow();
 
-        let Some((col, row)) = state
-            .hit_map
-            .hit_test_live_cell(position, frame.cols, frame.rows)
-        else {
+        let Some((col, row)) = s.hit_map.hit_test_live_cell(pos, frame.cols, frame.rows) else {
             return false;
         };
 
-        let cell = state.last_cell;
+        let (cell_width, cell_height) = s.last_cell.cell_size_u16();
 
         self.session.send_mouse(MouseEventInput {
             action,
             button,
-            modifiers: gpui_modifiers_to_terminal(modifiers),
+            modifiers: gpui_modifiers_to_terminal(mods),
             col,
             row,
             cols: frame.cols,
             rows: frame.rows,
-            cell_width: cell.width_px.round().max(1.0) as u16,
-            cell_height: cell.height_px.round().max(1.0) as u16,
+            cell_width,
+            cell_height,
         });
 
         true
     }
-
-    fn option_as_alt(&self, cx: &App) -> OptionAsAlt {
-        if cx.platform_info().os == OperatingSystem::Mac && self.config.option_as_meta {
-            OptionAsAlt::True
-        } else {
-            OptionAsAlt::False
-        }
-    }
 }
 
-/// Commit-only native IME integration:
-/// - `selected_text_range` returns `Some(0..0)` so Windows GPUI invokes `bounds_for_range`.
-/// - `bounds_for_range` returns the exact cursor cell rectangle (including `bottom_slack` /
-///   live list offset) so the OS candidate window tracks the shell cursor.
-/// - `replace_text_in_range` forwards committed text straight to the PTY.
+/// Commit-only native IME integration tracking the live shell cursor rectangle.
 impl EntityInputHandler for TerminalPane {
     fn text_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
-        _adjusted_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<String> {
         None
     }
 
     fn selected_text_range(
         &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
             range: 0..0,
@@ -616,21 +533,17 @@ impl EntityInputHandler for TerminalPane {
         })
     }
 
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         None
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
     fn replace_text_in_range(
         &mut self,
-        _range_utf16: Option<Range<usize>>,
+        _: Option<Range<usize>>,
         new_text: &str,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if new_text.is_empty() {
@@ -647,29 +560,29 @@ impl EntityInputHandler for TerminalPane {
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range_utf16: Option<Range<usize>>,
-        _new_text: &str,
-        _new_selected_range_utf16: Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) {
     }
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
-        _bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         self.cursor_ime_bounds()
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<usize> {
         None
     }

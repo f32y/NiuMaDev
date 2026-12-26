@@ -1,13 +1,9 @@
-use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
-use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
-};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::database::{RemoteHostConfigPayload, StoredWtCertPayload};
+use crate::database::{RemoteHostConfigPayload, RowCursor, StoredWtCertPayload};
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 15;
+pub const CURRENT_SCHEMA_VERSION: u32 = 16;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 pub const RECAP_STATS_BACKFILL_STATE_KEY: &str = "recap_stats_backfill_v1";
@@ -29,6 +25,13 @@ impl TableSchema {
         Ok(())
     }
 
+    fn create_if_not_exists(&self, conn: &Connection) -> Result<(), StorageError> {
+        if !has_table(conn, self.name)? {
+            self.create(conn)?;
+        }
+        Ok(())
+    }
+
     fn rebuild(
         &self,
         conn: &Connection,
@@ -45,12 +48,18 @@ impl TableSchema {
         Ok(())
     }
 
-    fn rebuild_copy_columns(&self, conn: &Connection, columns: &str) -> Result<(), StorageError> {
+    fn rebuild_sql_if_missing(
+        &self,
+        conn: &Connection,
+        guard_col: &str,
+        insert_select_sql: &str,
+    ) -> Result<(), StorageError> {
+        if has_column(conn, self.name, guard_col)? {
+            return Ok(());
+        }
+
         self.rebuild(conn, |conn, staging| {
-            conn.execute_batch(&format!(
-                "INSERT INTO {staging} ({columns}) SELECT {columns} FROM {};",
-                self.name
-            ))?;
+            conn.execute_batch(&insert_select_sql.replace("{staging}", staging))?;
             Ok(())
         })
     }
@@ -120,28 +129,55 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "bot_memory_history",
 ];
 
+const PROVIDERS_SCHEMA: TableSchema = TableSchema {
+    name: "providers",
+    body_sql: "
+      id            TEXT PRIMARY KEY,
+      sort_order    INTEGER NOT NULL DEFAULT 0,
+      payload_json  TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL",
+    indexes_sql: "",
+};
+
+const WORKSPACES_SCHEMA: TableSchema = TableSchema {
+    name: "workspaces",
+    body_sql: "
+      id                  TEXT PRIMARY KEY,
+      root_path           TEXT NOT NULL,
+      root_path_key       TEXT NOT NULL UNIQUE,
+      default_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
+      workspace_type      TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home')),
+      sort_order          INTEGER NOT NULL DEFAULT 0,
+      removed_at_ms       INTEGER,
+      payload_json        TEXT NOT NULL,
+      updated_at_ms       INTEGER NOT NULL",
+    indexes_sql: "CREATE INDEX idx_workspaces_sort
+      ON workspaces(sort_order ASC, updated_at_ms ASC);",
+};
+
+const TERMINALS_SCHEMA: TableSchema = TableSchema {
+    name: "terminals",
+    body_sql: "
+      id            TEXT PRIMARY KEY,
+      workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      chat_id       TEXT REFERENCES chats(chat_id) ON DELETE CASCADE,
+      created_at_ms INTEGER NOT NULL,
+      payload_json  TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL",
+    indexes_sql: "CREATE UNIQUE INDEX idx_terminals_chat_drawer
+      ON terminals(chat_id) WHERE chat_id IS NOT NULL;
+    CREATE INDEX idx_terminals_workspace
+      ON terminals(workspace_id, created_at_ms ASC);",
+};
+
 const CHAT_SUBAGENTS_SCHEMA: TableSchema = TableSchema {
     name: "chat_subagents",
     body_sql: "
-      chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
-      subagent_id        TEXT NOT NULL,
-      parent_subagent_id TEXT,
-      turn               INTEGER NOT NULL DEFAULT 0,
-      label              TEXT NOT NULL,
-      agent_type         TEXT,
-      model              TEXT,
-      effort             TEXT,
-      status             TEXT NOT NULL CHECK (status IN ('pending', 'running', 'idle', 'completed', 'failed', 'stopped', 'unknown')),
-      tokens             INTEGER,
-      tool_count         INTEGER,
-      started_at_ms      INTEGER NOT NULL,
-      settled_at_ms      INTEGER,
-      last_message       TEXT,
-      error              TEXT,
-      is_background      INTEGER NOT NULL DEFAULT 0 CHECK (is_background IN (0, 1)),
-      can_stop           INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
-      has_transcript     INTEGER NOT NULL DEFAULT 1 CHECK (has_transcript IN (0, 1)),
-      updated_at_ms      INTEGER NOT NULL,
+      chat_id       TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+      subagent_id   TEXT NOT NULL,
+      started_at_ms INTEGER NOT NULL,
+      payload_json  TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
       PRIMARY KEY (chat_id, subagent_id)",
     indexes_sql: "CREATE INDEX idx_chat_subagents_order
       ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);",
@@ -177,40 +213,63 @@ const REMOTE_HOST_CONFIG_SCHEMA: TableSchema = TableSchema {
 const REMOTE_PAIRED_DEVICES_SCHEMA: TableSchema = TableSchema {
     name: "remote_paired_devices",
     body_sql: "
-      device_id        TEXT PRIMARY KEY,
-      public_key_b64   TEXT NOT NULL UNIQUE,
-      name             TEXT NOT NULL,
-      platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'web', 'other')),
-      app_version      TEXT NOT NULL DEFAULT '',
-      paired_at_ms     INTEGER NOT NULL,
-      last_seen_at_ms  INTEGER NOT NULL,
-      last_hello_ms    INTEGER NOT NULL DEFAULT 0,
-      push_endpoint    TEXT,
-      push_token       TEXT,
-      push_environment TEXT CHECK (push_environment IS NULL OR push_environment IN ('sandbox', 'production')),
-      push_key_enc     BLOB,
-      push_kinds_json  TEXT NOT NULL DEFAULT '[]'",
+      device_id       TEXT PRIMARY KEY,
+      public_key_b64  TEXT NOT NULL UNIQUE,
+      paired_at_ms    INTEGER NOT NULL,
+      last_seen_at_ms INTEGER NOT NULL,
+      last_hello_ms   INTEGER NOT NULL DEFAULT 0,
+      push_key_enc    BLOB,
+      payload_json    TEXT NOT NULL",
     indexes_sql: "CREATE INDEX idx_remote_devices_last_seen
       ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);",
 };
 
-const V3_BASELINE_SCHEMA_SQL: &str = r#"
-CREATE TABLE providers (
-  id              TEXT PRIMARY KEY,
-  kind            TEXT NOT NULL CHECK (kind IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
-  name            TEXT NOT NULL,
-  icon            TEXT NOT NULL DEFAULT '',
-  accent_color    TEXT,
-  enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  is_builtin      INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
-  options_json    TEXT NOT NULL DEFAULT '{}',
-  env_json        TEXT NOT NULL DEFAULT '[]',
-  models_json     TEXT,
-  cache_ttl_json  TEXT,
-  sort_order      INTEGER NOT NULL DEFAULT 0,
-  updated_at_ms   INTEGER NOT NULL
-);
+const BOTS_SCHEMA: TableSchema = TableSchema {
+    name: "bots",
+    body_sql: "
+      id            TEXT PRIMARY KEY,
+      slug          TEXT NOT NULL UNIQUE,
+      workspace_id  TEXT NOT NULL UNIQUE REFERENCES workspaces(id) ON DELETE CASCADE,
+      provider_id   TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
+      home_chat_id  TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+      payload_json  TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL",
+    indexes_sql: "",
+};
 
+const BOT_AUTOMATIONS_SCHEMA: TableSchema = TableSchema {
+    name: "bot_automations",
+    body_sql: "
+      id             TEXT PRIMARY KEY,
+      bot_id         TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      enabled        INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      next_run_at_ms INTEGER,
+      created_at_ms  INTEGER NOT NULL,
+      payload_json   TEXT NOT NULL,
+      updated_at_ms  INTEGER NOT NULL",
+    indexes_sql: "CREATE INDEX idx_bot_automations_due
+      ON bot_automations(enabled, next_run_at_ms ASC);
+    CREATE INDEX idx_bot_automations_bot
+      ON bot_automations(bot_id, created_at_ms DESC);",
+};
+
+const BOT_AUTOMATION_RUNS_SCHEMA: TableSchema = TableSchema {
+    name: "bot_automation_runs",
+    body_sql: "
+      id            TEXT PRIMARY KEY,
+      automation_id TEXT NOT NULL REFERENCES bot_automations(id) ON DELETE CASCADE,
+      bot_id        TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      status        TEXT NOT NULL,
+      chat_id       TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+      created_at_ms INTEGER NOT NULL,
+      payload_json  TEXT NOT NULL",
+    indexes_sql: "CREATE INDEX idx_bot_automation_runs_auto
+      ON bot_automation_runs(automation_id, created_at_ms DESC);
+    CREATE INDEX idx_bot_automation_runs_bot
+      ON bot_automation_runs(bot_id, created_at_ms DESC);",
+};
+
+const V3_BASELINE_SCHEMA_SQL: &str = r#"
 CREATE TABLE provider_secrets (
   provider_id     TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
   env_name        TEXT NOT NULL,
@@ -230,27 +289,6 @@ CREATE TABLE provider_model_cache (
   models_json     TEXT NOT NULL DEFAULT '[]',
   updated_at_ms   INTEGER NOT NULL
 );
-
-CREATE TABLE workspaces (
-  id                   TEXT PRIMARY KEY,
-  name                 TEXT NOT NULL,
-  root_path            TEXT NOT NULL,
-  root_path_key        TEXT NOT NULL UNIQUE,
-  additional_dirs_json TEXT NOT NULL DEFAULT '[]',
-  trust_policy         TEXT CHECK (trust_policy IS NULL OR trust_policy IN ('pre-trust', 'agent-asks')),
-  default_provider_id  TEXT REFERENCES providers(id) ON DELETE SET NULL,
-  workspace_type       TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home')),
-  bot_id               TEXT,
-  temporary            INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1)),
-  pinned               INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
-  sort_order           INTEGER NOT NULL DEFAULT 0,
-  created_at_ms        INTEGER NOT NULL,
-  updated_at_ms        INTEGER NOT NULL,
-  removed_at_ms        INTEGER
-);
-
-CREATE INDEX idx_workspaces_sort
-  ON workspaces(pinned DESC, sort_order ASC, created_at_ms ASC);
 
 CREATE TABLE repo_script_trust (
   workspace_id         TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -433,29 +471,6 @@ CREATE INDEX idx_external_cache_external
 "#;
 
 const V12_TO_V13_BOT_TABLES_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS bots (
-  id                     TEXT PRIMARY KEY,
-  name                   TEXT NOT NULL,
-  slug                   TEXT NOT NULL UNIQUE,
-  workspace_id           TEXT NOT NULL UNIQUE REFERENCES workspaces(id) ON DELETE CASCADE,
-  provider_id            TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
-  model_override         TEXT,
-  thought_level_override TEXT,
-  permission_mode        TEXT,
-  avatar_emoji           TEXT,
-  avatar_color           TEXT,
-  home_chat_id           TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
-  first_run              INTEGER NOT NULL DEFAULT 1 CHECK (first_run IN (0, 1)),
-  paused                 INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
-  sort_order             INTEGER NOT NULL DEFAULT 0,
-  config_json            TEXT NOT NULL DEFAULT '{}',
-  created_at_ms          INTEGER NOT NULL,
-  updated_at_ms          INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_bots_sort
-  ON bots(sort_order ASC, created_at_ms ASC);
-
 CREATE TABLE IF NOT EXISTS bot_items (
   id                TEXT PRIMARY KEY,
   bot_id            TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -489,52 +504,6 @@ CREATE TABLE IF NOT EXISTS bot_item_events (
 
 CREATE INDEX IF NOT EXISTS idx_bot_item_events_item
   ON bot_item_events(item_id, id ASC);
-
-CREATE TABLE IF NOT EXISTS bot_automations (
-  id                       TEXT PRIMARY KEY,
-  bot_id                   TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  name                     TEXT NOT NULL,
-  prompt                   TEXT NOT NULL,
-  schedule_json            TEXT NOT NULL,
-  timezone                 TEXT,
-  target_mode_json         TEXT NOT NULL,
-  precheck_json            TEXT,
-  enabled                  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  once                     INTEGER NOT NULL DEFAULT 0 CHECK (once IN (0, 1)),
-  missed_run_grace_ms      INTEGER NOT NULL DEFAULT 1800000,
-  next_run_at_ms           INTEGER,
-  last_run_at_ms           INTEGER,
-  created_at_ms            INTEGER NOT NULL,
-  updated_at_ms            INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_bot_automations_due
-  ON bot_automations(enabled, next_run_at_ms ASC);
-
-CREATE INDEX IF NOT EXISTS idx_bot_automations_bot
-  ON bot_automations(bot_id, created_at_ms DESC);
-
-CREATE TABLE IF NOT EXISTS bot_automation_runs (
-  id                 TEXT PRIMARY KEY,
-  automation_id      TEXT NOT NULL REFERENCES bot_automations(id) ON DELETE CASCADE,
-  bot_id             TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  trigger_type       TEXT NOT NULL CHECK (trigger_type IN ('scheduled', 'manual', 'catch_up')),
-  status             TEXT NOT NULL,
-  scheduled_for_ms   INTEGER NOT NULL,
-  started_at_ms      INTEGER,
-  finished_at_ms     INTEGER,
-  chat_id            TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
-  precheck_json      TEXT,
-  summary_text       TEXT,
-  error_text         TEXT,
-  created_at_ms      INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_auto
-  ON bot_automation_runs(automation_id, created_at_ms DESC);
-
-CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_bot
-  ON bot_automation_runs(bot_id, created_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS bot_memory_history (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -624,40 +593,15 @@ WHEN old.search_text != new.search_text BEGIN
 END;
 "#;
 
-const V2_TO_V3_MIGRATION_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS terminals (
-  id            TEXT PRIMARY KEY,
-  workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-  chat_id       TEXT REFERENCES chats(chat_id) ON DELETE CASCADE,
-  profile_id    TEXT,
-  cwd           TEXT NOT NULL,
-  shell         TEXT NOT NULL,
-  title         TEXT NOT NULL DEFAULT '',
-  custom_title  TEXT,
-  hibernated    INTEGER NOT NULL DEFAULT 0 CHECK (hibernated IN (0, 1)),
-  drawer_open   INTEGER NOT NULL DEFAULT 0 CHECK (drawer_open IN (0, 1)),
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  CHECK (chat_id IS NOT NULL OR drawer_open = 0)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_terminals_chat_drawer
-  ON terminals(chat_id) WHERE chat_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_terminals_workspace
-  ON terminals(workspace_id, created_at_ms ASC);
-"#;
-
 const MIGRATIONS: &[MigrationStep] = &[
-    step(1, 2, true, apply_v1_to_v2_migration),
-    step(2, 3, false, |c| {
-        c.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
-        Ok(())
-    }),
+    step(1, 2, true, migrate_chat_subagents_to_v16),
+    step(2, 3, false, |c| TERMINALS_SCHEMA.create_if_not_exists(c)),
     step(3, 4, false, apply_v3_to_v4_migration),
     step(4, 5, false, |c| {
-        ensure_legacy_remote_columns(
+        ensure_legacy_columns(
             c,
+            "remote_host_config",
+            "config_json",
             &[(
                 "lan_announce",
                 "INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1))",
@@ -666,11 +610,14 @@ const MIGRATIONS: &[MigrationStep] = &[
     }),
     step(5, 6, true, apply_v5_to_v6_migration),
     step(6, 7, false, |c| {
-        ensure_column(
+        ensure_legacy_columns(
             c,
             "workspaces",
-            "temporary",
-            "INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))",
+            "payload_json",
+            &[(
+                "temporary",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))",
+            )],
         )
     }),
     step(7, 8, false, |c| {
@@ -680,7 +627,12 @@ const MIGRATIONS: &[MigrationStep] = &[
     step(8, 9, false, apply_v8_to_v9_migration),
     step(9, 10, false, apply_v9_to_v10_migration),
     step(10, 11, false, |c| {
-        ensure_legacy_remote_columns(c, &[("relay_fallback_url", "TEXT")])
+        ensure_legacy_columns(
+            c,
+            "remote_host_config",
+            "config_json",
+            &[("relay_fallback_url", "TEXT")],
+        )
     }),
     step(11, 12, false, |c| {
         ensure_column(c, "workspaces", "removed_at_ms", "INTEGER")
@@ -691,6 +643,7 @@ const MIGRATIONS: &[MigrationStep] = &[
         seed_backfill_flag(c, RECAP_STATS_BACKFILL_STATE_KEY)
     }),
     step(14, 15, true, apply_v14_to_v15_migration),
+    step(15, 16, true, apply_v15_to_v16_migration),
 ];
 
 pub fn get_schema_version(conn: &Connection) -> Result<u32, StorageError> {
@@ -744,26 +697,21 @@ fn ensure_column(
     Ok(())
 }
 
-fn ensure_columns(
+fn ensure_legacy_columns(
     conn: &Connection,
     table: &str,
+    json_column: &str,
     columns: &[(&str, &str)],
 ) -> Result<(), StorageError> {
-    for (column, definition) in columns {
-        ensure_column(conn, table, column, definition)?;
-    }
-    Ok(())
-}
-
-fn ensure_legacy_remote_columns(
-    conn: &Connection,
-    columns: &[(&str, &str)],
-) -> Result<(), StorageError> {
-    if has_column(conn, "remote_host_config", "config_json")? {
+    if has_column(conn, table, json_column)? {
         return Ok(());
     }
 
-    ensure_columns(conn, "remote_host_config", columns)
+    for (column, definition) in columns {
+        ensure_column(conn, table, column, definition)?;
+    }
+
+    Ok(())
 }
 
 fn seed_backfill_flag(conn: &Connection, state_key: &str) -> Result<(), StorageError> {
@@ -893,39 +841,35 @@ fn run_transaction(
 }
 
 fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
+    for schema in [&PROVIDERS_SCHEMA, &WORKSPACES_SCHEMA] {
+        schema.create(conn)?;
+    }
+
     for sql in [
         V3_BASELINE_SCHEMA_SQL,
-        V2_TO_V3_MIGRATION_SQL,
         V7_TO_V8_MIGRATION_SQL,
-        V12_TO_V13_BOT_TABLES_SQL,
         V13_TO_V14_RECAP_STATS_SQL,
     ] {
         conn.execute_batch(sql)?;
     }
 
     for schema in [
+        &TERMINALS_SCHEMA,
         &CHAT_SUBAGENTS_SCHEMA,
         &CHAT_BACKGROUND_TASKS_SCHEMA,
         &REMOTE_HOST_CONFIG_SCHEMA,
         &REMOTE_PAIRED_DEVICES_SCHEMA,
+        &BOTS_SCHEMA,
+        &BOT_AUTOMATIONS_SCHEMA,
+        &BOT_AUTOMATION_RUNS_SCHEMA,
     ] {
         schema.create(conn)?;
     }
 
+    conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())
-}
-
-fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
-    // Rebuild chat_subagents to drop the obsolete group_id column and add tool_count, error,
-    // and is_background while preserving any existing subagent rows and child transcripts.
-    CHAT_SUBAGENTS_SCHEMA.rebuild_copy_columns(
-        conn,
-        "chat_id, subagent_id, parent_subagent_id, turn, label, agent_type, model, effort,
-         status, tokens, started_at_ms, settled_at_ms, last_message, can_stop, has_transcript,
-         updated_at_ms",
-    )
 }
 
 fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
@@ -938,9 +882,11 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
-    // Extend remote_host_config with Web Remote settings and persisted WebTransport ECDSA certs.
-    ensure_legacy_remote_columns(
+    // Extend legacy remote_host_config with Web Remote settings and WebTransport ECDSA certs.
+    ensure_legacy_columns(
         conn,
+        "remote_host_config",
+        "config_json",
         &[
             ("lan_wss_urls_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("web_app_url", "TEXT"),
@@ -953,28 +899,27 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
         ],
     )?;
 
-    // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
-    REMOTE_PAIRED_DEVICES_SCHEMA.rebuild_copy_columns(
-        conn,
-        "device_id, public_key_b64, name, platform, app_version,
-         paired_at_ms, last_seen_at_ms, last_hello_ms,
-         push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json",
-    )
+    migrate_remote_paired_devices_to_v16(conn)
 }
 
 fn apply_v8_to_v9_migration(conn: &Connection) -> Result<(), StorageError> {
     let pinned_def = "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))";
-    ensure_column(conn, "workspaces", "pinned", pinned_def)?;
     ensure_column(conn, "chats", "pinned", pinned_def)?;
 
     conn.execute_batch(
-        "DROP INDEX IF EXISTS idx_workspaces_sort;
-         CREATE INDEX idx_workspaces_sort
-           ON workspaces(pinned DESC, sort_order ASC, created_at_ms ASC);
-         DROP INDEX IF EXISTS idx_chats_ws_lifecycle_order;
+        "DROP INDEX IF EXISTS idx_chats_ws_lifecycle_order;
          CREATE INDEX idx_chats_ws_lifecycle_order
            ON chats(workspace_id, lifecycle, pinned DESC, tab_order ASC, updated_at_ms DESC);",
     )?;
+
+    if !has_column(conn, "workspaces", "payload_json")? {
+        ensure_column(conn, "workspaces", "pinned", pinned_def)?;
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_workspaces_sort;
+             CREATE INDEX idx_workspaces_sort
+               ON workspaces(pinned DESC, sort_order ASC, created_at_ms ASC);",
+        )?;
+    }
 
     Ok(())
 }
@@ -1002,17 +947,22 @@ fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
-    ensure_columns(
+    ensure_column(
         conn,
         "workspaces",
-        &[
-            (
-                "workspace_type",
-                "TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'))",
-            ),
-            ("bot_id", "TEXT"),
-        ],
+        "workspace_type",
+        "TEXT NOT NULL DEFAULT 'standard' CHECK (workspace_type IN ('standard', 'bot_home'))",
     )?;
+
+    ensure_legacy_columns(conn, "workspaces", "payload_json", &[("bot_id", "TEXT")])?;
+
+    for schema in [
+        &BOTS_SCHEMA,
+        &BOT_AUTOMATIONS_SCHEMA,
+        &BOT_AUTOMATION_RUNS_SCHEMA,
+    ] {
+        schema.create_if_not_exists(conn)?;
+    }
 
     conn.execute_batch(V12_TO_V13_BOT_TABLES_SQL)?;
 
@@ -1020,7 +970,35 @@ fn apply_v12_to_v13_migration(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn apply_v14_to_v15_migration(conn: &Connection) -> Result<(), StorageError> {
-    migrate_background_tasks_to_v15(conn)?;
+    CHAT_BACKGROUND_TASKS_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (chat_id, task_id, started_at_ms, payload_json, updated_at_ms)
+         SELECT chat_id, task_id, MAX(started_at_ms, 0), json_object(
+           'taskId', task_id, 'groupId', group_id, 'turn', MAX(turn, 0),
+           'taskType', CASE lower(task_kind)
+             WHEN 'command' THEN 'command' WHEN 'workflow' THEN 'workflow'
+             WHEN 'monitor' THEN 'monitor' ELSE 'unknown' END,
+           'label', label, 'command', command, 'cwd', cwd,
+           'status', CASE lower(status)
+             WHEN 'pending' THEN 'pending' WHEN 'running' THEN 'running'
+             WHEN 'stopping' THEN 'stopping' WHEN 'completed' THEN 'completed'
+             WHEN 'failed' THEN 'failed' WHEN 'stopped' THEN 'stopped' ELSE 'unknown' END,
+           'startedAtMs', MAX(started_at_ms, 0),
+           'settledAtMs', iif(settled_at_ms IS NOT NULL, MAX(settled_at_ms, 0), NULL),
+           'durationMs', iif(duration_ms IS NOT NULL, MAX(duration_ms, 0), NULL),
+           'exitCode', exit_code, 'progress', progress, 'summary', summary, 'error', error,
+           'outputPreview', output_preview, 'outputFile', output_file,
+           'resourceLinks', iif(resource_links_json IS NOT NULL AND json_valid(resource_links_json)
+             AND json_array_length(resource_links_json) > 0, json(resource_links_json), NULL),
+           'parentToolCallId', NULLIF(parent_tool_call_id, ''),
+           'parentSubagentId', NULLIF(parent_subagent_id, ''),
+           'canStop', iif(can_stop != 0, json('true'), json('false')),
+           'hasOutput', iif(has_output != 0, json('true'), json('false'))
+         ), updated_at_ms
+         FROM chat_background_tasks;",
+    )?;
+
     migrate_remote_host_config_to_v15(conn)
 }
 
@@ -1031,95 +1009,6 @@ fn decode_legacy_wt_cert(
     Some(StoredWtCertPayload {
         cert_der: cert_der?,
         expires_at_ms: expires?.max(0) as u64,
-    })
-}
-
-fn migrate_background_tasks_to_v15(conn: &Connection) -> Result<(), StorageError> {
-    if has_column(conn, "chat_background_tasks", "payload_json")? {
-        return Ok(());
-    }
-
-    let mut migrated = Vec::new();
-
-    {
-        let mut stmt = conn.prepare(
-            "SELECT
-               chat_id, task_id, group_id, turn, task_kind, label, command, cwd, status,
-               exit_code, progress, summary, error, output_preview, output_file,
-               resource_links_json, parent_tool_call_id, parent_subagent_id,
-               started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
-             FROM chat_background_tasks",
-        )?;
-        let mut rows = stmt.query([])?;
-
-        while let Some(row) = rows.next()? {
-            let chat_id: String = row.get(0)?;
-            let task_id: String = row.get(1)?;
-
-            let links: Vec<BackgroundTaskResourceLink> = row
-                .get::<_, Option<String>>(15)?
-                .as_deref()
-                .and_then(|raw| serde_json::from_str(raw).ok())
-                .unwrap_or_default();
-
-            let started_at_ms = row.get::<_, i64>(18)?.max(0) as u64;
-            let updated_at_ms: i64 = row.get(23)?;
-
-            let task = BackgroundTask {
-                task_id: BackgroundTaskId::from(task_id.clone()),
-                group_id: row.get(2)?,
-                turn: row.get::<_, i64>(3)?.max(0) as u32,
-                task_type: BackgroundTaskType::parse(&row.get::<_, String>(4)?),
-                label: row.get(5)?,
-                command: row.get(6)?,
-                cwd: row.get(7)?,
-                status: BackgroundTaskStatus::parse(&row.get::<_, String>(8)?),
-                exit_code: row
-                    .get::<_, Option<i64>>(9)?
-                    .and_then(|v| i32::try_from(v).ok()),
-                progress: row.get(10)?,
-                summary: row.get(11)?,
-                error: row.get(12)?,
-                output_preview: row.get(13)?,
-                output_file: row.get(14)?,
-                resource_links: (!links.is_empty()).then_some(links),
-                parent_tool_call_id: row.get::<_, Option<String>>(16)?.map(ToolCallId::from),
-                parent_subagent_id: row.get::<_, Option<String>>(17)?.map(SubagentId::from),
-                started_at_ms,
-                settled_at_ms: row.get::<_, Option<i64>>(19)?.map(|v| v.max(0) as u64),
-                duration_ms: row.get::<_, Option<i64>>(20)?.map(|v| v.max(0) as u64),
-                can_stop: Some(row.get::<_, i64>(21)? != 0),
-                has_output: Some(row.get::<_, i64>(22)? != 0),
-                is_daemon: None,
-            };
-
-            migrated.push((
-                chat_id,
-                task_id,
-                started_at_ms as i64,
-                serde_json::to_string(&task)?,
-                updated_at_ms,
-            ));
-        }
-    }
-
-    CHAT_BACKGROUND_TASKS_SCHEMA.rebuild(conn, |conn, staging| {
-        let mut insert = conn.prepare(&format!(
-            "INSERT INTO {staging} (chat_id, task_id, started_at_ms, payload_json, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)"
-        ))?;
-
-        for (chat_id, task_id, started_at_ms, payload_json, updated_at_ms) in migrated {
-            insert.execute(params![
-                chat_id,
-                task_id,
-                started_at_ms,
-                payload_json,
-                updated_at_ms
-            ])?;
-        }
-
-        Ok(())
     })
 }
 
@@ -1137,35 +1026,48 @@ fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageErr
                     wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
                     wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
                     updated_at_ms
-             FROM remote_host_config
-             WHERE id = 1",
+             FROM remote_host_config WHERE id = 1",
         )?
         .query_row([], |row| {
-            let lan_wss_json: String = row.get(5)?;
+            let mut c = RowCursor::new(row);
+            let (enabled, device_name, lan_enabled) =
+                (c.bool_eq_one()?, c.text()?, c.bool_eq_one()?);
+            let lan_port = u16::try_from(c.next::<i64>()?).unwrap_or(47470);
+            let lan_announce = c.bool_eq_one()?;
+            let lan_wss_urls = c.string_array("remote_host_config.lan_wss_urls_json")?;
+
+            let (web_app_url, relay_url, relay_fallback_url) =
+                (c.opt_text()?, c.opt_text()?, c.opt_text()?);
+            let (relay_access_key_enc, relay_host_token_enc, device_private_key_enc) =
+                (c.next()?, c.next()?, c.next()?);
+            let device_public_key_b64 = c.text()?;
+            let (cur_der, wt_cert_current_key_enc, cur_exp) = (c.next()?, c.next()?, c.next()?);
+            let (next_der, wt_cert_next_key_enc, next_exp) = (c.next()?, c.next()?, c.next()?);
+            let updated_at_ms = c.next()?;
 
             let payload = RemoteHostConfigPayload {
-                enabled: row.get::<_, i64>(0)? == 1,
-                device_name: row.get(1)?,
-                lan_enabled: row.get::<_, i64>(2)? == 1,
-                lan_port: u16::try_from(row.get::<_, i64>(3)?).unwrap_or(47470),
-                lan_announce: row.get::<_, i64>(4)? == 1,
-                lan_wss_urls: serde_json::from_str(&lan_wss_json).unwrap_or_default(),
-                web_app_url: row.get(6)?,
-                relay_url: row.get(7)?,
-                relay_fallback_url: row.get(8)?,
-                device_public_key_b64: row.get(12)?,
-                wt_cert_current: decode_legacy_wt_cert(row.get(13)?, row.get(15)?),
-                wt_cert_next: decode_legacy_wt_cert(row.get(16)?, row.get(18)?),
+                enabled,
+                device_name,
+                lan_enabled,
+                lan_port,
+                lan_announce,
+                lan_wss_urls,
+                web_app_url,
+                relay_url,
+                relay_fallback_url,
+                device_public_key_b64,
+                wt_cert_current: decode_legacy_wt_cert(cur_der, cur_exp),
+                wt_cert_next: decode_legacy_wt_cert(next_der, next_exp),
             };
 
             Ok(MigratedRemoteHostRow {
                 config_json: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()),
-                relay_access_key_enc: row.get(9)?,
-                relay_host_token_enc: row.get(10)?,
-                device_private_key_enc: row.get(11)?,
-                wt_cert_current_key_enc: row.get(14)?,
-                wt_cert_next_key_enc: row.get(17)?,
-                updated_at_ms: row.get(19)?,
+                relay_access_key_enc,
+                relay_host_token_enc,
+                device_private_key_enc,
+                wt_cert_current_key_enc,
+                wt_cert_next_key_enc,
+                updated_at_ms,
             })
         })
         .optional()?;
@@ -1194,4 +1096,200 @@ fn migrate_remote_host_config_to_v15(conn: &Connection) -> Result<(), StorageErr
 
         Ok(())
     })
+}
+
+fn migrate_chat_subagents_to_v16(conn: &Connection) -> Result<(), StorageError> {
+    if has_column(conn, "chat_subagents", "payload_json")? {
+        return Ok(());
+    }
+
+    let (tool_expr, err_expr, bg_expr) = if has_column(conn, "chat_subagents", "tool_count")? {
+        ("tool_count", "error", "is_background")
+    } else {
+        ("NULL", "NULL", "0")
+    };
+
+    let sql = format!(
+        "INSERT INTO {{staging}} (chat_id, subagent_id, started_at_ms, payload_json, updated_at_ms)
+         SELECT chat_id, subagent_id, started_at_ms, json_object(
+           'subagentId', subagent_id, 'parentSubagentId', NULLIF(parent_subagent_id, ''),
+           'turn', MAX(turn, 0), 'label', label, 'agentType', NULLIF(agent_type, ''),
+           'model', NULLIF(model, ''), 'effort', NULLIF(effort, ''),
+           'status', CASE lower(status)
+             WHEN 'pending' THEN 'pending' WHEN 'running' THEN 'running'
+             WHEN 'idle' THEN 'idle' WHEN 'completed' THEN 'completed'
+             WHEN 'failed' THEN 'failed' WHEN 'stopped' THEN 'stopped' ELSE 'unknown' END,
+           'startedAtMs', MAX(started_at_ms, 0),
+           'settledAtMs', iif(settled_at_ms IS NOT NULL, MAX(settled_at_ms, 0), NULL),
+           'tokens', iif(tokens IS NOT NULL, MAX(tokens, 0), NULL),
+           'toolCount', iif({tool_expr} IS NOT NULL, MAX({tool_expr}, 0), NULL),
+           'lastMessage', last_message, 'error', {err_expr},
+           'isBackground', iif({bg_expr} != 0, json('true'), json('false')),
+           'canStop', iif(can_stop != 0, json('true'), json('false')),
+           'hasTranscript', iif(has_transcript != 0, json('true'), json('false'))
+         ), updated_at_ms
+         FROM chat_subagents;"
+    );
+
+    CHAT_SUBAGENTS_SCHEMA.rebuild_sql_if_missing(conn, "payload_json", &sql)
+}
+
+fn migrate_remote_paired_devices_to_v16(conn: &Connection) -> Result<(), StorageError> {
+    REMOTE_PAIRED_DEVICES_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (
+           device_id, public_key_b64, paired_at_ms, last_seen_at_ms,
+           last_hello_ms, push_key_enc, payload_json
+         )
+         SELECT device_id, public_key_b64, paired_at_ms, last_seen_at_ms,
+           last_hello_ms, push_key_enc, json_object(
+             'deviceId', device_id, 'publicKeyB64', public_key_b64, 'name', name,
+             'platform', CASE platform
+               WHEN 'ios' THEN 'ios' WHEN 'ipados' THEN 'ipados' WHEN 'macos' THEN 'macos'
+               WHEN 'windows' THEN 'windows' WHEN 'linux' THEN 'linux' WHEN 'web' THEN 'web'
+               ELSE 'other' END,
+             'appVersion', app_version, 'pairedAtMs', MAX(paired_at_ms, 0),
+             'lastSeenAtMs', MAX(last_seen_at_ms, 0), 'lastHelloMs', MAX(last_hello_ms, 0),
+             'pushEndpoint', push_endpoint, 'pushToken', push_token,
+             'pushEnvironment', CASE push_environment
+               WHEN 'sandbox' THEN 'sandbox' WHEN 'production' THEN 'production' END,
+             'pushTypes', iif(json_valid(push_kinds_json), json(push_kinds_json), json('[]'))
+           )
+         FROM remote_paired_devices;",
+    )
+}
+
+fn apply_v15_to_v16_migration(conn: &Connection) -> Result<(), StorageError> {
+    PROVIDERS_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (id, sort_order, payload_json, updated_at_ms)
+         SELECT id, sort_order, json_object(
+           'id', id, 'name', name, 'icon', icon, 'accentColor', accent_color,
+           'enabled', iif(enabled = 1, json('true'), json('false')),
+           'isBuiltin', iif(is_builtin = 1, json('true'), json('false')),
+           'driver', kind,
+           'config', iif(json_valid(options_json), json(options_json), json('{}')),
+           'env', iif(json_valid(env_json), json(env_json), json('[]')),
+           'models', iif(models_json IS NOT NULL AND json_valid(models_json), json(models_json), NULL),
+           'promptCacheTtl', iif(cache_ttl_json IS NOT NULL AND json_valid(cache_ttl_json), json(cache_ttl_json), NULL),
+           'sortOrder', MAX(sort_order, 0)
+         ), updated_at_ms
+         FROM providers;",
+    )?;
+
+    WORKSPACES_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (
+           id, root_path, root_path_key, default_provider_id, workspace_type,
+           sort_order, removed_at_ms, payload_json, updated_at_ms
+         )
+         SELECT id, root_path, root_path_key, NULLIF(default_provider_id, ''), workspace_type,
+           sort_order, removed_at_ms, json_object(
+             'id', id, 'name', name, 'rootPath', root_path,
+             'additionalDirs', iif(json_valid(additional_dirs_json), json(additional_dirs_json), json('[]')),
+             'trustPolicy', trust_policy, 'defaultProviderId', NULLIF(default_provider_id, ''),
+             'workspaceType', workspace_type, 'botId', NULLIF(bot_id, ''),
+             'temporary', iif(temporary != 0, json('true'), json('false')),
+             'pinned', iif(pinned != 0, json('true'), json('false')),
+             'createdAtMs', MAX(created_at_ms, 0), 'updatedAtMs', MAX(updated_at_ms, 0)
+           ), updated_at_ms
+         FROM workspaces;",
+    )?;
+
+    TERMINALS_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (id, workspace_id, chat_id, created_at_ms, payload_json, updated_at_ms)
+         SELECT id, workspace_id, NULLIF(chat_id, ''), created_at_ms, json_object(
+           'id', id, 'workspaceId', workspace_id,
+           'placement', iif(chat_id IS NOT NULL AND chat_id != '',
+             json_object('kind', 'chatDrawer', 'chat_id', chat_id,
+               'open', iif(drawer_open = 1, json('true'), json('false'))),
+             json_object('kind', 'workspaceTab')),
+           'profileId', NULLIF(profile_id, ''), 'cwd', cwd, 'shell', shell,
+           'title', title, 'customTitle', custom_title,
+           'hibernated', iif(hibernated = 1, json('true'), json('false')),
+           'createdAtMs', MAX(created_at_ms, 0), 'updatedAtMs', MAX(updated_at_ms, 0)
+         ), updated_at_ms
+         FROM terminals;",
+    )?;
+
+    migrate_chat_subagents_to_v16(conn)?;
+    migrate_remote_paired_devices_to_v16(conn)?;
+
+    BOTS_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (
+           id, slug, workspace_id, provider_id, home_chat_id, payload_json, updated_at_ms
+         )
+         SELECT id, slug, workspace_id, provider_id, NULLIF(home_chat_id, ''), json_object(
+           'id', id, 'name', name, 'slug', slug,
+           'workspaceId', workspace_id, 'providerId', provider_id,
+           'modelOverride', NULLIF(model_override, ''),
+           'thoughtLevelOverride', NULLIF(thought_level_override, ''),
+           'permissionMode', NULLIF(permission_mode, ''),
+           'avatarEmoji', NULLIF(avatar_emoji, ''), 'avatarColor', NULLIF(avatar_color, ''),
+           'homeChatId', NULLIF(home_chat_id, ''),
+           'firstRun', iif(first_run != 0, json('true'), json('false')),
+           'paused', iif(paused != 0, json('true'), json('false')),
+           'sortOrder', sort_order,
+           'config', iif(json_valid(config_json), json(config_json), json('{}')),
+           'createdAtMs', MAX(created_at_ms, 0), 'updatedAtMs', MAX(updated_at_ms, 0)
+         ), updated_at_ms
+         FROM bots;",
+    )?;
+
+    BOT_AUTOMATIONS_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (
+           id, bot_id, enabled, next_run_at_ms, created_at_ms, payload_json, updated_at_ms
+         )
+         SELECT id, bot_id, enabled, next_run_at_ms, created_at_ms, json_object(
+           'id', id, 'botId', bot_id, 'name', name, 'prompt', prompt,
+           'schedule', iif(json_valid(schedule_json), json(schedule_json),
+             json('{\"type\":\"cron\",\"expression\":\"\"}')),
+           'timezone', NULLIF(timezone, ''),
+           'targetMode', iif(json_valid(target_mode_json), json(target_mode_json),
+             json('{\"type\":\"newChat\"}')),
+           'precheck', iif(precheck_json IS NOT NULL AND json_valid(precheck_json), json(precheck_json), NULL),
+           'enabled', iif(enabled != 0, json('true'), json('false')),
+           'once', iif(once != 0, json('true'), json('false')),
+           'missedRunGraceMs', MAX(missed_run_grace_ms, 0),
+           'nextRunAtMs', iif(next_run_at_ms IS NOT NULL, MAX(next_run_at_ms, 0), NULL),
+           'lastRunAtMs', iif(last_run_at_ms IS NOT NULL, MAX(last_run_at_ms, 0), NULL),
+           'createdAtMs', MAX(created_at_ms, 0), 'updatedAtMs', MAX(updated_at_ms, 0)
+         ), updated_at_ms
+         FROM bot_automations;",
+    )?;
+
+    BOT_AUTOMATION_RUNS_SCHEMA.rebuild_sql_if_missing(
+        conn,
+        "payload_json",
+        "INSERT INTO {staging} (
+           id, automation_id, bot_id, status, chat_id, created_at_ms, payload_json
+         )
+         SELECT id, automation_id, bot_id, status, NULLIF(chat_id, ''), created_at_ms, json_object(
+           'id', id, 'automationId', automation_id, 'botId', bot_id,
+           'triggerType', CASE trigger_type
+             WHEN 'manual' THEN 'manual' WHEN 'catch_up' THEN 'catch_up' ELSE 'scheduled' END,
+           'status', CASE status
+             WHEN 'prechecking' THEN 'prechecking' WHEN 'skipped_precheck' THEN 'skipped_precheck'
+             WHEN 'running' THEN 'running' WHEN 'succeeded' THEN 'succeeded'
+             WHEN 'failed' THEN 'failed' WHEN 'cancelled' THEN 'cancelled'
+             WHEN 'skipped_unavailable' THEN 'skipped_unavailable' ELSE 'pending' END,
+           'scheduledForMs', MAX(scheduled_for_ms, 0),
+           'startedAtMs', iif(started_at_ms IS NOT NULL, MAX(started_at_ms, 0), NULL),
+           'finishedAtMs', iif(finished_at_ms IS NOT NULL, MAX(finished_at_ms, 0), NULL),
+           'chatId', NULLIF(chat_id, ''),
+           'precheck', iif(precheck_json IS NOT NULL AND json_valid(precheck_json), json(precheck_json), NULL),
+           'summaryText', summary_text, 'errorText', error_text,
+           'createdAtMs', MAX(created_at_ms, 0)
+         )
+         FROM bot_automation_runs;",
+    )
 }

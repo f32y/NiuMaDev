@@ -12,8 +12,8 @@ pub(super) struct FindWorkerState {
     cache: Option<SearchCache>,
     seq: u64,
     debounce_task: Option<Task<()>>,
-    reschedule_needed: bool,
-    reschedule_debounced: bool,
+    /// `Some(debounced)` when a refresh arrived while a worker search was in flight.
+    reschedule: Option<bool>,
     clear_cache_pending: bool,
 }
 
@@ -23,8 +23,7 @@ impl Default for FindWorkerState {
             cache: Some(SearchCache::default()),
             seq: 0,
             debounce_task: None,
-            reschedule_needed: false,
-            reschedule_debounced: false,
+            reschedule: None,
             clear_cache_pending: false,
         }
     }
@@ -34,7 +33,7 @@ impl FindWorkerState {
     fn cancel_pending(&mut self) {
         self.seq = self.seq.wrapping_add(1);
         self.debounce_task = None;
-        self.reschedule_needed = false;
+        self.reschedule = None;
     }
 
     pub(super) fn reset_on_clear(&mut self) {
@@ -79,7 +78,7 @@ impl TerminalPane {
         cx.notify();
     }
 
-    pub(crate) fn toggle_find_case(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_find_case(&mut self, cx: &mut Context<Self>) {
         self.controller.toggle_find_case();
         self.schedule_find_refresh(false, cx);
         cx.notify();
@@ -89,7 +88,7 @@ impl TerminalPane {
         self.step_find(true, cx);
     }
 
-    pub(crate) fn find_prev(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn find_prev(&mut self, cx: &mut Context<Self>) {
         self.step_find(false, cx);
     }
 
@@ -139,10 +138,8 @@ impl TerminalPane {
             if self.find_worker.debounce_task.is_some() {
                 return;
             }
-
             if self.find_worker.cache.is_none() {
-                self.find_worker.reschedule_needed = true;
-                self.find_worker.reschedule_debounced = true;
+                self.find_worker.reschedule = Some(true);
                 return;
             }
 
@@ -168,9 +165,9 @@ impl TerminalPane {
         if !self.controller.find.open || self.controller.find.query.is_empty() {
             return;
         }
+
         let Some(mut cache) = self.find_worker.cache.take() else {
-            self.find_worker.reschedule_needed = true;
-            self.find_worker.reschedule_debounced = false;
+            self.find_worker.reschedule = Some(false);
             return;
         };
 
@@ -205,13 +202,11 @@ impl TerminalPane {
                     this.notify_if_visible(cx);
                 }
 
-                if this.find_worker.reschedule_needed {
-                    let debounced = this.find_worker.reschedule_debounced;
-                    this.find_worker.reschedule_needed = false;
-                    this.find_worker.reschedule_debounced = false;
-                    if this.controller.find.open && !this.controller.find.query.is_empty() {
-                        this.schedule_find_refresh(debounced, cx);
-                    }
+                if let Some(debounced) = this.find_worker.reschedule.take()
+                    && this.controller.find.open
+                    && !this.controller.find.query.is_empty()
+                {
+                    this.schedule_find_refresh(debounced, cx);
                 }
             });
         })
@@ -221,7 +216,7 @@ impl TerminalPane {
     fn reveal_search_match(&mut self, matched: SearchMatch) {
         let cell_h = self.render_state.borrow().last_cell.height_px;
 
-        let scroll_to_row = |list_state: &ListState, item_ix: usize, row: usize| {
+        let scroll = |list_state: &ListState, item_ix: usize, row: usize| {
             list_state.scroll_to(ListOffset {
                 item_ix,
                 offset_in_item: px(row as f32 * cell_h),
@@ -235,18 +230,20 @@ impl TerminalPane {
                 if let Some(ix) = blocks
                     .entries()
                     .iter()
-                    .position(|entry| entry.handle.id() == block_id)
+                    .position(|e| e.handle.id() == block_id)
                 {
-                    scroll_to_row(&self.list_state, ix, row);
+                    scroll(&self.list_state, ix, row);
                 }
             }
             SearchMatchLocation::LiveViewport { row } => {
-                let frame = self.session.latest_frame();
-                let scrollback = frame.live_scrollback_rows();
+                let scrollback = self.session.latest_frame().live_scrollback_rows();
 
                 if scrollback > 0 && row < scrollback {
-                    let live_ix = self.session.block_snapshot().entries().len();
-                    scroll_to_row(&self.list_state, live_ix, row);
+                    scroll(
+                        &self.list_state,
+                        self.session.block_snapshot().entries().len(),
+                        row,
+                    );
                 } else {
                     self.list_state.scroll_to_end();
                 }

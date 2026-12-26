@@ -1,142 +1,131 @@
-use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_protocol::terminal::normalize_terminal_custom_title;
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{RowCursor, exec_cached, exec_changed, query_all, query_opt};
+use super::query_helpers::{decode_payload_row, exec_cached, exec_changed, query_all, query_opt};
 use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TerminalPlacement, TerminalRecord};
 
-const TERMINAL_SELECT_COLUMNS: &str = "id, workspace_id, chat_id, profile_id, cwd, shell,
-  title, custom_title, hibernated, drawer_open, created_at_ms, updated_at_ms";
-
-const TERMINAL_SELECT_COLUMNS_ALIASED: &str =
-    "t.id, t.workspace_id, t.chat_id, t.profile_id, t.cwd, t.shell,
-  t.title, t.custom_title, t.hibernated, t.drawer_open, t.created_at_ms, t.updated_at_ms";
-
 fn map_terminal_row(row: &Row<'_>) -> SqliteResult<TerminalRecord> {
-    let mut c = RowCursor::new(row);
-    let id: TerminalId = c.id()?;
-    let workspace_id: WorkspaceId = c.id()?;
-    let chat_id = c.opt_non_empty_text()?;
-    let profile_id: Option<TerminalProfileId> = c.opt_id()?;
-    let cwd = c.text()?;
-    let shell = c.text()?;
-    let title = c.text()?;
-    let custom_title = normalize_terminal_custom_title(c.opt_text()?.as_deref());
-    let hibernated = c.bool_eq_one()?;
-    let drawer_open = c.bool_eq_one()?;
-    let created_at_ms = c.u64_ms()?;
-    let updated_at_ms = c.u64_ms()?;
+    let mut record: TerminalRecord = decode_payload_row(row)?;
+    record.custom_title = normalize_terminal_custom_title(record.custom_title.as_deref());
 
-    let placement = match chat_id {
-        Some(chat_id) => TerminalPlacement::ChatDrawer {
-            chat_id: ChatId::from(chat_id),
-            open: drawer_open,
-        },
-        None => TerminalPlacement::WorkspaceTab,
-    };
-
-    Ok(TerminalRecord {
-        id,
-        workspace_id,
-        placement,
-        profile_id,
-        cwd,
-        shell,
-        title,
-        custom_title,
-        hibernated,
-        created_at_ms,
-        updated_at_ms,
-    })
+    Ok(record)
 }
 
 impl DbRead<'_> {
     pub fn list_terminals(&self) -> Result<Vec<TerminalRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {TERMINAL_SELECT_COLUMNS_ALIASED}
+        query_all(
+            self.raw(),
+            "SELECT t.payload_json
              FROM terminals t
              JOIN workspaces w ON w.id = t.workspace_id
              WHERE w.removed_at_ms IS NULL
-             ORDER BY t.created_at_ms ASC, t.id ASC"
-        );
-
-        query_all(self.raw(), &sql, [], map_terminal_row)
+             ORDER BY t.created_at_ms ASC, t.id ASC",
+            [],
+            map_terminal_row,
+        )
     }
 
     pub fn list_workspace_terminals(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<TerminalRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals
+        query_all(
+            self.raw(),
+            "SELECT payload_json FROM terminals
              WHERE workspace_id = ?1
-             ORDER BY created_at_ms ASC, id ASC"
-        );
-        query_all(self.raw(), &sql, [workspace_id.as_str()], map_terminal_row)
+             ORDER BY created_at_ms ASC, id ASC",
+            [workspace_id.as_str()],
+            map_terminal_row,
+        )
     }
 
     pub fn get_terminal(&self, id: &TerminalId) -> Result<Option<TerminalRecord>, StorageError> {
-        let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE id = ?1");
-        query_opt(self.raw(), &sql, [id.as_str()], map_terminal_row)
+        query_opt(
+            self.raw(),
+            "SELECT payload_json FROM terminals WHERE id = ?1",
+            [id.as_str()],
+            map_terminal_row,
+        )
     }
 
     pub fn get_chat_drawer(
         &self,
         chat_id: &ChatId,
     ) -> Result<Option<TerminalRecord>, StorageError> {
-        let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE chat_id = ?1");
-        query_opt(self.raw(), &sql, [chat_id.as_str()], map_terminal_row)
+        query_opt(
+            self.raw(),
+            "SELECT payload_json FROM terminals WHERE chat_id = ?1",
+            [chat_id.as_str()],
+            map_terminal_row,
+        )
     }
 }
 
 impl DbWrite<'_> {
     pub fn upsert_terminal(&mut self, record: &TerminalRecord) -> Result<(), StorageError> {
-        let (chat_id, drawer_open) = match &record.placement {
-            TerminalPlacement::WorkspaceTab => (None, 0i64),
-            TerminalPlacement::ChatDrawer { chat_id, open } => {
-                (Some(chat_id.as_str()), i64::from(*open))
-            }
-        };
-
-        let custom_title = normalize_terminal_custom_title(record.custom_title.as_deref());
+        let mut stored = record.clone();
+        stored.custom_title = normalize_terminal_custom_title(record.custom_title.as_deref());
+        let payload_json = serde_json::to_string(&stored)?;
 
         exec_cached(
             self.raw(),
             "INSERT INTO terminals (
-               id, workspace_id, chat_id, profile_id, cwd, shell,
-               title, custom_title, hibernated, drawer_open, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+               id, workspace_id, chat_id, created_at_ms, payload_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
                chat_id = excluded.chat_id,
-               profile_id = excluded.profile_id,
-               cwd = excluded.cwd,
-               shell = excluded.shell,
-               title = excluded.title,
-               custom_title = excluded.custom_title,
-               hibernated = excluded.hibernated,
-               drawer_open = excluded.drawer_open,
                created_at_ms = excluded.created_at_ms,
+               payload_json = excluded.payload_json,
                updated_at_ms = excluded.updated_at_ms",
             params![
-                record.id.as_str(),
-                record.workspace_id.as_str(),
-                chat_id,
-                record.profile_id.as_deref(),
-                record.cwd.as_str(),
-                record.shell.as_str(),
-                record.title.as_str(),
-                custom_title.as_deref(),
-                i64::from(record.hibernated),
-                drawer_open,
-                u64_to_i64(record.created_at_ms),
-                u64_to_i64(record.updated_at_ms),
+                stored.id.as_str(),
+                stored.workspace_id.as_str(),
+                stored.placement.chat_id().map(ChatId::as_str),
+                u64_to_i64(stored.created_at_ms),
+                payload_json,
+                u64_to_i64(stored.updated_at_ms),
             ],
         )?;
 
         Ok(())
+    }
+
+    fn mutate_terminal(
+        &mut self,
+        id: &TerminalId,
+        updated_at_ms: u64,
+        mutate: impl FnOnce(&mut TerminalRecord) -> bool,
+    ) -> Result<bool, StorageError> {
+        self.transaction(|tx| {
+            let Some(mut record) = tx.read().get_terminal(id)? else {
+                return Ok(false);
+            };
+
+            if !mutate(&mut record) {
+                return Ok(false);
+            }
+
+            record.updated_at_ms = updated_at_ms;
+            let payload_json = serde_json::to_string(&record)?;
+
+            exec_changed(
+                tx.raw(),
+                "UPDATE terminals
+                 SET chat_id = ?2, created_at_ms = ?3, payload_json = ?4, updated_at_ms = ?5
+                 WHERE id = ?1",
+                params![
+                    record.id.as_str(),
+                    record.placement.chat_id().map(ChatId::as_str),
+                    u64_to_i64(record.created_at_ms),
+                    payload_json,
+                    u64_to_i64(updated_at_ms),
+                ],
+            )
+        })
     }
 
     pub fn update_terminal_meta(
@@ -147,11 +136,12 @@ impl DbWrite<'_> {
         shell: &str,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE terminals SET title = ?2, cwd = ?3, shell = ?4, updated_at_ms = ?5 WHERE id = ?1",
-            params![id.as_str(), title, cwd, shell, u64_to_i64(updated_at_ms)],
-        )
+        self.mutate_terminal(id, updated_at_ms, |record| {
+            record.title = title.to_string();
+            record.cwd = cwd.to_string();
+            record.shell = shell.to_string();
+            true
+        })
     }
 
     pub fn rename_terminal(
@@ -162,15 +152,10 @@ impl DbWrite<'_> {
     ) -> Result<bool, StorageError> {
         let normalized = normalize_terminal_custom_title(custom_title);
 
-        exec_changed(
-            self.raw(),
-            "UPDATE terminals SET custom_title = ?2, updated_at_ms = ?3 WHERE id = ?1",
-            params![
-                id.as_str(),
-                normalized.as_deref(),
-                u64_to_i64(updated_at_ms)
-            ],
-        )
+        self.mutate_terminal(id, updated_at_ms, |record| {
+            record.custom_title = normalized;
+            true
+        })
     }
 
     pub fn set_terminal_hibernated(
@@ -179,15 +164,10 @@ impl DbWrite<'_> {
         hibernated: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE terminals SET hibernated = ?2, updated_at_ms = ?3 WHERE id = ?1",
-            params![
-                id.as_str(),
-                i64::from(hibernated),
-                u64_to_i64(updated_at_ms)
-            ],
-        )
+        self.mutate_terminal(id, updated_at_ms, |record| {
+            record.hibernated = hibernated;
+            true
+        })
     }
 
     pub fn set_terminal_drawer_open(
@@ -196,12 +176,14 @@ impl DbWrite<'_> {
         open: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE terminals SET drawer_open = ?2, updated_at_ms = ?3
-             WHERE id = ?1 AND chat_id IS NOT NULL",
-            params![id.as_str(), i64::from(open), u64_to_i64(updated_at_ms)],
-        )
+        self.mutate_terminal(id, updated_at_ms, |record| {
+            let TerminalPlacement::ChatDrawer { open: slot, .. } = &mut record.placement else {
+                return false;
+            };
+
+            *slot = open;
+            true
+        })
     }
 
     pub fn promote_drawer_to_tab(
@@ -209,13 +191,15 @@ impl DbWrite<'_> {
         id: &TerminalId,
         promoted_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE terminals
-             SET chat_id = NULL, drawer_open = 0, created_at_ms = ?2, updated_at_ms = ?2
-             WHERE id = ?1 AND chat_id IS NOT NULL",
-            params![id.as_str(), u64_to_i64(promoted_at_ms)],
-        )
+        self.mutate_terminal(id, promoted_at_ms, |record| {
+            if !matches!(record.placement, TerminalPlacement::ChatDrawer { .. }) {
+                return false;
+            }
+
+            record.placement = TerminalPlacement::WorkspaceTab;
+            record.created_at_ms = promoted_at_ms;
+            true
+        })
     }
 
     pub fn rebind_chat_drawer(
@@ -224,15 +208,30 @@ impl DbWrite<'_> {
         to_chat_id: &ChatId,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE terminals SET chat_id = ?2, updated_at_ms = ?3 WHERE chat_id = ?1",
-            params![
-                from_chat_id.as_str(),
-                to_chat_id.as_str(),
-                u64_to_i64(updated_at_ms),
-            ],
-        )
+        self.transaction(|tx| {
+            let Some(mut record) = tx.read().get_chat_drawer(from_chat_id)? else {
+                return Ok(false);
+            };
+
+            if let TerminalPlacement::ChatDrawer { chat_id, .. } = &mut record.placement {
+                *chat_id = to_chat_id.clone();
+            }
+
+            record.updated_at_ms = updated_at_ms;
+            let payload_json = serde_json::to_string(&record)?;
+
+            exec_changed(
+                tx.raw(),
+                "UPDATE terminals SET chat_id = ?2, payload_json = ?3, updated_at_ms = ?4
+                 WHERE id = ?1",
+                params![
+                    record.id.as_str(),
+                    to_chat_id.as_str(),
+                    payload_json,
+                    u64_to_i64(updated_at_ms),
+                ],
+            )
+        })
     }
 
     pub fn delete_terminal(&mut self, id: &TerminalId) -> Result<bool, StorageError> {

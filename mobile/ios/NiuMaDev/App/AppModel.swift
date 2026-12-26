@@ -366,7 +366,7 @@ final class AppModel {
 
     func reloadAllSnapshots() {
         guard let core else { return }
-        let latestHosts = core.hosts()
+        let latestHosts = Self.decodeJson([PairedHostRecordView].self, from: core.pairedHostsJson(), fallback: [])
         hosts = latestHosts
 
         for host in latestHosts {
@@ -375,7 +375,7 @@ final class AppModel {
             chatsByHost[host.hostId] = core.chats(hostId: host.hostId)
         }
 
-        feedEntries = core.feedEntries()
+        feedEntries = Self.decodeJson([FeedEntryRecord].self, from: core.feedEntriesJson(), fallback: [])
         syncPushRegistrations()
     }
 
@@ -384,12 +384,12 @@ final class AppModel {
         workspacesByHost[hostId] = core.workspaces(hostId: hostId)
         providersByHost[hostId] = core.providers(hostId: hostId)
         chatsByHost[hostId] = core.chats(hostId: hostId)
-        feedEntries = core.feedEntries()
+        feedEntries = Self.decodeJson([FeedEntryRecord].self, from: core.feedEntriesJson(), fallback: [])
     }
 
     func reloadFeed() {
         guard let core else { return }
-        feedEntries = core.feedEntries()
+        feedEntries = Self.decodeJson([FeedEntryRecord].self, from: core.feedEntriesJson(), fallback: [])
     }
 
     func refreshAll() {
@@ -405,9 +405,15 @@ final class AppModel {
             throw MobileError.Internal(message: tr("Core is not initialized."))
         }
 
-        let record = try await Task.detached(priority: .userInitiated) {
-            try core.pair(uri: uri)
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.pairJson(uri: uri)
         }.value
+
+        guard let data = json.data(using: .utf8) else {
+            throw MobileError.Internal(message: tr("Invalid pairing response."))
+        }
+
+        let record = try JSONDecoder().decode(PairedHostRecordView.self, from: data)
         reloadAllSnapshots()
 
         return record
@@ -935,6 +941,14 @@ final class AppModel {
         guard backgroundTaskId != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTaskId)
         backgroundTaskId = .invalid
+    }
+
+    private static func decodeJson<T: Decodable>(_ type: T.Type, from raw: String, fallback: T) -> T {
+        guard let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(type, from: data)
+        else { return fallback }
+
+        return decoded
     }
 
     private func networkModeRaw(_ mode: NetworkMode) -> String {

@@ -2,9 +2,10 @@
 //! tolerant JSON decoding, and incremental backfill cursor persistence (`BackfillCursor`).
 
 use nmd_base::FieldPatch;
-use rusqlite::types::{FromSql, Value as SqlValue};
+use rusqlite::types::{FromSql, Type, Value as SqlValue};
 use rusqlite::{
-    Connection, OptionalExtension, Params, Result as SqliteResult, Row, params, params_from_iter,
+    Connection, Error as SqlError, OptionalExtension, Params, Result as SqliteResult, Row, params,
+    params_from_iter,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -124,9 +125,29 @@ pub(super) fn exec_changed<P: Params>(
     Ok(exec_cached(conn, sql, params)? > 0)
 }
 
+/// Replaces `*slot` when `value` is `Some`.
+pub(super) fn apply_opt<T>(slot: &mut T, value: Option<T>) {
+    if let Some(next) = value {
+        *slot = next;
+    }
+}
+
+/// Decodes a required JSON column value into `T`, returning a `FromSqlConversionFailure` on
+/// invalid JSON.
+pub(super) fn decode_json_column<T: DeserializeOwned>(raw: &str, col: usize) -> SqliteResult<T> {
+    serde_json::from_str(raw)
+        .map_err(|err| SqlError::FromSqlConversionFailure(col, Type::Text, Box::new(err)))
+}
+
+/// Decodes column 0 (`payload_json`) directly into `T`.
+pub(super) fn decode_payload_row<T: DeserializeOwned>(row: &Row<'_>) -> SqliteResult<T> {
+    let raw: String = row.get(0)?;
+    decode_json_column(&raw, 0)
+}
+
 /// Tolerantly decodes a JSON column value, logging a structured warning and returning `None` on
 /// corruption so one malformed field never breaks reading the rest of the table.
-pub(super) fn parse_json_logged<T: DeserializeOwned>(raw: &str, context: &str) -> Option<T> {
+pub(crate) fn parse_json_logged<T: DeserializeOwned>(raw: &str, context: &str) -> Option<T> {
     match serde_json::from_str::<T>(raw) {
         Ok(value) => Some(value),
         Err(error) => {
@@ -138,64 +159,66 @@ pub(super) fn parse_json_logged<T: DeserializeOwned>(raw: &str, context: &str) -
 
 /// Sequential column reader over a `rusqlite::Row` that eliminates error-prone numeric column
 /// indices (`row.get(0)..row.get(N)`).
-pub(super) struct RowCursor<'a, 'row> {
+pub(crate) struct RowCursor<'a, 'row> {
     row: &'a Row<'row>,
     index: usize,
 }
 
 impl<'a, 'row> RowCursor<'a, 'row> {
-    pub(super) fn new(row: &'a Row<'row>) -> Self {
+    pub(crate) fn new(row: &'a Row<'row>) -> Self {
         Self { row, index: 0 }
     }
 
-    pub(super) fn next<T: FromSql>(&mut self) -> SqliteResult<T> {
+    pub(crate) fn next<T: FromSql>(&mut self) -> SqliteResult<T> {
         let value = self.row.get(self.index)?;
         self.index += 1;
         Ok(value)
     }
 
-    pub(super) fn text(&mut self) -> SqliteResult<String> {
+    pub(crate) fn text(&mut self) -> SqliteResult<String> {
         self.next()
     }
 
-    pub(super) fn opt_text(&mut self) -> SqliteResult<Option<String>> {
+    pub(crate) fn opt_text(&mut self) -> SqliteResult<Option<String>> {
         self.next()
     }
 
-    pub(super) fn opt_non_empty_text(&mut self) -> SqliteResult<Option<String>> {
+    pub(crate) fn opt_non_empty_text(&mut self) -> SqliteResult<Option<String>> {
         Ok(self.opt_text()?.filter(|value| !value.is_empty()))
     }
 
-    pub(super) fn id<T: From<String>>(&mut self) -> SqliteResult<T> {
+    pub(crate) fn id<T: From<String>>(&mut self) -> SqliteResult<T> {
         Ok(T::from(self.text()?))
     }
 
-    pub(super) fn opt_id<T: From<String>>(&mut self) -> SqliteResult<Option<T>> {
+    pub(crate) fn opt_id<T: From<String>>(&mut self) -> SqliteResult<Option<T>> {
         Ok(self.opt_non_empty_text()?.map(T::from))
     }
 
-    pub(super) fn bool_nonzero(&mut self) -> SqliteResult<bool> {
+    pub(crate) fn bool_nonzero(&mut self) -> SqliteResult<bool> {
         Ok(self.next::<i64>()? != 0)
     }
 
-    pub(super) fn bool_eq_one(&mut self) -> SqliteResult<bool> {
+    pub(crate) fn bool_eq_one(&mut self) -> SqliteResult<bool> {
         Ok(self.next::<i64>()? == 1)
     }
 
-    pub(super) fn u64_ms(&mut self) -> SqliteResult<u64> {
+    pub(crate) fn u64_ms(&mut self) -> SqliteResult<u64> {
         Ok(i64_to_u64(self.next::<i64>()?))
     }
 
-    pub(super) fn opt_u64_ms(&mut self) -> SqliteResult<Option<u64>> {
+    pub(crate) fn opt_u64_ms(&mut self) -> SqliteResult<Option<u64>> {
         Ok(self.next::<Option<i64>>()?.map(i64_to_u64))
     }
 
-    pub(super) fn u32_clamped(&mut self) -> SqliteResult<u32> {
-        Ok(self.next::<i64>()?.max(0) as u32)
+    pub(crate) fn opt_u32_clamped(&mut self) -> SqliteResult<Option<u32>> {
+        Ok(self.next::<Option<i64>>()?.map(|value| value.max(0) as u32))
     }
 
-    pub(super) fn opt_u32_clamped(&mut self) -> SqliteResult<Option<u32>> {
-        Ok(self.next::<Option<i64>>()?.map(|value| value.max(0) as u32))
+    pub(super) fn json<T: DeserializeOwned>(&mut self) -> SqliteResult<T> {
+        let col = self.index;
+        let raw = self.text()?;
+        decode_json_column(&raw, col)
     }
 
     pub(super) fn json_or_default<T: DeserializeOwned + Default>(
@@ -206,7 +229,7 @@ impl<'a, 'row> RowCursor<'a, 'row> {
         Ok(parse_json_logged(&raw, context).unwrap_or_default())
     }
 
-    pub(super) fn opt_json<T: DeserializeOwned>(
+    pub(crate) fn opt_json<T: DeserializeOwned>(
         &mut self,
         context: &str,
     ) -> SqliteResult<Option<T>> {
@@ -216,7 +239,7 @@ impl<'a, 'row> RowCursor<'a, 'row> {
             .and_then(|raw| parse_json_logged(raw, context)))
     }
 
-    pub(super) fn json_array<T: DeserializeOwned>(
+    pub(crate) fn json_array<T: DeserializeOwned>(
         &mut self,
         context: &str,
     ) -> SqliteResult<Vec<T>> {
@@ -224,7 +247,7 @@ impl<'a, 'row> RowCursor<'a, 'row> {
         Ok(parse_validated_array_json::<T>(raw.as_deref(), context))
     }
 
-    pub(super) fn string_array(&mut self, context: &str) -> SqliteResult<Vec<String>> {
+    pub(crate) fn string_array(&mut self, context: &str) -> SqliteResult<Vec<String>> {
         let raw: Option<String> = self.opt_text()?;
         Ok(parse_string_array_json(raw.as_deref(), context))
     }
@@ -334,18 +357,6 @@ impl UpdateBuilder {
             self.set_text(column, serde_json::to_string(value)?);
         }
         Ok(self)
-    }
-
-    pub(super) fn patch_json<T: Serialize>(
-        &mut self,
-        column: &'static str,
-        patch: &FieldPatch<T>,
-    ) -> Result<&mut Self, StorageError> {
-        match patch {
-            FieldPatch::Unchanged => Ok(self),
-            FieldPatch::Clear => Ok(self.set(column, SqlValue::Null)),
-            FieldPatch::Set(value) => Ok(self.set_text(column, serde_json::to_string(value)?)),
-        }
     }
 
     pub(super) fn execute_returning<T>(

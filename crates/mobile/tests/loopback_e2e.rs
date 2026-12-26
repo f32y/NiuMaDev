@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_mobile::{AppPhase, CoreObserver, HostStatus, MobileCore, StateObserver};
+use nmd_mobile::{AppPhase, CoreObserver, MobileCore, StateObserver};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
@@ -330,18 +330,20 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         }),
     )
     .unwrap();
-    let paired = core.pair(web_pairing_url).unwrap();
-    let host_id = paired.host_id.clone();
+    let paired: Value = serde_json::from_str(&core.pair_json(web_pairing_url).unwrap()).unwrap();
+    let host_id = paired["hostId"].as_str().unwrap().to_string();
 
-    assert_eq!(paired.host_name, "Loopback Studio");
+    assert_eq!(paired["hostName"], "Loopback Studio");
 
     // Wait until connected over LAN and host data synced.
     assert!(
         wait_until(Duration::from_secs(5), || {
-            core.hosts()
-                .iter()
-                .any(|h| h.host_id == host_id && h.status == HostStatus::OnlineLan)
-                && core.workspaces(host_id.clone()).len() == 2
+            let hosts: Value = serde_json::from_str(&core.paired_hosts_json()).unwrap();
+
+            hosts.as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|h| h["hostId"] == host_id && h["status"]["kind"] == "online_lan")
+            }) && core.workspaces(host_id.clone()).len() == 2
                 && core.chats(host_id.clone()).len() == 2
         }),
         "mobile core should come online and sync workspaces & chats"
@@ -529,9 +531,12 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     assert!(
         wait_until(Duration::from_secs(3), || {
-            core.hosts()
-                .iter()
-                .any(|h| h.host_id == host_id && h.status == HostStatus::Disconnected)
+            let hosts: Value = serde_json::from_str(&core.paired_hosts_json()).unwrap();
+
+            hosts.as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|h| h["hostId"] == host_id && h["status"]["kind"] == "disconnected")
+            })
         }),
         "mobile core should disconnect when backgrounded"
     );

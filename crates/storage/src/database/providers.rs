@@ -1,19 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
+use nmd_protocol::provider::DiscoveredProviderModel;
 use rusqlite::{Result as SqliteResult, Row, params};
-use serde_json::{Value, json};
-use tracing::warn;
 
 use super::query_helpers::{
-    RowCursor, exec_cached, exec_changed, query_all, query_collect, query_opt, query_opt_scalar,
+    RowCursor, exec_cached, exec_changed, parse_json_logged, query_all, query_collect, query_opt,
+    query_opt_scalar,
 };
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
-use crate::provider::{
-    PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
-};
+use crate::provider::{PromptCacheTtl, ProviderConfig, ProviderEnvVar};
 use crate::secret_cipher::{
     PROVIDER_CUSTOM_API_KEY_SECRET_NAME, ResolvedEnvVar, ResolvedProviderSecrets,
     SavedProviderSecrets, SecretCipher, SecretScope, prepare_custom_api_for_storage,
@@ -23,28 +20,6 @@ use crate::secret_cipher::{
 
 pub const GLOBAL_ENV_STATE_KEY: &str = "global_env";
 
-const PROVIDER_SELECT_COLUMNS: &str = "id, kind, name, icon, accent_color, enabled, is_builtin,
-  options_json, env_json, models_json, cache_ttl_json, sort_order";
-
-fn serialize_provider_options(options: &ProviderOptions) -> Result<String, StorageError> {
-    let tagged = serde_json::to_value(options)?;
-    let config = tagged
-        .get("config")
-        .ok_or_else(|| StorageError::InvalidInput("missing serialized provider config".into()))?;
-    Ok(serde_json::to_string(config)?)
-}
-
-fn deserialize_provider_options(
-    ty: ProviderType,
-    options_json: &str,
-) -> Result<ProviderOptions, serde_json::Error> {
-    let config: Value = serde_json::from_str(options_json)?;
-    serde_json::from_value(json!({
-        "driver": ty.as_str(),
-        "config": config,
-    }))
-}
-
 fn redact_provider(provider: &mut ProviderConfig, secrets: &BTreeMap<String, Vec<u8>>) {
     provider.env = redact_env_vars_for_client(&provider.env, secrets);
     let redacted_api = redact_custom_api_for_client(provider.options.custom_api(), secrets);
@@ -52,49 +27,14 @@ fn redact_provider(provider: &mut ProviderConfig, secrets: &BTreeMap<String, Vec
 }
 
 fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
-    let mut c = RowCursor::new(row);
-    let id = c.text()?;
-    let kind_raw = c.text()?;
-    let name = c.text()?;
-    let icon = c.text()?;
-    let accent_color = c.opt_text()?;
-    let enabled = c.bool_eq_one()?;
-    let is_builtin = c.bool_eq_one()?;
-    let options_json = c.text()?;
-    let env = c.json_array::<ProviderEnvVar>("providers.env_json")?;
-    let models = c.opt_json::<ProviderModelSettings>("providers.models_json")?;
+    let raw: String = row.get(0)?;
+    let mut provider = parse_json_logged::<ProviderConfig>(&raw, "providers.payload_json");
 
-    let prompt_cache_ttl = c
-        .opt_json::<PromptCacheTtl>("providers.cache_ttl_json")?
-        .and_then(PromptCacheTtl::normalize);
-    let sort_order = c.u32_clamped()?;
+    if let Some(config) = &mut provider {
+        config.prompt_cache_ttl = config.prompt_cache_ttl.and_then(PromptCacheTtl::normalize);
+    }
 
-    let Some(ty) = ProviderType::parse(&kind_raw) else {
-        warn!(provider_id = %id, kind = %kind_raw, "skipping provider row with unknown kind");
-        return Ok(None);
-    };
-
-    let options = match deserialize_provider_options(ty, &options_json) {
-        Ok(options) => options,
-        Err(error) => {
-            warn!(provider_id = %id, %error, "skipping provider row with invalid options_json");
-            return Ok(None);
-        }
-    };
-
-    Ok(Some(ProviderConfig {
-        id: ProviderId::from(id),
-        name,
-        icon,
-        accent_color,
-        enabled,
-        is_builtin,
-        options,
-        env,
-        models,
-        prompt_cache_ttl,
-        sort_order,
-    }))
+    Ok(provider)
 }
 
 impl DbRead<'_> {
@@ -102,11 +42,9 @@ impl DbRead<'_> {
         &self,
         provider_id: &ProviderId,
     ) -> Result<Option<ProviderConfig>, StorageError> {
-        let sql = format!("SELECT {PROVIDER_SELECT_COLUMNS} FROM providers WHERE id = ?1");
-
         Ok(query_opt(
             self.raw(),
-            &sql,
+            "SELECT payload_json FROM providers WHERE id = ?1",
             [provider_id.as_str()],
             decode_provider_row,
         )?
@@ -114,14 +52,15 @@ impl DbRead<'_> {
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, StorageError> {
-        let sql = format!(
-            "SELECT {PROVIDER_SELECT_COLUMNS} FROM providers ORDER BY sort_order ASC, id ASC"
-        );
-
-        Ok(query_all(self.raw(), &sql, [], decode_provider_row)?
-            .into_iter()
-            .flatten()
-            .collect())
+        Ok(query_all(
+            self.raw(),
+            "SELECT payload_json FROM providers ORDER BY sort_order ASC, id ASC",
+            [],
+            decode_provider_row,
+        )?
+        .into_iter()
+        .flatten()
+        .collect())
     }
 
     pub fn get_provider_model_cache(
@@ -298,53 +237,22 @@ impl DbWrite<'_> {
         provider: &ProviderConfig,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        let options_json = serialize_provider_options(&provider.options)?;
-        let env_json = serde_json::to_string(&provider.env)?;
-
-        let models_json = provider
-            .models
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-
-        let cache_ttl_json = provider
-            .prompt_cache_ttl
-            .and_then(PromptCacheTtl::normalize)
-            .map(|ttl| serde_json::to_string(&ttl))
-            .transpose()?;
+        let mut stored = provider.clone();
+        stored.prompt_cache_ttl = stored.prompt_cache_ttl.and_then(PromptCacheTtl::normalize);
+        let payload_json = serde_json::to_string(&stored)?;
 
         exec_cached(
             self.raw(),
-            "INSERT INTO providers (
-               id, kind, name, icon, accent_color, enabled, is_builtin,
-               options_json, env_json, models_json, cache_ttl_json, sort_order, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "INSERT INTO providers (id, sort_order, payload_json, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET
-               kind = excluded.kind,
-               name = excluded.name,
-               icon = excluded.icon,
-               accent_color = excluded.accent_color,
-               enabled = excluded.enabled,
-               is_builtin = excluded.is_builtin,
-               options_json = excluded.options_json,
-               env_json = excluded.env_json,
-               models_json = excluded.models_json,
-               cache_ttl_json = excluded.cache_ttl_json,
                sort_order = excluded.sort_order,
+               payload_json = excluded.payload_json,
                updated_at_ms = excluded.updated_at_ms",
             params![
-                provider.id.as_str(),
-                provider.ty().as_str(),
-                provider.name,
-                provider.icon,
-                provider.accent_color.as_deref(),
-                i64::from(provider.enabled),
-                i64::from(provider.is_builtin),
-                options_json,
-                env_json,
-                models_json.as_deref(),
-                cache_ttl_json.as_deref(),
-                i64::from(provider.sort_order),
+                stored.id.as_str(),
+                i64::from(stored.sort_order),
+                payload_json,
                 u64_to_i64(updated_at_ms),
             ],
         )?;

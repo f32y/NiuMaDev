@@ -3,6 +3,7 @@ pub use self::bots::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_H
 pub use self::recap::RecapBackfillProgress;
 pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
 
+pub(crate) use self::query_helpers::RowCursor;
 pub(crate) use self::remote::{RemoteHostConfigPayload, StoredWtCertPayload};
 
 pub(super) use nmd_base::now_ms;

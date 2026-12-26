@@ -12,7 +12,9 @@ use rusqlite::{Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 
 use super::clamp_opt_limit;
-use crate::database::query_helpers::{RowCursor, parse_json_logged, query_all, query_opt};
+use crate::database::query_helpers::{
+    RowCursor, exec_cached, parse_json_logged, query_all, query_collect, query_opt, query_scalar,
+};
 use crate::database::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 
@@ -305,28 +307,17 @@ impl DbRead<'_> {
 
     /// Returns the count of `needs_you` items grouped by `BotId`.
     pub fn count_bot_needs_you_items(&self) -> Result<HashMap<BotId, u32>, StorageError> {
-        let mut statement = self.raw().prepare_cached(
-            "SELECT bot_id, COUNT(*)
-             FROM bot_items
-             WHERE status = 'needs_you'
-             GROUP BY bot_id",
-        )?;
-
-        let rows = statement.query_map([], |row| {
-            let mut c = RowCursor::new(row);
-            let bot_id: BotId = c.id()?;
-            let count: i64 = c.next()?;
-            Ok((bot_id, u32::try_from(count).unwrap_or(u32::MAX)))
-        })?;
-
-        let mut counts = HashMap::new();
-
-        for row in rows {
-            let (bot_id, count) = row?;
-            counts.insert(bot_id, count);
-        }
-
-        Ok(counts)
+        query_collect(
+            self.raw(),
+            "SELECT bot_id, COUNT(*) FROM bot_items WHERE status = 'needs_you' GROUP BY bot_id",
+            [],
+            |row| {
+                let mut c = RowCursor::new(row);
+                let bot_id: BotId = c.id()?;
+                let count: i64 = c.next()?;
+                Ok((bot_id, u32::try_from(count).unwrap_or(u32::MAX)))
+            },
+        )
     }
 }
 
@@ -344,12 +335,11 @@ impl DbWrite<'_> {
         }
 
         self.transaction(|tx| {
-            let next_number: i64 = {
-                let mut statement = tx.raw().prepare_cached(
-                    "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items WHERE bot_id = ?1",
-                )?;
-                statement.query_row([input.bot_id.as_str()], |row| row.get(0))?
-            };
+            let next_number: i64 = query_scalar(
+                tx.raw(),
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items WHERE bot_id = ?1",
+                [input.bot_id.as_str()],
+            )?;
 
             let question_json = input
                 .question
@@ -359,16 +349,14 @@ impl DbWrite<'_> {
 
             let links_json = serde_json::to_string(&input.links)?;
 
-            {
-                let mut statement = tx.raw().prepare_cached(
-                    "INSERT INTO bot_items (
-                       id, bot_id, number, origin_chat_id, title, description, done_means,
-                       status, wait_note, question_json, links_json, version, last_activity_ms,
-                       created_at_ms, updated_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12, ?12)",
-                )?;
-
-                statement.execute(params![
+            exec_cached(
+                tx.raw(),
+                "INSERT INTO bot_items (
+                   id, bot_id, number, origin_chat_id, title, description, done_means,
+                   status, wait_note, question_json, links_json, version, last_activity_ms,
+                   created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12, ?12)",
+                params![
                     input.id.as_str(),
                     input.bot_id.as_str(),
                     next_number,
@@ -381,8 +369,8 @@ impl DbWrite<'_> {
                     question_json.as_deref(),
                     links_json,
                     u64_to_i64(input.now_ms),
-                ])?;
-            }
+                ],
+            )?;
 
             tx.insert_bot_item_event(
                 &input.id,
@@ -452,23 +440,14 @@ impl DbWrite<'_> {
 
             let links_json = serde_json::to_string(&item.links)?;
 
-            {
-                let mut statement = tx.raw().prepare_cached(
-                    "UPDATE bot_items
-                     SET title = ?1,
-                         description = ?2,
-                         done_means = ?3,
-                         status = ?4,
-                         wait_note = ?5,
-                         question_json = ?6,
-                         links_json = ?7,
-                         version = ?8,
-                         last_activity_ms = ?9,
-                         updated_at_ms = ?9
-                     WHERE id = ?10",
-                )?;
-
-                statement.execute(params![
+            exec_cached(
+                tx.raw(),
+                "UPDATE bot_items
+                 SET title = ?1, description = ?2, done_means = ?3, status = ?4,
+                     wait_note = ?5, question_json = ?6, links_json = ?7, version = ?8,
+                     last_activity_ms = ?9, updated_at_ms = ?9
+                 WHERE id = ?10",
+                params![
                     item.title,
                     item.description,
                     item.done_means,
@@ -479,8 +458,8 @@ impl DbWrite<'_> {
                     u64_to_i64(item.version),
                     u64_to_i64(item.updated_at_ms),
                     item.id.as_str(),
-                ])?;
-            }
+                ],
+            )?;
 
             for (event_type, payload) in events {
                 tx.insert_bot_item_event(&item.id, event_type, actor, &payload, now_ms)?;
@@ -537,25 +516,20 @@ impl DbWrite<'_> {
                 .map(serde_json::to_string)
                 .transpose()?;
 
-            {
-                let mut statement = tx.raw().prepare_cached(
-                    "UPDATE bot_items
-                     SET status = ?1,
-                         question_json = ?2,
-                         version = ?3,
-                         last_activity_ms = ?4,
-                         updated_at_ms = ?4
-                     WHERE id = ?5",
-                )?;
-
-                statement.execute(params![
+            exec_cached(
+                tx.raw(),
+                "UPDATE bot_items
+                 SET status = ?1, question_json = ?2, version = ?3,
+                     last_activity_ms = ?4, updated_at_ms = ?4
+                 WHERE id = ?5",
+                params![
                     item.status.as_str(),
                     question_json.as_deref(),
                     u64_to_i64(item.version),
                     u64_to_i64(now_ms),
                     item.id.as_str(),
-                ])?;
-            }
+                ],
+            )?;
 
             tx.insert_bot_item_event(
                 &item.id,
@@ -582,18 +556,19 @@ impl DbWrite<'_> {
         created_at_ms: u64,
     ) -> Result<i64, StorageError> {
         let payload_json = serde_json::to_string(payload)?;
-        let mut statement = self.raw().prepare_cached(
+
+        exec_cached(
+            self.raw(),
             "INSERT INTO bot_item_events (item_id, event_type, actor_type, payload_json, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                item_id.as_str(),
+                event_type.as_str(),
+                actor_type.as_str(),
+                payload_json,
+                u64_to_i64(created_at_ms),
+            ],
         )?;
-
-        statement.execute(params![
-            item_id.as_str(),
-            event_type.as_str(),
-            actor_type.as_str(),
-            payload_json,
-            u64_to_i64(created_at_ms),
-        ])?;
 
         Ok(self.raw().last_insert_rowid())
     }

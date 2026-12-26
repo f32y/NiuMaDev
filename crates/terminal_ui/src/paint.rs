@@ -5,15 +5,15 @@ use gpui::{
     TextAlign, TextRun, Window, fill, point, px, quad, size, transparent_black,
 };
 use nmd_terminal::{
-    BlockPlacement, CursorShape, CursorSnapshot, IncompletePlacement, SelectionRange,
-    SnapshotPlacement, SnapshotRow, UnderlineStyle, compute_run_geometry,
+    BlockPlacement, CursorShape, CursorSnapshot, IncompletePlacement, SearchMatchIndex,
+    SearchMatchLocation, SelectionRange, SnapshotPlacement, SnapshotRow, UnderlineStyle,
+    compute_run_geometry,
 };
 
-use crate::block_list::BlockChrome;
 use crate::config::{TerminalTheme, rgb_to_hsla};
 use crate::display_line::{DecorationSpan, DisplayLine, ShapedLineCache, VectorGlyph};
 use crate::graphics::{FrozenImageCache, GenerationStore, ImageGeneration, expanded_full_bounds};
-use crate::viewport::{BLOCK_ACCENT_WIDTH_PX, HoveredLink};
+use crate::viewport::{BLOCK_ACCENT_WIDTH_PX, BlockChrome, CellMetrics, HoveredLink};
 
 /// Kitty graphics z-index painting pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,552 +35,438 @@ impl KittyZLayer {
     }
 }
 
-/// Parameters required to paint one terminal row.
-pub struct RowPaintParams<'a> {
-    pub origin_x: f32,
-    pub origin_y: f32,
-    pub cell_w: f32,
-    pub cell_h: f32,
-    pub font_size: Pixels,
-    pub cols: u16,
-    pub unified_line: usize,
-    pub base_run: &'a TextRun,
-    pub theme: &'a TerminalTheme,
+/// Per-frame theme, text-run, selection, link, and search highlight state shared across surfaces.
+pub struct RowPaintStyle {
+    pub base_run: TextRun,
+    pub theme: TerminalTheme,
     pub selection: Option<SelectionRange>,
-    pub hovered_link: Option<&'a HoveredLink>,
-    pub search_matches: &'a [(u16, u16, usize)],
+    pub hovered_link: Option<HoveredLink>,
+    pub search_index: Arc<SearchMatchIndex>,
     pub active_match_index: Option<usize>,
 }
 
-/// Paints batched cell backgrounds, selection tint, and search match highlights for one row.
-pub fn paint_row_backgrounds(line: &DisplayLine, params: &RowPaintParams<'_>, window: &mut Window) {
-    let origin_x = params.origin_x;
-    let origin_y = params.origin_y;
-    let cell_w = params.cell_w;
-    let cell_h = params.cell_h;
-
-    for bg in line.backgrounds() {
-        let x = origin_x + f32::from(bg.col) * cell_w;
-        let w = f32::from(bg.width) * cell_w;
-        window.paint_quad(fill(
-            Bounds::new(point(px(x), px(origin_y)), size(px(w), px(cell_h))),
-            rgb_to_hsla(bg.color, 1.0),
-        ));
-    }
-
-    for &(start_col, end_col, match_idx) in params.search_matches {
-        if end_col <= start_col {
-            continue;
-        }
-
-        let x = origin_x + f32::from(start_col) * cell_w;
-        let w = f32::from(end_col - start_col) * cell_w;
-
-        let color = if params.active_match_index == Some(match_idx) {
-            params.theme.search_active_bg
-        } else {
-            params.theme.search_match_bg
-        };
-
-        window.paint_quad(fill(
-            Bounds::new(point(px(x), px(origin_y)), size(px(w), px(cell_h))),
-            color,
-        ));
-    }
-
-    if let Some(selection) = params.selection
-        && let Some((start_col, end_col)) =
-            selection.line_col_bounds(params.unified_line, params.cols)
-    {
-        let x = origin_x + f32::from(start_col) * cell_w;
-        let w = f32::from(end_col.saturating_sub(start_col) + 1) * cell_w;
-        window.paint_quad(fill(
-            Bounds::new(point(px(x), px(origin_y)), size(px(w), px(cell_h))),
-            params.theme.selection_bg,
-        ));
-    }
+/// Shared row-painting geometry and highlight context for both live and frozen surfaces.
+pub struct RowSurface<'a> {
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub unified_start: usize,
+    pub cell: CellMetrics,
+    pub cols: u16,
+    pub clip_bounds: Bounds<Pixels>,
+    pub style: &'a RowPaintStyle,
 }
 
-/// Paints shaped text, procedural vector box/block/powerline glyphs, SGR 58 underlines,
-/// overlines, and hovered link underlines for one row.
-pub fn paint_row_foreground(
-    line: &DisplayLine,
-    shaped_cache: &mut ShapedLineCache,
-    params: &RowPaintParams<'_>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if line.has_visible_text() {
-        let shaped = shaped_cache.shape_line(
-            line,
-            params.cell_w,
-            params.font_size,
-            params.base_run,
-            window,
-        );
+impl<'a> RowSurface<'a> {
+    fn fill_cells(&self, col: u16, count: u16, y: f32, h: f32, color: Hsla, window: &mut Window) {
+        let cw = self.cell.width_px;
 
-        let _ = shaped.paint(
-            point(px(params.origin_x), px(params.origin_y)),
-            px(params.cell_h),
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-    }
-
-    let scale = window.scale_factor().max(1.0);
-
-    for glyph in line.vector_glyphs() {
-        paint_vector_glyph(
-            *glyph,
-            params.origin_x + f32::from(glyph.col) * params.cell_w,
-            params.origin_y,
-            params.cell_w,
-            params.cell_h,
-            scale,
+        fill_rect(
+            self.origin_x + f32::from(col) * cw,
+            y,
+            f32::from(count) * cw,
+            h,
+            color,
             window,
         );
     }
 
-    for span in line.decorations() {
-        paint_decoration_span(*span, params, window);
+    /// Paints batched cell backgrounds, search highlights, and selection tint for `rows`.
+    pub fn paint_backgrounds<'r>(
+        &self,
+        rows: impl IntoIterator<Item = (usize, &'r DisplayLine)>,
+        mut location_for_row: impl FnMut(usize) -> SearchMatchLocation,
+        window: &mut Window,
+    ) {
+        let ch = self.cell.height_px;
+        let s = self.style;
+
+        for (local_row, line) in rows {
+            let y = self.origin_y + local_row as f32 * ch;
+
+            for bg in &line.backgrounds {
+                self.fill_cells(bg.col, bg.width, y, ch, rgb_to_hsla(bg.color, 1.0), window);
+            }
+
+            for &(start, end, idx) in s.search_index.matches_for(&location_for_row(local_row)) {
+                if end > start {
+                    let color = if s.active_match_index == Some(idx) {
+                        s.theme.search_active_bg
+                    } else {
+                        s.theme.search_match_bg
+                    };
+
+                    self.fill_cells(start, end - start, y, ch, color, window);
+                }
+            }
+
+            if let Some(sel) = s.selection
+                && let Some((start, end)) =
+                    sel.line_col_bounds(self.unified_start + local_row, self.cols)
+            {
+                self.fill_cells(
+                    start,
+                    end.saturating_sub(start) + 1,
+                    y,
+                    ch,
+                    s.theme.selection_bg,
+                    window,
+                );
+            }
+        }
     }
 
-    if let Some(hovered) = params.hovered_link {
-        let underline_y = params.origin_y + (params.cell_h - 1.5).max(1.0);
+    /// Paints shaped text, procedural vector glyphs, SGR decorations, and hovered link underlines.
+    pub fn paint_foregrounds<'r>(
+        &self,
+        rows: impl IntoIterator<Item = (usize, &'r DisplayLine)>,
+        shaped_cache: &mut ShapedLineCache,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (cw, ch) = (self.cell.width_px, self.cell.height_px);
+        let font_size = px(self.cell.font_size_px);
+        let scale = window.scale_factor().max(1.0);
+        let s = self.style;
 
-        for &(seg_line, start_col, col_count) in &hovered.segments {
-            if seg_line != params.unified_line || col_count == 0 {
+        for (local_row, line) in rows {
+            let y = self.origin_y + local_row as f32 * ch;
+
+            if line.has_visible_text {
+                let shaped = shaped_cache.shape_line(line, cw, font_size, &s.base_run, window);
+
+                let _ = shaped.paint(
+                    point(px(self.origin_x), px(y)),
+                    px(ch),
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+
+            for glyph in &line.vector_glyphs {
+                let gx = self.origin_x + f32::from(glyph.col) * cw;
+                paint_vector_glyph(*glyph, [gx, y, cw, ch], scale, window);
+            }
+
+            for span in &line.decorations {
+                paint_decoration_span(*span, [self.origin_x, y, cw, ch], window);
+            }
+
+            if let Some(hovered) = &s.hovered_link {
+                let target_line = self.unified_start + local_row;
+                let uy = y + (ch - 1.5).max(1.0);
+
+                for &(seg_line, col, count) in &hovered.segments {
+                    if seg_line == target_line && count > 0 {
+                        self.fill_cells(col, count, uy, 1.0, s.theme.link_color, window);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Paints the static cursor (block/bar/underline when focused, 1px outline when unfocused).
+    pub fn paint_cursor(
+        &self,
+        cursor: &CursorSnapshot,
+        origin_y: f32,
+        color: Hsla,
+        focused: bool,
+        cell_occupied: bool,
+        window: &mut Window,
+    ) {
+        if !cursor.visible || !cursor.in_viewport {
+            return;
+        }
+
+        let (cw, ch) = (self.cell.width_px, self.cell.height_px);
+        let x = self.origin_x + f32::from(cursor.col) * cw;
+        let y = origin_y + f32::from(cursor.row) * ch;
+
+        if !focused {
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(point(px(x), px(y)), size(px(cw), px(ch))),
+                corner_radii: Corners::default(),
+                background: transparent_black().into(),
+                border_widths: Edges::all(px(1.0)),
+                border_color: color,
+                border_style: Default::default(),
+            });
+
+            return;
+        }
+
+        match cursor.shape {
+            CursorShape::Block if !cell_occupied => fill_rect(x, y, cw, ch, color, window),
+            CursorShape::Bar => fill_rect(x, y, 2.0, ch, color, window),
+            CursorShape::Underline => fill_rect(x, y + (ch - 2.0).max(0.0), cw, 2.0, color, window),
+            CursorShape::Block | CursorShape::Hidden => {}
+        }
+    }
+
+    /// Paints non-virtual Kitty graphics placements for one z-layer, clipped to `clip_bounds`.
+    pub fn paint_live_kitty_layer(
+        &self,
+        placements: &[SnapshotPlacement],
+        layer: KittyZLayer,
+        generations: &GenerationStore,
+        origin_y: f32,
+        window: &mut Window,
+    ) {
+        if placements.is_empty()
+            || !generations.has_live_images()
+            || !placements
+                .iter()
+                .any(|p| !p.is_virtual && layer.matches(p.z))
+        {
+            return;
+        }
+
+        let (cw, ch) = (self.cell.width_px, self.cell.height_px);
+
+        window.with_content_mask(Some(ContentMask::new(self.clip_bounds)), |window| {
+            for p in placements {
+                if p.is_virtual || !layer.matches(p.z) {
+                    continue;
+                }
+                let Some(img) = generations.get(p.image_id) else {
+                    continue;
+                };
+
+                let dest = [
+                    self.origin_x + p.viewport_col as f32 * cw + p.cell_x_offset as f32,
+                    origin_y + p.viewport_row as f32 * ch + p.cell_y_offset as f32,
+                    nonzero_or(p.pixel_width, p.grid_cols.max(1) as f32 * cw),
+                    nonzero_or(p.pixel_height, p.grid_rows.max(1) as f32 * ch),
+                ];
+
+                paint_source_cropped_generation(
+                    &img,
+                    dest,
+                    [p.source_x, p.source_y, p.source_width, p.source_height],
+                    window,
+                );
+            }
+        });
+    }
+
+    /// Decodes and paints `U+10EEEE` Kitty Unicode virtual placement runs across `rows`.
+    pub fn paint_virtual_placeholders<'r>(
+        &self,
+        rows: impl IntoIterator<Item = (usize, &'r SnapshotRow)>,
+        placements: &[SnapshotPlacement],
+        generations: &GenerationStore,
+        window: &mut Window,
+    ) {
+        if placements.is_empty() || !generations.has_live_images() {
+            return;
+        }
+
+        let mut runs: Vec<(usize, usize, IncompletePlacement)> = Vec::new();
+
+        for (screen_line, row) in rows {
+            if !row.meta.virtual_placeholder {
                 continue;
             }
 
-            let x = params.origin_x + f32::from(start_col) * params.cell_w;
-            let w = f32::from(col_count) * params.cell_w;
-            window.paint_quad(fill(
-                Bounds::new(point(px(x), px(underline_y)), size(px(w), px(1.0))),
-                params.theme.link_color,
-            ));
+            let row_start = runs.len();
+
+            for cell in &row.cells {
+                let Some(piece) = IncompletePlacement::from_cell(
+                    cell.style.fg,
+                    cell.style.underline_color,
+                    cell.text.as_str(),
+                ) else {
+                    continue;
+                };
+
+                if let Some((_, start_col, prev)) = runs[row_start..].last_mut()
+                    && *start_col + prev.width as usize == cell.col as usize
+                    && prev.can_append(&piece)
+                {
+                    prev.append();
+                } else {
+                    runs.push((screen_line, cell.col as usize, piece));
+                }
+            }
         }
+
+        if runs.is_empty() {
+            return;
+        }
+
+        window.with_content_mask(Some(ContentMask::new(self.clip_bounds)), |window| {
+            for (line, start_col, incomplete) in runs {
+                let run = incomplete.complete();
+
+                let Some(p) = placements.iter().find(|i| {
+                    i.is_virtual
+                        && i.image_id == run.image_id
+                        && (run.placement_id == 0 || i.placement_id == run.placement_id)
+                }) else {
+                    continue;
+                };
+                let Some(img) = generations.get(run.image_id) else {
+                    continue;
+                };
+                let Some(g) = compute_run_geometry(
+                    &run,
+                    p.grid_cols.max(1),
+                    p.grid_rows.max(1),
+                    img.width(),
+                    img.height(),
+                    self.cell.width_px,
+                    self.cell.height_px,
+                    self.origin_x,
+                    self.origin_y,
+                    line,
+                    start_col,
+                ) else {
+                    continue;
+                };
+
+                paint_cropped_generation(
+                    &img,
+                    [g.x, g.y, g.width, g.height],
+                    g.source_rect,
+                    window,
+                );
+            }
+        });
+    }
+
+    /// Paints cached Kitty graphics inside a frozen command block for the visible slice.
+    pub fn paint_frozen_images(
+        &self,
+        block_id: u64,
+        placements: &[BlockPlacement],
+        frozen_cache: &mut FrozenImageCache,
+        missing_ids: &mut Vec<u32>,
+        window: &mut Window,
+    ) {
+        if placements.is_empty() {
+            return;
+        }
+
+        let (cw, ch) = (self.cell.width_px, self.cell.height_px);
+        let (vp_top, vp_bottom) = (
+            f32::from(self.clip_bounds.top()),
+            f32::from(self.clip_bounds.bottom()),
+        );
+
+        window.with_content_mask(Some(ContentMask::new(self.clip_bounds)), |window| {
+            for p in placements {
+                let dest_y = self.origin_y + p.screen_row as f32 * ch;
+                let dest_h = p.grid_rows.max(1) as f32 * ch;
+
+                if dest_y + dest_h <= vp_top || dest_y >= vp_bottom {
+                    continue;
+                }
+                let Some(img) = frozen_cache.get(block_id, p.image_id) else {
+                    if !missing_ids.contains(&p.image_id) {
+                        missing_ids.push(p.image_id);
+                    }
+                    continue;
+                };
+
+                let dest = [
+                    self.origin_x + p.screen_col as f32 * cw,
+                    dest_y,
+                    p.grid_cols.max(1) as f32 * cw,
+                    dest_h,
+                ];
+
+                paint_source_cropped_generation(
+                    &img,
+                    dest,
+                    [p.source_x, p.source_y, p.source_width, p.source_height],
+                    window,
+                );
+            }
+        });
     }
 }
 
-fn paint_decoration_span(span: DecorationSpan, params: &RowPaintParams<'_>, window: &mut Window) {
-    let x = params.origin_x + f32::from(span.start_col) * params.cell_w;
-    let w = f32::from(span.end_col.saturating_sub(span.start_col)) * params.cell_w;
+fn nonzero_or(value: u32, fallback: f32) -> f32 {
+    if value > 0 { value as f32 } else { fallback }
+}
+
+fn paint_decoration_span(span: DecorationSpan, [ox, oy, cw, ch]: [f32; 4], window: &mut Window) {
+    let x = ox + f32::from(span.start_col) * cw;
+    let w = f32::from(span.end_col.saturating_sub(span.start_col)) * cw;
 
     if w <= 0.0 {
         return;
     }
 
     let u_color = rgb_to_hsla(span.underline_color, 1.0);
-    let base_y = params.origin_y + (params.cell_h - 2.0).max(1.0);
+    let base_y = oy + (ch - 2.0).max(1.0);
 
     match span.underline {
-        UnderlineStyle::None => {}
-        UnderlineStyle::Single => {
-            // Standard single underlines with default fg are handled by GPUI text runs,
-            // while custom SGR 58 colored single underlines paint directly here.
-            window.paint_quad(fill(
-                Bounds::new(point(px(x), px(base_y)), size(px(w), px(1.0))),
-                u_color,
-            ));
-        }
         UnderlineStyle::Double => {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(px(x), px((base_y - 1.5).max(params.origin_y))),
-                    size(px(w), px(1.0)),
-                ),
-                u_color,
-            ));
-
-            window.paint_quad(fill(
-                Bounds::new(point(px(x), px(base_y + 0.5)), size(px(w), px(1.0))),
-                u_color,
-            ));
-        }
-        UnderlineStyle::Curly => {
-            paint_curly_underline(x, base_y, w, u_color, window);
+            fill_rect(x, (base_y - 1.5).max(oy), w, 1.0, u_color, window);
+            fill_rect(x, base_y + 0.5, w, 1.0, u_color, window);
         }
         UnderlineStyle::Dotted => {
             let mut cursor = x;
 
             while cursor < x + w {
-                let seg_w = (x + w - cursor).min(1.5);
-                window.paint_quad(fill(
-                    Bounds::new(point(px(cursor), px(base_y)), size(px(seg_w), px(1.0))),
+                fill_rect(
+                    cursor,
+                    base_y,
+                    (x + w - cursor).min(1.5),
+                    1.0,
                     u_color,
-                ));
+                    window,
+                );
+
                 cursor += 3.0;
             }
         }
-        UnderlineStyle::Dashed => {
-            let mut cursor = x;
-
-            while cursor < x + w {
-                let seg_w = (x + w - cursor).min(4.0);
-                window.paint_quad(fill(
-                    Bounds::new(point(px(cursor), px(base_y)), size(px(seg_w), px(1.0))),
-                    u_color,
-                ));
-                cursor += 6.5;
-            }
-        }
+        _ => {}
     }
 
     if span.overline {
-        window.paint_quad(fill(
-            Bounds::new(point(px(x), px(params.origin_y)), size(px(w), px(1.0))),
-            rgb_to_hsla(span.overline_color, 1.0),
-        ));
+        fill_rect(x, oy, w, 1.0, rgb_to_hsla(span.overline_color, 1.0), window);
     }
-}
-
-fn paint_curly_underline(x: f32, y: f32, width: f32, color: Hsla, window: &mut Window) {
-    let mut builder = PathBuilder::stroke(px(1.1));
-    let half_wave = 3.0f32;
-    let amp = 1.25f32;
-    let mut cur_x = x;
-    let mut up = true;
-    builder.move_to(point(px(cur_x), px(y)));
-
-    while cur_x < x + width {
-        let next_x = (cur_x + half_wave).min(x + width);
-        let mid_x = (cur_x + next_x) * 0.5;
-        let ctrl_y = if up { y - amp } else { y + amp };
-        builder.curve_to(point(px(next_x), px(y)), point(px(mid_x), px(ctrl_y)));
-        cur_x = next_x;
-        up = !up;
-    }
-
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
-}
-
-/// Paints the static non-blinking cursor (block fill/bar/underline when focused,
-/// crisp 1px hollow outline when unfocused).
-#[allow(clippy::too_many_arguments)]
-pub fn paint_cursor(
-    cursor: &CursorSnapshot,
-    origin_x: f32,
-    origin_y: f32,
-    cell_w: f32,
-    cell_h: f32,
-    cursor_color: Hsla,
-    focused: bool,
-    cell_occupied_in_row: bool,
-    window: &mut Window,
-) {
-    if !cursor.visible || !cursor.in_viewport {
-        return;
-    }
-
-    let x = origin_x + f32::from(cursor.col) * cell_w;
-    let y = origin_y + f32::from(cursor.row) * cell_h;
-
-    if !focused {
-        window.paint_quad(PaintQuad {
-            bounds: Bounds::new(point(px(x), px(y)), size(px(cell_w), px(cell_h))),
-            corner_radii: Corners::default(),
-            background: transparent_black().into(),
-            border_widths: Edges::all(px(1.0)),
-            border_color: cursor_color,
-            border_style: Default::default(),
-        });
-
-        return;
-    }
-
-    match cursor.shape {
-        CursorShape::Block => {
-            // Occupied cells already painted the inverted cursor background in `build_display_line`.
-            if !cell_occupied_in_row {
-                window.paint_quad(fill(
-                    Bounds::new(point(px(x), px(y)), size(px(cell_w), px(cell_h))),
-                    cursor_color,
-                ));
-            }
-        }
-        CursorShape::Bar => {
-            window.paint_quad(fill(
-                Bounds::new(point(px(x), px(y)), size(px(2.0), px(cell_h))),
-                cursor_color,
-            ));
-        }
-        CursorShape::Underline => {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(px(x), px(y + (cell_h - 2.0).max(0.0))),
-                    size(px(cell_w), px(2.0)),
-                ),
-                cursor_color,
-            ));
-        }
-        CursorShape::Hidden => {}
-    }
-}
-
-/// Paints non-virtual Kitty graphics placements for one z-layer, clipped to `viewport_bounds`.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_live_kitty_layer(
-    placements: &[SnapshotPlacement],
-    layer: KittyZLayer,
-    generations: &GenerationStore,
-    origin_x: f32,
-    origin_y: f32,
-    cell_w: f32,
-    cell_h: f32,
-    viewport_bounds: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    if placements.is_empty()
-        || !generations.has_live_images()
-        || !placements
-            .iter()
-            .any(|placement| !placement.is_virtual && layer.matches(placement.z))
-    {
-        return;
-    }
-
-    let mask = ContentMask::new(viewport_bounds);
-
-    window.with_content_mask(Some(mask), |window| {
-        for placement in placements {
-            if placement.is_virtual || !layer.matches(placement.z) {
-                continue;
-            }
-            let Some(generation) = generations.get(placement.image_id) else {
-                continue;
-            };
-
-            let dest_w = if placement.pixel_width > 0 {
-                placement.pixel_width as f32
-            } else {
-                placement.grid_cols.max(1) as f32 * cell_w
-            };
-
-            let dest_h = if placement.pixel_height > 0 {
-                placement.pixel_height as f32
-            } else {
-                placement.grid_rows.max(1) as f32 * cell_h
-            };
-
-            let dest_x =
-                origin_x + placement.viewport_col as f32 * cell_w + placement.cell_x_offset as f32;
-            let dest_y =
-                origin_y + placement.viewport_row as f32 * cell_h + placement.cell_y_offset as f32;
-
-            paint_source_cropped_generation(
-                &generation,
-                [dest_x, dest_y, dest_w, dest_h],
-                placement.source_x,
-                placement.source_y,
-                placement.source_width,
-                placement.source_height,
-                window,
-            );
-        }
-    });
 }
 
 fn paint_source_cropped_generation(
-    generation: &ImageGeneration,
-    dest_rect: [f32; 4],
-    source_x: u32,
-    source_y: u32,
-    source_width: u32,
-    source_height: u32,
+    img: &ImageGeneration,
+    dest: [f32; 4],
+    [sx, sy, sw, sh]: [u32; 4],
     window: &mut Window,
 ) {
-    let img_w = generation.width().max(1) as f32;
-    let img_h = generation.height().max(1) as f32;
-
-    let src_w = if source_width > 0 {
-        source_width as f32
-    } else {
-        img_w
-    };
-
-    let src_h = if source_height > 0 {
-        source_height as f32
-    } else {
-        img_h
-    };
-
-    let u0 = (source_x as f32 / img_w).clamp(0.0, 1.0);
-    let v0 = (source_y as f32 / img_h).clamp(0.0, 1.0);
-    let u1 = ((source_x as f32 + src_w) / img_w).clamp(u0, 1.0);
-    let v1 = ((source_y as f32 + src_h) / img_h).clamp(v0, 1.0);
-    paint_cropped_generation(generation, dest_rect, [u0, v0, u1, v1], window);
+    let (iw, ih) = (img.width().max(1) as f32, img.height().max(1) as f32);
+    let u0 = (sx as f32 / iw).clamp(0.0, 1.0);
+    let v0 = (sy as f32 / ih).clamp(0.0, 1.0);
+    let u1 = ((sx as f32 + nonzero_or(sw, iw)) / iw).clamp(u0, 1.0);
+    let v1 = ((sy as f32 + nonzero_or(sh, ih)) / ih).clamp(v0, 1.0);
+    paint_cropped_generation(img, dest, [u0, v0, u1, v1], window);
 }
 
 fn paint_cropped_generation(
-    generation: &ImageGeneration,
-    dest_rect: [f32; 4],
-    uv_rect: [f32; 4],
+    img: &ImageGeneration,
+    dest: [f32; 4],
+    uv: [f32; 4],
     window: &mut Window,
 ) {
-    let Some([fx, fy, fw, fh]) = expanded_full_bounds(dest_rect, uv_rect) else {
+    let Some([fx, fy, fw, fh]) = expanded_full_bounds(dest, uv) else {
         return;
     };
 
-    let [dest_x, dest_y, dest_w, dest_h] = dest_rect;
-
-    let clip_bounds = Bounds::new(point(px(dest_x), px(dest_y)), size(px(dest_w), px(dest_h)));
-    let full_bounds = Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh)));
-    generation.mark_uploaded();
+    let [dx, dy, dw, dh] = dest;
+    img.mark_uploaded();
 
     let _ = window.paint_image(
-        clip_bounds,
-        full_bounds,
+        Bounds::new(point(px(dx), px(dy)), size(px(dw), px(dh))),
+        Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh))),
         Corners::default(),
-        Arc::clone(generation.image()),
+        Arc::clone(img.image()),
         0,
         false,
     );
-}
-
-/// Decodes and paints `U+10EEEE` Kitty Unicode virtual placement runs on `row`.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_virtual_placeholders_for_row(
-    row: &SnapshotRow,
-    placements: &[SnapshotPlacement],
-    generations: &GenerationStore,
-    origin_x: f32,
-    origin_y: f32,
-    cell_w: f32,
-    cell_h: f32,
-    screen_line: usize,
-    viewport_bounds: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    if !row.meta.virtual_placeholder || placements.is_empty() || !generations.has_live_images() {
-        return;
-    }
-
-    let mut runs: Vec<(usize, IncompletePlacement)> = Vec::new();
-
-    for cell in &row.cells {
-        let Some(piece) = IncompletePlacement::from_cell(
-            cell.style.fg,
-            cell.style.underline_color,
-            cell.text.as_str(),
-        ) else {
-            continue;
-        };
-
-        if let Some((start_col, prev)) = runs.last_mut()
-            && *start_col + prev.width as usize == cell.col as usize
-            && prev.can_append(&piece)
-        {
-            prev.append();
-        } else {
-            runs.push((cell.col as usize, piece));
-        }
-    }
-
-    if runs.is_empty() {
-        return;
-    }
-
-    let mask = ContentMask::new(viewport_bounds);
-
-    window.with_content_mask(Some(mask), |window| {
-        for (start_col, incomplete) in runs {
-            let run = incomplete.complete();
-
-            let Some(placement) = placements.iter().find(|item| {
-                item.is_virtual
-                    && item.image_id == run.image_id
-                    && (run.placement_id == 0 || item.placement_id == run.placement_id)
-            }) else {
-                continue;
-            };
-            let Some(generation) = generations.get(run.image_id) else {
-                continue;
-            };
-            let Some(geom) = compute_run_geometry(
-                &run,
-                placement.grid_cols.max(1),
-                placement.grid_rows.max(1),
-                generation.width(),
-                generation.height(),
-                cell_w,
-                cell_h,
-                origin_x,
-                origin_y,
-                screen_line,
-                start_col,
-            ) else {
-                continue;
-            };
-
-            paint_cropped_generation(
-                &generation,
-                [geom.x, geom.y, geom.width, geom.height],
-                geom.source_rect,
-                window,
-            );
-        }
-    });
-}
-
-/// Paints cached Kitty graphics stored inside a frozen command block for the visible row slice,
-/// recording any visible cache misses in `missing_image_ids` without blocking the paint pass.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_frozen_block_images(
-    block_id: u64,
-    placements: &[BlockPlacement],
-    frozen_cache: &mut FrozenImageCache,
-    missing_image_ids: &mut Vec<u32>,
-    origin_x: f32,
-    block_content_top: f32,
-    cell_w: f32,
-    cell_h: f32,
-    viewport_bounds: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    if placements.is_empty() {
-        return;
-    }
-
-    let vp_top = f32::from(viewport_bounds.top());
-    let vp_bottom = f32::from(viewport_bounds.bottom());
-
-    let mask = ContentMask::new(viewport_bounds);
-
-    window.with_content_mask(Some(mask), |window| {
-        for placement in placements {
-            let dest_y = block_content_top + placement.screen_row as f32 * cell_h;
-            let dest_h = placement.grid_rows.max(1) as f32 * cell_h;
-
-            // Cull offscreen frozen images before touching the texture cache or scheduling decode.
-            if dest_y + dest_h <= vp_top || dest_y >= vp_bottom {
-                continue;
-            }
-            let Some(generation) = frozen_cache.get(block_id, placement.image_id) else {
-                if !missing_image_ids.contains(&placement.image_id) {
-                    missing_image_ids.push(placement.image_id);
-                }
-                continue;
-            };
-
-            let dest_x = origin_x + placement.screen_col as f32 * cell_w;
-            let dest_w = placement.grid_cols.max(1) as f32 * cell_w;
-
-            paint_source_cropped_generation(
-                &generation,
-                [dest_x, dest_y, dest_w, dest_h],
-                placement.source_x,
-                placement.source_y,
-                placement.source_width,
-                placement.source_height,
-                window,
-            );
-        }
-    });
 }
 
 /// Paints full-width 1px horizontal separators between command blocks before list items paint.
@@ -590,28 +476,23 @@ pub fn paint_block_separators(
     theme: &TerminalTheme,
     window: &mut Window,
 ) {
-    let left = pane_bounds.left();
-    let width = pane_bounds.size.width;
-
-    let top_bound = f32::from(pane_bounds.top());
-    let bottom_bound = f32::from(pane_bounds.bottom());
+    let (left, width) = (
+        f32::from(pane_bounds.left()),
+        f32::from(pane_bounds.size.width),
+    );
+    let (top, bottom) = (
+        f32::from(pane_bounds.top()),
+        f32::from(pane_bounds.bottom()),
+    );
 
     for chrome in chrome_list {
-        if chrome.item_ix == 0 {
-            continue;
-        }
-
-        if chrome.top >= top_bound && chrome.top <= bottom_bound {
-            window.paint_quad(fill(
-                Bounds::new(point(left, px(chrome.top)), size(width, px(1.0))),
-                theme.block_separator,
-            ));
+        if chrome.item_ix > 0 && chrome.top >= top && chrome.top <= bottom {
+            fill_rect(left, chrome.top, width, 1.0, theme.block_separator, window);
         }
     }
 }
 
-/// Paints full-width left 4px status accent bars and top-right command summary headers
-/// outside the list item mask so chrome stays anchored to the pane edges.
+/// Paints left 4px status accent bars and top-right command summary headers outside the list mask.
 pub fn paint_block_chrome_foreground(
     chrome_list: &[BlockChrome],
     pane_bounds: Bounds<Pixels>,
@@ -621,50 +502,43 @@ pub fn paint_block_chrome_foreground(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mask = ContentMask::new(pane_bounds);
+    let (left, right) = (
+        f32::from(pane_bounds.left()),
+        f32::from(pane_bounds.right()),
+    );
+    let (top, bottom) = (
+        f32::from(pane_bounds.top()),
+        f32::from(pane_bounds.bottom()),
+    );
 
-    let pane_left = f32::from(pane_bounds.left());
-    let pane_right = f32::from(pane_bounds.right());
-    let pane_top = f32::from(pane_bounds.top());
-    let pane_bottom = f32::from(pane_bounds.bottom());
-
-    window.with_content_mask(Some(mask), |window| {
+    window.with_content_mask(Some(ContentMask::new(pane_bounds)), |window| {
         for chrome in chrome_list {
-            let clamped_top = chrome.top.max(pane_top);
-            let clamped_bottom = chrome.bottom.min(pane_bottom);
+            let (c_top, c_bottom) = (chrome.top.max(top), chrome.bottom.min(bottom));
 
-            if clamped_bottom <= clamped_top {
+            if c_bottom <= c_top {
                 continue;
             }
 
-            // 4px left status accent bar.
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(pane_bounds.left(), px(clamped_top + 2.0)),
-                    size(
-                        px(BLOCK_ACCENT_WIDTH_PX),
-                        px((clamped_bottom - clamped_top - 4.0).max(2.0)),
-                    ),
-                ),
+            fill_rect(
+                left,
+                c_top + 2.0,
+                BLOCK_ACCENT_WIDTH_PX,
+                (c_bottom - c_top - 4.0).max(2.0),
                 chrome.accent,
-            ));
+                window,
+            );
 
             let Some(header) = chrome.header.as_ref() else {
                 continue;
             };
 
-            let header_font_size = px(11.0);
-            let header_line_h = px(16.0);
-            let shaped =
-                shaped_cache.shape_header(header, theme.header_fg, font, header_font_size, window);
+            let shaped = shaped_cache.shape_header(header, theme.header_fg, font, px(11.0), window);
             let pill_w = f32::from(shaped.width) + 12.0;
-            let pill_h = 18.0;
-            let pill_x = (pane_right - pill_w - 14.0).max(pane_left + 16.0);
-
-            let pill_y = (chrome.top + 4.0).clamp(pane_top + 4.0, pane_bottom - pill_h - 4.0);
+            let pill_x = (right - pill_w - 14.0).max(left + 16.0);
+            let pill_y = (chrome.top + 4.0).clamp(top + 4.0, bottom - 22.0);
 
             window.paint_quad(quad(
-                Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
+                Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(18.0))),
                 Corners::all(px(4.0)),
                 theme.header_bg,
                 Edges::all(px(1.0)),
@@ -674,7 +548,7 @@ pub fn paint_block_chrome_foreground(
 
             let _ = shaped.paint(
                 point(px(pill_x + 6.0), px(pill_y + 1.0)),
-                header_line_h,
+                px(16.0),
                 TextAlign::Left,
                 None,
                 window,
@@ -690,27 +564,6 @@ fn snap(coord: f32, scale: f32) -> f32 {
     (coord * scale).round() / scale
 }
 
-fn paint_vector_glyph(
-    glyph: VectorGlyph,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    window: &mut Window,
-) {
-    let color = rgb_to_hsla(glyph.fg, 1.0);
-
-    match glyph.ch {
-        '\u{2580}'..='\u{259F}' => paint_block_element(glyph.ch, x, y, w, h, color, window),
-        '\u{E0B0}'..='\u{E0B3}' => paint_powerline(glyph.ch, x, y, w, h, color, window),
-        '\u{2500}'..='\u{257F}' => {
-            paint_box_drawing(glyph.ch, [x, y, w, h], scale, color, window);
-        }
-        _ => {}
-    }
-}
-
 fn fill_rect(x: f32, y: f32, w: f32, h: f32, color: Hsla, window: &mut Window) {
     if w > 0.0 && h > 0.0 {
         window.paint_quad(fill(
@@ -720,61 +573,86 @@ fn fill_rect(x: f32, y: f32, w: f32, h: f32, color: Hsla, window: &mut Window) {
     }
 }
 
-fn paint_block_element(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, window: &mut Window) {
-    let hw = w * 0.5;
-    let hh = h * 0.5;
+fn paint_path(
+    mut builder: PathBuilder,
+    color: Hsla,
+    window: &mut Window,
+    build: impl FnOnce(&mut PathBuilder),
+) {
+    build(&mut builder);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_vector_glyph(glyph: VectorGlyph, rect: [f32; 4], scale: f32, window: &mut Window) {
+    let color = rgb_to_hsla(glyph.fg, 1.0);
+
+    match glyph.ch {
+        '\u{2580}'..='\u{259F}' => paint_block_element(glyph.ch, rect, color, window),
+        '\u{E0B0}'..='\u{E0B3}' => paint_powerline(glyph.ch, rect, color, window),
+        '\u{2500}'..='\u{257F}' => paint_box_drawing(glyph.ch, rect, scale, color, window),
+        _ => {}
+    }
+}
+
+/// Bitmasks `(TL=8, TR=4, BL=2, BR=1)` for Unicode quadrant block elements `U+2596..=U+259F`.
+const QUADRANT_MASKS: [u8; 10] = [
+    0b0010, 0b0001, 0b1000, 0b1011, 0b1001, 0b1110, 0b1101, 0b0100, 0b0110, 0b0111,
+];
+
+fn paint_block_element(ch: char, [x, y, w, h]: [f32; 4], color: Hsla, window: &mut Window) {
+    let (hw, hh) = (w * 0.5, h * 0.5);
 
     match ch {
         '\u{2580}' => fill_rect(x, y, w, hh, color, window),
         '\u{2581}'..='\u{2588}' => {
-            let eighths = (ch as u32 - 0x2580) as f32 / 8.0;
-            let bar_h = h * eighths;
-            fill_rect(x, y + h - bar_h, w, bar_h, color, window);
+            let bh = h * ((ch as u32 - 0x2580) as f32 / 8.0);
+            fill_rect(x, y + h - bh, w, bh, color, window);
         }
         '\u{2589}'..='\u{258F}' => {
-            let eighths = (8 - (ch as u32 - 0x2588)) as f32 / 8.0;
-            fill_rect(x, y, w * eighths, h, color, window);
+            fill_rect(
+                x,
+                y,
+                w * ((8 - (ch as u32 - 0x2588)) as f32 / 8.0),
+                h,
+                color,
+                window,
+            );
         }
         '\u{2590}' => fill_rect(x + hw, y, hw, h, color, window),
-        '\u{2591}' => fill_rect(x, y, w, h, color.alpha(0.25), window),
-        '\u{2592}' => fill_rect(x, y, w, h, color.alpha(0.50), window),
-        '\u{2593}' => fill_rect(x, y, w, h, color.alpha(0.75), window),
+        '\u{2591}'..='\u{2593}' => {
+            fill_rect(
+                x,
+                y,
+                w,
+                h,
+                color.alpha((ch as u32 - 0x2590) as f32 * 0.25),
+                window,
+            );
+        }
         '\u{2594}' => fill_rect(x, y, w, h / 8.0, color, window),
         '\u{2595}' => fill_rect(x + w * (7.0 / 8.0), y, w / 8.0, h, color, window),
-        '\u{2596}' => fill_rect(x, y + hh, hw, hh, color, window),
-        '\u{2597}' => fill_rect(x + hw, y + hh, hw, hh, color, window),
-        '\u{2598}' => fill_rect(x, y, hw, hh, color, window),
-        '\u{2599}' => {
-            fill_rect(x, y, hw, h, color, window);
-            fill_rect(x + hw, y + hh, hw, hh, color, window);
-        }
-        '\u{259A}' => {
-            fill_rect(x, y, hw, hh, color, window);
-            fill_rect(x + hw, y + hh, hw, hh, color, window);
-        }
-        '\u{259B}' => {
-            fill_rect(x, y, w, hh, color, window);
-            fill_rect(x, y + hh, hw, hh, color, window);
-        }
-        '\u{259C}' => {
-            fill_rect(x, y, w, hh, color, window);
-            fill_rect(x + hw, y + hh, hw, hh, color, window);
-        }
-        '\u{259D}' => fill_rect(x + hw, y, hw, hh, color, window),
-        '\u{259E}' => {
-            fill_rect(x + hw, y, hw, hh, color, window);
-            fill_rect(x, y + hh, hw, hh, color, window);
-        }
-        '\u{259F}' => {
-            fill_rect(x + hw, y, hw, h, color, window);
-            fill_rect(x, y + hh, hw, hh, color, window);
+        '\u{2596}'..='\u{259F}' => {
+            let mask = QUADRANT_MASKS[(ch as u32 - 0x2596) as usize];
+
+            for (bit, qx, qy) in [
+                (8, x, y),
+                (4, x + hw, y),
+                (2, x, y + hh),
+                (1, x + hw, y + hh),
+            ] {
+                if mask & bit != 0 {
+                    fill_rect(qx, qy, hw, hh, color, window);
+                }
+            }
         }
         _ => {}
     }
 }
 
-fn paint_powerline(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, window: &mut Window) {
-    let (filled, points_right) = match ch {
+fn paint_powerline(ch: char, [x, y, w, h]: [f32; 4], color: Hsla, window: &mut Window) {
+    let (filled, right) = match ch {
         '\u{E0B0}' => (true, true),
         '\u{E0B1}' => (false, true),
         '\u{E0B2}' => (true, false),
@@ -782,24 +660,22 @@ fn paint_powerline(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, window
         _ => return,
     };
 
-    let (base_x, tip_x) = if points_right { (x, x + w) } else { (x + w, x) };
+    let (base_x, tip_x) = if right { (x, x + w) } else { (x + w, x) };
 
-    let mut builder = if filled {
+    let builder = if filled {
         PathBuilder::fill()
     } else {
         PathBuilder::stroke(px(1.2))
     };
 
-    builder.move_to(point(px(base_x), px(y)));
-    builder.line_to(point(px(tip_x), px(y + h * 0.5)));
-    builder.line_to(point(px(base_x), px(y + h)));
-
-    if filled {
-        builder.close();
-    }
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
+    paint_path(builder, color, window, |b| {
+        b.move_to(point(px(base_x), px(y)));
+        b.line_to(point(px(tip_x), px(y + h * 0.5)));
+        b.line_to(point(px(base_x), px(y + h)));
+        if filled {
+            b.close();
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -808,6 +684,36 @@ enum Arm {
     Light,
     Heavy,
     Double,
+}
+
+fn paint_box_arm(
+    arm: Arm,
+    horizontal: bool,
+    [start, end, center]: [f32; 3],
+    [light, heavy, gap]: [f32; 3],
+    color: Hsla,
+    window: &mut Window,
+) {
+    let bands: &[(f32, f32)] = match arm {
+        Arm::None => return,
+        Arm::Light => &[(0.0, light)],
+        Arm::Heavy => &[(0.0, heavy)],
+        Arm::Double => &[(-gap * 0.5, light), (gap * 0.5, light)],
+    };
+
+    let len = end - start;
+
+    for &(offset, thick) in bands {
+        let pos = center + offset - thick * 0.5;
+
+        let (rx, ry, rw, rh) = if horizontal {
+            (start, pos, len, thick)
+        } else {
+            (pos, start, thick, len)
+        };
+
+        fill_rect(rx, ry, rw, rh, color, window);
+    }
 }
 
 fn paint_box_drawing(
@@ -820,48 +726,37 @@ fn paint_box_drawing(
     let light = (1.0f32).max(1.0 / scale);
     let heavy = (light * 2.0).min(w * 0.35);
     let gap = (light * 2.0).max(1.5);
-    let cx = snap(x + w * 0.5, scale);
-    let cy = snap(y + h * 0.5, scale);
+    let (cx, cy) = (snap(x + w * 0.5, scale), snap(y + h * 0.5, scale));
 
-    // Rounded corners U+256D..=U+2570.
-    if let Some((start_x, end_y)) = match ch {
+    if let Some((sx, ey)) = match ch {
         '\u{256D}' => Some((x + w, y + h)),
         '\u{256E}' => Some((x, y + h)),
         '\u{256F}' => Some((x, y)),
         '\u{2570}' => Some((x + w, y)),
         _ => None,
     } {
-        let mut builder = PathBuilder::stroke(px(light));
-        builder.move_to(point(px(start_x), px(cy)));
-        builder.curve_to(point(px(cx), px(end_y)), point(px(cx), px(cy)));
-
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, color);
-        }
-
+        paint_path(PathBuilder::stroke(px(light)), color, window, |b| {
+            b.move_to(point(px(sx), px(cy)));
+            b.curve_to(point(px(cx), px(ey)), point(px(cx), px(cy)));
+        });
         return;
     }
 
-    // Diagonals U+2571..=U+2573.
     if matches!(ch, '\u{2571}'..='\u{2573}') {
-        let mut builder = PathBuilder::stroke(px(light));
-
-        if matches!(ch, '\u{2571}' | '\u{2573}') {
-            builder.move_to(point(px(x + w), px(y)));
-            builder.line_to(point(px(x), px(y + h)));
-        }
-        if matches!(ch, '\u{2572}' | '\u{2573}') {
-            builder.move_to(point(px(x), px(y)));
-            builder.line_to(point(px(x + w), px(y + h)));
-        }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, color);
-        }
+        paint_path(PathBuilder::stroke(px(light)), color, window, |b| {
+            if matches!(ch, '\u{2571}' | '\u{2573}') {
+                b.move_to(point(px(x + w), px(y)));
+                b.line_to(point(px(x), px(y + h)));
+            }
+            if matches!(ch, '\u{2572}' | '\u{2573}') {
+                b.move_to(point(px(x), px(y)));
+                b.line_to(point(px(x + w), px(y + h)));
+            }
+        });
 
         return;
     }
 
-    // Dashed horizontal/vertical lines: (horizontal, count, is_heavy).
     if let Some((horizontal, count, is_heavy)) = match ch {
         '\u{254C}' | '\u{254D}' => Some((true, 2, ch == '\u{254D}')),
         '\u{2504}' | '\u{2505}' => Some((true, 3, ch == '\u{2505}')),
@@ -875,12 +770,12 @@ fn paint_box_drawing(
         let step = (if horizontal { w } else { h }) / count as f32;
 
         for i in 0..count {
-            let offset = i as f32 * step;
+            let off = i as f32 * step;
 
             let (rx, ry, rw, rh) = if horizontal {
-                (x + offset, cy - thick * 0.5, step * 0.6, thick)
+                (x + off, cy - thick * 0.5, step * 0.6, thick)
             } else {
-                (cx - thick * 0.5, y + offset, thick, step * 0.6)
+                (cx - thick * 0.5, y + off, thick, step * 0.6)
             };
 
             fill_rect(rx, ry, rw, rh, color, window);
@@ -891,41 +786,18 @@ fn paint_box_drawing(
 
     let (up, right, down, left) = box_arms(ch);
 
-    let draw_arm = |arm: Arm, horizontal: bool, start: f32, end: f32, window: &mut Window| {
-        let len = end - start;
-        let center = if horizontal { cy } else { cx };
-
-        let paint_band = |offset: f32, thick: f32, window: &mut Window| {
-            let (rx, ry, rw, rh) = if horizontal {
-                (start, center + offset - thick * 0.5, len, thick)
-            } else {
-                (center + offset - thick * 0.5, start, thick, len)
-            };
-
-            fill_rect(rx, ry, rw, rh, color, window);
-        };
-
-        match arm {
-            Arm::None => {}
-            Arm::Light => paint_band(0.0, light, window),
-            Arm::Heavy => paint_band(0.0, heavy, window),
-            Arm::Double => {
-                paint_band(-gap * 0.5, light, window);
-                paint_band(gap * 0.5, light, window);
-            }
-        }
-    };
-
-    let center_pad = if [up, down, left, right].contains(&Arm::Heavy) {
+    let pad = if [up, down, left, right].contains(&Arm::Heavy) {
         heavy * 0.5
     } else {
         light * 0.5
     };
 
-    draw_arm(left, true, x, cx + center_pad, window);
-    draw_arm(right, true, cx - center_pad, x + w, window);
-    draw_arm(up, false, y, cy + center_pad, window);
-    draw_arm(down, false, cy - center_pad, y + h, window);
+    let metrics = [light, heavy, gap];
+
+    paint_box_arm(left, true, [x, cx + pad, cy], metrics, color, window);
+    paint_box_arm(right, true, [cx - pad, x + w, cy], metrics, color, window);
+    paint_box_arm(up, false, [y, cy + pad, cx], metrics, color, window);
+    paint_box_arm(down, false, [cy - pad, y + h, cx], metrics, color, window);
 }
 
 /// Compact 4-byte-per-glyph table `(up, right, down, left)` for `U+2500..=U+257F` (`.`=None, `L`=Light, `H`=Heavy, `D`=Double).
@@ -958,7 +830,7 @@ fn box_arms(ch: char) -> (Arm, Arm, Arm, Arm) {
         return (Arm::None, Arm::None, Arm::None, Arm::None);
     }
 
-    let decode = |b: u8| match b {
+    let d = |b: u8| match b {
         b'L' => Arm::Light,
         b'H' => Arm::Heavy,
         b'D' => Arm::Double,
@@ -968,9 +840,9 @@ fn box_arms(ch: char) -> (Arm, Arm, Arm, Arm) {
     let o = idx * 4;
 
     (
-        decode(BOX_ARMS_TABLE[o]),
-        decode(BOX_ARMS_TABLE[o + 1]),
-        decode(BOX_ARMS_TABLE[o + 2]),
-        decode(BOX_ARMS_TABLE[o + 3]),
+        d(BOX_ARMS_TABLE[o]),
+        d(BOX_ARMS_TABLE[o + 1]),
+        d(BOX_ARMS_TABLE[o + 2]),
+        d(BOX_ARMS_TABLE[o + 3]),
     )
 }

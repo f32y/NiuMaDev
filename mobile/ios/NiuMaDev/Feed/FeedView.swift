@@ -288,134 +288,124 @@ struct FeedEntryRow: View {
 
     @ViewBuilder
     private var inlineBlockerView: some View {
-        switch entry.blocker {
-        case .none:
-            EmptyView()
-        case .permission(let requestId, let toolName, let title, let optionsJson):
-            let options = decodePermissionOptions(optionsJson)
-            let allowOnce = options.first { $0.optionType == "allow_once" } ?? options.first
-            let rejectOnce = options.first { $0.optionType == "reject_once" }
+        if let blocker = entry.blocker {
+            switch blocker {
+            case .permission(let requestId, let toolName, let title, let options):
+                let allowOnce = options.first { $0.optionType == "allow_once" } ?? options.first
+                let rejectOnce = options.first { $0.optionType == "reject_once" }
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.attention)
-                    Text("\(toolName): \(title)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.attention)
+                        Text("\(toolName): \(title)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                    }
+
+                    GlassContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if let allowOnce {
+                                Button(allowOnce.name) {
+                                    onPermissionRespond(requestId, allowOnce.optionId)
+                                }
+                                .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
+                                .disabled(isBusy)
+                            }
+
+                            Button(rejectOnce?.name ?? tr("Deny")) {
+                                onPermissionRespond(requestId, rejectOnce?.optionId)
+                            }
+                            .buttonStyle(GlassActionPillStyle())
+                            .disabled(isBusy)
+
+                            if isBusy {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                        }
+                    }
                 }
+                .padding(10)
+                .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            case .question(_, let title):
+                Button(action: onTap) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "questionmark.circle.fill")
+                            .foregroundStyle(Theme.attention)
+                        Text(title)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                        Spacer()
+                        Text(tr("Answer"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .padding(10)
+                    .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            case .urlElicitation(_, let displayHost, let message):
+                Button(action: onTap) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link.circle.fill")
+                            .foregroundStyle(Theme.attention)
+                        Text("\(displayHost): \(message)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                        Spacer()
+                        Text(tr("Review"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .padding(10)
+                    .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            case .artifactReview(let artifactId, let title):
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.attention)
+                        Text(tr("Review plan: %@", title))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                    }
 
-                GlassContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        if let allowOnce {
-                            Button(allowOnce.name) {
-                                onPermissionRespond(requestId, allowOnce.optionId)
+                    GlassContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button(tr("Approve")) {
+                                onArtifactReview(artifactId, .approve)
                             }
                             .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
                             .disabled(isBusy)
-                        }
 
-                        Button(rejectOnce?.name ?? tr("Deny")) {
-                            onPermissionRespond(requestId, rejectOnce?.optionId)
-                        }
-                        .buttonStyle(GlassActionPillStyle())
-                        .disabled(isBusy)
+                            Button(tr("Dismiss")) {
+                                onArtifactReview(artifactId, .dismiss)
+                            }
+                            .buttonStyle(GlassActionPillStyle())
+                            .disabled(isBusy)
 
-                        if isBusy {
-                            ProgressView()
-                                .controlSize(.mini)
+                            if isBusy {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
                         }
                     }
                 }
-            }
-            .padding(10)
-            .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        case .question(_, let title):
-            Button(action: onTap) {
-                HStack(spacing: 6) {
-                    Image(systemName: "questionmark.circle.fill")
-                        .foregroundStyle(Theme.attention)
-                    Text(title)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                    Spacer()
-                    Text(tr("Answer"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                }
                 .padding(10)
                 .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            case .unknown:
+                EmptyView()
             }
-            .buttonStyle(.plain)
-        case .urlElicitation(_, let displayHost, let message):
-            Button(action: onTap) {
-                HStack(spacing: 6) {
-                    Image(systemName: "link.circle.fill")
-                        .foregroundStyle(Theme.attention)
-                    Text("\(displayHost): \(message)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                    Spacer()
-                    Text(tr("Review"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                }
-                .padding(10)
-                .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-        case .artifactReview(let artifactId, let title):
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "doc.text.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.attention)
-                    Text(tr("Review plan: %@", title))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                }
-
-                GlassContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button(tr("Approve")) {
-                            onArtifactReview(artifactId, .approve)
-                        }
-                        .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
-                        .disabled(isBusy)
-
-                        Button(tr("Dismiss")) {
-                            onArtifactReview(artifactId, .dismiss)
-                        }
-                        .buttonStyle(GlassActionPillStyle())
-                        .disabled(isBusy)
-
-                        if isBusy {
-                            ProgressView()
-                                .controlSize(.mini)
-                        }
-                    }
-                }
-            }
-            .padding(10)
-            .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         }
     }
-
-    private func decodePermissionOptions(_ raw: String) -> [InlinePermissionOption] {
-        guard let data = raw.data(using: .utf8) else { return [] }
-        return (try? JSONDecoder().decode([InlinePermissionOption].self, from: data)) ?? []
-    }
-}
-
-private struct InlinePermissionOption: Decodable {
-    let optionId: String
-    let name: String
-    let optionType: String
 }
 
 struct EmptyPairedStateView: View {

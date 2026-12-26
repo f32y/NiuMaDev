@@ -1,14 +1,12 @@
 use std::collections::HashSet;
 
-use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_platform::path::normalize_path_for_compare;
-use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::WorkspaceType;
+use nmd_protocol::trust::RepoScriptFileDigest;
 use rusqlite::{Connection, Result as SqliteResult, Row, params};
 
 use super::query_helpers::{
-    RowCursor, exec_cached, exec_changed, query_all, query_ids, query_opt, query_opt_scalar,
-    query_scalar,
+    RowCursor, exec_cached, exec_changed, query_all, query_ids, query_opt, query_scalar,
 };
 use super::search::{
     delete_search_docs_for_temporary_workspaces, delete_search_docs_for_workspace,
@@ -17,8 +15,12 @@ use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{RepoScriptTrustRecord, WorkspaceConfig};
 
-const WORKSPACE_SELECT_COLUMNS: &str = "id, name, root_path, additional_dirs_json, trust_policy,
-  default_provider_id, workspace_type, bot_id, temporary, pinned, created_at_ms, updated_at_ms";
+const TEMP_STD_WORKSPACES_WHERE: &str =
+    "COALESCE(json_extract(payload_json, '$.temporary'), 0) = 1 AND workspace_type = 'standard'";
+
+const ACTIVE_STD_ORDER_BY: &str = "COALESCE(json_extract(payload_json, '$.pinned'), 0) DESC,
+  sort_order ASC,
+  COALESCE(json_extract(payload_json, '$.createdAtMs'), 0) ASC";
 
 /// Identifiers removed when purging temporary workspaces from SQLite.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,24 +50,10 @@ fn next_active_sort_order(conn: &Connection) -> Result<i64, StorageError> {
 
 fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
     let mut c = RowCursor::new(row);
+    let mut workspace: WorkspaceConfig = c.json()?;
+    workspace.default_provider_id = c.opt_id()?;
 
-    Ok(WorkspaceConfig {
-        id: c.id()?,
-        name: c.text()?,
-        root_path: c.text()?,
-        additional_dirs: c.string_array("workspaces.additional_dirs_json")?,
-        trust_policy: c
-            .opt_text()?
-            .as_deref()
-            .map(|value| WorkspaceTrustPolicy::parse(Some(value))),
-        default_provider_id: c.opt_id::<ProviderId>()?,
-        workspace_type: WorkspaceType::parse(c.opt_text()?.as_deref()),
-        bot_id: c.opt_id::<BotId>()?,
-        temporary: c.bool_nonzero()?,
-        pinned: c.bool_nonzero()?,
-        created_at_ms: c.u64_ms()?,
-        updated_at_ms: c.u64_ms()?,
-    })
+    Ok(workspace)
 }
 
 fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecord> {
@@ -87,43 +75,45 @@ fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecor
 impl DbRead<'_> {
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
         let sql = format!(
-            "SELECT {WORKSPACE_SELECT_COLUMNS}
-             FROM workspaces
+            "SELECT payload_json, default_provider_id FROM workspaces
              WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
-             ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC"
+             ORDER BY {ACTIVE_STD_ORDER_BY}"
         );
-
         query_all(self.raw(), &sql, [], map_workspace_row)
     }
 
     pub fn list_bot_home_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
-        let sql = format!(
-            "SELECT {WORKSPACE_SELECT_COLUMNS}
-             FROM workspaces
+        query_all(
+            self.raw(),
+            "SELECT payload_json, default_provider_id FROM workspaces
              WHERE removed_at_ms IS NULL AND workspace_type = 'bot_home'
-             ORDER BY sort_order ASC, created_at_ms ASC"
-        );
-
-        query_all(self.raw(), &sql, [], map_workspace_row)
+             ORDER BY sort_order ASC, COALESCE(json_extract(payload_json, '$.createdAtMs'), 0) ASC",
+            [],
+            map_workspace_row,
+        )
     }
 
     pub fn list_removed_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
-        let sql = format!(
-            "SELECT {WORKSPACE_SELECT_COLUMNS}
-             FROM workspaces
+        query_all(
+            self.raw(),
+            "SELECT payload_json, default_provider_id FROM workspaces
              WHERE removed_at_ms IS NOT NULL AND workspace_type = 'standard'
-             ORDER BY removed_at_ms DESC, updated_at_ms DESC"
-        );
-
-        query_all(self.raw(), &sql, [], map_workspace_row)
+             ORDER BY removed_at_ms DESC, updated_at_ms DESC",
+            [],
+            map_workspace_row,
+        )
     }
 
     pub fn get_workspace(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Option<WorkspaceConfig>, StorageError> {
-        let sql = format!("SELECT {WORKSPACE_SELECT_COLUMNS} FROM workspaces WHERE id = ?1");
-        query_opt(self.raw(), &sql, [workspace_id.as_str()], map_workspace_row)
+        query_opt(
+            self.raw(),
+            "SELECT payload_json, default_provider_id FROM workspaces WHERE id = ?1",
+            [workspace_id.as_str()],
+            map_workspace_row,
+        )
     }
 
     pub fn get_repo_script_trust(
@@ -187,60 +177,94 @@ impl DbWrite<'_> {
         workspace: &WorkspaceConfig,
         sort_order: Option<i64>,
     ) -> Result<(), StorageError> {
-        let resolved_sort_order = match sort_order {
-            Some(order) => order,
-            None => match query_opt_scalar(
-                self.raw(),
-                "SELECT sort_order FROM workspaces WHERE id = ?1",
-                [workspace.id.as_str()],
-            )? {
-                Some(order) => order,
-                None => next_active_sort_order(self.raw())?,
+        let existing: Option<(i64, u64)> = query_opt(
+            self.raw(),
+            "SELECT sort_order, COALESCE(json_extract(payload_json, '$.createdAtMs'), 0)
+             FROM workspaces WHERE id = ?1",
+            [workspace.id.as_str()],
+            |row| {
+                let mut c = RowCursor::new(row);
+                Ok((c.next()?, c.u64_ms()?))
             },
+        )?;
+
+        let mut stored = workspace.clone();
+
+        if let Some((_, created_at_ms)) = existing {
+            stored.created_at_ms = created_at_ms;
+        }
+
+        let resolved_sort_order = match sort_order.or_else(|| existing.map(|(order, _)| order)) {
+            Some(order) => order,
+            None => next_active_sort_order(self.raw())?,
         };
 
-        let root_path_key = normalize_workspace_path_key(&workspace.root_path);
-        let additional_dirs_json = serde_json::to_string(&workspace.additional_dirs)?;
+        let root_path_key = normalize_workspace_path_key(&stored.root_path);
+        let payload_json = serde_json::to_string(&stored)?;
 
         exec_cached(
             self.raw(),
             "INSERT INTO workspaces (
-               id, name, root_path, root_path_key, additional_dirs_json, trust_policy,
-               default_provider_id, workspace_type, bot_id, temporary, pinned, sort_order,
-               created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+               id, root_path, root_path_key, default_provider_id, workspace_type,
+               sort_order, payload_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
-               name = excluded.name,
                root_path = excluded.root_path,
                root_path_key = excluded.root_path_key,
-               additional_dirs_json = excluded.additional_dirs_json,
-               trust_policy = excluded.trust_policy,
                default_provider_id = excluded.default_provider_id,
                workspace_type = excluded.workspace_type,
-               bot_id = excluded.bot_id,
-               temporary = excluded.temporary,
-               pinned = excluded.pinned,
                sort_order = excluded.sort_order,
+               payload_json = excluded.payload_json,
                updated_at_ms = excluded.updated_at_ms",
             params![
-                workspace.id.as_str(),
-                workspace.name,
-                workspace.root_path,
+                stored.id.as_str(),
+                stored.root_path,
                 root_path_key,
-                additional_dirs_json,
-                workspace.trust_policy.map(WorkspaceTrustPolicy::as_str),
-                workspace.default_provider_id.as_deref(),
-                workspace.workspace_type.as_str(),
-                workspace.bot_id.as_deref(),
-                i64::from(workspace.temporary),
-                i64::from(workspace.pinned),
+                stored.default_provider_id.as_deref(),
+                stored.workspace_type.as_str(),
                 resolved_sort_order,
-                u64_to_i64(workspace.created_at_ms),
-                u64_to_i64(workspace.updated_at_ms),
+                payload_json,
+                u64_to_i64(stored.updated_at_ms),
             ],
         )?;
 
         Ok(())
+    }
+
+    fn mutate_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        updated_at_ms: u64,
+        mutate: impl FnOnce(&mut WorkspaceConfig),
+    ) -> Result<bool, StorageError> {
+        self.transaction(|tx| {
+            let Some(mut workspace) = tx.read().get_workspace(workspace_id)? else {
+                return Ok(false);
+            };
+
+            mutate(&mut workspace);
+            workspace.updated_at_ms = updated_at_ms;
+            let payload_json = serde_json::to_string(&workspace)?;
+
+            exec_changed(
+                tx.raw(),
+                "UPDATE workspaces SET payload_json = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                params![
+                    payload_json,
+                    u64_to_i64(updated_at_ms),
+                    workspace_id.as_str()
+                ],
+            )
+        })
+    }
+
+    pub(super) fn rename_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        name: &str,
+        updated_at_ms: u64,
+    ) -> Result<bool, StorageError> {
+        self.mutate_workspace(workspace_id, updated_at_ms, |ws| ws.name = name.to_string())
     }
 
     pub fn set_workspace_pinned(
@@ -249,27 +273,25 @@ impl DbWrite<'_> {
         pinned: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE workspaces SET pinned = ?1, updated_at_ms = ?2 WHERE id = ?3",
-            params![
-                i64::from(pinned),
-                u64_to_i64(updated_at_ms),
-                workspace_id.as_str(),
-            ],
-        )
+        self.mutate_workspace(workspace_id, updated_at_ms, |ws| ws.pinned = pinned)
+    }
+
+    pub fn set_workspace_temporary(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        temporary: bool,
+        updated_at_ms: u64,
+    ) -> Result<bool, StorageError> {
+        self.mutate_workspace(workspace_id, updated_at_ms, |ws| ws.temporary = temporary)
     }
 
     pub fn reorder_workspaces(&mut self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
-        let existing_ids: Vec<String> = query_all(
-            self.raw(),
+        let sql = format!(
             "SELECT id FROM workspaces
              WHERE removed_at_ms IS NULL AND workspace_type = 'standard'
-             ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
-            [],
-            |row| row.get(0),
-        )?;
-
+             ORDER BY {ACTIVE_STD_ORDER_BY}"
+        );
+        let existing_ids: Vec<String> = query_all(self.raw(), &sql, [], |row| row.get(0))?;
         let existing_set: HashSet<&str> = existing_ids.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
         let mut resolved = Vec::with_capacity(existing_ids.len());
@@ -331,92 +353,90 @@ impl DbWrite<'_> {
         workspace_id: &WorkspaceId,
         removed_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE workspaces
-             SET removed_at_ms = ?1, pinned = 0, temporary = 0, updated_at_ms = ?1
-             WHERE id = ?2 AND removed_at_ms IS NULL",
-            params![u64_to_i64(removed_at_ms), workspace_id.as_str()],
-        )
+        self.transaction(|tx| {
+            let Some(mut workspace) = query_opt(
+                tx.raw(),
+                "SELECT payload_json, default_provider_id
+                 FROM workspaces WHERE id = ?1 AND removed_at_ms IS NULL",
+                [workspace_id.as_str()],
+                map_workspace_row,
+            )?
+            else {
+                return Ok(false);
+            };
+
+            workspace.pinned = false;
+            workspace.temporary = false;
+            workspace.updated_at_ms = removed_at_ms;
+            let payload_json = serde_json::to_string(&workspace)?;
+
+            exec_changed(
+                tx.raw(),
+                "UPDATE workspaces
+                 SET removed_at_ms = ?1, payload_json = ?2, updated_at_ms = ?1
+                 WHERE id = ?3 AND removed_at_ms IS NULL",
+                params![
+                    u64_to_i64(removed_at_ms),
+                    payload_json,
+                    workspace_id.as_str()
+                ],
+            )
+        })
     }
 
     /// Restores a previously soft-removed workspace back into active views, placing it at
     /// the end of the active sort order while keeping its original ID and child data intact.
     pub fn restore_workspace(&mut self, workspace: &WorkspaceConfig) -> Result<bool, StorageError> {
-        let next_sort_order = next_active_sort_order(self.raw())?;
-        let root_path_key = normalize_workspace_path_key(&workspace.root_path);
+        self.transaction(|tx| {
+            let Some(mut existing) = tx.read().get_workspace(&workspace.id)? else {
+                return Ok(false);
+            };
 
-        exec_changed(
-            self.raw(),
-            "UPDATE workspaces
-             SET name = ?1,
-                 root_path = ?2,
-                 root_path_key = ?3,
-                 temporary = ?4,
-                 pinned = ?5,
-                 sort_order = ?6,
-                 updated_at_ms = ?7,
-                 removed_at_ms = NULL
-             WHERE id = ?8",
-            params![
-                workspace.name,
-                workspace.root_path,
-                root_path_key,
-                i64::from(workspace.temporary),
-                i64::from(workspace.pinned),
-                next_sort_order,
-                u64_to_i64(workspace.updated_at_ms),
-                workspace.id.as_str(),
-            ],
-        )
-    }
+            let next_sort_order = next_active_sort_order(tx.raw())?;
+            let root_path_key = normalize_workspace_path_key(&workspace.root_path);
+            existing.name = workspace.name.clone();
+            existing.root_path = workspace.root_path.clone();
+            existing.temporary = workspace.temporary;
+            existing.pinned = workspace.pinned;
+            existing.updated_at_ms = workspace.updated_at_ms;
+            let payload_json = serde_json::to_string(&existing)?;
 
-    pub fn set_workspace_temporary(
-        &mut self,
-        workspace_id: &WorkspaceId,
-        temporary: bool,
-        updated_at_ms: u64,
-    ) -> Result<bool, StorageError> {
-        exec_changed(
-            self.raw(),
-            "UPDATE workspaces SET temporary = ?1, updated_at_ms = ?2 WHERE id = ?3",
-            params![
-                i64::from(temporary),
-                u64_to_i64(updated_at_ms),
-                workspace_id.as_str(),
-            ],
-        )
+            exec_changed(
+                tx.raw(),
+                "UPDATE workspaces
+                 SET root_path = ?1, root_path_key = ?2, sort_order = ?3,
+                     payload_json = ?4, updated_at_ms = ?5, removed_at_ms = NULL
+                 WHERE id = ?6",
+                params![
+                    existing.root_path,
+                    root_path_key,
+                    next_sort_order,
+                    payload_json,
+                    u64_to_i64(existing.updated_at_ms),
+                    existing.id.as_str(),
+                ],
+            )
+        })
     }
 
     pub fn delete_temporary_workspaces(&mut self) -> Result<TemporaryWorkspacePurge, StorageError> {
         let purge = self.transaction(|tx| {
-            let workspace_ids: Vec<WorkspaceId> = query_ids(
-                tx.raw(),
-                "SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'",
-                [],
-            )?;
+            let select_ws = format!("SELECT id FROM workspaces WHERE {TEMP_STD_WORKSPACES_WHERE}");
+            let workspace_ids: Vec<WorkspaceId> = query_ids(tx.raw(), &select_ws, [])?;
 
             if workspace_ids.is_empty() {
                 return Ok(TemporaryWorkspacePurge::default());
             }
 
-            let chat_ids: Vec<ChatId> = query_ids(
+            let chat_ids = query_ids(
                 tx.raw(),
-                "SELECT chat_id
-                 FROM chats
-                 WHERE workspace_id IN (
-                   SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
-                 )",
+                &format!("SELECT chat_id FROM chats WHERE workspace_id IN ({select_ws})"),
                 [],
             )?;
 
-            let terminal_ids: Vec<TerminalId> = query_ids(
+            let terminal_ids = query_ids(
                 tx.raw(),
-                "SELECT id
-                 FROM terminals
-                 WHERE workspace_id IN (
-                   SELECT id FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'
-                 )",
+                &format!("SELECT id FROM terminals WHERE workspace_id IN ({select_ws})"),
                 [],
             )?;
 
@@ -424,7 +444,7 @@ impl DbWrite<'_> {
 
             exec_cached(
                 tx.raw(),
-                "DELETE FROM workspaces WHERE temporary = 1 AND workspace_type = 'standard'",
+                &format!("DELETE FROM workspaces WHERE {TEMP_STD_WORKSPACES_WHERE}"),
                 [],
             )?;
 

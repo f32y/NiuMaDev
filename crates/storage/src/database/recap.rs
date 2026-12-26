@@ -549,7 +549,10 @@ fn query_harnesses(
         "WITH scoped AS (
            SELECT
              CASE WHEN p.id IS NOT NULL THEN 'provider:' || p.id ELSE 'kind:' || c.provider_kind END AS hkey,
-             p.id AS prov_id, p.kind AS prov_kind, p.name AS prov_name, p.icon AS prov_icon,
+             p.id AS prov_id,
+             json_extract(p.payload_json, '$.driver') AS prov_kind,
+             json_extract(p.payload_json, '$.name') AS prov_name,
+             json_extract(p.payload_json, '$.icon') AS prov_icon,
              c.provider_kind AS chat_kind, NULLIF(TRIM(COALESCE(c.last_model_id, '')), '') AS model_id,
              s.chat_id, s.kind, s.char_count
            FROM transcript_item_stats s
@@ -627,7 +630,8 @@ fn query_available_workspaces(
 ) -> Result<Vec<RecapWorkspaceOption>, StorageError> {
     let mut options = if query.end_ms > query.start_ms {
         let sql = format!(
-            "SELECT c.workspace_id, w.id IS NOT NULL, COALESCE(w.name, ''),
+            "SELECT c.workspace_id, w.id IS NOT NULL,
+                    COALESCE(json_extract(w.payload_json, '$.name'), ''),
                     COALESCE(w.root_path, ''), MIN(c.cwd), (w.id IS NULL OR w.removed_at_ms IS NOT NULL)
              FROM transcript_item_stats s
              {RECAP_CHAT_JOINS}
@@ -666,7 +670,9 @@ fn query_available_workspaces(
         && !options.iter().any(|opt| &opt.workspace_id == ws_id)
         && let Some((name, root_path, removed)) = query_opt(
             conn,
-            "SELECT name, root_path, removed_at_ms IS NOT NULL FROM workspaces WHERE id = ?1",
+            "SELECT COALESCE(json_extract(payload_json, '$.name'), ''), root_path,
+                    removed_at_ms IS NOT NULL
+             FROM workspaces WHERE id = ?1",
             [ws_id.as_str()],
             |row| {
                 let mut c = RowCursor::new(row);
@@ -693,7 +699,8 @@ fn query_available_workspaces(
 fn query_workspaces(scope: &RecapScope<'_>) -> Result<Vec<RecapWorkspaceRow>, StorageError> {
     let sql = format!(
         "SELECT
-           c.workspace_id, w.id IS NOT NULL, COALESCE(w.name, ''), COALESCE(w.root_path, ''),
+           c.workspace_id, w.id IS NOT NULL,
+           COALESCE(json_extract(w.payload_json, '$.name'), ''), COALESCE(w.root_path, ''),
            MIN(c.cwd), (w.id IS NULL OR w.removed_at_ms IS NOT NULL),
            COUNT(*) FILTER (WHERE s.kind = 'user_message'),
            COUNT(*) FILTER (WHERE s.kind = 'tool_call'),
@@ -783,9 +790,11 @@ fn query_top_sessions(
     let sql = format!(
         "SELECT
            c.chat_id, c.workspace_id,
-           w.id IS NOT NULL, COALESCE(w.name, ''), COALESCE(w.root_path, ''), c.cwd,
+           w.id IS NOT NULL, COALESCE(json_extract(w.payload_json, '$.name'), ''),
+           COALESCE(w.root_path, ''), c.cwd,
            c.title, c.custom_title, c.lifecycle, c.chat_kind,
-           c.provider_kind, p.id, p.kind, p.name, p.icon,
+           c.provider_kind, p.id, json_extract(p.payload_json, '$.driver'),
+           json_extract(p.payload_json, '$.name'), json_extract(p.payload_json, '$.icon'),
            NULLIF(TRIM(COALESCE(c.last_model_id, '')), ''),
            COUNT(*) FILTER (WHERE s.kind = 'user_message') AS prompts,
            COUNT(*) FILTER (WHERE s.kind = 'tool_call') AS tools,

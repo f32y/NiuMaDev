@@ -27,10 +27,10 @@ use tracing::{debug, info, warn};
 
 use crate::chat::{BackgroundTaskHandle, ChatSessionHandle, SubagentSessionHandle};
 use crate::diagnostics::init_mobile_logging;
-use crate::error::MobileError;
+use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
-    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver, FeedEntryRecord,
-    NetworkMode, PairedHostRecordView, ProviderQuotaRecord, ProviderRecord, PushRegistrationRecord,
+    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver,
+    FeedEntryPayload, NetworkMode, PairedHostPayload, ProviderRecord, PushRegistrationRecord,
     StateObserver, WorkspaceRecord,
 };
 
@@ -234,8 +234,8 @@ impl MobileCore {
         }
     }
 
-    /// Pairs with a desktop host using a `nmd://pair?v=3&...` URI.
-    pub fn pair(&self, uri: String) -> Result<PairedHostRecordView, MobileError> {
+    /// Pairs with a desktop host using a `nmd://pair?v=3&...` URI and returns JSON host state.
+    pub fn pair_json(&self, uri: String) -> Result<String, MobileError> {
         let record =
             self.runtime
                 .block_on(pair_with_uri(&self.device_key, &self.identity, &uri))?;
@@ -245,11 +245,8 @@ impl MobileCore {
         self.ensure_host_client(host_id);
         self.observer.hosts_changed();
 
-        Ok(PairedHostRecordView::from_record(
-            &record,
-            HostConnectionState::Connecting,
-            false,
-        ))
+        let connecting = HostConnectionState::Connecting;
+        encode_json(&PairedHostPayload::from_record(&record, &connecting, false))
     }
 
     pub fn forget_host(&self, host_id: String) -> Result<(), MobileError> {
@@ -279,9 +276,7 @@ impl MobileCore {
 
     pub fn rename_host(&self, host_id: String, name: String) -> Result<(), MobileError> {
         let id = DeviceId::from(host_id);
-        let client = self.require_client(&id)?;
-        self.runtime
-            .block_on(client.request(RemoteCommand::HostRename { name: name.clone() }))?;
+        self.host_request_by_id(&id, RemoteCommand::HostRename { name: name.clone() })?;
         self.store.rename(&id, name)?;
         self.observer.hosts_changed();
 
@@ -313,45 +308,45 @@ impl MobileCore {
         }
     }
 
-    pub fn hosts(&self) -> Vec<PairedHostRecordView> {
+    pub fn paired_hosts_json(&self) -> String {
         let records = self.store.list();
 
-        let snapshots: Vec<(Option<RemoteHostClient>, bool, bool)> = {
-            let st = self.state.lock();
+        let statuses: Vec<(HostConnectionState, bool)> = {
+            let snapshots: Vec<(Option<RemoteHostClient>, bool, bool)> = {
+                let st = self.state.lock();
 
-            records
-                .iter()
-                .map(|rec| {
-                    let (client, syncing, has_synced) = st
-                        .hosts
-                        .get(&rec.host_id)
-                        .map(|slot| {
-                            (
-                                slot.client.clone(),
-                                slot.cache.syncing,
-                                slot.cache.has_synced,
-                            )
-                        })
-                        .unwrap_or((None, false, false));
+                records
+                    .iter()
+                    .map(|rec| {
+                        st.hosts
+                            .get(&rec.host_id)
+                            .map(|s| (s.client.clone(), s.cache.syncing, s.cache.has_synced))
+                            .unwrap_or((None, false, false))
+                    })
+                    .collect()
+            };
 
-                    (client, syncing, has_synced)
+            snapshots
+                .into_iter()
+                .map(|(client, syncing, has_synced)| {
+                    let status = client
+                        .as_ref()
+                        .map(RemoteHostClient::state)
+                        .unwrap_or(HostConnectionState::Disconnected);
+                    let is_syncing = matches!(status, HostConnectionState::Online { .. })
+                        && (syncing || !has_synced);
+                    (status, is_syncing)
                 })
                 .collect()
         };
 
-        records
+        let payloads: Vec<PairedHostPayload<'_>> = records
             .iter()
-            .zip(snapshots)
-            .map(|(rec, (client, syncing, has_synced))| {
-                let status = client
-                    .as_ref()
-                    .map(RemoteHostClient::state)
-                    .unwrap_or(HostConnectionState::Disconnected);
-                let is_syncing = matches!(status, HostConnectionState::Online { .. })
-                    && (syncing || !has_synced);
-                PairedHostRecordView::from_record(rec, status, is_syncing)
-            })
-            .collect()
+            .zip(&statuses)
+            .map(|(rec, (status, syncing))| PairedHostPayload::from_record(rec, status, *syncing))
+            .collect();
+
+        serde_json::to_string(&payloads).unwrap_or_else(|_| "[]".to_string())
     }
 
     pub fn workspaces(&self, host_id: String) -> Vec<WorkspaceRecord> {
@@ -370,42 +365,33 @@ impl MobileCore {
             .unwrap_or_default()
     }
 
-    pub fn provider_quotas(&self, host_id: String) -> Vec<ProviderQuotaRecord> {
+    pub fn provider_quotas_json(&self, host_id: String) -> String {
         let id = DeviceId::from(host_id);
         let st = self.state.lock();
 
         st.cache(&id)
-            .map(|c| {
-                c.provider_quotas
-                    .iter()
-                    .map(ProviderQuotaRecord::from)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .and_then(|c| serde_json::to_string(&c.provider_quotas).ok())
+            .unwrap_or_else(|| "[]".to_string())
     }
 
-    pub fn refresh_provider_quota(
+    pub fn refresh_provider_quotas_json(
         &self,
         host_id: String,
         provider_id: Option<String>,
         force: bool,
-    ) -> Result<Vec<ProviderQuotaRecord>, MobileError> {
+    ) -> Result<String, MobileError> {
         let hid = DeviceId::from(host_id.clone());
-        let client = self.require_client(&hid)?;
 
-        let value = self
-            .runtime
-            .block_on(client.request(RemoteCommand::ProviderRefreshQuota {
+        let value = self.host_request_by_id(
+            &hid,
+            RemoteCommand::ProviderRefreshQuota {
                 provider_id: provider_id.map(ProviderId::from),
                 force,
-            }))?;
+            },
+        )?;
 
-        let quotas: Vec<ProviderQuotaSnapshot> =
-            serde_json::from_value(value).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
-        let records: Vec<ProviderQuotaRecord> =
-            quotas.iter().map(ProviderQuotaRecord::from).collect();
+        let quotas: Vec<ProviderQuotaSnapshot> = decode_json(value)?;
+        let json = encode_json(&quotas)?;
 
         {
             let mut st = self.state.lock();
@@ -414,7 +400,7 @@ impl MobileCore {
 
         self.observer.host_data_changed(host_id);
 
-        Ok(records)
+        Ok(json)
     }
 
     pub fn chats(&self, host_id: String) -> Vec<ChatSummaryRecord> {
@@ -425,14 +411,14 @@ impl MobileCore {
             .map(|c| {
                 c.chats
                     .iter()
-                    .map(|s| ChatSummaryRecord::from_summary(&host_id, s))
+                    .map(|s| ChatSummaryRecord::from_summary(s, &host_id))
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    /// Returns merged Task Feed entries across all paired hosts, sorted NeedsYou -> Working -> Unread -> Earlier.
-    pub fn feed_entries(&self) -> Vec<FeedEntryRecord> {
+    /// Returns merged Task Feed entries as JSON sorted NeedsYou -> Working -> Unread -> Earlier.
+    pub fn feed_entries_json(&self) -> String {
         let hosts: HashMap<DeviceId, String> = self
             .store
             .list()
@@ -440,41 +426,32 @@ impl MobileCore {
             .map(|h| (h.host_id, h.host_name))
             .collect();
 
+        let st = self.state.lock();
         let mut out = Vec::new();
 
-        {
-            let st = self.state.lock();
+        for (host_id, slot) in &st.hosts {
+            let host_name = hosts
+                .get(host_id)
+                .map(String::as_str)
+                .unwrap_or(host_id.as_str());
 
-            for (host_id, slot) in &st.hosts {
-                let host_name = hosts
-                    .get(host_id)
-                    .cloned()
-                    .unwrap_or_else(|| host_id.as_str().to_string());
-
-                for entry in &slot.cache.feed {
-                    out.push(FeedEntryRecord::from_entry(
-                        host_id.as_str(),
-                        &host_name,
-                        entry,
-                    ));
-                }
+            for entry in &slot.cache.feed {
+                out.push(FeedEntryPayload::from_entry(
+                    host_id.as_str(),
+                    host_name,
+                    entry,
+                ));
             }
         }
 
         out.sort_by(|a, b| {
-            let rank = |bucket: &str| match bucket {
-                "needs_you" => 0,
-                "working" => 1,
-                "unread" => 2,
-                _ => 3,
-            };
-
-            rank(&a.bucket)
-                .cmp(&rank(&b.bucket))
+            a.bucket
+                .sort_rank()
+                .cmp(&b.bucket.sort_rank())
                 .then_with(|| b.chat.updated_at_ms.cmp(&a.chat.updated_at_ms))
         });
 
-        out
+        serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
     }
 
     pub fn create_chat(
@@ -485,23 +462,20 @@ impl MobileCore {
         title: Option<String>,
     ) -> Result<ChatSummaryRecord, MobileError> {
         let hid = DeviceId::from(host_id.clone());
-        let client = self.require_client(&hid)?;
 
-        let val = self
-            .runtime
-            .block_on(client.request(RemoteCommand::ChatCreate {
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::ChatCreate {
                 workspace_id: WorkspaceId::from(workspace_id),
                 provider_id: ProviderId::from(provider_id),
                 title,
-            }))?;
+            },
+        )?;
 
-        let summary: RemoteChatSummary =
-            serde_json::from_value(val).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
+        let summary: RemoteChatSummary = decode_json(val)?;
         upsert_cached_chat_into(&self.state, &self.observer, &hid, summary.clone());
 
-        Ok(ChatSummaryRecord::from_summary(&host_id, &summary))
+        Ok(ChatSummaryRecord::from_summary(&summary, &host_id))
     }
 
     pub fn open_chat(
@@ -574,57 +548,6 @@ impl MobileCore {
         ))
     }
 
-    pub fn rename_chat(
-        &self,
-        host_id: String,
-        chat_id: String,
-        title: String,
-    ) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::ChatRename {
-                chat_id: ChatId::from(chat_id),
-                title,
-            },
-        )
-    }
-
-    pub fn hibernate_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::ChatHibernate {
-                chat_id: ChatId::from(chat_id),
-            },
-        )
-    }
-
-    pub fn close_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::ChatClose {
-                chat_id: ChatId::from(chat_id),
-            },
-        )
-    }
-
-    pub fn archive_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::ChatArchive {
-                chat_id: ChatId::from(chat_id),
-            },
-        )
-    }
-
-    pub fn unarchive_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::ChatUnarchive {
-                chat_id: ChatId::from(chat_id),
-            },
-        )
-    }
-
     pub fn delete_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
         let hid = DeviceId::from(host_id);
         let cid = ChatId::from(chat_id);
@@ -650,49 +573,6 @@ impl MobileCore {
         Ok(())
     }
 
-    pub fn mark_chat_read(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::ChatMarkRead {
-                chat_id: ChatId::from(chat_id),
-            },
-        )
-    }
-
-    pub fn quick_respond_permission(
-        &self,
-        host_id: String,
-        chat_id: String,
-        request_id: String,
-        option_id: Option<String>,
-    ) -> Result<(), MobileError> {
-        self.host_unit_and_refresh_feed(
-            host_id,
-            RemoteCommand::PermissionRespond {
-                chat_id: ChatId::from(chat_id),
-                request_id,
-                option_id,
-            },
-        )
-    }
-
-    pub fn quick_review_artifact(
-        &self,
-        host_id: String,
-        chat_id: String,
-        artifact_id: String,
-        action: ArtifactAction,
-    ) -> Result<(), MobileError> {
-        self.host_unit_and_refresh_feed(
-            host_id,
-            RemoteCommand::ArtifactReview {
-                chat_id: ChatId::from(chat_id),
-                artifact_id,
-                action: action.into(),
-            },
-        )
-    }
-
     pub fn search_workspace_files_json(
         &self,
         host_id: String,
@@ -709,9 +589,7 @@ impl MobileCore {
             },
         )?;
 
-        serde_json::to_string(&val).map_err(|err| MobileError::Internal {
-            message: err.to_string(),
-        })
+        encode_json(&val)
     }
 
     pub fn upload_blob(
@@ -725,9 +603,7 @@ impl MobileCore {
             .runtime
             .block_on(client.upload_blob(media_type, bytes))?;
 
-        serde_json::to_string(&blob_ref).map_err(|err| MobileError::Internal {
-            message: err.to_string(),
-        })
+        encode_json(&blob_ref)
     }
 
     pub fn download_blob(
@@ -758,23 +634,6 @@ impl MobileCore {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    pub fn register_push(
-        &self,
-        host_id: String,
-        registration: PushRegistrationRecord,
-    ) -> Result<(), MobileError> {
-        self.host_unit(
-            host_id,
-            RemoteCommand::PushRegister {
-                registration: registration.into(),
-            },
-        )
-    }
-
-    pub fn unregister_push(&self, host_id: String) -> Result<(), MobileError> {
-        self.host_unit(host_id, RemoteCommand::PushUnregister)
-    }
-
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
 
@@ -791,6 +650,25 @@ impl MobileCore {
         }
     }
 }
+
+forward_remote_cmds!(host_chat MobileCore => {
+    rename_chat(title: String) via host_unit => ChatRename { title };
+    hibernate_chat() via host_unit => ChatHibernate {};
+    close_chat() via host_unit => ChatClose {};
+    archive_chat() via host_unit => ChatArchive {};
+    unarchive_chat() via host_unit => ChatUnarchive {};
+    mark_chat_read() via host_unit => ChatMarkRead {};
+    quick_respond_permission(request_id: String, option_id: Option<String>)
+        via host_unit_and_refresh_feed => PermissionRespond { request_id, option_id };
+    quick_review_artifact(artifact_id: String, action: ArtifactAction)
+        via host_unit_and_refresh_feed => ArtifactReview { artifact_id, action: action.into() };
+});
+
+forward_remote_cmds!(host MobileCore => {
+    register_push(host_id: String, registration: PushRegistrationRecord)
+        via host_unit => RemoteCommand::PushRegister { registration: registration.into() };
+    unregister_push(host_id: String) via host_unit => RemoteCommand::PushUnregister;
+});
 
 impl MobileCore {
     fn ensure_host_client(&self, host_id: DeviceId) {
@@ -950,24 +828,15 @@ fn process_client_event(
                 observer.hosts_changed();
             }
             RemoteEvent::WorkspacesChanged { workspaces } => {
-                {
-                    let mut st = state.lock();
-                    st.cache_entry(host_id.clone()).workspaces = workspaces;
-                }
+                state.lock().cache_entry(host_id.clone()).workspaces = workspaces;
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ProvidersChanged { providers } => {
-                {
-                    let mut st = state.lock();
-                    st.cache_entry(host_id.clone()).providers = providers;
-                }
+                state.lock().cache_entry(host_id.clone()).providers = providers;
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ProviderQuotas { quotas } => {
-                {
-                    let mut st = state.lock();
-                    st.cache_entry(host_id.clone()).provider_quotas = quotas;
-                }
+                state.lock().cache_entry(host_id.clone()).provider_quotas = quotas;
                 observer.host_data_changed(host_id.as_str().to_string());
             }
             RemoteEvent::ChatSummaryChanged { summary } => {
@@ -1252,9 +1121,32 @@ mod tests {
             Box::new(NoopObserver),
         )
         .unwrap();
+
         assert_eq!(core.device_id().len(), 16);
         assert_eq!(core.formatted_device_id().len(), 19);
-        assert!(core.hosts().is_empty());
+        assert_eq!(core.paired_hosts_json(), "[]");
+        assert_eq!(core.feed_entries_json(), "[]");
+        assert_eq!(core.provider_quotas_json("missing".to_string()), "[]");
         core.shutdown();
+    }
+
+    #[test]
+    fn host_status_json_matches_swift_codable_schema() {
+        use nmd_remote_core::protocol::RemoteConnectionPath;
+        use serde_json::Value;
+
+        use crate::records::HostStatusPayload;
+
+        let version_mismatch = HostConnectionState::VersionMismatch { host_major: 4 };
+        let vm_val: Value =
+            serde_json::to_value(HostStatusPayload::from(&version_mismatch)).unwrap();
+        assert_eq!(vm_val["kind"], "version_mismatch");
+        assert_eq!(vm_val["hostMajor"], 4);
+
+        let online = HostConnectionState::Online {
+            path: RemoteConnectionPath::Lan,
+        };
+        let online_val: Value = serde_json::to_value(HostStatusPayload::from(&online)).unwrap();
+        assert_eq!(online_val["kind"], "online_lan");
     }
 }

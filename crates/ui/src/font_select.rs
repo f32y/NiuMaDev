@@ -1,23 +1,28 @@
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, BorrowAppContext, Context, CursorStyle, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    px, uniform_list,
+    AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use crate::assets::IconName;
 use crate::button::IconButton;
-use crate::icon::{Icon, Spinner};
+use crate::icon::Spinner;
 use crate::labels::{ActiveUiLabels, UiLabels};
-use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
+use crate::overlay_host::{
+    MenuNavAction, OVERLAY_PRIORITY_SELECT, TransientOverlayKind, aligned_dropdown_root,
+    anchored_overlay, dropdown_placement, dropdown_trigger_pill, edge_selectable_index,
+    menu_option_row, menu_pill_badge, menu_section_header, menu_trailing_with_check,
+    parse_menu_nav_key, register_entity_overlay, step_selectable_index, transient_popover_surface,
+    unregister_transient_overlay,
+};
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion};
-use crate::popover_menu::popover_surface_div;
 use crate::scrollbar::Scrollbar;
-use crate::select::{SelectAlign, render_anchored_dropdown_sheet};
-use crate::styled_ext::{Disableable, UiSize};
+use crate::select::SelectAlign;
+use crate::styled_ext::{Disableable, StyledExt, UiSize, h_flex, h_stack};
 use crate::text_buffer::TextInputEvent;
 use crate::text_input::TextInputView;
 use crate::theme::{ActiveTheme, Theme};
@@ -26,99 +31,22 @@ use crate::tooltip::tooltip_text;
 const FONT_ROW_HEIGHT: f32 = 32.0;
 const MAX_VISIBLE_ROWS: usize = 8;
 
-/// Ordered curated chat fonts intersected with installed system fonts.
-const CURATED_FONT_FAMILIES: &[&str] = &[
-    "SF Pro Text",
-    "SF Pro Display",
-    "PingFang SC",
-    "Hiragino Sans GB",
-    "Inter",
-    "Helvetica Neue",
-    "Segoe UI Variable Text",
-    "Segoe UI",
-    "Microsoft YaHei",
-    "Noto Sans SC",
-    "Georgia",
-    "Cascadia Mono",
-    "Consolas",
-    "SF Mono",
-    "Menlo",
-    "JetBrains Mono",
-];
+const CURATED_PROSE: &str = "SF Pro Text,SF Pro Display,PingFang SC,Hiragino Sans GB,Inter,Helvetica Neue,Segoe UI Variable Text,Segoe UI,Microsoft YaHei,Noto Sans SC,Georgia,Cascadia Mono,Consolas,SF Mono,Menlo,JetBrains Mono";
+const CURATED_UI: &str = "Segoe UI Variable Text,Segoe UI,SF Pro Text,SF Pro Display,Inter,PingFang SC,Hiragino Sans GB,Microsoft YaHei,Noto Sans SC,Helvetica Neue,Arial";
+const CURATED_MONO: &str = "Cascadia Mono,Cascadia Code,Consolas,SF Mono,Menlo,JetBrains Mono,Fira Code,IBM Plex Mono,Source Code Pro,Courier New";
 
-/// Curated recommendations for the UI font picker.
-const CURATED_UI_FONT_FAMILIES: &[&str] = &[
-    "Segoe UI Variable Text",
-    "Segoe UI",
-    "SF Pro Text",
-    "SF Pro Display",
-    "Inter",
-    "PingFang SC",
-    "Hiragino Sans GB",
-    "Microsoft YaHei",
-    "Noto Sans SC",
-    "Helvetica Neue",
-    "Arial",
-];
-
-/// Curated recommendations for the monospace font picker.
-const CURATED_MONO_FONT_FAMILIES: &[&str] = &[
-    "Cascadia Mono",
-    "Cascadia Code",
-    "Consolas",
-    "SF Mono",
-    "Menlo",
-    "JetBrains Mono",
-    "Fira Code",
-    "IBM Plex Mono",
-    "Source Code Pro",
-    "Courier New",
-];
-
-/// Fallback curated subset shown immediately while background font discovery is still running
-/// or when the host text system reports no families (for example in headless tests).
 #[cfg(target_os = "macos")]
-const FALLBACK_FONT_FAMILIES: &[&str] = &[
-    "SF Pro Text",
-    "PingFang SC",
-    "Helvetica Neue",
-    "Georgia",
-    "Menlo",
-];
+const FALLBACK_PROSE: &str = "SF Pro Text,PingFang SC,Helvetica Neue,Georgia,Menlo";
 
 #[cfg(windows)]
-const FALLBACK_FONT_FAMILIES: &[&str] = &[
-    "Segoe UI Variable Text",
-    "Segoe UI",
-    "Microsoft YaHei UI",
-    "Georgia",
-    "Cascadia Mono",
-];
+const FALLBACK_PROSE: &str =
+    "Segoe UI Variable Text,Segoe UI,Microsoft YaHei UI,Georgia,Cascadia Mono";
 
 #[cfg(not(any(target_os = "macos", windows)))]
-const FALLBACK_FONT_FAMILIES: &[&str] = &[
-    "Inter",
-    "Noto Sans",
-    "DejaVu Sans",
-    "Georgia",
-    "JetBrains Mono",
-];
+const FALLBACK_PROSE: &str = "Inter,Noto Sans,DejaVu Sans,Georgia,JetBrains Mono";
 
-const FALLBACK_UI_FONT_FAMILIES: &[&str] = &[
-    "Segoe UI Variable Text",
-    "Segoe UI",
-    "SF Pro Text",
-    "PingFang SC",
-    "Inter",
-];
-
-const FALLBACK_MONO_FONT_FAMILIES: &[&str] = &[
-    "Cascadia Mono",
-    "Consolas",
-    "SF Mono",
-    "Menlo",
-    "JetBrains Mono",
-];
+const FALLBACK_UI: &str = "Segoe UI Variable Text,Segoe UI,SF Pro Text,PingFang SC,Inter";
+const FALLBACK_MONO: &str = "Cascadia Mono,Consolas,SF Mono,Menlo,JetBrains Mono";
 
 /// Controls which curated recommendations appear in a [`FontSelect`] dropdown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,19 +58,11 @@ pub enum FontSelectPreset {
 }
 
 impl FontSelectPreset {
-    fn curated_families(self) -> &'static [&'static str] {
+    const fn csvs(self) -> (&'static str, &'static str) {
         match self {
-            Self::Prose => CURATED_FONT_FAMILIES,
-            Self::Ui => CURATED_UI_FONT_FAMILIES,
-            Self::Monospace => CURATED_MONO_FONT_FAMILIES,
-        }
-    }
-
-    fn fallback_families(self) -> &'static [&'static str] {
-        match self {
-            Self::Prose => FALLBACK_FONT_FAMILIES,
-            Self::Ui => FALLBACK_UI_FONT_FAMILIES,
-            Self::Monospace => FALLBACK_MONO_FONT_FAMILIES,
+            Self::Prose => (CURATED_PROSE, FALLBACK_PROSE),
+            Self::Ui => (CURATED_UI, FALLBACK_UI),
+            Self::Monospace => (CURATED_MONO, FALLBACK_MONO),
         }
     }
 }
@@ -170,19 +90,13 @@ pub struct SystemFontCatalog {
 }
 
 impl SystemFontCatalog {
-    /// Normalizes raw platform font names into a clean, deduplicated, case-insensitively sorted catalog.
-    /// Hidden system aliases starting with `.` (such as `.AppleSystemUIFont`) are excluded.
+    /// Normalizes raw platform font names into a deduplicated, case-insensitively sorted catalog.
     pub fn from_font_names(raw_names: Vec<String>) -> Self {
         let mut all: Vec<SystemFontEntry> = raw_names
             .into_iter()
             .filter_map(|raw| {
-                let trimmed = raw.trim();
-
-                if trimmed.is_empty() || trimmed.starts_with('.') {
-                    None
-                } else {
-                    Some(SystemFontEntry::new(trimmed.to_string()))
-                }
+                let t = raw.trim();
+                (!t.is_empty() && !t.starts_with('.')).then(|| SystemFontEntry::new(t.to_string()))
             })
             .collect();
 
@@ -193,33 +107,29 @@ impl SystemFontCatalog {
         });
 
         all.dedup_by(|a, b| a.name == b.name);
-        let mut recommended = Vec::new();
-
-        for &candidate in CURATED_FONT_FAMILIES {
-            let key = candidate.to_lowercase();
-            let pos = all.partition_point(|entry| entry.search_key.as_str() < key.as_str());
-
-            if let Some(entry) = all.get(pos)
-                && entry.search_key == key
-            {
-                recommended.push(entry.clone());
-            }
-        }
-
+        let recommended = intersect_curated(&all, CURATED_PROSE);
         Self { recommended, all }
     }
 
     pub fn contains_case_insensitive(&self, family: &str) -> bool {
         let needle = family.trim().to_lowercase();
-
-        if needle.is_empty() {
-            return false;
-        }
-
-        self.all
-            .binary_search_by(|entry| entry.search_key.as_str().cmp(needle.as_str()))
-            .is_ok()
+        !needle.is_empty()
+            && self
+                .all
+                .binary_search_by(|e| e.search_key.as_str().cmp(needle.as_str()))
+                .is_ok()
     }
+}
+
+fn intersect_curated(all: &[SystemFontEntry], curated_csv: &str) -> Vec<SystemFontEntry> {
+    curated_csv
+        .split(',')
+        .filter_map(|candidate| {
+            let key = candidate.to_lowercase();
+            let pos = all.partition_point(|e| e.search_key.as_str() < key.as_str());
+            all.get(pos).filter(|e| e.search_key == key).cloned()
+        })
+        .collect()
 }
 
 /// Global cache holding the background-loaded system font catalog for the lifetime of the app.
@@ -236,38 +146,27 @@ impl Global for SystemFontCatalogStore {}
 /// Ensures system font enumeration has been triggered on a background thread.
 /// Calls are idempotent while already loading or loaded unless `force` is true.
 pub fn ensure_system_fonts_loaded(cx: &mut App, force: bool) {
-    if !cx.has_global::<SystemFontCatalogStore>() {
-        cx.set_global(SystemFontCatalogStore::default());
+    let store = cx.default_global::<SystemFontCatalogStore>();
+
+    if !force && (store.loading || store.catalog.is_some()) {
+        return;
     }
 
-    let generation = cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
-        if !force && (store.loading || store.catalog.is_some()) {
-            return None;
-        }
-
-        store.generation = store.generation.wrapping_add(1);
-        store.loading = true;
-        store.load_task = None;
-
-        Some(store.generation)
-    });
-
-    let Some(generation) = generation else {
-        return;
-    };
-
+    store.generation = store.generation.wrapping_add(1);
+    store.loading = true;
+    store.load_task = None;
+    let generation = store.generation;
     let text_system = cx.text_system().clone();
 
     let task = cx.spawn(async move |cx| {
         let catalog = cx
             .background_spawn(async move {
-                let raw_names = text_system.all_font_names();
-                SystemFontCatalog::from_font_names(raw_names)
+                SystemFontCatalog::from_font_names(text_system.all_font_names())
             })
             .await;
         let catalog = Rc::new(catalog);
 
-        cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
+        cx.update_global::<SystemFontCatalogStore, _>(|store, _| {
             if store.generation == generation {
                 store.catalog = Some(catalog);
                 store.loading = false;
@@ -275,37 +174,30 @@ pub fn ensure_system_fonts_loaded(cx: &mut App, force: bool) {
         });
     });
 
-    cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
-        if store.generation == generation {
-            store.load_task = Some(task);
-        }
-    });
+    let store = cx.default_global::<SystemFontCatalogStore>();
+
+    if store.generation == generation {
+        store.load_task = Some(task);
+    }
 }
 
 /// Replaces the cached system font catalog synchronously (useful for deterministic tests).
 pub fn set_system_font_catalog(names: Vec<String>, cx: &mut App) {
-    if !cx.has_global::<SystemFontCatalogStore>() {
-        cx.set_global(SystemFontCatalogStore::default());
-    }
-
     let catalog = Rc::new(SystemFontCatalog::from_font_names(names));
-
-    cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
-        store.generation = store.generation.wrapping_add(1);
-        store.load_task = None;
-        store.loading = false;
-        store.catalog = Some(catalog);
-    });
+    let store = cx.default_global::<SystemFontCatalogStore>();
+    store.generation = store.generation.wrapping_add(1);
+    store.load_task = None;
+    store.loading = false;
+    store.catalog = Some(catalog);
 }
 
 /// Returns the current cached system font catalog snapshot and whether a background scan is active.
 pub fn system_font_catalog_snapshot(cx: &App) -> (Option<Rc<SystemFontCatalog>>, bool) {
     cx.try_global::<SystemFontCatalogStore>()
-        .map(|store| (store.catalog.clone(), store.loading))
+        .map(|s| (s.catalog.clone(), s.loading))
         .unwrap_or((None, false))
 }
 
-/// Font selection choice distinguishing the platform default from an explicit family name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FontChoice {
     SystemDefault,
@@ -314,10 +206,7 @@ pub enum FontChoice {
 
 impl FontChoice {
     pub fn from_option(family: Option<SharedString>) -> Self {
-        match family {
-            Some(family) => Self::Family(family),
-            None => Self::SystemDefault,
-        }
+        family.map_or(Self::SystemDefault, Self::Family)
     }
 
     pub fn into_option(self) -> Option<SharedString> {
@@ -328,14 +217,10 @@ impl FontChoice {
     }
 }
 
-/// Events emitted by [`FontSelect`] when selection, hover preview, or open state changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FontSelectEvent {
-    /// User committed a font choice (`None` = System Default).
     Select(Option<SharedString>),
-    /// Live preview changed (`None` = no preview override, `Some(choice)` = previewing `choice`).
     PreviewChanged(Option<FontChoice>),
-    /// Popover open state changed.
     OpenChanged(bool),
 }
 
@@ -351,15 +236,23 @@ enum FontPickerRow {
 }
 
 impl FontPickerRow {
-    fn is_selectable(&self) -> bool {
-        matches!(self, Self::Option { .. })
+    fn family_opt(name: SharedString) -> Self {
+        Self::Option {
+            family: Some(name.clone()),
+            label: name,
+            badge: None,
+        }
     }
 
-    fn option_choice(&self) -> Option<FontChoice> {
+    fn choice(&self) -> Option<FontChoice> {
         match self {
             Self::Option { family, .. } => Some(FontChoice::from_option(family.clone())),
-            Self::SectionHeader(_) | Self::LoadingIndicator => None,
+            _ => None,
         }
+    }
+
+    fn is_selectable(&self) -> bool {
+        matches!(self, Self::Option { .. })
     }
 }
 
@@ -401,85 +294,46 @@ impl FontSelect {
         selected: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        if !cx.has_global::<SystemFontCatalogStore>() {
-            cx.set_global(SystemFontCatalogStore::default());
-        }
+        let _ = cx.default_global::<SystemFontCatalogStore>();
 
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .search()
                 .placeholder(cx.ui_labels().font_search_placeholder.clone())
         });
+        let input_locale = search_input.clone();
 
-        let input_sub =
-            cx.subscribe(
-                &search_input,
-                |this, _input, event: &TextInputEvent, cx| match event {
-                    TextInputEvent::Changed(value) => {
-                        this.query = value.to_string();
-                        this.hovered_row = None;
-                        this.rebuild_rows(cx);
-                        this.highlighted_row = this.first_selectable_row();
+        let _subscriptions = vec![
+            cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| match ev {
+                TextInputEvent::Changed(v) => this.apply_query(v.to_string(), false, true, cx),
+                TextInputEvent::Submit(_) => this.commit_highlighted(cx),
+                TextInputEvent::Escape => this.dismiss_with_focus(cx),
+            }),
+            cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
+                if !this.open_presence.is_mounted() {
+                    return;
+                }
 
-                        if let Some(idx) = this.highlighted_row {
-                            this.scroll_handle.scroll_to_item(idx, ScrollStrategy::Top);
-
-                            if let Some(choice) =
-                                this.rows.get(idx).and_then(FontPickerRow::option_choice)
-                            {
-                                this.set_preview(Some(choice), cx);
-                            }
-                        } else {
-                            this.set_preview(None, cx);
-                        }
-
-                        cx.notify();
-                    }
-                    TextInputEvent::Submit(_) => {
-                        this.commit_highlighted(cx);
-                    }
-                    TextInputEvent::Escape => {
-                        this.pending_restore_focus = true;
-                        this.close(cx);
-                    }
-                },
-            );
-
-        let catalog_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
-            if !this.open_presence.is_mounted() {
-                return;
-            }
-
-            this.rebuild_rows(cx);
-
-            if this
-                .highlighted_row
-                .is_none_or(|idx| !this.rows.get(idx).is_some_and(FontPickerRow::is_selectable))
-            {
-                this.highlighted_row = this
-                    .selected_row_index()
-                    .or_else(|| this.first_selectable_row());
-            }
-
-            cx.notify();
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-
-        let input_for_locale = search_input.clone();
-
-        let locale_sub = cx.observe_global::<UiLabels>(move |this, cx| {
-            let placeholder = cx.ui_labels().font_search_placeholder.clone();
-            input_for_locale.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, cx);
-            });
-
-            if this.open_presence.is_mounted() {
                 this.rebuild_rows(cx);
-            }
 
-            cx.notify();
-        });
+                if !this.is_selectable(this.highlighted_row) {
+                    this.highlighted_row = this.preferred_row();
+                }
+
+                cx.notify();
+            }),
+            cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            cx.observe_global::<UiLabels>(move |this, cx| {
+                let ph = cx.ui_labels().font_search_placeholder.clone();
+                input_locale.update(cx, |input, cx| input.set_placeholder(ph, cx));
+
+                if this.open_presence.is_mounted() {
+                    this.rebuild_rows(cx);
+                }
+
+                cx.notify();
+            }),
+        ];
 
         Self {
             id: id.into(),
@@ -501,37 +355,20 @@ impl FontSelect {
             min_width: px(184.0),
             menu_width: px(280.0),
             priority: OVERLAY_PRIORITY_SELECT,
-            _subscriptions: vec![input_sub, catalog_sub, theme_sub, locale_sub],
+            _subscriptions,
         }
     }
 
-    pub fn align(mut self, align: SelectAlign) -> Self {
-        self.align = align;
-        self
-    }
-
-    pub fn preset(mut self, preset: FontSelectPreset) -> Self {
-        self.preset = preset;
-        self
-    }
+    define_setters!(@val
+        align(SelectAlign) => align;
+        preset(FontSelectPreset) => preset;
+        min_width(Pixels) => min_width;
+        menu_width(Pixels) => menu_width;
+        priority(usize) => priority;
+    );
 
     pub fn default_font_name(mut self, name: impl Into<SharedString>) -> Self {
         self.default_font_name = Some(name.into());
-        self
-    }
-
-    pub fn min_width(mut self, width: Pixels) -> Self {
-        self.min_width = width;
-        self
-    }
-
-    pub fn menu_width(mut self, width: Pixels) -> Self {
-        self.menu_width = width;
-        self
-    }
-
-    pub fn priority(mut self, priority: usize) -> Self {
-        self.priority = priority;
         self
     }
 
@@ -559,63 +396,61 @@ impl FontSelect {
         }
 
         ensure_system_fonts_loaded(cx, false);
-        self.query.clear();
-        self.hovered_row = None;
+        self.set_query_input(String::new(), true, cx);
         self.pending_restore_focus = false;
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", cx);
-        });
         self.open_presence.open((), cx);
+
+        register_entity_overlay(
+            TransientOverlayKind::FontSelect,
+            self.id.clone(),
+            &cx.entity(),
+            Self::is_open,
+            Self::close,
+            cx,
+        );
+
         self.rebuild_rows(cx);
-
-        let initial_row = self
-            .selected_row_index()
-            .or_else(|| self.first_selectable_row());
-        self.highlighted_row = initial_row;
-
-        if let Some(idx) = initial_row {
-            self.scroll_handle
-                .scroll_to_item(idx, ScrollStrategy::Center);
-        }
-
+        self.focus_row(self.preferred_row(), ScrollStrategy::Center, false, cx);
         let input_focus = self.search_input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
         cx.emit(FontSelectEvent::OpenChanged(true));
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.open_presence.is_open();
-        self.hovered_row = None;
-        self.set_preview(None, cx);
-
-        if !was_open {
-            return;
-        }
-
-        self.query.clear();
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", cx);
-        });
-
-        self.open_presence.close(
-            OverlayMotion::POPOVER_EXIT_DURATION,
-            |this| &mut this.open_presence,
-            cx,
-        );
-
-        cx.emit(FontSelectEvent::OpenChanged(false));
+        self.close_inner(false, cx);
     }
 
     pub fn close_immediately(&mut self, cx: &mut Context<Self>) {
+        self.close_inner(true, cx);
+    }
+
+    fn dismiss_with_focus(&mut self, cx: &mut Context<Self>) {
+        self.pending_restore_focus = true;
+        self.close(cx);
+    }
+
+    fn close_inner(&mut self, immediate: bool, cx: &mut Context<Self>) {
         let was_open = self.open_presence.is_open();
         self.hovered_row = None;
         self.set_preview(None, cx);
-        self.query.clear();
-        self.rows.clear();
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", cx);
-        });
-        self.open_presence.close_immediately(cx);
+
+        if !was_open && !immediate {
+            return;
+        }
+
+        self.set_query_input(String::new(), true, cx);
+        unregister_transient_overlay(cx.entity_id(), cx);
+
+        if immediate {
+            self.rows.clear();
+            self.open_presence.close_immediately(cx);
+        } else {
+            self.open_presence.close(
+                OverlayMotion::POPOVER_EXIT_DURATION,
+                |this| &mut this.open_presence,
+                cx,
+            );
+        }
 
         if was_open {
             cx.emit(FontSelectEvent::OpenChanged(false));
@@ -624,135 +459,150 @@ impl FontSelect {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_search_query_for_test(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
-        let query = query.into();
-        self.query = query.clone();
+        self.apply_query(query.into(), true, false, cx);
+    }
+
+    fn set_query_input(&mut self, query: String, sync: bool, cx: &mut Context<Self>) {
+        self.query = query;
         self.hovered_row = None;
-        self.search_input.update(cx, |input, cx| {
-            input.set_value(&query, cx);
-        });
+
+        if sync {
+            let text = self.query.clone();
+            self.search_input
+                .update(cx, |input, cx| input.set_value(&text, cx));
+        }
+    }
+
+    fn apply_query(&mut self, query: String, sync: bool, preview: bool, cx: &mut Context<Self>) {
+        self.set_query_input(query, sync, cx);
         self.rebuild_rows(cx);
-        self.highlighted_row = self.first_selectable_row();
+        let first = self.edge_row(false);
+        self.focus_row(first, ScrollStrategy::Top, preview, cx);
         cx.notify();
     }
 
-    #[cfg(test)]
-    fn visible_option_names_for_test(&self) -> Vec<Option<String>> {
-        self.rows
-            .iter()
-            .filter_map(|row| match row {
-                FontPickerRow::Option { family, .. } => {
-                    Some(family.as_ref().map(ToString::to_string))
-                }
-                FontPickerRow::SectionHeader(_) | FontPickerRow::LoadingIndicator => None,
-            })
-            .collect()
+    fn focus_row(
+        &mut self,
+        idx: Option<usize>,
+        strategy: ScrollStrategy,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.highlighted_row = idx;
+
+        if let Some(i) = idx {
+            self.hovered_row = None;
+            self.scroll_handle.scroll_to_item(i, strategy);
+        }
+
+        if preview {
+            let choice = idx
+                .and_then(|i| self.rows.get(i))
+                .and_then(FontPickerRow::choice);
+            self.set_preview(choice, cx);
+        }
+    }
+
+    fn on_row_hover(
+        &mut self,
+        index: usize,
+        family: Option<SharedString>,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            if self.hovered_row == Some(index) && self.highlighted_row == Some(index) {
+                return;
+            }
+
+            self.hovered_row = Some(index);
+            self.highlighted_row = Some(index);
+            self.set_preview(Some(FontChoice::from_option(family)), cx);
+            cx.notify();
+        } else if self.hovered_row == Some(index) {
+            self.hovered_row = None;
+            self.set_preview(None, cx);
+        }
     }
 
     fn set_preview(&mut self, next: Option<FontChoice>, cx: &mut Context<Self>) {
-        if self.preview_font == next {
-            return;
+        if self.preview_font != next {
+            self.preview_font = next.clone();
+            cx.emit(FontSelectEvent::PreviewChanged(next));
         }
-        self.preview_font = next.clone();
-        cx.emit(FontSelectEvent::PreviewChanged(next));
     }
 
     fn select_option(&mut self, family: Option<SharedString>, cx: &mut Context<Self>) {
         self.selected = family.clone();
-        self.pending_restore_focus = true;
         cx.emit(FontSelectEvent::Select(family));
-
-        self.close(cx);
+        self.dismiss_with_focus(cx);
     }
 
     fn commit_highlighted(&mut self, cx: &mut Context<Self>) {
-        let target_idx = self
+        let idx = self
             .highlighted_row
-            .filter(|&idx| self.rows.get(idx).is_some_and(FontPickerRow::is_selectable))
-            .or_else(|| self.first_selectable_row());
+            .filter(|&i| self.is_selectable(Some(i)))
+            .or_else(|| self.edge_row(false));
 
-        let Some(choice) = target_idx
-            .and_then(|idx| self.rows.get(idx))
-            .and_then(FontPickerRow::option_choice)
-        else {
-            return;
-        };
-
-        self.select_option(choice.into_option(), cx);
-    }
-
-    fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.rows.len();
-
-        if len == 0 {
-            self.highlighted_row = None;
-            return;
-        }
-
-        let step: isize = if delta >= 0 { 1 } else { -1 };
-        let mut remaining = delta.unsigned_abs().max(1);
-
-        let mut cursor = match self.highlighted_row {
-            Some(cur) if cur < len => cur,
-            _ if step > 0 => len - 1,
-            _ => 0,
-        };
-
-        let mut next_row = None;
-
-        while remaining > 0 {
-            let mut found = None;
-
-            for _ in 0..len {
-                cursor = (cursor as isize + step).rem_euclid(len as isize) as usize;
-                if self.rows[cursor].is_selectable() {
-                    found = Some(cursor);
-                    break;
-                }
-            }
-
-            let Some(hit) = found else {
-                self.highlighted_row = None;
-                return;
-            };
-
-            next_row = Some(hit);
-            remaining -= 1;
-        }
-
-        let Some(next_row) = next_row else {
-            return;
-        };
-
-        self.highlighted_row = Some(next_row);
-        self.hovered_row = None;
-        self.scroll_handle
-            .scroll_to_item(next_row, ScrollStrategy::Nearest);
-
-        if let Some(choice) = self
-            .rows
-            .get(next_row)
-            .and_then(FontPickerRow::option_choice)
+        if let Some(choice) = idx
+            .and_then(|i| self.rows.get(i))
+            .and_then(FontPickerRow::choice)
         {
-            self.set_preview(Some(choice), cx);
+            self.select_option(choice.into_option(), cx);
         }
-
-        cx.notify();
     }
 
-    fn first_selectable_row(&self) -> Option<usize> {
-        self.rows.iter().position(FontPickerRow::is_selectable)
+    fn handle_nav_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(action) = parse_menu_nav_key(event) else {
+            return;
+        };
+
+        let next = match action {
+            MenuNavAction::Move(delta) => {
+                cx.stop_propagation();
+                step_selectable_index(self.rows.len(), self.highlighted_row, delta, |i| {
+                    self.rows[i].is_selectable()
+                })
+            }
+            MenuNavAction::First | MenuNavAction::Last if self.query.is_empty() => {
+                cx.stop_propagation();
+                self.edge_row(action == MenuNavAction::Last)
+            }
+            MenuNavAction::Dismiss => {
+                cx.stop_propagation();
+                self.dismiss_with_focus(cx);
+                return;
+            }
+            _ => return,
+        };
+
+        self.focus_row(next, ScrollStrategy::Nearest, next.is_some(), cx);
+
+        if next.is_some() {
+            cx.notify();
+        }
     }
 
-    fn selected_row_index(&self) -> Option<usize> {
-        self.rows.iter().position(|row| match row {
-            FontPickerRow::Option { family, .. } => font_option_matches(&self.selected, family),
-            FontPickerRow::SectionHeader(_) | FontPickerRow::LoadingIndicator => false,
-        })
+    fn is_selectable(&self, idx: Option<usize>) -> bool {
+        idx.and_then(|i| self.rows.get(i))
+            .is_some_and(FontPickerRow::is_selectable)
+    }
+
+    fn edge_row(&self, from_end: bool) -> Option<usize> {
+        edge_selectable_index(self.rows.len(), from_end, |i| self.rows[i].is_selectable())
+    }
+
+    fn preferred_row(&self) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| {
+                matches!(row, FontPickerRow::Option { family, .. } if font_option_matches(&self.selected, family))
+            })
+            .or_else(|| self.edge_row(false))
     }
 
     fn rebuild_rows(&mut self, cx: &App) {
         let (catalog, loading) = system_font_catalog_snapshot(cx);
-        let default_label = self.default_option_label(cx);
 
         self.rows = build_font_picker_rows(
             catalog.as_deref(),
@@ -760,7 +610,7 @@ impl FontSelect {
             self.selected.as_ref(),
             &self.query,
             self.preset,
-            default_label,
+            self.default_option_label(cx),
             cx,
         );
     }
@@ -768,10 +618,10 @@ impl FontSelect {
     fn default_option_label(&self, cx: &App) -> SharedString {
         let labels = cx.ui_labels();
 
-        match &self.default_font_name {
-            Some(name) => labels.format_font_default_with_name(name.as_ref()),
-            None => labels.font_system_default.clone(),
-        }
+        self.default_font_name.as_ref().map_or_else(
+            || labels.font_system_default.clone(),
+            |name| labels.format_font_default_with_name(name.as_ref()),
+        )
     }
 }
 
@@ -787,360 +637,241 @@ impl Render for FontSelect {
         if !self.open_presence.is_mounted() && !self.rows.is_empty() {
             self.rows.clear();
         }
+
         if self.pending_restore_focus {
             self.pending_restore_focus = false;
             window.focus(&self.focus_handle, cx);
         }
 
         let theme = cx.theme();
-        let is_open = self.open_presence.is_open();
-        let is_mounted = self.open_presence.is_mounted();
+        let (is_open, is_mounted) = (
+            self.open_presence.is_open(),
+            self.open_presence.is_mounted(),
+        );
         let (_, loading) = system_font_catalog_snapshot(cx);
-        let selected_label = self
+        let label = self
             .selected
             .clone()
             .unwrap_or_else(|| self.default_option_label(cx));
+        let open_entity = cx.entity();
 
-        let trigger_bg = if is_open {
-            theme.bg_control_hover
-        } else {
-            theme.bg_control
-        };
+        let trigger = dropdown_trigger_pill(
+            self.id.clone(),
+            is_open,
+            self.disabled,
+            false,
+            false,
+            self.min_width,
+            Some(px(240.0)),
+            div().ellipsis().child(label).into_any_element(),
+            Some(Rc::new(move |w, cx| {
+                open_entity.update(cx, |this, cx| this.open(w, cx))
+            })),
+            theme,
+        );
 
-        let hover_bg = theme.bg_control_hover;
-        let trigger_debug_id = self.id.clone();
+        let mut root = aligned_dropdown_root(self.align)
+            .track_focus(&self.focus_handle)
+            .child(trigger);
 
-        let mut trigger = div()
-            .id(self.id.clone())
-            .debug_selector(move || trigger_debug_id.to_string())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .min_w(self.min_width)
-            .max_w(px(240.0))
-            .h(px(32.0))
-            .pl(px(14.0))
-            .pr(px(11.0))
-            .rounded_full()
-            .bg(trigger_bg)
-            .text_size(px(13.0))
-            .text_color(if self.disabled {
-                theme.fg_muted
-            } else {
-                theme.fg_primary
-            })
-            .flex_shrink_0()
-            .child(div().flex_1().min_w_0().truncate().child(selected_label))
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(px(12.0))
-                    .color(theme.fg_muted),
-            );
-
-        if self.disabled {
-            trigger = trigger
-                .opacity(0.48)
-                .cursor(CursorStyle::OperationNotAllowed);
-        } else {
-            trigger = trigger.cursor_pointer().hover(move |s| s.bg(hover_bg));
-
-            if !is_open {
-                trigger = trigger.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _event, window, cx| {
-                        cx.stop_propagation();
-
-                        this.open(window, cx);
-                    }),
-                );
-            }
+        if !is_mounted || self.disabled {
+            return root;
         }
 
-        let mut root = div().track_focus(&self.focus_handle).flex().flex_col();
-        root = match self.align {
-            SelectAlign::Left => root.items_start(),
-            SelectAlign::Right => root.items_end(),
+        let refresh_slot = if loading {
+            h_flex()
+                .size(px(26.0))
+                .justify_center()
+                .flex_shrink_0()
+                .child(Spinner::new().size(px(13.0)))
+                .into_any_element()
+        } else {
+            IconButton::new(
+                (ElementId::from(self.id.clone()), "refresh"),
+                IconName::RefreshCw,
+            )
+            .size(UiSize::Xs)
+            .ghost()
+            .tooltip(tooltip_text(cx.ui_labels().font_refresh.clone()))
+            .on_click(|_, _, cx| ensure_system_fonts_loaded(cx, true))
+            .into_any_element()
         };
-        root = root.child(trigger);
 
-        if is_mounted && !self.disabled {
-            let row_count = self.rows.len();
-            let list_height = px((row_count.min(MAX_VISIBLE_ROWS) as f32) * FONT_ROW_HEIGHT)
+        let header = h_stack(6.0)
+            .px(px(2.0))
+            .pb(px(6.0))
+            .child(div().flex_1().min_w_0().child(self.search_input.clone()))
+            .child(refresh_slot);
+
+        let row_count = self.rows.len();
+
+        let list_area = if row_count == 0 {
+            h_flex()
+                .w_full()
+                .h(px(88.0))
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(theme.fg_muted)
+                .child(cx.ui_labels().font_no_results.clone())
+                .into_any_element()
+        } else {
+            let list_h = px((row_count.min(MAX_VISIBLE_ROWS) as f32) * FONT_ROW_HEIGHT)
                 .max(px(FONT_ROW_HEIGHT * 2.0));
+            let entity = cx.entity();
+            let base_scroll = self.scroll_handle.0.borrow().base_handle.clone();
 
-            let refresh_slot = if loading {
-                div()
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(Spinner::new().size(px(13.0)))
-                    .into_any_element()
-            } else {
-                let refresh_tooltip = cx.ui_labels().font_refresh.clone();
+            let list = uniform_list(
+                (ElementId::from(self.id.clone()), "font-list"),
+                row_count,
+                move |range, _, cx| {
+                    range
+                        .map(|i| render_font_row(&entity, i, is_open, cx))
+                        .collect()
+                },
+            )
+            .track_scroll(&self.scroll_handle)
+            .size_full();
 
-                IconButton::new(
-                    (ElementId::from(self.id.clone()), "refresh"),
-                    IconName::RefreshCw,
-                )
-                .size(UiSize::Xs)
-                .ghost()
-                .tooltip(tooltip_text(refresh_tooltip))
-                .on_click(|_event, _window, cx| {
-                    ensure_system_fonts_loaded(cx, true);
+            div()
+                .id((ElementId::from(self.id.clone()), "font-viewport"))
+                .relative()
+                .w_full()
+                .h(list_h)
+                .child(list)
+                .child(Scrollbar::vertical(base_scroll))
+                .when(is_open, |vp| {
+                    vp.on_hover(cx.listener(|this, &hovered: &bool, _, cx| {
+                        if !hovered && this.hovered_row.is_some() {
+                            this.hovered_row = None;
+                            this.set_preview(None, cx);
+                        }
+                    }))
                 })
                 .into_any_element()
-            };
+        };
 
-            let header = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(2.0))
-                .pb(px(6.0))
-                .child(div().flex_1().min_w_0().child(self.search_input.clone()))
-                .child(refresh_slot);
+        let dismiss_entity = cx.entity();
 
-            let list_area = if row_count == 0 {
-                div()
-                    .w_full()
-                    .h(px(88.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(cx.ui_labels().font_no_results.clone())
-                    .into_any_element()
-            } else {
-                let entity = cx.entity();
-                let list_id = (ElementId::from(self.id.clone()), "font-list");
-                let base_scroll = self.scroll_handle.0.borrow().base_handle.clone();
+        let menu = transient_popover_surface(
+            theme,
+            is_open,
+            false,
+            Some(Rc::new(move |_, cx| {
+                dismiss_entity.update(cx, |this, cx| this.close(cx))
+            })),
+        )
+        .flex()
+        .flex_col()
+        .w(self.menu_width)
+        .p(px(6.0))
+        .child(header)
+        .child(list_area)
+        .when(is_open, |m| {
+            m.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.handle_nav_key(ev, cx)))
+        });
 
-                let virtual_list = uniform_list(list_id, row_count, move |range, _window, cx| {
-                    let view = entity.read(cx);
-                    let theme = cx.theme();
-                    let row_hover_bg = theme.bg_control;
-
-                    range
-                        .map(|index| {
-                            let Some(row) = view.rows.get(index) else {
-                                return div().h(px(FONT_ROW_HEIGHT)).into_any_element();
-                            };
-
-                            match row {
-                                FontPickerRow::SectionHeader(title) => div()
-                                    .h(px(FONT_ROW_HEIGHT))
-                                    .w_full()
-                                    .px(px(10.0))
-                                    .pb(px(4.0))
-                                    .flex()
-                                    .items_end()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_muted)
-                                    .child(title.clone())
-                                    .into_any_element(),
-                                FontPickerRow::LoadingIndicator => div()
-                                    .h(px(FONT_ROW_HEIGHT))
-                                    .w_full()
-                                    .px(px(10.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .text_size(px(12.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(Spinner::new().size(px(12.0)))
-                                    .child(cx.ui_labels().font_loading.clone())
-                                    .into_any_element(),
-                                FontPickerRow::Option {
-                                    family,
-                                    label,
-                                    badge,
-                                } => {
-                                    let is_selected = font_option_matches(&view.selected, family);
-                                    let is_highlighted = view.highlighted_row == Some(index);
-                                    let family_click = family.clone();
-                                    let family_hover = family.clone();
-                                    let entity_click = entity.clone();
-                                    let entity_hover = entity.clone();
-                                    let mut trailing =
-                                        div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-
-                                    if let Some(badge_text) = badge {
-                                        trailing = trailing.child(
-                                            div()
-                                                .px(px(6.0))
-                                                .py(px(1.0))
-                                                .rounded_full()
-                                                .bg(theme.bg_control_hover)
-                                                .text_size(px(10.0))
-                                                .text_color(theme.fg_muted)
-                                                .child(badge_text.clone()),
-                                        );
-                                    }
-
-                                    if is_selected {
-                                        trailing = trailing.child(
-                                            Icon::new(IconName::Check)
-                                                .size(px(14.0))
-                                                .color(theme.fg_primary),
-                                        );
-                                    }
-
-                                    let mut item = div()
-                                        .id((view.id.clone(), index))
-                                        .h(px(FONT_ROW_HEIGHT))
-                                        .w_full()
-                                        .px(px(10.0))
-                                        .rounded(px(8.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .cursor_pointer()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(13.0))
-                                                .font_weight(if is_selected {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(theme.fg_primary)
-                                                .child(label.clone()),
-                                        )
-                                        .child(trailing);
-
-                                    if is_highlighted {
-                                        item = item.bg(theme.bg_control_hover);
-                                    } else if is_selected {
-                                        item = item.bg(row_hover_bg);
-                                    } else {
-                                        item = item.hover(move |s| s.bg(row_hover_bg));
-                                    }
-
-                                    if is_open {
-                                        item = item
-                                            .on_hover(move |&hovered, _window, cx| {
-                                                let preview_target =
-                                                    FontChoice::from_option(family_hover.clone());
-
-                                                entity_hover.update(cx, |this, cx| {
-                                                    if hovered {
-                                                        if this.hovered_row == Some(index)
-                                                            && this.highlighted_row == Some(index)
-                                                        {
-                                                            return;
-                                                        }
-
-                                                        this.hovered_row = Some(index);
-                                                        this.highlighted_row = Some(index);
-                                                        this.set_preview(Some(preview_target), cx);
-                                                        cx.notify();
-                                                    } else if this.hovered_row == Some(index) {
-                                                        this.hovered_row = None;
-                                                        this.set_preview(None, cx);
-                                                    }
-                                                });
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                move |_event, _window, cx| {
-                                                    cx.stop_propagation();
-                                                    let chosen = family_click.clone();
-                                                    entity_click.update(cx, |this, cx| {
-                                                        this.select_option(chosen, cx);
-                                                    });
-                                                },
-                                            );
-                                    }
-
-                                    item.into_any_element()
-                                }
-                            }
-                        })
-                        .collect()
-                })
-                .track_scroll(&self.scroll_handle)
-                .size_full();
-
-                let mut viewport = div()
-                    .id((ElementId::from(self.id.clone()), "font-viewport"))
-                    .relative()
-                    .w_full()
-                    .h(list_height)
-                    .child(virtual_list)
-                    .child(Scrollbar::vertical(base_scroll));
-
-                if is_open {
-                    viewport =
-                        viewport.on_hover(cx.listener(|this, &hovered: &bool, _window, cx| {
-                            if !hovered && this.hovered_row.is_some() {
-                                this.hovered_row = None;
-                                this.set_preview(None, cx);
-                            }
-                        }));
-                }
-
-                viewport.into_any_element()
-            };
-
-            let mut menu = popover_surface_div(theme)
-                .flex()
-                .flex_col()
-                .w(self.menu_width)
-                .p(px(6.0))
-                .child(header)
-                .child(list_area);
-
-            if is_open {
-                menu = menu
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
-                        this.close(cx);
-                    }))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "down" => {
-                                cx.stop_propagation();
-
-                                this.move_highlight(1, cx);
-                            }
-                            "up" => {
-                                cx.stop_propagation();
-
-                                this.move_highlight(-1, cx);
-                            }
-                            "escape" => {
-                                cx.stop_propagation();
-                                this.pending_restore_focus = true;
-                                this.close(cx);
-                            }
-                            _ => {}
-                        }
-                    }));
-            }
-
-            root = root.child(render_anchored_dropdown_sheet(
-                (ElementId::from(self.id.clone()), "font-select-sheet"),
-                self.align,
-                false,
-                is_open,
-                self.priority,
-                menu,
-            ));
-        }
+        root = root.child(anchored_overlay(
+            (ElementId::from(self.id.clone()), "font-select-sheet"),
+            dropdown_placement(self.align, false),
+            is_open,
+            self.priority,
+            px(8.0),
+            menu,
+        ));
 
         root
+    }
+}
+
+fn render_font_row(
+    entity: &Entity<FontSelect>,
+    index: usize,
+    is_open: bool,
+    cx: &App,
+) -> AnyElement {
+    let view = entity.read(cx);
+    let theme = cx.theme();
+
+    let Some(row) = view.rows.get(index) else {
+        return div().h(px(FONT_ROW_HEIGHT)).into_any_element();
+    };
+
+    match row {
+        FontPickerRow::SectionHeader(title) => menu_section_header(title.clone(), theme)
+            .h(px(FONT_ROW_HEIGHT))
+            .w_full()
+            .pb(px(4.0))
+            .flex()
+            .items_end()
+            .into_any_element(),
+        FontPickerRow::LoadingIndicator => h_stack(8.0)
+            .h(px(FONT_ROW_HEIGHT))
+            .w_full()
+            .px(px(10.0))
+            .text_size(px(12.0))
+            .text_color(theme.fg_muted)
+            .child(Spinner::new().size(px(12.0)))
+            .child(cx.ui_labels().font_loading.clone())
+            .into_any_element(),
+        FontPickerRow::Option {
+            family,
+            label,
+            badge,
+        } => {
+            let is_selected = font_option_matches(&view.selected, family);
+            let is_highlighted = view.highlighted_row == Some(index);
+
+            let badge_el = badge.as_ref().map(|b| {
+                menu_pill_badge(b.clone(), theme.bg_control_hover, px(10.0), px(1.0), theme)
+                    .into_any_element()
+            });
+            let trailing =
+                menu_trailing_with_check(6.0, badge_el, is_selected.then_some(theme.fg_primary));
+            let bg = is_highlighted
+                .then_some(theme.bg_control_hover)
+                .or_else(|| is_selected.then_some(theme.bg_control));
+
+            let weight = if is_selected {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            };
+
+            menu_option_row(
+                (view.id.clone(), index),
+                px(8.0),
+                div()
+                    .ellipsis()
+                    .text_size(px(13.0))
+                    .font_weight(weight)
+                    .text_color(theme.fg_primary)
+                    .child(label.clone()),
+                Some(trailing),
+                bg,
+                Some(theme.bg_control),
+            )
+            .h(px(FONT_ROW_HEIGHT))
+            .cursor_pointer()
+            .when(is_open, |item| {
+                let (fam_h, fam_c, ent_h, ent_c) = (
+                    family.clone(),
+                    family.clone(),
+                    entity.clone(),
+                    entity.clone(),
+                );
+
+                item.on_hover(move |&hovered, _, cx| {
+                    let fam = fam_h.clone();
+                    ent_h.update(cx, |this, cx| this.on_row_hover(index, fam, hovered, cx));
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let chosen = fam_c.clone();
+                    ent_c.update(cx, |this, cx| this.select_option(chosen, cx));
+                })
+            })
+            .into_any_element()
+        }
     }
 }
 
@@ -1152,36 +883,10 @@ fn font_option_matches(selected: &Option<SharedString>, candidate: &Option<Share
     }
 }
 
-fn fallback_entries(preset: FontSelectPreset) -> Vec<SystemFontEntry> {
-    preset
-        .fallback_families()
-        .iter()
-        .map(|&name| SystemFontEntry::new(SharedString::new_static(name)))
+fn fallback_entries(csv: &'static str) -> Vec<SystemFontEntry> {
+    csv.split(',')
+        .map(|n| SystemFontEntry::new(SharedString::new_static(n)))
         .collect()
-}
-
-fn recommended_entries(
-    catalog: &SystemFontCatalog,
-    preset: FontSelectPreset,
-) -> Vec<SystemFontEntry> {
-    if preset == FontSelectPreset::Prose {
-        return catalog.recommended.clone();
-    }
-
-    let mut recommended = Vec::new();
-
-    for &candidate in preset.curated_families() {
-        let key = candidate.to_lowercase();
-
-        if let Ok(idx) = catalog
-            .all
-            .binary_search_by(|entry| entry.search_key.as_str().cmp(key.as_str()))
-        {
-            recommended.push(catalog.all[idx].clone());
-        }
-    }
-
-    recommended
 }
 
 fn build_font_picker_rows(
@@ -1193,72 +898,69 @@ fn build_font_picker_rows(
     system_default_label: SharedString,
     cx: &App,
 ) -> Vec<FontPickerRow> {
+    let labels = cx.ui_labels();
     let needle = query.trim().to_lowercase();
-    let missing_selected = selected.filter(|current| {
-        catalog.is_some_and(|cat| !cat.all.is_empty() && !cat.contains_case_insensitive(current))
-    });
+    let (curated_csv, fallback_csv) = preset.csvs();
+    let installed = catalog.filter(|cat| !cat.all.is_empty());
+    let mut rows = Vec::new();
 
-    if needle.is_empty() {
-        let labels = cx.ui_labels();
-        let mut rows = Vec::new();
-
+    if needle.is_empty()
+        || system_default_label.to_lowercase().contains(&needle)
+        || "system default".contains(&needle)
+    {
         rows.push(FontPickerRow::Option {
             family: None,
             label: system_default_label,
             badge: None,
         });
+    }
 
-        if let Some(missing) = missing_selected {
-            rows.push(FontPickerRow::Option {
-                family: Some(missing.clone()),
-                label: missing.clone(),
-                badge: Some(labels.font_not_installed.clone()),
-            });
+    if let Some(cur) = selected
+        && installed.is_some_and(|cat| !cat.contains_case_insensitive(cur))
+        && (needle.is_empty() || cur.to_lowercase().contains(&needle))
+    {
+        rows.push(FontPickerRow::Option {
+            family: Some(cur.clone()),
+            label: cur.clone(),
+            badge: Some(labels.font_not_installed.clone()),
+        });
+    }
+
+    let push_section =
+        |rows: &mut Vec<FontPickerRow>, title: SharedString, names: &[SystemFontEntry]| {
+            rows.push(FontPickerRow::SectionHeader(title));
+            rows.extend(
+                names
+                    .iter()
+                    .map(|e| FontPickerRow::family_opt(e.name.clone())),
+            );
+        };
+
+    if needle.is_empty() {
+        let rec = match catalog {
+            Some(cat) if preset == FontSelectPreset::Prose => cat.recommended.clone(),
+            Some(cat) => intersect_curated(&cat.all, curated_csv),
+            None => Vec::new(),
+        };
+
+        let section = if !rec.is_empty() {
+            Some(rec)
+        } else if loading || installed.is_none() {
+            Some(fallback_entries(fallback_csv))
+        } else {
+            None
+        };
+
+        if let Some(entries) = section {
+            push_section(&mut rows, labels.font_group_recommended.clone(), &entries);
         }
 
-        let has_installed_all = catalog.is_some_and(|cat| !cat.all.is_empty());
-        let recommended = catalog
-            .map(|cat| recommended_entries(cat, preset))
-            .unwrap_or_default();
-
-        if !recommended.is_empty() {
-            rows.push(FontPickerRow::SectionHeader(
-                labels.font_group_recommended.clone(),
-            ));
-
-            for entry in recommended {
-                rows.push(FontPickerRow::Option {
-                    family: Some(entry.name.clone()),
-                    label: entry.name,
-                    badge: None,
-                });
-            }
-        } else if loading || !has_installed_all {
-            rows.push(FontPickerRow::SectionHeader(
-                labels.font_group_recommended.clone(),
-            ));
-
-            for entry in fallback_entries(preset) {
-                rows.push(FontPickerRow::Option {
-                    label: entry.name.clone(),
-                    family: Some(entry.name),
-                    badge: None,
-                });
-            }
-        }
-
-        if let Some(cat) = catalog.filter(|cat| !cat.all.is_empty()) {
-            rows.push(FontPickerRow::SectionHeader(
+        if let Some(cat) = installed {
+            push_section(
+                &mut rows,
                 labels.format_font_group_all(cat.all.len()),
-            ));
-
-            for entry in &cat.all {
-                rows.push(FontPickerRow::Option {
-                    family: Some(entry.name.clone()),
-                    label: entry.name.clone(),
-                    badge: None,
-                });
-            }
+                &cat.all,
+            );
         } else if loading {
             rows.push(FontPickerRow::LoadingIndicator);
         }
@@ -1266,55 +968,32 @@ fn build_font_picker_rows(
         return rows;
     }
 
-    let labels = cx.ui_labels();
-    let mut rows = Vec::new();
-
-    if system_default_label.to_lowercase().contains(&needle) || "system default".contains(&needle) {
-        rows.push(FontPickerRow::Option {
-            family: None,
-            label: system_default_label,
-            badge: None,
-        });
-    }
-
-    if let Some(missing) = missing_selected
-        && missing.to_lowercase().contains(&needle)
-    {
-        rows.push(FontPickerRow::Option {
-            family: Some(missing.clone()),
-            label: missing.clone(),
-            badge: Some(labels.font_not_installed.clone()),
-        });
-    }
-
     let fallback;
 
-    let pool: &[SystemFontEntry] = match catalog {
-        Some(cat) if !cat.all.is_empty() => &cat.all,
-        _ => {
-            fallback = fallback_entries(preset);
+    let pool: &[SystemFontEntry] = match installed {
+        Some(cat) => &cat.all,
+        None => {
+            fallback = fallback_entries(fallback_csv);
             &fallback
         }
     };
 
-    let mut prefix_matches = Vec::new();
-    let mut substring_matches = Vec::new();
+    let (mut prefix, mut sub) = (Vec::new(), Vec::new());
 
     for entry in pool {
         if entry.search_key.starts_with(&needle) {
-            prefix_matches.push(entry);
+            prefix.push(entry);
         } else if entry.search_key.contains(&needle) {
-            substring_matches.push(entry);
+            sub.push(entry);
         }
     }
 
-    for entry in prefix_matches.into_iter().chain(substring_matches) {
-        rows.push(FontPickerRow::Option {
-            family: Some(entry.name.clone()),
-            label: entry.name.clone(),
-            badge: None,
-        });
-    }
+    rows.extend(
+        prefix
+            .into_iter()
+            .chain(sub)
+            .map(|e| FontPickerRow::family_opt(e.name.clone())),
+    );
 
     if loading && catalog.is_none() {
         rows.push(FontPickerRow::LoadingIndicator);
@@ -1328,223 +1007,193 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{TestAppContext, WindowAppearance};
+    use gpui::{Modifiers, TestAppContext, WindowAppearance};
 
     use super::*;
+    use crate::select::{Select, SelectOption, dismiss_active_select, is_select_open};
+
+    fn names(csv: &str) -> Vec<String> {
+        csv.split(',').map(str::to_string).collect()
+    }
+
+    fn option_names(picker: &FontSelect) -> Vec<Option<String>> {
+        picker
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                FontPickerRow::Option { family, .. } => {
+                    Some(family.as_ref().map(ToString::to_string))
+                }
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn catalog_filters_hidden_deduplicates_sorts_and_intersects_recommended() {
-        let raw = vec![
-            ".AppleSystemUIFont".to_string(),
-            ".SF NS".to_string(),
-            "   ".to_string(),
-            "menlo".to_string(),
-            "Zapfino".to_string(),
-            "PingFang SC".to_string(),
-            "PingFang SC".to_string(),
-            "Arial".to_string(),
-            "Georgia".to_string(),
-            "helvetica neue".to_string(),
-        ];
-        let catalog = SystemFontCatalog::from_font_names(raw);
-
-        let all_names: Vec<&str> = catalog.all.iter().map(|e| e.name.as_ref()).collect();
-
+        let cat = SystemFontCatalog::from_font_names(names(
+            ".AppleSystemUIFont,.SF NS,   ,menlo,Zapfino,PingFang SC,PingFang SC,Arial,Georgia,helvetica neue",
+        ));
+        let all: Vec<&str> = cat.all.iter().map(|e| e.name.as_ref()).collect();
+        let rec: Vec<&str> = cat.recommended.iter().map(|e| e.name.as_ref()).collect();
         assert_eq!(
-            all_names,
-            vec![
-                "Arial",
-                "Georgia",
-                "helvetica neue",
-                "menlo",
-                "PingFang SC",
-                "Zapfino",
-            ]
+            all,
+            names("Arial,Georgia,helvetica neue,menlo,PingFang SC,Zapfino")
         );
-
-        let recommended_names: Vec<&str> = catalog
-            .recommended
-            .iter()
-            .map(|e| e.name.as_ref())
-            .collect();
-
-        assert_eq!(
-            recommended_names,
-            vec!["PingFang SC", "helvetica neue", "Georgia", "menlo"]
-        );
-
-        assert!(catalog.contains_case_insensitive("PINGFANG SC"));
-        assert!(!catalog.contains_case_insensitive("Comic Sans MS"));
+        assert_eq!(rec, names("PingFang SC,helvetica neue,Georgia,menlo"));
+        assert!(cat.contains_case_insensitive("PINGFANG SC"));
+        assert!(!cat.contains_case_insensitive("Comic Sans MS"));
     }
 
     #[gpui::test]
     async fn font_select_async_load_search_ranking_keyboard_and_preview(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::init(cx, WindowAppearance::Light);
-        });
-        cx.update(|cx| {
             ensure_system_fonts_loaded(cx, false);
         });
         cx.run_until_parked();
 
         cx.update(|cx| {
             let (catalog, loading) = system_font_catalog_snapshot(cx);
-            assert!(!loading, "background font scan should finish cleanly");
-            assert!(
-                catalog.is_some(),
-                "background scan should publish a catalog snapshot"
-            );
-        });
-
-        cx.update(|cx| {
+            assert!(!loading && catalog.is_some());
             set_system_font_catalog(
-                vec![
-                    ".AppleSystemUIFont".to_string(),
-                    "JetBrains Mono".to_string(),
-                    "MyJetSans".to_string(),
-                    "PingFang SC".to_string(),
-                    "Georgia".to_string(),
-                    "Menlo".to_string(),
-                ],
+                names(".AppleSystemUIFont,JetBrains Mono,MyJetSans,PingFang SC,Georgia,Menlo"),
                 cx,
             );
         });
 
-        let selected_events: Rc<RefCell<Vec<Option<SharedString>>>> = Rc::new(RefCell::new(vec![]));
+        let selected: Rc<RefCell<Vec<Option<SharedString>>>> = Rc::new(RefCell::new(vec![]));
+        let previews: Rc<RefCell<Vec<Option<FontChoice>>>> = Rc::new(RefCell::new(vec![]));
+        let (picker, vcx) = cx.add_window_view(|_, cx| {
+            FontSelect::new("test-font-picker", Some("MissingFont".into()), cx)
+        });
+        let (sel_sink, prev_sink) = (Rc::clone(&selected), Rc::clone(&previews));
 
-        let preview_events: Rc<RefCell<Vec<Option<FontChoice>>>> = Rc::new(RefCell::new(vec![]));
-
-        let (picker, visual_cx) = cx.add_window_view(|_window, cx| {
-            FontSelect::new(
-                "test-font-picker",
-                Some(SharedString::new_static("MissingFont")),
-                cx,
-            )
+        let _sub = vcx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, ev: &FontSelectEvent, _| match ev {
+                FontSelectEvent::Select(c) => sel_sink.borrow_mut().push(c.clone()),
+                FontSelectEvent::PreviewChanged(p) => prev_sink.borrow_mut().push(p.clone()),
+                FontSelectEvent::OpenChanged(_) => {}
+            })
         });
 
-        let selected_sink = Rc::clone(&selected_events);
-        let preview_sink = Rc::clone(&preview_events);
-
-        let _sub = visual_cx.update(|_window, cx| {
-            cx.subscribe(
-                &picker,
-                move |_entity, event: &FontSelectEvent, _cx| match event {
-                    FontSelectEvent::Select(choice) => {
-                        selected_sink.borrow_mut().push(choice.clone());
-                    }
-                    FontSelectEvent::PreviewChanged(preview) => {
-                        preview_sink.borrow_mut().push(preview.clone());
-                    }
-                    FontSelectEvent::OpenChanged(_) => {}
-                },
-            )
-        });
-
-        picker.update_in(visual_cx, |picker, window, cx| {
-            picker.open(window, cx);
-        });
-        visual_cx.run_until_parked();
-
-        let browse_options = picker.read_with(visual_cx, |picker, _| {
-            picker.visible_option_names_for_test()
-        });
-        assert_eq!(browse_options[0], None);
-        assert_eq!(browse_options[1].as_deref(), Some("MissingFont"));
+        picker.update_in(vcx, |p, w, cx| p.open(w, cx));
+        vcx.run_until_parked();
+        let browse = picker.read_with(vcx, |p, _| option_names(p));
+        let top = (browse[0].as_deref(), browse[1].as_deref());
+        assert_eq!(top, (None, Some("MissingFont")));
         assert!(
-            !browse_options
+            !browse
                 .iter()
-                .any(|item| item.as_deref() == Some(".AppleSystemUIFont")),
-            "hidden dot-prefixed fonts should never appear"
+                .any(|x| x.as_deref() == Some(".AppleSystemUIFont"))
         );
 
-        // Search puts prefix matches ("JetBrains Mono") ahead of substring matches ("MyJetSans").
-        picker.update(visual_cx, |picker, cx| {
-            picker.set_search_query_for_test("jet", cx);
-        });
-        visual_cx.run_until_parked();
-        let filtered = picker.read_with(visual_cx, |picker, _| {
-            picker.visible_option_names_for_test()
-        });
-
+        picker.update(vcx, |p, cx| p.set_search_query_for_test("jet", cx));
+        vcx.run_until_parked();
+        let filtered = picker.read_with(vcx, |p, _| option_names(p));
         assert_eq!(
             filtered,
-            vec![
-                Some("JetBrains Mono".to_string()),
-                Some("MyJetSans".to_string()),
-            ]
+            vec![Some("JetBrains Mono".into()), Some("MyJetSans".into())]
         );
 
-        // Arrow down moves highlight to MyJetSans and emits live preview.
-        visual_cx.simulate_keystrokes("down");
-        visual_cx.run_until_parked();
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        let want_preview = Some(FontChoice::Family("MyJetSans".into()));
+        assert_eq!(previews.borrow().last(), Some(&want_preview));
 
-        assert_eq!(
-            preview_events.borrow().last().cloned(),
-            Some(Some(FontChoice::Family(SharedString::new_static(
-                "MyJetSans"
-            ))))
-        );
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(selected.borrow().last(), Some(&Some("MyJetSans".into())));
+        assert!(!picker.read_with(vcx, |p, _| p.is_open()));
+        assert_eq!(previews.borrow().last(), Some(&None));
 
-        // Enter commits highlighted font, closes dropdown, and resets live preview.
-        visual_cx.simulate_keystrokes("enter");
-        visual_cx.run_until_parked();
-
-        assert_eq!(
-            selected_events.borrow().last().cloned(),
-            Some(Some(SharedString::new_static("MyJetSans")))
-        );
-        assert!(
-            !picker.read_with(visual_cx, |picker, _| picker.is_open()),
-            "committing selection should close dropdown"
-        );
-        assert_eq!(
-            preview_events.borrow().last().cloned(),
-            Some(None),
-            "closing dropdown should clear live preview"
-        );
-
-        // Reopen and press Escape: closes dropdown cleanly without committing.
-        picker.update_in(visual_cx, |picker, window, cx| {
-            picker.open(window, cx);
-        });
-        visual_cx.run_until_parked();
-        assert!(picker.read_with(visual_cx, |picker, _| picker.is_open()));
-        visual_cx.simulate_keystrokes("escape");
-        visual_cx.run_until_parked();
-        assert!(!picker.read_with(visual_cx, |picker, _| picker.is_open()));
+        picker.update_in(vcx, |p, w, cx| p.open(w, cx));
+        vcx.run_until_parked();
+        assert!(picker.read_with(vcx, |p, _| p.is_open()));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!picker.read_with(vcx, |p, _| p.is_open()));
     }
 
     #[gpui::test]
     fn ui_and_mono_presets_recommend_matching_families(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::init(cx, WindowAppearance::Light);
-
             set_system_font_catalog(
-                vec![
-                    "Segoe UI Variable Text".to_string(),
-                    "Cascadia Mono".to_string(),
-                    "Consolas".to_string(),
-                    "Georgia".to_string(),
-                ],
+                names("Segoe UI Variable Text,Cascadia Mono,Consolas,Georgia"),
                 cx,
             );
         });
 
-        let (mono_picker, visual_cx) = cx.add_window_view(|_window, cx| {
+        let (mono, vcx) = cx.add_window_view(|_, cx| {
             FontSelect::new("test-mono-font-select", None, cx)
                 .preset(FontSelectPreset::Monospace)
                 .default_font_name("Cascadia Mono")
         });
 
-        mono_picker.update_in(visual_cx, |picker, window, cx| {
-            picker.open(window, cx);
+        mono.update_in(vcx, |p, w, cx| p.open(w, cx));
+        vcx.run_until_parked();
+        let rows = mono.read_with(vcx, |p, _| option_names(p));
+        let top = (rows[0].as_deref(), rows[1].as_deref(), rows[2].as_deref());
+        assert_eq!(top, (None, Some("Cascadia Mono"), Some("Consolas")));
+    }
+
+    #[gpui::test]
+    fn font_select_coordinates_with_sibling_select_and_font_select_overlays(
+        cx: &mut TestAppContext,
+    ) {
+        struct Harness {
+            a: Entity<FontSelect>,
+            b: Entity<FontSelect>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let opts = vec![SelectOption::new("One"), SelectOption::new("Two")];
+
+                div()
+                    .flex()
+                    .gap(px(16.0))
+                    .p(px(16.0))
+                    .size_full()
+                    .child(Select::auto("coord-select", opts, 0).align(SelectAlign::Left))
+                    .child(self.a.clone())
+                    .child(self.b.clone())
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx, WindowAppearance::Light);
+            set_system_font_catalog(names("Inter,Menlo"), cx);
         });
-        visual_cx.run_until_parked();
-        let mono_rows = mono_picker.read_with(visual_cx, |picker, _| {
-            picker.visible_option_names_for_test()
+
+        let (view, vcx) = cx.add_window_view(|_, cx| Harness {
+            a: cx.new(|cx| FontSelect::new("coord-font-a", None, cx).align(SelectAlign::Left)),
+            b: cx.new(|cx| FontSelect::new("coord-font-b", None, cx).align(SelectAlign::Left)),
         });
-        assert_eq!(mono_rows[0], None);
-        assert_eq!(mono_rows[1].as_deref(), Some("Cascadia Mono"));
-        assert_eq!(mono_rows[2].as_deref(), Some("Consolas"));
+        vcx.run_until_parked();
+        let (a, b) = view.read_with(vcx, |v, _| (v.a.clone(), v.b.clone()));
+        let pt = vcx.debug_bounds("coord-select").expect("select").center();
+
+        vcx.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.read(|cx| is_select_open("coord-select", cx)));
+
+        a.update_in(vcx, |p, w, cx| p.open(w, cx));
+        vcx.run_until_parked();
+        assert!(!vcx.read(|cx| is_select_open("coord-select", cx)));
+        assert!(a.read_with(vcx, |p, _| p.is_open()));
+        assert!(!vcx.update(|_, cx| dismiss_active_select(cx)));
+        assert!(a.read_with(vcx, |p, _| p.is_open()));
+
+        b.update_in(vcx, |p, w, cx| p.open(w, cx));
+        vcx.run_until_parked();
+        assert!(!a.read_with(vcx, |p, _| p.is_open()));
+        assert!(b.read_with(vcx, |p, _| p.is_open()));
+
+        vcx.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        assert!(!b.read_with(vcx, |p, _| p.is_open()));
+        assert!(vcx.read(|cx| is_select_open("coord-select", cx)));
     }
 }

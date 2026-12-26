@@ -309,20 +309,28 @@ pub struct StoredRemoteHostConfig {
     pub updated_at_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredRemotePairedDevice {
     pub device_id: DeviceId,
     pub public_key_b64: String,
     pub name: String,
     pub platform: RemoteDevicePlatform,
+    #[serde(default)]
     pub app_version: String,
     pub paired_at_ms: u64,
     pub last_seen_at_ms: u64,
+    #[serde(default)]
     pub last_hello_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_environment: Option<RemotePushEnvironment>,
+    #[serde(skip)]
     pub push_key_enc: Option<Vec<u8>>,
+    #[serde(default)]
     pub push_types: Vec<RemotePushType>,
 }
 

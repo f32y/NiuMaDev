@@ -154,20 +154,22 @@ pub struct DecodedGraphic {
     pub height: u32,
 }
 
+impl DecodedGraphic {
+    pub fn from_graphic_data(id: u32, data: &GraphicData) -> Option<Self> {
+        Some(Self {
+            id,
+            image: decode_graphic_to_render_image(data)?,
+            width: data.width as u32,
+            height: data.height as u32,
+        })
+    }
+}
+
 /// Decodes all added Kitty images in a batch off the UI thread.
 pub fn decode_delta_added(added: &[(u32, GraphicData)]) -> Vec<DecodedGraphic> {
     added
         .iter()
-        .filter_map(|(id, data)| {
-            let image = decode_graphic_to_render_image(data)?;
-
-            Some(DecodedGraphic {
-                id: *id,
-                image,
-                width: data.width as u32,
-                height: data.height as u32,
-            })
-        })
+        .filter_map(|(id, data)| DecodedGraphic::from_graphic_data(*id, data))
         .collect()
 }
 

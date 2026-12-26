@@ -27,7 +27,7 @@ use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::sleep;
 
-use crate::error::MobileError;
+use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
     ArtifactAction, ChatSummaryRecord, PromptIntent, RewindScope, StateObserver, UrlAction,
 };
@@ -82,7 +82,17 @@ impl SessionBase {
         &self,
         command: RemoteCommand,
     ) -> Result<T, MobileError> {
-        decode_internal(self.request_value(command)?)
+        decode_json(self.request_value(command)?)
+    }
+
+    fn detach_with(&self, command: RemoteCommand) {
+        self.shutdown();
+
+        let client = self.client.clone();
+
+        self.tokio.spawn(async move {
+            let _ = client.request(command).await;
+        });
     }
 
     fn shutdown(&self) {
@@ -286,17 +296,7 @@ impl ChatSessionHandle {
                     RemoteEvent::ChatSnapshot { snapshot }
                         if snapshot.chat_id == self.base.chat_id =>
                     {
-                        let next_replica = Arc::new(ChatViewReplica::from_snapshot(*snapshot));
-
-                        let previous = {
-                            let mut st = self.state.lock();
-                            let prev = st.replica.replace(next_replica);
-                            st.is_loading = false;
-                            st.error_message = None;
-                            prev
-                        };
-
-                        drop(previous);
+                        self.replace_replica(*snapshot, None);
                         self.notify_immediate();
                     }
                     _ => {}
@@ -337,19 +337,7 @@ impl ChatSessionHandle {
             | HostConnectionState::Refused
             | HostConnectionState::VersionMismatch { .. }
             | HostConnectionState::Unreachable { .. } => {
-                let changed = {
-                    let mut st = self.state.lock();
-
-                    if st.replica.is_none() {
-                        st.is_loading = false;
-                        st.error_message = Some(connection_state_error_message(&state));
-                        true
-                    } else {
-                        false
-                    }
-                };
-
-                if changed {
+                if self.set_offline_error_if_empty(&state) {
                     self.notify_immediate();
                 }
             }
@@ -387,14 +375,7 @@ impl ChatSessionHandle {
             | HostConnectionState::Refused
             | HostConnectionState::VersionMismatch { .. }
             | HostConnectionState::Unreachable { .. }) => {
-                {
-                    let mut st = self.state.lock();
-                    if st.replica.is_none() {
-                        st.is_loading = false;
-                        st.error_message = Some(connection_state_error_message(&state));
-                    }
-                }
-
+                let _ = self.set_offline_error_if_empty(&state);
                 self.notify_immediate();
 
                 return;
@@ -413,18 +394,7 @@ impl ChatSessionHandle {
             {
                 Ok(val) => {
                     if let Ok(snapshot) = serde_json::from_value::<ChatSnapshot>(val) {
-                        let next_replica = Arc::new(ChatViewReplica::from_snapshot(snapshot));
-
-                        let previous = {
-                            let mut st = self.state.lock();
-                            let prev = st.replica.replace(next_replica);
-                            st.is_hibernated_preview = true;
-                            st.is_loading = false;
-                            st.error_message = None;
-                            prev
-                        };
-
-                        drop(previous);
+                        self.replace_replica(snapshot, Some(true));
                     }
                 }
                 Err(err) => self.record_attach_error(err),
@@ -452,18 +422,7 @@ impl ChatSessionHandle {
         match res {
             Ok(val) => match serde_json::from_value::<RemoteAttachResult>(val) {
                 Ok(RemoteAttachResult::Snapshot { snapshot }) => {
-                    let next_replica = Arc::new(ChatViewReplica::from_snapshot(*snapshot));
-
-                    let previous = {
-                        let mut st = self.state.lock();
-                        let prev = st.replica.replace(next_replica);
-                        st.is_hibernated_preview = false;
-                        st.is_loading = false;
-                        st.error_message = None;
-                        prev
-                    };
-
-                    drop(previous);
+                    self.replace_replica(*snapshot, Some(false));
                 }
                 Ok(RemoteAttachResult::Catchup { patches, .. }) => {
                     let mut gap = false;
@@ -507,6 +466,34 @@ impl ChatSessionHandle {
         }
 
         self.notify_immediate();
+    }
+
+    fn replace_replica(&self, snapshot: ChatSnapshot, hibernated_preview: Option<bool>) {
+        let next_replica = Arc::new(ChatViewReplica::from_snapshot(snapshot));
+
+        let previous = {
+            let mut st = self.state.lock();
+            let prev = st.replica.replace(next_replica);
+            st.is_hibernated_preview = hibernated_preview.unwrap_or(st.is_hibernated_preview);
+            st.is_loading = false;
+            st.error_message = None;
+
+            prev
+        };
+
+        drop(previous);
+    }
+
+    fn set_offline_error_if_empty(&self, state: &HostConnectionState) -> bool {
+        let mut st = self.state.lock();
+
+        if st.replica.is_none() {
+            st.is_loading = false;
+            st.error_message = Some(connection_state_error_message(state));
+            true
+        } else {
+            false
+        }
     }
 
     fn record_attach_error(&self, err: RemoteTransportError) {
@@ -559,16 +546,14 @@ fn connection_state_error_message(state: &HostConnectionState) -> String {
     }
 }
 
-fn decode_internal<T: DeserializeOwned>(value: Value) -> Result<T, MobileError> {
-    serde_json::from_value(value).map_err(|err| MobileError::Internal {
-        message: err.to_string(),
-    })
-}
-
-fn encode_internal<T: Serialize>(value: &T) -> Result<String, MobileError> {
-    serde_json::to_string(value).map_err(|err| MobileError::Internal {
-        message: err.to_string(),
-    })
+fn parse_prompt_extras(
+    attachments_json: &str,
+    references_json: &str,
+) -> (Vec<BlobRef>, Vec<FileReference>) {
+    (
+        serde_json::from_str(attachments_json).unwrap_or_default(),
+        serde_json::from_str(references_json).unwrap_or_default(),
+    )
 }
 
 #[uniffi::export]
@@ -687,7 +672,7 @@ impl ChatSessionHandle {
             self.base.request_decoded(RemoteCommand::ChatOutline {
                 chat_id: self.base.chat_id.clone(),
             })?;
-        encode_internal(&outline)
+        encode_json(&outline)
     }
 
     pub fn submit_prompt(
@@ -697,9 +682,7 @@ impl ChatSessionHandle {
         references_json: String,
         intent: PromptIntent,
     ) -> Result<(), MobileError> {
-        let attachments: Vec<BlobRef> = serde_json::from_str(&attachments_json).unwrap_or_default();
-        let references: Vec<FileReference> =
-            serde_json::from_str(&references_json).unwrap_or_default();
+        let (attachments, references) = parse_prompt_extras(&attachments_json, &references_json);
 
         self.base.tokio.block_on(async {
             if self.state.lock().is_hibernated_preview {
@@ -729,109 +712,19 @@ impl ChatSessionHandle {
         })
     }
 
-    pub fn cancel_turn(&self) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::TurnCancel {
-            chat_id: self.base.chat_id.clone(),
-        })
-    }
-
-    pub fn queue_steer(&self, item_id: String) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueSteer {
-            chat_id: self.base.chat_id.clone(),
-            item_id,
-        })
-    }
-
-    pub fn queue_remove(&self, item_id: String) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueRemove {
-            chat_id: self.base.chat_id.clone(),
-            item_id,
-        })
-    }
-
-    pub fn queue_update(&self, item_id: String, text: String) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueUpdate {
-            chat_id: self.base.chat_id.clone(),
-            item_id,
-            text,
-        })
-    }
-
-    pub fn queue_reorder(&self, item_id: String, target_index: u32) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueReorder {
-            chat_id: self.base.chat_id.clone(),
-            item_id,
-            target_index,
-        })
-    }
-
-    pub fn queue_set_editing(&self, item_id: Option<String>) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueSetEditing {
-            chat_id: self.base.chat_id.clone(),
-            item_id,
-        })
-    }
-
-    pub fn queue_pause(&self) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueuePause {
-            chat_id: self.base.chat_id.clone(),
-        })
-    }
-
-    pub fn queue_resume(&self) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueResume {
-            chat_id: self.base.chat_id.clone(),
-        })
-    }
-
-    pub fn queue_clear(&self) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::QueueClear {
-            chat_id: self.base.chat_id.clone(),
-        })
-    }
-
-    pub fn set_config_option(&self, config_id: String, value: String) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::ConfigSet {
-            chat_id: self.base.chat_id.clone(),
-            config_id,
-            value,
-        })
-    }
-
-    pub fn set_mode(&self, mode_id: String) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::ModeSet {
-            chat_id: self.base.chat_id.clone(),
-            mode_id,
-        })
-    }
-
     pub fn save_draft(
         &self,
         text: String,
         attachments_json: String,
         references_json: String,
     ) -> Result<(), MobileError> {
-        let attachments: Vec<BlobRef> = serde_json::from_str(&attachments_json).unwrap_or_default();
-        let references: Vec<FileReference> =
-            serde_json::from_str(&references_json).unwrap_or_default();
+        let (attachments, references) = parse_prompt_extras(&attachments_json, &references_json);
 
         self.base.send_unit(RemoteCommand::DraftSet {
             chat_id: self.base.chat_id.clone(),
             text,
             attachments,
             references,
-        })
-    }
-
-    pub fn respond_permission(
-        &self,
-        request_id: String,
-        option_id: Option<String>,
-    ) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::PermissionRespond {
-            chat_id: self.base.chat_id.clone(),
-            request_id,
-            option_id,
         })
     }
 
@@ -858,26 +751,6 @@ impl ChatSessionHandle {
         })
     }
 
-    pub fn respond_url(&self, request_id: String, action: UrlAction) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::UrlElicitationRespond {
-            chat_id: self.base.chat_id.clone(),
-            request_id,
-            action: action.into(),
-        })
-    }
-
-    pub fn review_artifact(
-        &self,
-        artifact_id: String,
-        action: ArtifactAction,
-    ) -> Result<(), MobileError> {
-        self.base.send_unit(RemoteCommand::ArtifactReview {
-            chat_id: self.base.chat_id.clone(),
-            artifact_id,
-            action: action.into(),
-        })
-    }
-
     pub fn fork(&self, target_turn: Option<u32>) -> Result<ChatSummaryRecord, MobileError> {
         let summary: RemoteChatSummary = self.base.request_decoded(RemoteCommand::ChatFork {
             chat_id: self.base.chat_id.clone(),
@@ -885,8 +758,8 @@ impl ChatSessionHandle {
         })?;
 
         Ok(ChatSummaryRecord::from_summary(
-            &self.base.host_id,
             &summary,
+            &self.base.host_id,
         ))
     }
 
@@ -925,6 +798,23 @@ impl ChatSessionHandle {
         });
     }
 }
+
+forward_remote_cmds!(session ChatSessionHandle => {
+    cancel_turn() => TurnCancel {};
+    queue_steer(item_id: String) => QueueSteer { item_id };
+    queue_remove(item_id: String) => QueueRemove { item_id };
+    queue_update(item_id: String, text: String) => QueueUpdate { item_id, text };
+    queue_reorder(item_id: String, target_index: u32) => QueueReorder { item_id, target_index };
+    queue_set_editing(item_id: Option<String>) => QueueSetEditing { item_id };
+    queue_pause() => QueuePause {};
+    queue_resume() => QueueResume {};
+    queue_clear() => QueueClear {};
+    set_config_option(config_id: String, value: String) => ConfigSet { config_id, value };
+    set_mode(mode_id: String) => ModeSet { mode_id };
+    respond_permission(request_id: String, option_id: Option<String>) => PermissionRespond { request_id, option_id };
+    respond_url(request_id: String, action: UrlAction) => UrlElicitationRespond { request_id, action: action.into() };
+    review_artifact(artifact_id: String, action: ArtifactAction) => ArtifactReview { artifact_id, action: action.into() };
+});
 
 struct SubagentState {
     summary: Option<SubagentSummary>,
@@ -1158,19 +1048,11 @@ impl SubagentSessionHandle {
     }
 
     pub fn detach(&self) {
-        self.base.shutdown();
-
         let sub_id = self.state.lock().subagent_id.clone();
-        let client = self.base.client.clone();
-        let chat_id = self.base.chat_id.clone();
 
-        self.base.tokio.spawn(async move {
-            let _ = client
-                .request(RemoteCommand::SubagentDetach {
-                    chat_id,
-                    subagent_id: sub_id,
-                })
-                .await;
+        self.base.detach_with(RemoteCommand::SubagentDetach {
+            chat_id: self.base.chat_id.clone(),
+            subagent_id: sub_id,
         });
     }
 }
@@ -1267,7 +1149,7 @@ impl BackgroundTaskHandle {
                 task_id: self.task_id.clone(),
             })
             .await?;
-        let snap: BackgroundTaskOutputSnapshot = decode_internal(val)?;
+        let snap: BackgroundTaskOutputSnapshot = decode_json(val)?;
         let previous = self.snapshot.lock().replace(Arc::new(snap));
         drop(previous);
         self.base.observer.changed();
@@ -1299,16 +1181,9 @@ impl BackgroundTaskHandle {
     }
 
     pub fn detach(&self) {
-        self.base.shutdown();
-
-        let client = self.base.client.clone();
-        let chat_id = self.base.chat_id.clone();
-        let task_id = self.task_id.clone();
-
-        self.base.tokio.spawn(async move {
-            let _ = client
-                .request(RemoteCommand::BackgroundTaskDetach { chat_id, task_id })
-                .await;
+        self.base.detach_with(RemoteCommand::BackgroundTaskDetach {
+            chat_id: self.base.chat_id.clone(),
+            task_id: self.task_id.clone(),
         });
     }
 }

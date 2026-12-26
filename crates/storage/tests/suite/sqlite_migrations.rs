@@ -1,20 +1,29 @@
 use std::collections::HashSet;
 
 use nmd_base::id::{
-    BackgroundTaskId, BlobId, ChatId, SubagentId, TerminalId, TerminalProfileId, ToolCallId,
-    WorkspaceId,
+    BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, ChatId, DeviceId,
+    ProviderId, SubagentId, TerminalId, TerminalProfileId, ToolCallId, WorkspaceId,
+};
+use nmd_protocol::bot::{
+    BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRunStatus,
+    BotAutomationSchedule, BotAutomationTargetMode, BotAutomationTriggerType, BotItemStatus,
+    BotRecordPatch,
 };
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
-    ChatBackendMeta, ExternalImportMeta, StoredComposerDraft,
+    ChatBackendMeta, ExternalImportMeta, StoredComposerDraft, SubagentStatus,
 };
-use nmd_protocol::remote::RemoteDevicePlatform;
-use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource};
+use nmd_protocol::chat_recap::{ChatRecapQuery, RecapGranularity};
+use nmd_protocol::provider::ProviderType;
+use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
+use nmd_protocol::trust::WorkspaceTrustPolicy;
+use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, WorkspaceType};
 use nmd_storage::Database;
 use nmd_storage::mcp::McpServerScope;
+use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_storage::records::{
-    ChatDeleteOptions, ChatListFilter, GlobalSearchQuery, GlobalSearchScope, RepoScriptTrustRecord,
-    TerminalPlacement,
+    ChatDeleteOptions, ChatListFilter, GlobalSearchQuery, GlobalSearchScope,
+    RemoteDeviceHandshakeUpdate, RepoScriptTrustRecord, TerminalPlacement,
 };
 use nmd_storage::secret_cipher::SecretCipher;
 use rusqlite::Connection;
@@ -967,4 +976,613 @@ fn v14_to_v15_migration_preserves_background_tasks_and_remote_host_config() {
             Ok(())
         },
     );
+}
+
+#[test]
+fn v15_to_v16_migration_roundtrips_all_eight_tables_and_preserves_fks() {
+    let (_dir, db_path) = run_migration_roundtrip(
+        "migrate-v15-v16.sqlite",
+        |_| Ok(()),
+        r#"
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE bot_automation_runs;
+        DROP TABLE bot_automations;
+        DROP TABLE bots;
+        DROP TABLE remote_paired_devices;
+        DROP TABLE chat_subagents;
+        DROP TABLE terminals;
+        DROP TABLE workspaces;
+        DROP TABLE providers;
+
+        CREATE TABLE providers (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK (kind IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
+          name TEXT NOT NULL,
+          icon TEXT NOT NULL DEFAULT '',
+          accent_color TEXT,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          is_builtin INTEGER NOT NULL DEFAULT 0,
+          options_json TEXT NOT NULL DEFAULT '{}',
+          env_json TEXT NOT NULL DEFAULT '[]',
+          models_json TEXT,
+          cache_ttl_json TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE workspaces (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          root_path TEXT NOT NULL,
+          root_path_key TEXT NOT NULL UNIQUE,
+          additional_dirs_json TEXT NOT NULL DEFAULT '[]',
+          trust_policy TEXT,
+          default_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
+          workspace_type TEXT NOT NULL DEFAULT 'standard',
+          bot_id TEXT,
+          temporary INTEGER NOT NULL DEFAULT 0,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL,
+          removed_at_ms INTEGER
+        );
+        CREATE TABLE terminals (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          chat_id TEXT REFERENCES chats(chat_id) ON DELETE CASCADE,
+          profile_id TEXT,
+          cwd TEXT NOT NULL,
+          shell TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          custom_title TEXT,
+          hibernated INTEGER NOT NULL DEFAULT 0,
+          drawer_open INTEGER NOT NULL DEFAULT 0,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE chat_subagents (
+          chat_id TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+          subagent_id TEXT NOT NULL,
+          parent_subagent_id TEXT,
+          turn INTEGER NOT NULL DEFAULT 0,
+          label TEXT NOT NULL,
+          agent_type TEXT,
+          model TEXT,
+          effort TEXT,
+          status TEXT NOT NULL,
+          tokens INTEGER,
+          tool_count INTEGER,
+          started_at_ms INTEGER NOT NULL,
+          settled_at_ms INTEGER,
+          last_message TEXT,
+          error TEXT,
+          is_background INTEGER NOT NULL DEFAULT 0,
+          can_stop INTEGER NOT NULL DEFAULT 0,
+          has_transcript INTEGER NOT NULL DEFAULT 1,
+          updated_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (chat_id, subagent_id)
+        );
+        CREATE TABLE remote_paired_devices (
+          device_id TEXT PRIMARY KEY,
+          public_key_b64 TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          platform TEXT NOT NULL,
+          app_version TEXT NOT NULL DEFAULT '',
+          paired_at_ms INTEGER NOT NULL,
+          last_seen_at_ms INTEGER NOT NULL,
+          last_hello_ms INTEGER NOT NULL DEFAULT 0,
+          push_endpoint TEXT,
+          push_token TEXT,
+          push_environment TEXT,
+          push_key_enc BLOB,
+          push_kinds_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE bots (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          workspace_id TEXT NOT NULL UNIQUE REFERENCES workspaces(id) ON DELETE CASCADE,
+          provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
+          model_override TEXT,
+          thought_level_override TEXT,
+          permission_mode TEXT,
+          avatar_emoji TEXT,
+          avatar_color TEXT,
+          home_chat_id TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+          first_run INTEGER NOT NULL DEFAULT 1,
+          paused INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          config_json TEXT NOT NULL DEFAULT '{}',
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE bot_automations (
+          id TEXT PRIMARY KEY,
+          bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          schedule_json TEXT NOT NULL,
+          timezone TEXT,
+          target_mode_json TEXT NOT NULL,
+          precheck_json TEXT,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          once INTEGER NOT NULL DEFAULT 0,
+          missed_run_grace_ms INTEGER NOT NULL DEFAULT 1800000,
+          next_run_at_ms INTEGER,
+          last_run_at_ms INTEGER,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE bot_automation_runs (
+          id TEXT PRIMARY KEY,
+          automation_id TEXT NOT NULL REFERENCES bot_automations(id) ON DELETE CASCADE,
+          bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+          trigger_type TEXT NOT NULL,
+          status TEXT NOT NULL,
+          scheduled_for_ms INTEGER NOT NULL,
+          started_at_ms INTEGER,
+          finished_at_ms INTEGER,
+          chat_id TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
+          precheck_json TEXT,
+          summary_text TEXT,
+          error_text TEXT,
+          created_at_ms INTEGER NOT NULL
+        );
+
+        INSERT INTO providers VALUES
+          ('prov-claude', 'claude', 'Claude V15', 'claude', '#d97757', 1, 0,
+           '{"binaryPath":"/usr/local/bin/claude","configDir":"/cfg","allowBypassPermissions":true,"extraArgs":["--verbose"],"debugLog":true}',
+           '[{"id":"e1","name":"FOO","value":"bar","enabled":true,"sensitive":false}]',
+           '{"defaultModel":"claude-opus-4-6","defaultThoughtLevel":"high","customModels":[],"hiddenModels":[],"favoriteModels":[],"modelOrder":[]}',
+           '{"mode":"5m"}', 1, 1000),
+          ('prov-codex', 'codex', 'Codex V15', 'codex', NULL, 1, 1,
+           '{"binaryPath":"codex","homePath":"","allowBypassPermissions":true,"extraArgs":[],"debugLog":false}',
+           '[]', NULL, NULL, 2, 1000);
+        INSERT INTO provider_secrets VALUES ('prov-claude', 'ANTHROPIC_API_KEY', X'010203', 1000);
+        INSERT INTO provider_model_cache VALUES ('prov-claude', '[{"slug":"claude-opus-4-6","name":"Opus"}]', 1000);
+
+        INSERT INTO workspaces VALUES
+          ('ws-main', 'Main Repo', '/repo/main', '/repo/main', '["/extra/a"]', 'pre-trust',
+           'prov-claude', 'standard', NULL, 0, 1, 0, 100, 200, NULL),
+          ('ws-removed', 'Old Repo', '/repo/old', '/repo/old', '[]', 'agent-asks',
+           NULL, 'standard', NULL, 0, 0, 1, 110, 300, 9000),
+          ('ws-temp', 'Temp Repo', '/repo/tmp', '/repo/tmp', '[]', NULL,
+           NULL, 'standard', NULL, 1, 0, 2, 120, 220, NULL),
+          ('ws-bot', 'Scout Home', '/bots/scout', '/bots/scout', '[]', 'pre-trust',
+           'prov-claude', 'bot_home', 'bot-1', 0, 0, 3, 130, 230, NULL);
+        INSERT INTO repo_script_trust VALUES
+          ('ws-main', 'pretrust', 'h1', '["h0"]', 1, '[]', 100, 200);
+
+        INSERT INTO chats (
+          chat_id, workspace_id, provider_id, provider_kind, external_chat_id, cwd, title,
+          lifecycle, hibernated, pinned, chat_kind, tab_order, last_model_id,
+          backend_meta_json, created_at_ms, updated_at_ms
+        ) VALUES
+          ('chat-main', 'ws-main', 'prov-claude', 'claude', 'ext-main', '/repo/main', 'Main Chat',
+           'open', 0, 0, 'main', 0, 'claude-opus-4-6', '{}', 500, 600),
+          ('chat-bot', 'ws-bot', 'prov-claude', 'claude', 'ext-bot', '/bots/scout', 'Bot Home',
+           'open', 0, 0, 'main', 0, 'claude-opus-4-6', '{}', 510, 610);
+        INSERT INTO transcript_item_stats (
+          chat_id, seq, turn, kind, created_at_ms, is_fork_inherited, char_count
+        ) VALUES ('chat-main', 0, 1, 'user_message', 550, 0, 42);
+
+        INSERT INTO terminals VALUES
+          ('term-tab', 'ws-main', NULL, 'detected:zsh', '/repo/main', 'zsh', 'Shell',
+           '  Build Shell  ', 1, 0, 1000, 1100),
+          ('term-drawer', 'ws-main', 'chat-main', NULL, '/repo/main', 'bash', 'Drawer',
+           NULL, 0, 1, 1050, 1150);
+
+        INSERT INTO chat_subagents VALUES
+          ('chat-main', 'sub-parent', NULL, 1, 'Researcher', 'research', 'claude-opus-4-6',
+           'high', 'completed', 4200, 7, 2000, 2500, 'Found root cause', NULL, 1, 0, 1, 2500),
+          ('chat-main', 'sub-child', 'sub-parent', 1, 'Helper', NULL, NULL,
+           NULL, 'failed', NULL, NULL, 2100, 2400, NULL, 'timed out', 0, 1, 1, 2400);
+        INSERT INTO subagent_transcript_items VALUES
+          ('chat-main', 'sub-parent', 0, 'si-1', 1, 'user_message',
+           '{"kind":"user_message","id":"si-1","turn":1,"text":"hi","attachments":[],"createdAtMs":2010}', 2010);
+
+        INSERT INTO remote_paired_devices VALUES
+          ('dev-ios', 'pk-ios', 'iPhone 16', 'ios', '2.4.0', 1000, 5000, 4900,
+           'https://push.example', 'tok-1', 'production', X'AABBCCDD',
+           '["turn_finished","approval_needed"]'),
+          ('dev-web', 'pk-web', 'Chrome', 'web', '3.0.0', 1200, 4000, 3900,
+           NULL, NULL, NULL, NULL, '[]');
+
+        INSERT INTO bots VALUES
+          ('bot-1', 'Scout', 'scout', 'ws-bot', 'prov-claude', 'claude-opus-4-6', 'high',
+           'auto', 'robot', '#3b82f6', 'chat-bot', 0, 1, 2, '{"tone":"terse"}', 3000, 3100);
+        INSERT INTO bot_items VALUES
+          ('item-1', 'bot-1', 1, 'chat-bot', 'Check CI', 'desc', 'done', 'working',
+           NULL, NULL, '[]', 1, 3200, 3200, 3200);
+        INSERT INTO bot_item_events (item_id, event_type, actor_type, payload_json, created_at_ms)
+          VALUES ('item-1', 'created', 'bot', '{}', 3200);
+        INSERT INTO bot_memory_history (bot_id, author_type, summary, before_text, after_text, created_at_ms)
+          VALUES ('bot-1', 'bot', 'init', '', 'notes', 3200);
+
+        INSERT INTO bot_automations VALUES
+          ('auto-1', 'bot-1', 'Daily Digest', 'Summarize PRs',
+           '{"type":"weekdays","hour":9,"minute":30}', 'America/Los_Angeles',
+           '{"type":"homeChat"}', '{"command":"git status -s","timeoutSecs":45}',
+           1, 0, 1800000, 20000, 10000, 4000, 4100),
+          ('auto-2', 'bot-1', 'One-off', 'Ping',
+           '{"type":"once","run_at_ms":50000}', NULL, '{"type":"newChat"}', NULL,
+           0, 1, 60000, NULL, NULL, 4050, 4150);
+
+        INSERT INTO bot_automation_runs VALUES
+          ('run-1', 'auto-1', 'bot-1', 'scheduled', 'succeeded', 10000, 10050, 10500, 'chat-bot',
+           '{"command":"git status -s","exitCode":0,"durationMs":15,"stdout":"ok","stderr":""}',
+           'All green', NULL, 10000),
+          ('run-2', 'auto-1', 'bot-1', 'manual', 'running', 11000, 11010, NULL, NULL,
+           NULL, NULL, 'retrying', 11000);
+
+        PRAGMA user_version = 15;
+        PRAGMA foreign_keys = ON;
+        "#,
+        |db| {
+            // 1. Providers + dependent secrets/cache + recap join
+            let providers = db.read().list_providers()?;
+            assert_eq!(providers.len(), 2);
+
+            let claude = &providers[0];
+
+            assert_eq!(claude.id, ProviderId::from("prov-claude"));
+            assert_eq!(claude.name, "Claude V15");
+            assert_eq!(claude.accent_color.as_deref(), Some("#d97757"));
+            assert!(claude.enabled && !claude.is_builtin);
+            assert_eq!(claude.prompt_cache_ttl, Some(PromptCacheTtl::FiveMinutes));
+            assert_eq!(claude.env.len(), 1);
+            assert_eq!(claude.env[0].name, "FOO");
+            assert_eq!(
+                claude
+                    .models
+                    .as_ref()
+                    .and_then(|m| m.default_model.as_deref()),
+                Some("claude-opus-4-6")
+            );
+            assert!(matches!(
+                &claude.options,
+                ProviderOptions::Claude(opts) if opts.binary_path == "/usr/local/bin/claude"
+                    && opts.config_dir == "/cfg"
+                    && opts.extra_args == vec!["--verbose"]
+                    && opts.debug_log
+            ));
+            assert_eq!(
+                db.read()
+                    .get_provider_model_cache(&claude.id)?
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // 2. Workspaces (active, removed, temp, bot_home) + search + recap
+            let active_ws = db.read().list_workspaces()?;
+
+            assert_eq!(active_ws.len(), 2);
+            assert_eq!(active_ws[0].id, WorkspaceId::from("ws-main"));
+            assert!(active_ws[0].pinned && !active_ws[0].temporary);
+            assert_eq!(active_ws[0].additional_dirs, vec!["/extra/a"]);
+            assert_eq!(
+                active_ws[0].trust_policy,
+                Some(WorkspaceTrustPolicy::PreTrust)
+            );
+            assert_eq!(
+                active_ws[0].default_provider_id,
+                Some(ProviderId::from("prov-claude"))
+            );
+            assert_eq!(active_ws[1].id, WorkspaceId::from("ws-temp"));
+            assert!(active_ws[1].temporary);
+
+            let removed_ws = db.read().list_removed_workspaces()?;
+            assert_eq!(removed_ws.len(), 1);
+            assert_eq!(removed_ws[0].id, WorkspaceId::from("ws-removed"));
+            assert_eq!(
+                removed_ws[0].trust_policy,
+                Some(WorkspaceTrustPolicy::AgentAsks)
+            );
+
+            let bot_ws = db.read().list_bot_home_workspaces()?;
+            assert_eq!(bot_ws.len(), 1);
+            assert_eq!(bot_ws[0].workspace_type, WorkspaceType::BotHome);
+            assert_eq!(bot_ws[0].bot_id, Some(BotId::from("bot-1")));
+
+            let search = db.read().global_search(&GlobalSearchQuery {
+                raw_query: "Main".to_string(),
+                scope: GlobalSearchScope::All,
+                ..GlobalSearchQuery::default()
+            })?;
+            assert_eq!(search.workspaces.len(), 1);
+            assert_eq!(search.workspaces[0].name.text, "Main Repo");
+            assert_eq!(search.conversations.len(), 1);
+            assert_eq!(search.conversations[0].workspace_name, "Main Repo");
+
+            let recap = db.read().query_chat_recap(&ChatRecapQuery {
+                granularity: RecapGranularity::Day,
+                start_ms: 0,
+                end_ms: 1000,
+                prev_start_ms: 0,
+                prev_end_ms: 0,
+                buckets: vec![],
+                workspace_id: None,
+                harness_filter: None,
+                include_bots: false,
+                top_sessions_limit: 10,
+            })?;
+
+            assert_eq!(recap.harnesses.len(), 1);
+            assert_eq!(recap.harnesses[0].name, "Claude V15");
+            assert_eq!(recap.harnesses[0].provider_type, ProviderType::Claude);
+            assert_eq!(recap.workspaces.len(), 1);
+            assert_eq!(recap.workspaces[0].name, "Main Repo");
+
+            // 3. Terminals (workspace tab + chat drawer)
+            let terminals = db.read().list_terminals()?;
+
+            assert_eq!(terminals.len(), 2);
+            assert_eq!(terminals[0].id, TerminalId::from("term-tab"));
+            assert_eq!(terminals[0].placement, TerminalPlacement::WorkspaceTab);
+            assert_eq!(
+                terminals[0].profile_id,
+                Some(TerminalProfileId::from("detected:zsh"))
+            );
+            assert_eq!(terminals[0].custom_title.as_deref(), Some("Build Shell"));
+            assert!(terminals[0].hibernated);
+            assert_eq!(
+                terminals[1].placement,
+                TerminalPlacement::ChatDrawer {
+                    chat_id: ChatId::from("chat-main"),
+                    open: true,
+                }
+            );
+
+            assert_eq!(
+                db.read()
+                    .get_chat_drawer(&ChatId::from("chat-main"))?
+                    .unwrap()
+                    .id,
+                TerminalId::from("term-drawer")
+            );
+
+            // 4. Subagents + child transcripts + rebind
+            let chat_main = ChatId::from("chat-main");
+            let subagents = db.read().list_chat_subagents(&chat_main)?;
+            assert_eq!(subagents.len(), 2);
+
+            let parent = &subagents[0].summary;
+            assert_eq!(parent.subagent_id, SubagentId::from("sub-parent"));
+            assert_eq!(parent.agent_type.as_deref(), Some("research"));
+            assert_eq!(parent.model.as_deref(), Some("claude-opus-4-6"));
+            assert_eq!(parent.effort.as_deref(), Some("high"));
+            assert_eq!(parent.status, SubagentStatus::Completed);
+            assert_eq!(parent.tokens, Some(4200));
+            assert_eq!(parent.tool_count, Some(7));
+            assert_eq!(parent.last_message.as_deref(), Some("Found root cause"));
+            assert!(parent.is_background && !parent.can_stop && parent.has_transcript);
+
+            let child = &subagents[1].summary;
+
+            assert_eq!(
+                child.parent_subagent_id,
+                Some(SubagentId::from("sub-parent"))
+            );
+            assert_eq!(child.status, SubagentStatus::Failed);
+            assert_eq!(child.error.as_deref(), Some("timed out"));
+            assert!(child.can_stop);
+            assert_eq!(
+                db.read()
+                    .get_subagent_tail(&chat_main, &SubagentId::from("sub-parent"), 10)?
+                    .items
+                    .len(),
+                1
+            );
+
+            // Rebind updates parent subagent_id, child parent_subagent_id, and child transcripts.
+            db.rebind_subagent_id(
+                &chat_main,
+                &SubagentId::from("sub-parent"),
+                &SubagentId::from("sub-parent-v2"),
+            )?;
+
+            let rebound = db.read().list_chat_subagents(&chat_main)?;
+            assert_eq!(
+                rebound[0].summary.subagent_id,
+                SubagentId::from("sub-parent-v2")
+            );
+            assert_eq!(
+                rebound[1].summary.parent_subagent_id,
+                Some(SubagentId::from("sub-parent-v2"))
+            );
+
+            assert_eq!(
+                db.read()
+                    .get_subagent_tail(&chat_main, &SubagentId::from("sub-parent-v2"), 10)?
+                    .items
+                    .len(),
+                1
+            );
+
+            // 5. Remote paired devices + handshake anti-replay
+            let devices = db.read().list_remote_paired_devices()?;
+            assert_eq!(devices.len(), 2);
+
+            let ios = &devices[0];
+
+            assert_eq!(ios.device_id, DeviceId::from("dev-ios"));
+            assert_eq!(ios.public_key_b64, "pk-ios");
+            assert_eq!(ios.platform, RemoteDevicePlatform::Ios);
+            assert_eq!(ios.app_version, "2.4.0");
+            assert_eq!(ios.paired_at_ms, 1000);
+            assert_eq!(ios.last_seen_at_ms, 5000);
+            assert_eq!(ios.last_hello_ms, 4900);
+            assert_eq!(ios.push_endpoint.as_deref(), Some("https://push.example"));
+            assert_eq!(ios.push_token.as_deref(), Some("tok-1"));
+            assert_eq!(
+                ios.push_environment,
+                Some(RemotePushEnvironment::Production)
+            );
+            assert_eq!(ios.push_key_enc, Some(vec![0xAA, 0xBB, 0xCC, 0xDD]));
+            assert_eq!(
+                ios.push_types,
+                vec![RemotePushType::TurnFinished, RemotePushType::ApprovalNeeded]
+            );
+
+            assert_eq!(
+                db.read()
+                    .find_remote_paired_device_by_public_key("pk-web")?
+                    .unwrap()
+                    .platform,
+                RemoteDevicePlatform::Web
+            );
+            assert!(
+                !db.update_remote_paired_device_handshake(&RemoteDeviceHandshakeUpdate {
+                    device_id: DeviceId::from("dev-ios"),
+                    name: "Replay".to_string(),
+                    platform: RemoteDevicePlatform::Ios,
+                    app_version: "2.4.1".to_string(),
+                    last_seen_at_ms: 5100,
+                    last_hello_ms: 4900,
+                })?
+            );
+
+            // 6. Bots, automations, automation runs, and dependent items/memory
+            let bot_id = BotId::from("bot-1");
+            let bot = db.read().get_bot_by_slug("scout")?.expect("migrated bot");
+
+            assert_eq!(bot.id, bot_id);
+            assert_eq!(bot.name, "Scout");
+            assert_eq!(bot.workspace_id, WorkspaceId::from("ws-bot"));
+            assert_eq!(bot.provider_id, ProviderId::from("prov-claude"));
+            assert_eq!(bot.model_override.as_deref(), Some("claude-opus-4-6"));
+            assert_eq!(bot.thought_level_override.as_deref(), Some("high"));
+            assert_eq!(bot.permission_mode.as_deref(), Some("auto"));
+            assert_eq!(bot.avatar_emoji.as_deref(), Some("robot"));
+            assert_eq!(bot.avatar_color.as_deref(), Some("#3b82f6"));
+            assert_eq!(bot.home_chat_id, Some(ChatId::from("chat-bot")));
+            assert!(!bot.first_run && bot.paused);
+            assert_eq!(bot.sort_order, 2);
+            assert_eq!(bot.config["tone"], "terse");
+
+            let automations = db.read().list_bot_automations(Some(&bot_id))?;
+            assert_eq!(automations.len(), 2);
+
+            let due = db.read().list_due_bot_automations(25_000)?;
+            assert_eq!(due.len(), 1);
+
+            let auto_1 = &due[0];
+
+            assert_eq!(auto_1.id, BotAutomationId::from("auto-1"));
+            assert_eq!(
+                auto_1.schedule,
+                BotAutomationSchedule::Weekdays {
+                    hour: 9,
+                    minute: 30
+                }
+            );
+            assert_eq!(auto_1.timezone.as_deref(), Some("America/Los_Angeles"));
+            assert_eq!(auto_1.target_mode, BotAutomationTargetMode::HomeChat);
+            assert_eq!(
+                auto_1.precheck,
+                Some(BotAutomationPrecheck {
+                    command: "git status -s".to_string(),
+                    timeout_secs: 45,
+                })
+            );
+            assert_eq!(auto_1.next_run_at_ms, Some(20_000));
+            assert_eq!(auto_1.last_run_at_ms, Some(10_000));
+
+            let runs = db
+                .read()
+                .list_bot_automation_runs(&BotAutomationId::from("auto-1"), 10)?;
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[0].id, BotAutomationRunId::from("run-2"));
+            assert_eq!(runs[0].trigger_type, BotAutomationTriggerType::Manual);
+            assert_eq!(runs[0].status, BotAutomationRunStatus::Running);
+            assert_eq!(runs[0].error_text.as_deref(), Some("retrying"));
+
+            let run_1 = &runs[1];
+
+            assert_eq!(run_1.id, BotAutomationRunId::from("run-1"));
+            assert_eq!(run_1.status, BotAutomationRunStatus::Succeeded);
+            assert_eq!(run_1.chat_id, Some(ChatId::from("chat-bot")));
+            assert_eq!(run_1.summary_text.as_deref(), Some("All green"));
+            assert_eq!(
+                run_1.precheck,
+                Some(BotAutomationPrecheckResult {
+                    command: "git status -s".to_string(),
+                    exit_code: Some(0),
+                    timed_out: false,
+                    duration_ms: 15,
+                    stdout: "ok".to_string(),
+                    stderr: String::new(),
+                    truncated: false,
+                    error: None,
+                })
+            );
+
+            assert_eq!(db.read().list_non_terminal_bot_automation_runs()?.len(), 1);
+            assert_eq!(
+                db.read().list_bot_items(Some(&bot_id), None, None)?[0].status,
+                BotItemStatus::Working
+            );
+            assert_eq!(db.read().list_bot_memory_history(&bot_id, 10)?.len(), 1);
+
+            // 7. Post-migration FK enforcement & cross-table updates
+            db.update_bot(
+                &bot_id,
+                BotRecordPatch {
+                    name: Some("Scout V16".to_string()),
+                    ..BotRecordPatch::default()
+                },
+                5000,
+            )?;
+
+            assert_eq!(
+                db.read()
+                    .get_workspace(&WorkspaceId::from("ws-bot"))?
+                    .unwrap()
+                    .name,
+                "Scout V16"
+            );
+
+            // Deleting chat-bot nulls both bots.home_chat_id and bot_automation_runs.chat_id.
+            db.delete_chat(&ChatId::from("chat-bot"), &ChatDeleteOptions::default())?;
+            assert_eq!(db.read().get_bot(&bot_id)?.unwrap().home_chat_id, None);
+            assert_eq!(
+                db.read()
+                    .get_bot_automation_run(&BotAutomationRunId::from("run-1"))?
+                    .unwrap()
+                    .chat_id,
+                None
+            );
+
+            // Deleting prov-claude is rejected by ON DELETE RESTRICT while bot-1 references it.
+            assert!(
+                db.delete_provider(&ProviderId::from("prov-claude"))
+                    .expect_err("bots.provider_id RESTRICT must reject delete")
+                    .is_constraint_violation()
+            );
+
+            // Deleting bot-1 cascades its workspace and allows deleting prov-claude, nulling ws-main.
+            db.delete_bot(&bot_id)?;
+            assert!(db.delete_provider(&ProviderId::from("prov-claude"))?);
+            assert_eq!(
+                db.read()
+                    .get_workspace(&WorkspaceId::from("ws-main"))?
+                    .unwrap()
+                    .default_provider_id,
+                None
+            );
+
+            Ok(())
+        },
+    );
+
+    let raw = Connection::open(&db_path).expect("open migrated db");
+    let mut fk_stmt = raw.prepare("PRAGMA foreign_key_check").unwrap();
+
+    let fk_violations: Vec<String> = fk_stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(fk_violations.is_empty(), "FK violations: {fk_violations:?}");
 }

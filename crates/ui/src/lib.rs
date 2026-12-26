@@ -110,6 +110,8 @@ pub use crate::tooltip::{TooltipView, tooltip_surface, tooltip_text, tooltip_wit
 pub use crate::utils::{RenderCounter, schedule_view_frame_tick};
 pub use crate::value_stepper::ValueStepper;
 
+#[macro_use]
+mod overlay_host;
 mod analytics;
 mod assets;
 mod badge;
@@ -135,7 +137,6 @@ mod icon;
 mod labels;
 mod master_detail;
 mod modal;
-mod overlay_host;
 mod overlay_transition;
 mod pane_slot;
 mod picker_list;
@@ -173,6 +174,6 @@ pub fn init(cx: &mut App, appearance: WindowAppearance) {
     Theme::init(cx, appearance);
     UiLabels::init(cx);
     cx.set_global(font_select::SystemFontCatalogStore::default());
-    cx.set_global(select::ActiveAutoSelect::default());
+    cx.set_global(overlay_host::ActiveTransientOverlay::default());
     bind_input_keys(cx);
 }
