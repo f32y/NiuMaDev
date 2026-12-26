@@ -63,8 +63,6 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmd_base::id::{ChatId, TerminalId};
-#[cfg(test)]
-use nmd_chat_ui::ImageLightboxView;
 use nmd_i18n::tr;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
@@ -75,20 +73,12 @@ use nmd_ui::{
 use tracing::warn;
 
 use self::feed_view::FeedView;
-#[cfg(test)]
-use self::onboarding_dialog::OnboardingDialog;
 #[cfg(not(test))]
 use self::onboarding_dialog::OnboardingMode;
 use self::overlay_host_view::{OverlayHostEvent, ShellOverlayHostInit, ShellOverlayHostView};
-#[cfg(test)]
-use self::quick_search_dialog::QuickSearchDialog;
-#[cfg(test)]
-use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::{SidebarEvent, SidebarView};
 use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, TopbarView};
-#[cfg(test)]
-use self::workspace_history_dialog::WorkspaceHistoryDialog;
 use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
@@ -818,108 +808,6 @@ impl MainView {
         if cx.platform_info().os != OperatingSystem::Mac && cx.windows().is_empty() {
             cx.quit();
         }
-    }
-
-    #[cfg(test)]
-    pub fn state(&self) -> &Entity<AppState> {
-        &self.store
-    }
-
-    #[cfg(test)]
-    pub fn active_surface(&self, cx: &App) -> ActiveSurface {
-        self.store.read(cx).active_surface()
-    }
-
-    #[cfg(test)]
-    pub fn set_surface(&self, surface: ActiveSurface, cx: &mut App) {
-        self.store.update(cx, |store, cx| {
-            store.set_surface(surface, cx);
-        });
-    }
-
-    #[cfg(test)]
-    pub fn toggle_quick_appearance(&self, cx: &mut App) {
-        self.store.update(cx, |store, cx| {
-            store.toggle_quick_appearance(cx);
-        });
-    }
-
-    #[cfg(test)]
-    pub fn toggle_locale(&self, cx: &mut App) {
-        self.store.update(cx, |store, cx| {
-            store.toggle_locale(cx);
-        });
-    }
-
-    #[cfg(test)]
-    pub(crate) fn topbar(&self) -> &Entity<TopbarView> {
-        &self.topbar
-    }
-
-    #[cfg(test)]
-    pub(crate) fn topbar_render_count(&self, cx: &App) -> usize {
-        self.topbar.read(cx).render_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sidebar(&self) -> &Entity<SidebarView> {
-        &self.sidebar
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sidebar_render_count(&self, cx: &App) -> usize {
-        self.sidebar.read(cx).render_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn workspace_view(&self) -> &Entity<WorkspaceView> {
-        &self.workspace_view
-    }
-
-    #[cfg(test)]
-    pub(crate) fn overlays(&self) -> &Entity<ShellOverlayState> {
-        &self.overlays
-    }
-
-    #[cfg(test)]
-    pub(crate) fn quick_search(&self, cx: &mut App) -> Entity<QuickSearchDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_quick_search(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn resume_session_dialog(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_resume_session(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn project_history(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_project_history(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn settings_dialog(&self, cx: &mut App) -> Entity<SettingsDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_settings_dialog(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn onboarding_dialog(&self, cx: &mut App) -> Entity<OnboardingDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_onboarding_dialog(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn image_lightbox(&self, cx: &mut App) -> Entity<ImageLightboxView> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_image_lightbox(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn updater(&self) -> &Entity<UpdaterController> {
-        &self.updater
     }
 
     fn restore_default_focus(&self, window: &mut Window, cx: &mut App) {

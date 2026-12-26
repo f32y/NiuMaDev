@@ -2,8 +2,6 @@
 //! elements, decoupled from `nmd_i18n` and application stores via [`TerminalHeaderState`] and
 //! [`TerminalDrawerLabels`].
 
-use std::cell::Cell;
-
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
@@ -11,8 +9,8 @@ use gpui::{
 use nmd_base::id::TerminalId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, PromptCaretIndicator, Theme, UiSize,
-    UiTone, tooltip_text,
+    ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, PromptCaretIndicator, RenderCounter,
+    Theme, UiSize, UiTone, tooltip_text,
 };
 
 use crate::config::{TerminalDrawerLabels, terminal_profile_icon};
@@ -283,7 +281,7 @@ pub struct TerminalDrawerPane {
     spawning_label: SharedString,
     pane: Option<Entity<TerminalPane>>,
     spawn_error: Option<String>,
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -303,7 +301,7 @@ impl TerminalDrawerPane {
             spawning_label: TerminalDrawerLabels::default().spawning,
             pane: None,
             spawn_error: None,
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             _subscriptions: vec![header_sub, theme_sub],
         }
     }
@@ -351,7 +349,7 @@ impl TerminalDrawerPane {
 
 impl Render for TerminalDrawerPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
         let theme = cx.theme();
 
         if !self.has_header {

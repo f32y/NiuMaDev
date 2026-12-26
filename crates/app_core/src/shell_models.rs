@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use nmd_base::FieldPatch;
 use nmd_base::id::{
     BotId, ChatId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
     WorkspaceId,
 };
+use nmd_base::{FieldPatch, define_patch};
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, StoredComposerDraft};
@@ -972,83 +972,34 @@ impl Default for DesktopUiState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopUiStatePatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar_collapsed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar_width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collapsed_workspace_ids: Option<Vec<WorkspaceId>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_tab_order: Option<BTreeMap<WorkspaceId, Vec<String>>>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub active_workspace_id: FieldPatch<WorkspaceId>,
-    #[serde(
-        rename = "activeSessionId",
-        default,
-        skip_serializing_if = "FieldPatch::is_unchanged"
-    )]
-    pub active_chat_id: FieldPatch<ChatId>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub active_terminal_id: FieldPatch<TerminalId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_drawer_height: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub right_panel_width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub right_panel_width_bps: Option<u16>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub window_bounds: FieldPatch<PersistedWindowBounds>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub onboarding_completed: Option<bool>,
-}
-
-impl DesktopUiState {
-    pub fn apply_patch(&mut self, patch: DesktopUiStatePatch) {
-        if let Some(sidebar_collapsed) = patch.sidebar_collapsed {
-            self.sidebar_collapsed = sidebar_collapsed;
-        }
-        if let Some(sidebar_width) = patch.sidebar_width {
-            self.sidebar_width =
-                sidebar_width.clamp(PERSISTED_SIDEBAR_MIN_WIDTH, PERSISTED_SIDEBAR_MAX_WIDTH);
-        }
-        if let Some(collapsed_workspace_ids) = patch.collapsed_workspace_ids {
-            self.collapsed_workspace_ids = collapsed_workspace_ids;
-        }
-        if let Some(workspace_tab_order) = patch.workspace_tab_order {
-            self.workspace_tab_order = workspace_tab_order;
-        }
-
-        patch
-            .active_workspace_id
-            .apply_to(&mut self.active_workspace_id);
-        patch.active_chat_id.apply_to(&mut self.active_chat_id);
-        patch
-            .active_terminal_id
-            .apply_to(&mut self.active_terminal_id);
-
-        if let Some(terminal_drawer_height) = patch.terminal_drawer_height {
-            self.terminal_drawer_height = terminal_drawer_height
-                .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
-        }
-        if let Some(right_panel_width) = patch.right_panel_width {
-            self.right_panel_width = right_panel_width.max(PERSISTED_RIGHT_PANEL_MIN_WIDTH);
-        }
-
-        if let Some(right_panel_width_bps) = patch.right_panel_width_bps {
-            self.right_panel_width_bps = Some(right_panel_width_bps.clamp(
+define_patch! {
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DesktopUiStatePatch for DesktopUiState {
+        pub sidebar_collapsed: opt bool,
+        pub sidebar_width: opt u32 => |value: u32| {
+            value.clamp(PERSISTED_SIDEBAR_MIN_WIDTH, PERSISTED_SIDEBAR_MAX_WIDTH)
+        },
+        pub collapsed_workspace_ids: opt Vec<WorkspaceId>,
+        pub workspace_tab_order: opt BTreeMap<WorkspaceId, Vec<String>>,
+        pub active_workspace_id: field WorkspaceId,
+        #[serde(rename = "activeSessionId")]
+        pub active_chat_id: field ChatId,
+        pub active_terminal_id: field TerminalId,
+        pub terminal_drawer_height: opt u32 => |value: u32| {
+            value.clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT)
+        },
+        pub right_panel_width: opt u32 => |value: u32| {
+            value.max(PERSISTED_RIGHT_PANEL_MIN_WIDTH)
+        },
+        pub right_panel_width_bps: opt u16 => |value: u16| {
+            Some(value.clamp(
                 PERSISTED_RIGHT_PANEL_MIN_RATIO_BPS,
                 PERSISTED_RIGHT_PANEL_MAX_RATIO_BPS,
-            ));
-        }
-
-        patch.window_bounds.apply_to(&mut self.window_bounds);
-
-        if let Some(onboarding_completed) = patch.onboarding_completed {
-            self.onboarding_completed = onboarding_completed;
-        }
+            ))
+        },
+        pub window_bounds: field PersistedWindowBounds,
+        pub onboarding_completed: opt bool,
     }
 }
 

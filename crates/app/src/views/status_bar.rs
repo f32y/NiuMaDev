@@ -2,8 +2,6 @@
 //! latest turn performance metrics, with placeholder states, detailed tooltips, and a hover
 //! configuration popover.
 
-#[cfg(test)]
-use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{
@@ -20,7 +18,8 @@ use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
-    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, tooltip_text,
+    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, RenderCounter,
+    tooltip_text,
 };
 
 use super::settings_helpers::observe_theme_locale;
@@ -38,8 +37,7 @@ pub(crate) struct StatusBar {
     phase: ChatPhase,
     metrics: Option<ChatTurnMetrics>,
     window_visible: bool,
-    #[cfg(test)]
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,8 +76,7 @@ impl StatusBar {
             phase: ChatPhase::Idle,
             metrics: None,
             window_visible,
-            #[cfg(test)]
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
     }
@@ -358,8 +355,7 @@ impl StatusBar {
 
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
         let theme = cx.theme();
         let entries = self.render_visible_items(cx);
 

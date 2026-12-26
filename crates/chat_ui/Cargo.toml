@@ -49,3 +49,4 @@ windows-core-062.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+nmd_ui = { workspace = true, features = ["test-support"] }

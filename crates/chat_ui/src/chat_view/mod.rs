@@ -32,7 +32,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, ListScrollbarView,
-    PaneSlot, SCROLLBAR_TRACK_WIDTH, Scrollbar, Spinner, Theme,
+    PaneSlot, RenderCounter, SCROLLBAR_TRACK_WIDTH, Scrollbar, Spinner, Theme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -336,7 +336,7 @@ pub struct ChatView {
     assistant_parse_epoch: u64,
     assistant_parse_slots: FxHashMap<TranscriptItemId, AssistantParseSlot>,
     reconcile_count: Cell<usize>,
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     external_scrollbar_view: Option<EntityId>,
     last_scrollbar_sync: Rc<Cell<(u32, u32)>>,
     _subscriptions: Vec<Subscription>,
@@ -667,7 +667,7 @@ impl ChatView {
             assistant_parse_epoch: 0,
             assistant_parse_slots: FxHashMap::default(),
             reconcile_count: Cell::new(0),
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             external_scrollbar_view: None,
             last_scrollbar_sync: Rc::new(Cell::new((0, 0))),
             _subscriptions: vec![theme_sub, diff_theme_sub, release_sub, locale_sub],
@@ -1330,7 +1330,7 @@ impl ChatView {
     }
 
     pub fn reset_render_count(&self) {
-        self.render_count.set(0);
+        self.render_count.reset();
     }
 
     pub fn set_workspace_root(&mut self, root: Option<SharedString>) {
@@ -1962,7 +1962,7 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
 
         if !self.stream_fade_items.is_empty() {
             self.prune_expired_stream_fades(cx.background_executor().now());

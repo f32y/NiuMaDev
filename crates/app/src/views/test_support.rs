@@ -5,13 +5,13 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, Render,
+    App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, Render,
     TestAppContext, VisualTestContext, Window, WindowAppearance,
 };
 use gpui_tokio::Tokio;
 use nmd_base::id::ProviderId;
 use nmd_chat::runtime::AgentClientFactory;
-use nmd_chat_ui::ChatView;
+use nmd_chat_ui::{ChatView, ImageLightboxView};
 use nmd_i18n::ResolvedLocale;
 use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
@@ -19,9 +19,16 @@ use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::composer_view::ComposerView;
-use super::{MainView, ShellOverlayState};
+use super::onboarding_dialog::OnboardingDialog;
+use super::quick_search_dialog::QuickSearchDialog;
+use super::settings_dialog::SettingsDialog;
+use super::sidebar_view::SidebarView;
+use super::topbar_view::TopbarView;
+use super::workspace_history_dialog::WorkspaceHistoryDialog;
+use super::{MainView, ShellOverlayState, WorkspaceView};
 use crate::app_runtime::AppRuntime;
-use crate::app_state::{AppState, ChatSummary, sync_ui_labels};
+use crate::app_state::{ActiveSurface, AppState, ChatSummary, sync_ui_labels};
+use crate::update::UpdaterController;
 
 static INTERNED_SELECTORS: LazyLock<Mutex<HashSet<&'static str>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -436,4 +443,90 @@ pub(super) async fn wait_for_runtime(bridge: &AppRuntime, visual_cx: &mut Visual
         wait_until(visual_cx, 80, 10, |_| bridge.chat_runtime().is_some()).await,
         "runtime bridge failed to initialize"
     );
+}
+
+impl MainView {
+    pub fn state(&self) -> &Entity<AppState> {
+        &self.store
+    }
+
+    pub fn active_surface(&self, cx: &App) -> ActiveSurface {
+        self.store.read(cx).active_surface()
+    }
+
+    pub fn set_surface(&self, surface: ActiveSurface, cx: &mut App) {
+        self.store.update(cx, |store, cx| {
+            store.set_surface(surface, cx);
+        });
+    }
+
+    pub fn toggle_quick_appearance(&self, cx: &mut App) {
+        self.store.update(cx, |store, cx| {
+            store.toggle_quick_appearance(cx);
+        });
+    }
+
+    pub fn toggle_locale(&self, cx: &mut App) {
+        self.store.update(cx, |store, cx| {
+            store.toggle_locale(cx);
+        });
+    }
+
+    pub(crate) fn topbar(&self) -> &Entity<TopbarView> {
+        &self.topbar
+    }
+
+    pub(crate) fn topbar_render_count(&self, cx: &App) -> usize {
+        self.topbar.read(cx).render_count()
+    }
+
+    pub(crate) fn sidebar(&self) -> &Entity<SidebarView> {
+        &self.sidebar
+    }
+
+    pub(crate) fn sidebar_render_count(&self, cx: &App) -> usize {
+        self.sidebar.read(cx).render_count()
+    }
+
+    pub(crate) fn workspace_view(&self) -> &Entity<WorkspaceView> {
+        &self.workspace_view
+    }
+
+    pub(crate) fn overlays(&self) -> &Entity<ShellOverlayState> {
+        &self.overlays
+    }
+
+    pub(crate) fn quick_search(&self, cx: &mut App) -> Entity<QuickSearchDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_quick_search(cx))
+    }
+
+    pub(crate) fn resume_session_dialog(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_resume_session(cx))
+    }
+
+    pub(crate) fn project_history(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_project_history(cx))
+    }
+
+    pub(crate) fn settings_dialog(&self, cx: &mut App) -> Entity<SettingsDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_settings_dialog(cx))
+    }
+
+    pub(crate) fn onboarding_dialog(&self, cx: &mut App) -> Entity<OnboardingDialog> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_onboarding_dialog(cx))
+    }
+
+    pub(crate) fn image_lightbox(&self, cx: &mut App) -> Entity<ImageLightboxView> {
+        self.overlay_host
+            .update(cx, |host, cx| host.ensure_image_lightbox(cx))
+    }
+
+    pub(crate) fn updater(&self) -> &Entity<UpdaterController> {
+        &self.updater
+    }
 }

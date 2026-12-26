@@ -14,8 +14,6 @@ mod context_usage_popover;
 mod history;
 mod layout;
 
-#[cfg(test)]
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::path::PathBuf;
@@ -51,8 +49,8 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
-    SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView, TextInputEvent, Theme,
-    tooltip_text,
+    RenderCounter, SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView,
+    TextInputEvent, Theme, tooltip_text,
 };
 
 use self::attachments::image_format_from_media_type;
@@ -295,8 +293,7 @@ pub(crate) struct ComposerView {
     last_reported_height: Pixels,
     last_input_has_text: bool,
     last_input_is_client_command: bool,
-    #[cfg(test)]
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -638,8 +635,7 @@ impl ComposerView {
             last_reported_height: initial_height,
             last_input_has_text: false,
             last_input_is_client_command: false,
-            #[cfg(test)]
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             _subscriptions: vec![
                 input_sub,
                 area_sub,
@@ -1851,8 +1847,7 @@ impl ComposerView {
 
 impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
         let host_input_empty = self.input.read(cx).is_empty();
         let host_input_focus = self.input.focus_handle(cx);
         self.prompt_cards.update(cx, |panel, cx| {

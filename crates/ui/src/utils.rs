@@ -1,5 +1,7 @@
 //! Shared UI utility helpers used across multiple `nmd_ui` components.
 
+#[cfg(any(test, feature = "test-support"))]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -97,4 +99,45 @@ pub fn schedule_view_frame_tick(window: &mut Window, cx: &App, interval: Duratio
         )
     });
     drop(previous);
+}
+
+/// Render counter compiled as a zero-sized no-op outside tests and `test-support` builds.
+#[derive(Debug, Default)]
+pub struct RenderCounter {
+    #[cfg(any(test, feature = "test-support"))]
+    count: Cell<usize>,
+}
+
+impl RenderCounter {
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(any(test, feature = "test-support"))]
+            count: Cell::new(0),
+        }
+    }
+
+    #[inline]
+    pub fn record(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.count.set(self.count.get().saturating_add(1));
+    }
+
+    #[inline]
+    pub fn get(&self) -> usize {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.count.get()
+        }
+
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn reset(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.count.set(0);
+    }
 }

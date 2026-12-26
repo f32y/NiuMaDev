@@ -10,8 +10,6 @@ mod sheets;
 mod terminals;
 mod trust_modal_host;
 
-#[cfg(test)]
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -171,8 +169,6 @@ pub(crate) struct WorkspaceView {
     window_visible: bool,
     window_active: bool,
     display_refresh_interval: Option<Duration>,
-    #[cfg(test)]
-    render_count: Cell<usize>,
     #[cfg(test)]
     allow_local_pty_spawn: bool,
     _subscriptions: Vec<Subscription>,
@@ -563,8 +559,6 @@ impl WorkspaceView {
             window_visible,
             window_active,
             display_refresh_interval,
-            #[cfg(test)]
-            render_count: Cell::new(0),
             #[cfg(test)]
             allow_local_pty_spawn: false,
             _subscriptions: vec![
@@ -2540,8 +2534,6 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        self.render_count.set(self.render_count.get() + 1);
         let show_right_panel = self.right_panel_open && self.last_slice.active_terminal.is_none();
         let right_panel_maximized = show_right_panel && self.right_panel_maximized;
 

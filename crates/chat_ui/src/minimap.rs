@@ -21,7 +21,7 @@ use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_user_message_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::OutlineEntry;
-use nmd_ui::{ActiveTheme, OVERLAY_PRIORITY_POPOVER, Spinner, Theme, blend_hsla};
+use nmd_ui::{ActiveTheme, OVERLAY_PRIORITY_POPOVER, RenderCounter, Spinner, Theme, blend_hsla};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -734,7 +734,7 @@ pub struct MinimapView {
     pending_jump_item_id: Option<TranscriptItemId>,
     last_rail_geometry: Rc<Cell<Option<RailGeometry>>>,
     last_frame_params: Rc<Cell<Option<MinimapLastFrameParams>>>,
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -754,7 +754,7 @@ impl MinimapView {
             pending_jump_item_id: None,
             last_rail_geometry: Rc::new(Cell::new(None)),
             last_frame_params: Rc::new(Cell::new(None)),
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             _subscriptions: vec![theme_sub, locale_sub],
         }
     }
@@ -818,7 +818,7 @@ impl MinimapView {
     }
 
     pub fn reset_render_count(&self) {
-        self.render_count.set(0);
+        self.render_count.reset();
     }
 
     pub fn debug_snapshot(&self) -> MinimapDebugSnapshot {
@@ -1105,7 +1105,7 @@ impl MinimapView {
 
 impl Render for MinimapView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
 
         if self.sync.turns.len() < MINIMAP_MIN_TURNS {
             self.last_rail_geometry.set(None);

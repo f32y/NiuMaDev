@@ -27,8 +27,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
-    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, TextInputEvent, TextInputView,
-    Theme, UiTone, blend_hsla, hex_hsla, tooltip_text,
+    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, TextInputEvent,
+    TextInputView, Theme, UiTone, blend_hsla, hex_hsla, tooltip_text,
 };
 
 use self::bots_section::SidebarBotsSection;
@@ -217,8 +217,7 @@ pub(crate) struct SidebarView {
     token_usage_button: Entity<SidebarTokenUsageButton>,
     window_visible: bool,
     relative_time_task: Option<Task<()>>,
-    #[cfg(test)]
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -375,8 +374,7 @@ impl SidebarView {
             token_usage_button,
             window_visible,
             relative_time_task: None,
-            #[cfg(test)]
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             _subscriptions: vec![
                 store_sub,
                 theme_sub,
@@ -585,8 +583,7 @@ impl SidebarView {
 
 impl Render for SidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
         let theme = cx.theme();
         let palette = sidebar_row_palette(theme);
         let hover_surface = palette.hover_surface;

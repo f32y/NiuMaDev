@@ -1,8 +1,6 @@
 //! Minimal breadcrumb topbar (`Workspace / Chat Title`) with back/forward history,
 //! sidebar toggle, inline title rename, and overflow menu.
 
-#[cfg(test)]
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -23,8 +21,8 @@ use nmd_platform::path::resolve_home_dir;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
-    IconName, PopoverMenu, PromptCaretIndicator, ResizableSplit, TextInputEvent, TextInputView,
-    ToastTone, UiSize, UiTone, tooltip_text,
+    IconName, PopoverMenu, PromptCaretIndicator, RenderCounter, ResizableSplit, TextInputEvent,
+    TextInputView, ToastTone, UiSize, UiTone, tooltip_text,
 };
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
@@ -137,8 +135,7 @@ pub(crate) struct TopbarView {
     animate_right_inset: bool,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
-    #[cfg(test)]
-    render_count: Cell<usize>,
+    render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,8 +306,7 @@ impl TopbarView {
             animate_right_inset: false,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
-            #[cfg(test)]
-            render_count: Cell::new(0),
+            render_count: RenderCounter::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -594,8 +590,7 @@ impl TopbarView {
 
 impl Render for TopbarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        self.render_count.set(self.render_count.get() + 1);
+        self.render_count.record();
         let theme = cx.theme();
         let slice = self.last_slice.clone();
         let breadcrumb = self.render_breadcrumb(&slice, cx);
