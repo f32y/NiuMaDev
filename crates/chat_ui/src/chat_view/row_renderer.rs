@@ -8,13 +8,14 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
+use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{NoticeLevel, NoticeType, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, UiSize, UiTone, h_between,
-    h_flex, h_stack, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, StreamFadeLookup, UiSize,
+    UiTone, h_between, h_flex, h_stack, v_flex, v_stack,
 };
 
 use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
@@ -41,7 +42,6 @@ use crate::markdown::{
 use crate::minimap::MINIMAP_MIN_TURNS;
 use crate::plan_card::{render_plan_card, render_standalone_plan_chip};
 use crate::selection::{FindSegmentLookup, SelectionRenderContext};
-use crate::stream_fade::StreamFadeLookup;
 use crate::subagent_card::{SubagentCardRenderContext, render_subagent_group_row};
 use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble, user_bubble_expand_key};
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
@@ -356,7 +356,7 @@ impl ChatView {
         &self,
         assistant: &AssistantRow,
         sel_ctx: &SelectionRenderContext<'_>,
-        fade_lookup: Option<StreamFadeLookup<'_>>,
+        fade_lookup: Option<StreamFadeLookup<'_, TranscriptItemId>>,
         entity: &Entity<Self>,
         pending: &mut PendingAssetQueues,
         cx: &App,

@@ -3,7 +3,7 @@
 pub use nmd_agent_backends::{acp, claude, codex, dsh};
 pub use nmd_agent_core::{
     ChatError, DEFAULT_COALESCE_MS, agent_client, drivers, ensure_items_diffs_precomputed, error,
-    load_background_task_output_blocking, thought_level_memory,
+    host_events, load_background_task_output_blocking, thought_level_memory,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -23,7 +23,6 @@ pub(crate) use nmd_agent_core::{stdio_transport, view_publisher};
 // Public chat runtime facade and service modules.
 pub mod active_chat;
 pub mod external_sessions;
-pub mod host_events;
 pub mod model_discovery;
 pub mod provider_ops;
 pub mod quota;

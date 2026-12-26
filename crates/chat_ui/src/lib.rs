@@ -185,7 +185,6 @@ mod running_items_tray;
 mod selection;
 mod selection_menu;
 mod status_metrics;
-mod stream_fade;
 mod subagent_card;
 mod subagent_header;
 mod subagent_metadata_bar;

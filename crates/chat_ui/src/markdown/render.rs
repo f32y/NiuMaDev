@@ -12,11 +12,12 @@ use gpui::{
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
     UnderlineStyle, Window, canvas, div, img, px, transparent_black,
 };
+use nmd_base::id::TranscriptItemId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_ui::{
-    ActiveTheme, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner, Theme, h_between, h_flex,
-    h_stack, tooltip_text, v_flex, v_stack,
+    ActiveTheme, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner, StreamFadeBinding,
+    StreamFadeSpec, Theme, h_between, h_flex, h_stack, tooltip_text, v_flex, v_stack,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -48,7 +49,6 @@ use crate::mermaid::{
     is_mermaid_language, peek_or_queue_mermaid,
 };
 use crate::selection::{FindSegmentLookup, NonTextSegmentState, SelectionRenderContext};
-use crate::stream_fade::{StreamFadeBinding, StreamFadeSpec};
 
 pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -66,7 +66,7 @@ pub struct MarkdownRenderContext<'a> {
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub table_col_widths: Option<&'a FxHashMap<SharedString, TableColWidths>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
-    pub stream_fade: Option<StreamFadeBinding<'a>>,
+    pub stream_fade: Option<StreamFadeBinding<'a, TranscriptItemId>>,
     pub stable_block_count: usize,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
@@ -206,7 +206,7 @@ struct CodeBlockInput<'s, 'f> {
     is_closed: bool,
     block_idx: usize,
     segment_key: FindSegmentKey,
-    fade: Option<StreamFadeBinding<'f>>,
+    fade: Option<StreamFadeBinding<'f, TranscriptItemId>>,
 }
 
 struct CodeBodySection {
@@ -220,7 +220,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         block: &MarkdownBlock,
         block_idx: usize,
         segment_key: FindSegmentKey,
-        fade: Option<StreamFadeBinding<'ctx>>,
+        fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         let chat_size = self.theme.typography.body_font_size;
         let chat_lh = px(chat_size * self.theme.typography.body_line_height);
@@ -428,7 +428,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         line_height: Pixels,
         fg_color: Hsla,
         segment_key: FindSegmentKey,
-        fade: Option<StreamFadeBinding<'ctx>>,
+        fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         div()
             .w_full()
@@ -444,7 +444,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         text: SharedString,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
         links: Vec<(Range<usize>, SharedString)>,
-        fade: Option<StreamFadeSpec<'ctx>>,
+        fade: Option<StreamFadeSpec<'ctx, TranscriptItemId>>,
         find_lookup: FindSegmentLookup,
     ) -> AnyElement {
         if let Some(sel_ctx) = self.ctx.selection {
@@ -466,7 +466,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         font_size_px: f32,
         fg_color: Hsla,
         segment_key: FindSegmentKey,
-        fade: Option<StreamFadeBinding<'ctx>>,
+        fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         let base_highlights = build_span_highlights(spans, self.theme);
 
@@ -1137,7 +1137,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         content_digest: ContentDigest,
         block_idx: usize,
         segment_key: FindSegmentKey,
-        fade: Option<StreamFadeBinding<'ctx>>,
+        fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         if latex.is_empty() {
             return div().into_any_element();
@@ -1424,7 +1424,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         segment_key: FindSegmentKey,
         bg: Hsla,
         pad_y: Pixels,
-        fade: Option<StreamFadeSpec<'ctx>>,
+        fade: Option<StreamFadeSpec<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         let code_font_size = self.theme.typography.code_font_size;
 
@@ -1897,7 +1897,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         col_min_widths_bits: &[u32],
         block_idx: usize,
         segment_key: FindSegmentKey,
-        fade: Option<StreamFadeBinding<'ctx>>,
+        fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", self.ctx.row_key));
         let table_key = table_block_key(self.ctx.row_key, block_idx);
@@ -1972,7 +1972,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         items: &[FootnoteItem],
         block_idx: usize,
         segment_key: FindSegmentKey,
-        fade: Option<StreamFadeBinding<'ctx>>,
+        fade: Option<StreamFadeBinding<'ctx, TranscriptItemId>>,
     ) -> AnyElement {
         let footnote_size = (self.theme.typography.body_font_size - 1.5).max(11.5);
         let footnote_lh = px(footnote_size * self.theme.typography.body_line_height);

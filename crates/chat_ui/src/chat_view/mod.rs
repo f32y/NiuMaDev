@@ -34,7 +34,8 @@ use nmd_protocol::chat::{
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, ListScrollbarView,
-    PaneSlot, RenderCounter, SCROLLBAR_TRACK_WIDTH, Scrollbar, Spinner, Theme, h_stack, v_flex,
+    PaneSlot, RenderCounter, SCROLLBAR_TRACK_WIDTH, STREAM_FADE_SETTLE_GRACE_MS, Scrollbar,
+    Spinner, StreamFadeItemState, StreamFadeStateStore, Theme, h_stack, v_flex,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -70,7 +71,6 @@ use crate::selection_menu::{
     SelectionMenuAction, render_image_context_menu, render_link_menu,
     render_selection_context_menu, render_selection_menu,
 };
-use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState, StreamFadeStateStore};
 
 pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
 const LIST_OVERDRAW_PX: f32 = 400.0;
@@ -721,7 +721,7 @@ pub(super) struct StreamPacingState {
     pub(super) assistant_parse_epoch: u64,
     pub(super) assistant_parse_slots: FxHashMap<TranscriptItemId, AssistantParseSlot>,
     pub(super) fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
-    pub(super) fade_states: Rc<RefCell<StreamFadeStateStore>>,
+    pub(super) fade_states: Rc<RefCell<StreamFadeStateStore<TranscriptItemId>>>,
     pub(super) reconcile_count: Cell<usize>,
     pub(super) render_count: RenderCounter,
 }

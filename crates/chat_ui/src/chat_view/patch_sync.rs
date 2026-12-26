@@ -17,6 +17,7 @@ use nmd_protocol::chat::{
     ViewOp, ViewSlotPatch, derive_last_chat_activity_at_ms, transcript_item_activity_at_ms,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_ui::StreamFadeItemState;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -30,7 +31,6 @@ use crate::grouper::{
     PreparsedChatSnapshot, PreparsedTranscriptMarkdown,
 };
 use crate::minimap::{derive_loaded_minimap_turns_cached, merge_outline_with_loaded_turns};
-use crate::stream_fade::StreamFadeItemState;
 use crate::utils::sync_elapsed_ticker;
 
 fn queued_answer_ids(queue: &[QueuedPromptItem]) -> SmallVec<[&str; 4]> {

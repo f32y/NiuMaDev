@@ -16,12 +16,16 @@ use gpui::{
     Pixels, Point, ShapedLine, SharedString, Size, StyledText, TextLayout, TextRun, Window,
     WrappedLineLayout, fill, point, px,
 };
+use nmd_base::id::TranscriptItemId;
 use nmd_base::path::{
     is_windows_drive_path, parse_file_uri_to_local_path, starts_with_ignore_ascii_case,
     strip_windows_drive_leading_slash,
 };
 use nmd_base::text::is_cjk;
-use nmd_ui::{AnimatedDisclosureSet, DisclosureMountSnapshot, schedule_view_frame_tick};
+use nmd_ui::{
+    AnimatedDisclosureSet, DisclosureMountSnapshot, StreamFadeConfig, StreamFadeSegmentKey,
+    StreamFadeSpec, apply_stream_fade_to_highlights, schedule_view_frame_tick,
+};
 use rustc_hash::FxHashMap;
 
 use crate::cache_util::ContentDigest;
@@ -33,9 +37,6 @@ use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
     INITIAL_VISIBLE_TABLE_ROWS, MarkdownTreeNode, code_block_key, resolve_visible_code_slice,
     table_block_key,
-};
-use crate::stream_fade::{
-    StreamFadeConfig, StreamFadeSegmentKey, StreamFadeSpec, apply_stream_fade_to_highlights,
 };
 use crate::work_group::{format_command_output_display, format_tool_input_display};
 
@@ -1082,7 +1083,7 @@ impl<'a> SelectionRenderContext<'a> {
         base_highlights: Vec<(Range<usize>, HighlightStyle)>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
-        stream_fade: Option<StreamFadeSpec<'_>>,
+        stream_fade: Option<StreamFadeSpec<'_, TranscriptItemId>>,
         find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         self.wrap_streaming_text_inner(
@@ -1101,7 +1102,7 @@ impl<'a> SelectionRenderContext<'a> {
         base_highlights: Option<&[(Range<usize>, HighlightStyle)]>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
-        stream_fade: Option<StreamFadeSpec<'_>>,
+        stream_fade: Option<StreamFadeSpec<'_, TranscriptItemId>>,
         find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         self.wrap_streaming_text_inner(
@@ -1120,7 +1121,7 @@ impl<'a> SelectionRenderContext<'a> {
         base_highlights: Cow<'_, [(Range<usize>, HighlightStyle)]>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
-        stream_fade: Option<StreamFadeSpec<'_>>,
+        stream_fade: Option<StreamFadeSpec<'_, TranscriptItemId>>,
         find_lookup: Option<FindSegmentLookup>,
     ) -> SelectableTextElement {
         let binding = self.allocate_text_binding(&text, find_lookup);
@@ -1175,7 +1176,7 @@ impl<'a> SelectionRenderContext<'a> {
 pub struct SelectableTextElement {
     styled_text: StyledText,
     base_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
-    stream_fade: Option<StreamFadeConfig>,
+    stream_fade: Option<StreamFadeConfig<TranscriptItemId>>,
     min_fade_alpha: Option<f32>,
     text: SharedString,
     links: Vec<(Range<usize>, SharedString)>,

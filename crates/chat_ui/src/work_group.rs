@@ -12,7 +12,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, DotPulseSpinner, FileIcon, FileIconId, Icon, IconName,
-    ShimmerText, Theme, h_between, h_stack, render_rotating_chevron, v_flex, v_stack,
+    ShimmerText, StreamFadeLookup, StreamFadeSpec, Theme, h_between, h_stack,
+    render_rotating_chevron, v_flex, v_stack,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -41,7 +42,6 @@ use crate::image_cache::{
 };
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
 use crate::selection::{FindSegmentLookup, SelectionRenderContext};
-use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
 use crate::utils::{disclosure_reveal_box, inset_card, shrink0_text, text_el, trunc_text};
 
 const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
@@ -93,7 +93,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub disclosures: &'a AnimatedDisclosureSet,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
-    pub stream_fade: Option<StreamFadeLookup<'a>>,
+    pub stream_fade: Option<StreamFadeLookup<'a, TranscriptItemId>>,
     pub on_toggle_disclosure: Option<DisclosureToggleHandler>,
     pub on_toggle_markdown_view: Option<WorkToggleHandler>,
     pub on_copy_output: Option<WorkCopyHandler>,
