@@ -676,7 +676,7 @@ impl_str_enum!(ChatPhase {
 impl ChatPhase {
     /// Returns `true` when the chat is actively running or starting a turn, during which
     /// permission mode changes and native fork/rewind actions are blocked.
-    pub fn is_working(self) -> bool {
+    pub const fn is_working(self) -> bool {
         matches!(
             self,
             Self::Starting
@@ -684,6 +684,19 @@ impl ChatPhase {
                 | Self::Prompting
                 | Self::AwaitingPermission
                 | Self::Cancelling
+        )
+    }
+
+    /// Returns `true` when an in-flight turn or startup can be cancelled by the user.
+    pub const fn can_cancel(self) -> bool {
+        self.is_working() && !matches!(self, Self::Cancelling)
+    }
+
+    /// Returns `true` while an active prompt turn is executing, waiting on permission, or cancelling.
+    pub const fn is_active_turn(self) -> bool {
+        matches!(
+            self,
+            Self::Prompting | Self::AwaitingPermission | Self::Cancelling
         )
     }
 }

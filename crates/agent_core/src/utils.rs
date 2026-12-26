@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use nmd_base::url::is_loopback_host as is_loopback_host_str;
 #[cfg(windows)]
 use nmd_platform::KillOnCloseJob;
 use nmd_platform::configure_no_window;
@@ -18,7 +19,7 @@ use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
-use url::{Host, Url};
+use url::Url;
 
 use crate::error::ChatError;
 
@@ -298,12 +299,7 @@ pub fn parse_http_url(raw: &str) -> Result<Url, String> {
 
 /// Returns whether `url` points to a loopback host (`localhost`, `127.0.0.0/8`, or `::1`).
 pub fn is_loopback_host(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(addr)) => addr.is_loopback(),
-        Some(Host::Ipv6(addr)) => addr.is_loopback(),
-        None => false,
-    }
+    url.host_str().is_some_and(is_loopback_host_str)
 }
 
 /// Extracts `host:port` (with default port 80/443 when omitted) from an `http://` or `https://` URL.

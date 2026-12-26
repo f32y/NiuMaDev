@@ -15,12 +15,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
+use nmd_agent_core::active_turn::ActiveTurnSlot;
 use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClaudeUsageProbeData, ClientCapabilities,
     ClientEvent, InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OpenSessionMode,
     OpenSessionRequest, OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason,
     PromptSubmission, ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest,
-    normalize_chat_title, provisional_title_from_prompt, sanitize_additional_dirs,
+    normalize_chat_title, sanitize_additional_dirs,
 };
 use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
@@ -29,10 +30,11 @@ use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
 use nmd_agent_core::stdio_transport::{
     StdioIncoming, StdioLineTransport, WriteCancelOutcome, WriteCancelToken,
 };
+use nmd_agent_core::title_coordinator::TitleGenerationCoordinator;
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
-    SubagentStopOutcome, TokenUsageBreakdown,
+    SubagentStopOutcome, TokenUsageBreakdown, is_thought_level_option_id,
 };
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_storage::mcp::McpServerConfig;
@@ -63,10 +65,9 @@ const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CLAUDE_FILE_CHECKPOINTING_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
 const CLAUDE_TITLE_DESCRIPTION_CHARS: usize = 2_000;
 
-struct ActiveTurnState {
+#[derive(Default)]
+struct ClaudeTurnMeta {
     write_cancel: Option<WriteCancelToken>,
-    cancel_requested: bool,
-    responder: Option<oneshot::Sender<Result<PromptOutcome, ChatError>>>,
 }
 
 struct StreamTrackerState {
@@ -116,11 +117,10 @@ struct ClaudeClientCore {
     telemetry: Option<ProviderTelemetryHandle>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, ChatError>>>,
     incoming_control_cancels: PendingInteractionMap<String>,
-    active_turn: Option<ActiveTurnState>,
+    active_turn: ActiveTurnSlot<ClaudeTurnMeta>,
     stream_tracker: StreamTrackerState,
     subagents: ClaudeSubagentTracker,
-    title_generation_in_flight: bool,
-    title_generation_epoch: u64,
+    title_coordinator: TitleGenerationCoordinator,
     context_composition_in_flight: bool,
     closed: bool,
 }
@@ -277,11 +277,10 @@ impl ClaudeClient {
             telemetry,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
-            active_turn: None,
+            active_turn: ActiveTurnSlot::new(),
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
-            title_generation_in_flight: false,
-            title_generation_epoch: 0,
+            title_coordinator: TitleGenerationCoordinator::new(),
             context_composition_in_flight: false,
             closed: false,
         }));
@@ -348,8 +347,7 @@ impl ClaudeClient {
             core.known_commands.clear();
             core.effort_selected = false;
 
-            core.title_generation_in_flight = false;
-            core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
+            core.title_coordinator.reset_session();
 
             (prev_t, prev_p)
         };
@@ -488,26 +486,35 @@ impl ClaudeClient {
             return;
         }
 
-        let provisional_title = provisional_title_from_prompt(&raw_prompt);
+        let provisional_title = TitleGenerationCoordinator::provisional_title(&raw_prompt);
 
         let (epoch, session_id, current_model) = {
             let mut core = self.core.lock();
 
-            if core.closed || core.transport.is_none() || core.title_generation_in_flight {
+            if core.closed || core.transport.is_none() {
                 tracing::debug!(
                     closed = core.closed,
                     has_transport = core.transport.is_some(),
-                    in_flight = core.title_generation_in_flight,
+                    in_flight = core.title_coordinator.is_in_flight(),
                     "skipping Claude generate_session_title"
                 );
 
                 return;
             }
 
-            core.title_generation_in_flight = true;
+            let Some(ticket) = core.title_coordinator.try_begin() else {
+                tracing::debug!(
+                    closed = core.closed,
+                    has_transport = core.transport.is_some(),
+                    in_flight = core.title_coordinator.is_in_flight(),
+                    "skipping Claude generate_session_title"
+                );
+
+                return;
+            };
 
             (
-                core.title_generation_epoch,
+                ticket.epoch,
                 core.session_id.clone(),
                 core.config.current_model.clone(),
             )
@@ -529,8 +536,7 @@ impl ClaudeClient {
 
             let still_valid = {
                 let mut guard = core.lock();
-                guard.title_generation_in_flight = false;
-                !guard.closed && guard.title_generation_epoch == epoch
+                !guard.closed && guard.title_coordinator.finish(epoch)
             };
 
             if !still_valid {
@@ -591,7 +597,9 @@ impl ClaudeClient {
 
             let can_persist = {
                 let guard = core.lock();
-                !guard.closed && guard.transport.is_some() && guard.title_generation_epoch == epoch
+                !guard.closed
+                    && guard.transport.is_some()
+                    && guard.title_coordinator.is_current(epoch)
             };
 
             if can_persist
@@ -751,7 +759,7 @@ impl AgentClient for ClaudeClient {
                 if core.closed {
                     return Err(ChatError::not_ready("Claude client is closed"));
                 }
-                if core.active_turn.is_some() {
+                if core.active_turn.is_active() {
                     return Err(ChatError::busy("A Claude prompt turn is already active"));
                 }
                 let Some(transport) = core.transport.clone() else {
@@ -785,18 +793,32 @@ impl AgentClient for ClaudeClient {
             let user_msg = build_claude_user_message(&session_id, &submission);
             let encoded = serde_json::to_string(&user_msg)?;
             let ticket = transport.enqueue_line(&encoded)?;
-            let (turn_tx, turn_rx) = oneshot::channel();
 
-            {
+            let turn_waiter = {
                 let mut core = self.core.lock();
+
+                if core.closed {
+                    let _ = ticket.cancel_token.cancel();
+                    return Err(ChatError::not_ready("Claude client is closed"));
+                }
+
+                let waiter = match core.active_turn.try_begin(
+                    ClaudeTurnMeta {
+                        write_cancel: Some(ticket.cancel_token.clone()),
+                    },
+                    "A Claude prompt turn is already active",
+                ) {
+                    Ok(waiter) => waiter,
+                    Err(err) => {
+                        let _ = ticket.cancel_token.cancel();
+                        return Err(err);
+                    }
+                };
+
                 core.stream_tracker.reset_turn();
 
-                core.active_turn = Some(ActiveTurnState {
-                    write_cancel: Some(ticket.cancel_token.clone()),
-                    cancel_requested: false,
-                    responder: Some(turn_tx),
-                });
-            }
+                waiter
+            };
 
             let write_result = ticket.completion.await;
 
@@ -804,19 +826,13 @@ impl AgentClient for ClaudeClient {
                 Ok(inner) => inner,
                 Err(_) => Err(ChatError::not_ready("Stdio writer closed during prompt")),
             } {
-                let was_cancelled = {
-                    let mut core = self.core.lock();
-
-                    let cancelled = core
-                        .active_turn
-                        .as_ref()
-                        .is_some_and(|turn| turn.cancel_requested)
-                        || ticket.cancel_token.is_cancelled();
-
-                    core.active_turn = None;
-
-                    cancelled
-                };
+                let was_cancelled = self
+                    .core
+                    .lock()
+                    .active_turn
+                    .take()
+                    .is_some_and(|turn| turn.cancel_requested())
+                    || ticket.cancel_token.is_cancelled();
 
                 if was_cancelled {
                     return Ok(PromptOutcome {
@@ -830,8 +846,8 @@ impl AgentClient for ClaudeClient {
 
             {
                 let mut core = self.core.lock();
-                if let Some(turn) = core.active_turn.as_mut() {
-                    turn.write_cancel = None;
+                if let Some(meta) = core.active_turn.meta_mut() {
+                    meta.write_cancel = None;
                 }
             }
 
@@ -841,12 +857,9 @@ impl AgentClient for ClaudeClient {
                 self.spawn_generate_session_title(prompt);
             }
 
-            match turn_rx.await {
-                Ok(result) => result,
-                Err(_) => Err(ChatError::not_ready(
-                    "Claude turn terminated unexpectedly before result",
-                )),
-            }
+            turn_waiter
+                .await_outcome("Claude turn terminated unexpectedly before result")
+                .await
         })
     }
 
@@ -857,11 +870,11 @@ impl AgentClient for ClaudeClient {
         Box::pin(async move {
             let write_cancel = {
                 let mut core = self.core.lock();
-                let Some(turn) = core.active_turn.as_mut() else {
+                core.incoming_control_cancels.cancel_all();
+                let Some(turn) = core.active_turn.request_cancel() else {
                     return Ok(());
                 };
-                turn.cancel_requested = true;
-                turn.write_cancel.take()
+                turn.meta.write_cancel.take()
             };
 
             if let Some(token) = write_cancel
@@ -956,7 +969,7 @@ impl AgentClient for ClaudeClient {
 
                     Ok(build_claude_config_options(&core.config))
                 }
-                "thought_level" | "reasoning_effort" | "effort" => {
+                id if is_thought_level_option_id(id) => {
                     let trimmed = value.trim();
 
                     if !is_valid_effort_level(trimmed) {
@@ -1025,7 +1038,7 @@ impl AgentClient for ClaudeClient {
                 if core.closed {
                     return Err(ChatError::not_ready("Claude client is closed"));
                 }
-                if core.active_turn.is_some() {
+                if core.active_turn.is_active() {
                     return Err(ChatError::busy("Cannot rewind while a turn is running"));
                 }
             }
@@ -1217,7 +1230,7 @@ impl AgentClient for ClaudeClient {
 
             {
                 let mut core = self.core.lock();
-                core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
+                core.title_coordinator.cancel();
                 if core.closed || core.transport.is_none() {
                     return;
                 }
@@ -1281,8 +1294,7 @@ impl AgentClient for ClaudeClient {
             let (transport, process) = {
                 let mut core = self.core.lock();
                 core.closed = true;
-                core.title_generation_in_flight = false;
-                core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
+                core.title_coordinator.close();
                 (core.transport.take(), core.process.take())
             };
 

@@ -1,6 +1,35 @@
 //! Pure external URL validation and RFC 3986 URI scheme detection shared across workspace crates.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use crate::path::{is_windows_drive_path, strip_ascii_prefix};
+
+/// Returns whether `host` points to a loopback address (`localhost`, `127.0.0.0/8`, or `::1`,
+/// accepting optional `[...]` brackets around IPv6 literals).
+pub fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+
+    if let Some(bracketed) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return bracketed
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|addr| addr.is_loopback());
+    }
+    if let Ok(addr) = trimmed.parse::<Ipv4Addr>() {
+        return addr.is_loopback();
+    }
+    if let Ok(addr) = trimmed.parse::<Ipv6Addr>() {
+        return addr.is_loopback();
+    }
+
+    false
+}
 
 /// Validates an external HTTP/HTTPS URL and returns a trimmed copy with a lowercase scheme.
 ///
@@ -206,5 +235,37 @@ mod tests {
         assert!(!has_non_drive_uri_scheme("./src/main.rs"));
         assert!(!has_non_drive_uri_scheme("src/main.rs:42"));
         assert!(!has_non_drive_uri_scheme("/Users/dev/file.rs"));
+    }
+
+    #[test]
+    fn classifies_loopback_hosts_across_domain_ipv4_and_ipv6() {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.255.255.254",
+            "::1",
+            "[::1]",
+            "[0:0:0:0:0:0:0:1]",
+        ] {
+            assert!(is_loopback_host(host), "expected loopback for {host:?}");
+        }
+
+        for host in [
+            "",
+            "   ",
+            "example.com",
+            "localhost.localdomain",
+            "192.0.2.1",
+            "0.0.0.0",
+            "[::ffff:127.0.0.1]",
+            "[::1",
+        ] {
+            assert!(
+                !is_loopback_host(host),
+                "expected non-loopback for {host:?}"
+            );
+        }
     }
 }

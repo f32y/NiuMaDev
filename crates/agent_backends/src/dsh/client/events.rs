@@ -332,19 +332,15 @@ pub(super) fn spawn_server_message_pump(
                     state.lock().pending_waterfalls.cancel(&event_id);
                 }
                 DshServerMessage::ServerClosed { reason } => {
-                    let should_emit = {
+                    let (active_turn, should_emit) = {
                         let mut guard = state.lock();
-
-                        if let Some(mut turn) = guard.active_turn.take()
-                            && let Some(tx) = turn.done_tx.take()
-                        {
-                            let _ = tx.send(Err(ChatError::not_ready(reason.clone())));
-                        }
-
                         guard.pending_waterfalls.cancel_all();
-
-                        !guard.closed
+                        (guard.active_turn.take(), !guard.closed)
                     };
+
+                    if let Some(turn) = active_turn {
+                        turn.finish_error(ChatError::not_ready(reason.clone()));
+                    }
 
                     if should_emit {
                         let _ = events_tx.send(ClientEvent::Disconnected { reason });
@@ -1075,10 +1071,10 @@ pub(super) fn handle_session_event(
             if let Some(turn_num) = data.and_then(|d| d.get("turn")).and_then(Value::as_i64) {
                 let mut guard = state.lock();
 
-                if let Some(turn) = guard.active_turn.as_mut()
-                    && turn.bound_turn.is_none()
+                if let Some(meta) = guard.active_turn.meta_mut()
+                    && meta.bound_turn.is_none()
                 {
-                    turn.bound_turn = Some(turn_num);
+                    meta.bound_turn = Some(turn_num);
                 }
             }
         }
@@ -1088,8 +1084,8 @@ pub(super) fn handle_session_event(
 
             let (finished, usage) = {
                 let mut guard = state.lock();
-                let matches_turn = guard.active_turn.as_ref().is_some_and(|turn| {
-                    turn.bound_turn.is_none() || turn_num.is_none() || turn.bound_turn == turn_num
+                let matches_turn = guard.active_turn.meta().is_some_and(|meta| {
+                    meta.bound_turn.is_none() || turn_num.is_none() || meta.bound_turn == turn_num
                 });
 
                 if !matches_turn {
@@ -1101,11 +1097,9 @@ pub(super) fn handle_session_event(
                 (guard.active_turn.take(), guard.last_turn_usage)
             };
 
-            if let Some(mut turn) = finished
-                && let Some(tx) = turn.done_tx.take()
-            {
+            if let Some(turn) = finished {
                 let result = map_turn_end_reason(reason, usage);
-                let _ = tx.send(result);
+                turn.finish(result);
             }
         }
         "assistant/message" => {
@@ -1228,12 +1222,8 @@ pub(super) fn handle_session_event(
 }
 
 pub(super) fn fail_active_turn(state: &Arc<Mutex<DshClientState>>, error: ChatError) {
-    let finished = state.lock().active_turn.take();
-
-    if let Some(mut turn) = finished
-        && let Some(tx) = turn.done_tx.take()
-    {
-        let _ = tx.send(Err(error));
+    if let Some(turn) = state.lock().active_turn.take() {
+        turn.finish_error(error);
     }
 }
 

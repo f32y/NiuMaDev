@@ -10,6 +10,7 @@ use nmd_agent_core::agent_client::{
     InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
+use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_bool, lenient_opt_u64, lossy_vec,
@@ -20,8 +21,9 @@ use nmd_agent_core::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_question_field, build_standard_config_options,
     contains_any_ascii_ci, discovered_models_from_normalized, effort_options_from_levels,
     encode_mcp_elicitation_question_response, encode_mcp_elicitation_url_response,
-    iter_enabled_mcp_servers, mcp_transport_to_json_object, options_from_presets,
-    parse_labeled_question_options, standard_permission_options, truncate_chars,
+    iter_enabled_mcp_servers, mcp_transport_to_json_object, normalize_plan_steps,
+    options_from_presets, parse_labeled_question_options, standard_permission_options,
+    truncate_chars,
 };
 use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
 use nmd_base::id::ToolCallId;
@@ -29,7 +31,7 @@ use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
     ContextComposition, ContextSegment, ContextUsage, ContextUsageScope, PermissionPrompt,
-    PlanStep, PlanStepStatus, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage, SlashCommand,
+    PlanStep, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage, SlashCommand,
     SlashCommandType, TokenUsageBreakdown, ToolDiff,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
@@ -104,25 +106,23 @@ pub fn is_valid_effort_level(value: &str) -> bool {
 }
 
 pub fn is_claude_auth_error(raw: &str) -> bool {
-    contains_any_ascii_ci(
-        raw,
-        &[
-            "authentication_failed",
-            "billing_error",
-            "invalid_api_key",
-            "not logged in",
-            "please run /login",
-            "account_on_hold",
-            "account is on hold",
-            "oauth_org_not_allowed",
-            "verification_required",
-            "cloud_credential_error",
-            "gateway_signin_required",
-            "gateway_access_denied",
-            "org_config_refused",
-            "org_pin_api_key_conflict",
-        ],
-    )
+    is_common_auth_error(raw)
+        || contains_any_ascii_ci(
+            raw,
+            &[
+                "billing_error",
+                "please run /login",
+                "account_on_hold",
+                "account is on hold",
+                "oauth_org_not_allowed",
+                "verification_required",
+                "cloud_credential_error",
+                "gateway_signin_required",
+                "gateway_access_denied",
+                "org_config_refused",
+                "org_pin_api_key_conflict",
+            ],
+        )
 }
 
 pub fn is_claude_subagent_tool_name(name: &str) -> bool {
@@ -348,14 +348,6 @@ pub fn build_claude_user_message(session_id: &str, submission: &PromptSubmission
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
-struct ClaudeTodoEntryDto {
-    #[serde(deserialize_with = "non_empty_trimmed")]
-    content: Option<String>,
-    status: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ClaudeToolUseResultDto {
     #[serde(alias = "exit_code", deserialize_with = "default_on_error")]
@@ -378,29 +370,9 @@ pub fn extract_claude_plan_steps(
     let raw_todos = obj
         .get("newTodos")
         .or_else(|| obj.get("todos"))
-        .and_then(Value::as_array)?;
+        .filter(|val| val.is_array())?;
 
-    let steps = raw_todos
-        .iter()
-        .filter_map(parse_value_ref::<ClaudeTodoEntryDto>)
-        .filter_map(|item| {
-            let content = item.content?;
-
-            let status = match item.status.as_deref() {
-                Some("in_progress") => PlanStepStatus::InProgress,
-                Some("completed") => PlanStepStatus::Completed,
-                _ => PlanStepStatus::Pending,
-            };
-
-            Some(PlanStep {
-                content,
-                status,
-                priority: None,
-            })
-        })
-        .collect();
-
-    Some(steps)
+    Some(normalize_plan_steps(Some(raw_todos), &["content"], false))
 }
 
 pub fn extract_claude_tool_output(

@@ -857,11 +857,7 @@ impl SessionSupervisor {
     fn apply_disconnect_event(&mut self, reason: String, now: u64) {
         let prev_phase = self.publisher.slots().phase;
 
-        let was_in_turn = self.has_active_turn()
-            || matches!(
-                prev_phase,
-                ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
-            );
+        let was_in_turn = self.has_active_turn() || prev_phase.is_active_turn();
 
         let (target_phase, push_turn_status, domain_event, notify_prompt_injector) =
             if self.conn.tearing_down {

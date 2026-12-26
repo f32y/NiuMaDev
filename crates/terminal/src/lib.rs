@@ -38,9 +38,9 @@ pub use crate::osc133::{
     CommandCapture, CommandStart, PromptRegion, PromptSniffer, SnifferMark, render_command_echo,
 };
 pub use crate::profiles::{
-    TargetPlatform, detect_terminal_profiles, detect_terminal_profiles_with, escape_path_for_shell,
-    format_args, merge_profiles, parse_args, resolve_effective_default_profile,
-    resolve_profile_cwd,
+    ShellKind, TargetPlatform, detect_terminal_profiles, detect_terminal_profiles_with,
+    escape_path_for_shell, format_args, merge_profiles, parse_args,
+    resolve_effective_default_profile,
 };
 pub use crate::pty::{
     AsyncPty, LocalPty, MockPty, MockPtyController, ProcessTree, PtySize, PtySpawnOptions,

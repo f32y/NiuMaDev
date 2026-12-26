@@ -1,5 +1,6 @@
-use std::mem;
+pub use nmd_base::shell::{format_shell_args, parse_shell_args, parse_shell_args_for_platform};
 
+use nmd_base::shell::quote_shell_token;
 use nmd_storage::provider::{
     ProviderConfig, ProviderEnvVar, ProviderOptions, is_valid_provider_env_name,
 };
@@ -110,118 +111,6 @@ fn build_command_preview_parts_for_platform(
     parts.extend(cmd_parts);
 
     parts.join(" ")
-}
-
-/// Splits a shell-style argument string supporting single quotes, double quotes, and escapes.
-/// On Windows, unquoted backslashes stay literal path separators unless escaping whitespace or quotes.
-pub fn parse_shell_args(raw: &str) -> Vec<String> {
-    parse_shell_args_for_platform(raw, cfg!(windows))
-}
-
-pub fn parse_shell_args_for_platform(raw: &str, windows_paths: bool) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = raw.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => {
-                    if let Some(&next) = chars.peek()
-                        && matches!(next, '"' | '\\' | '$' | '`')
-                    {
-                        current.push(chars.next().unwrap_or(ch));
-                    } else {
-                        current.push(ch);
-                    }
-                }
-                _ => current.push(ch),
-            }
-
-            continue;
-        }
-
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-
-                if windows_paths {
-                    if let Some(&next) = chars.peek()
-                        && (next.is_whitespace() || matches!(next, '"' | '\''))
-                    {
-                        current.push(chars.next().unwrap_or(ch));
-                    } else {
-                        current.push(ch);
-                    }
-                } else if let Some(escaped) = chars.next() {
-                    current.push(escaped);
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    args.push(mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_token {
-        args.push(current);
-    }
-
-    args
-}
-
-/// Formats CLI arguments back into a single shell-escaped string.
-pub fn format_shell_args(args: &[String]) -> String {
-    args.iter()
-        .map(|arg| quote_shell_token(arg))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn quote_shell_token(token: &str) -> String {
-    if token.is_empty() {
-        return "\"\"".to_string();
-    }
-
-    let needs_quotes = token
-        .chars()
-        .any(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | '\\' | '$' | '`'));
-
-    if !needs_quotes {
-        return token.to_string();
-    }
-
-    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-
-    format!("\"{escaped}\"")
 }
 
 /// Parses `.env` text lines into `(name, value)` pairs, ignoring comments and invalid keys.

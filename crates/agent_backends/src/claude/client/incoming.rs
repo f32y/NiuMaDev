@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, LiveRateLimitEvent, PromptOutcome, PromptStopReason, ToolCallUpdateData,
-    TranscriptEvent, TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope,
-    emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
+    ClientEvent, LiveRateLimitEvent, PromptStopReason, ToolCallUpdateData, TranscriptEvent,
+    TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope, emit_transcript_event,
+    extract_inline_image_from_block, normalize_chat_title,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_serde::{
@@ -1172,17 +1172,11 @@ pub(super) fn handle_result_message(
         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
 
-    let Some(mut turn) = active_turn else {
+    let Some(turn) = active_turn else {
         return;
     };
-    let Some(responder) = turn.responder.take() else {
-        return;
-    };
-    if turn.cancel_requested {
-        let _ = responder.send(Ok(PromptOutcome {
-            stop_reason: PromptStopReason::Cancelled,
-            usage,
-        }));
+    if turn.cancel_requested() {
+        turn.finish_cancelled(usage);
         return;
     }
 
@@ -1218,15 +1212,12 @@ pub(super) fn handle_result_message(
             ChatError::internal(error_text)
         };
 
-        let _ = responder.send(Err(err));
+        turn.finish_error(err);
 
         return;
     }
 
-    let _ = responder.send(Ok(PromptOutcome {
-        stop_reason: PromptStopReason::EndTurn,
-        usage,
-    }));
+    turn.finish_ok(PromptStopReason::EndTurn, usage);
 }
 
 pub(super) fn extract_assistant_text_blocks(message: &Value) -> Option<String> {
@@ -1279,11 +1270,10 @@ mod error_dedup_tests {
             telemetry: None,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
-            active_turn: None,
+            active_turn: ActiveTurnSlot::new(),
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
-            title_generation_in_flight: false,
-            title_generation_epoch: 0,
+            title_coordinator: TitleGenerationCoordinator::new(),
             context_composition_in_flight: false,
             closed: false,
         }))
@@ -1293,13 +1283,12 @@ mod error_dedup_tests {
     fn claude_assistant_error_frame_skips_text_delta_and_classifies_account_on_hold_as_auth() {
         let core = test_core("sess-1");
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-        let (done_tx, mut done_rx) = oneshot::channel();
 
-        core.lock().active_turn = Some(ActiveTurnState {
-            responder: Some(done_tx),
-            write_cancel: None,
-            cancel_requested: false,
-        });
+        let mut done_rx = core
+            .lock()
+            .active_turn
+            .try_begin(ClaudeTurnMeta::default(), "busy")
+            .expect("begin turn");
 
         let error_text = "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted";
 

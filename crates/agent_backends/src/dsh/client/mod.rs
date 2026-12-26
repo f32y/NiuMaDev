@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_agent_core::active_turn::ActiveTurnSlot;
 use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
@@ -19,7 +20,7 @@ use nmd_agent_core::interaction_bridge::PendingInteractionMap;
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
-    SubagentStopOutcome, TokenUsageBreakdown,
+    SubagentStopOutcome, TokenUsageBreakdown, is_thought_level_option_id,
 };
 use nmd_protocol::provider::ProviderType;
 use parking_lot::Mutex;
@@ -60,11 +61,10 @@ struct ChildFollowEntry {
     task: Option<JoinHandle<()>>,
 }
 
-struct ActiveDshTurn {
+#[derive(Default)]
+struct DshTurnMeta {
     bound_turn: Option<i64>,
     request_sent: bool,
-    cancel_requested: bool,
-    done_tx: Option<oneshot::Sender<Result<PromptOutcome, ChatError>>>,
 }
 
 #[derive(Default)]
@@ -79,7 +79,7 @@ struct DshClientState {
     active_session_id: Option<String>,
     config: DshConfigSnapshot,
     registered_commands: HashSet<String>,
-    active_turn: Option<ActiveDshTurn>,
+    active_turn: ActiveTurnSlot<DshTurnMeta>,
     last_turn_usage: Option<ContextUsage>,
     context_used_tokens: Option<u64>,
     context_window_tokens: Option<u64>,
@@ -173,7 +173,7 @@ impl DshClient {
                 allow_bypass_permissions: allow_bypass,
             },
             registered_commands: HashSet::new(),
-            active_turn: None,
+            active_turn: ActiveTurnSlot::new(),
             last_turn_usage: None,
             context_used_tokens: None,
             context_window_tokens: None,
@@ -852,29 +852,22 @@ impl AgentClient for DshClient {
                 }
             }
 
-            let (done_tx, mut done_rx) = oneshot::channel();
-
-            {
+            let mut done_rx = {
                 let mut guard = self.state.lock();
 
                 if guard.closed {
                     return Err(ChatError::not_ready("DeepSeek Harness client is closed"));
                 }
-                if guard.active_turn.is_some() {
-                    return Err(ChatError::busy(
-                        "A turn is already in progress on this DeepSeek Harness session",
-                    ));
-                }
+
+                let waiter = guard.active_turn.try_begin(
+                    DshTurnMeta::default(),
+                    "A turn is already in progress on this DeepSeek Harness session",
+                )?;
 
                 guard.last_turn_usage = None;
 
-                guard.active_turn = Some(ActiveDshTurn {
-                    bound_turn: None,
-                    request_sent: false,
-                    cancel_requested: false,
-                    done_tx: Some(done_tx),
-                });
-            }
+                waiter
+            };
 
             let request_id = Uuid::new_v4().to_string();
 
@@ -899,8 +892,8 @@ impl AgentClient for DshClient {
                         let mut guard = self.state.lock();
 
                         if let Some(turn) = guard.active_turn.as_mut() {
-                            turn.request_sent = true;
-                            turn.cancel_requested
+                            turn.meta.request_sent = true;
+                            turn.cancel_requested()
                         } else {
                             false
                         }
@@ -917,20 +910,16 @@ impl AgentClient for DshClient {
                     }
                 }
                 Err(rpc_err) => {
-                    if let Ok(settled) = done_rx.try_recv() {
+                    if let Some(settled) = done_rx.try_recv() {
                         return settled;
                     }
 
-                    let was_cancelled = {
-                        let mut guard = self.state.lock();
-                        let cancelled = guard
-                            .active_turn
-                            .as_ref()
-                            .is_some_and(|turn| turn.cancel_requested);
-                        guard.active_turn = None;
-
-                        cancelled
-                    };
+                    let was_cancelled = self
+                        .state
+                        .lock()
+                        .active_turn
+                        .take()
+                        .is_some_and(|turn| turn.cancel_requested());
 
                     if was_cancelled {
                         return Ok(PromptOutcome {
@@ -943,10 +932,9 @@ impl AgentClient for DshClient {
                 }
             }
 
-            done_rx.await.unwrap_or(Ok(PromptOutcome {
-                stop_reason: PromptStopReason::Cancelled,
-                usage: None,
-            }))
+            done_rx
+                .await_outcome("DeepSeek Harness turn terminated unexpectedly before completion")
+                .await
         })
     }
 
@@ -959,9 +947,8 @@ impl AgentClient for DshClient {
                 let mut guard = self.state.lock();
                 guard.pending_waterfalls.cancel_all();
 
-                if let Some(turn) = guard.active_turn.as_mut() {
-                    turn.cancel_requested = true;
-                    turn.request_sent
+                if let Some(turn) = guard.active_turn.request_cancel() {
+                    turn.meta.request_sent
                 } else {
                     true
                 }
@@ -1024,7 +1011,7 @@ impl AgentClient for DshClient {
                     self.select_model_remote(session_id, &value, next_effort.as_deref())
                         .await?
                 }
-                "thought_level" | "reasoning_effort" | "effort" => {
+                id if is_thought_level_option_id(id) => {
                     let current_model = {
                         let guard = self.state.lock();
                         guard.config.current_model_slug.clone().or_else(|| {
@@ -1236,7 +1223,7 @@ impl AgentClient for DshClient {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let (child_entries, discovery_task) = {
+            let (active_turn, child_entries, discovery_task) = {
                 let mut guard = self.state.lock();
 
                 if guard.closed {
@@ -1244,16 +1231,7 @@ impl AgentClient for DshClient {
                 }
 
                 guard.closed = true;
-
-                if let Some(mut turn) = guard.active_turn.take()
-                    && let Some(tx) = turn.done_tx.take()
-                {
-                    let _ = tx.send(Ok(PromptOutcome {
-                        stop_reason: PromptStopReason::Cancelled,
-                        usage: None,
-                    }));
-                }
-
+                let active_turn = guard.active_turn.take();
                 guard.pending_waterfalls.cancel_all();
 
                 let entries: Vec<ChildFollowEntry> = guard
@@ -1262,8 +1240,12 @@ impl AgentClient for DshClient {
                     .filter_map(|child| child.follow.take())
                     .collect();
 
-                (entries, guard.discovery_task.take())
+                (active_turn, entries, guard.discovery_task.take())
             };
+
+            if let Some(turn) = active_turn {
+                turn.finish_cancelled(None);
+            }
 
             if let Some(handle) = discovery_task {
                 handle.abort();

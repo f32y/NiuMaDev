@@ -447,11 +447,9 @@ pub(super) fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &s
     }
 
     if let Some(mut turn) = active_turn {
-        if let Some(token) = turn.write_cancel.take() {
+        if let Some(token) = turn.meta.write_cancel.take() {
             let _ = token.cancel();
         }
-        if let Some(responder) = turn.responder.take() {
-            let _ = responder.send(Err(ChatError::not_ready(reason)));
-        }
+        turn.finish_error(ChatError::not_ready(reason));
     }
 }

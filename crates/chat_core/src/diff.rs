@@ -556,3 +556,96 @@ pub fn format_tool_diff_unified_patch(diff: &ToolDiff, max_lines: usize) -> Stri
         materialized.lines.len(),
     )
 }
+
+/// Returns `(added, deleted)` line counts for a `ToolDiff`, using precomputed counts when present
+/// and falling back to `imara-diff` histogram line diffing otherwise.
+pub fn tool_diff_line_counts(diff: &ToolDiff) -> (u32, u32) {
+    if let Some(pre) = &diff.precomputed {
+        return (pre.added, pre.deleted);
+    }
+
+    let old_lines = diff
+        .old_text
+        .as_deref()
+        .map(split_diff_lines)
+        .unwrap_or_default();
+
+    let new_lines = split_diff_lines(&diff.new_text);
+
+    match diff.change_type {
+        Some(ToolDiffChangeType::Added) => {
+            return (u32::try_from(new_lines.len()).unwrap_or(u32::MAX), 0);
+        }
+        Some(ToolDiffChangeType::Deleted) => {
+            return (0, u32::try_from(old_lines.len()).unwrap_or(u32::MAX));
+        }
+        _ => {}
+    }
+
+    if old_lines.is_empty() {
+        return (u32::try_from(new_lines.len()).unwrap_or(u32::MAX), 0);
+    }
+    if new_lines.is_empty() {
+        return (0, u32::try_from(old_lines.len()).unwrap_or(u32::MAX));
+    }
+
+    let computed = compute_histogram_hunks(&old_lines, &new_lines, 0);
+
+    (
+        u32::try_from(computed.total_added).unwrap_or(u32::MAX),
+        u32::try_from(computed.total_deleted).unwrap_or(u32::MAX),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_diff_line_counts_uses_precomputed_and_histogram_for_multi_hunk_edits() {
+        let pre = ToolDiff {
+            path: "a.rs".to_string(),
+            old_text: None,
+            new_text: String::new(),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: Some(PrecomputedToolDiff {
+                added: 9,
+                deleted: 3,
+                content_hash: 42,
+                hunks: Vec::new(),
+            }),
+        };
+        assert_eq!(tool_diff_line_counts(&pre), (9, 3));
+
+        let multi_hunk = ToolDiff {
+            path: "b.rs".to_string(),
+            old_text: Some("a\nb\nc\nd\ne\nf\ng\nh\n".to_string()),
+            new_text: "a\nB\nc\nd\ne\nf\nG1\nG2\nh\n".to_string(),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: None,
+        };
+        assert_eq!(tool_diff_line_counts(&multi_hunk), (3, 2));
+
+        let added = ToolDiff {
+            path: "new.rs".to_string(),
+            old_text: None,
+            new_text: "one\ntwo\n".to_string(),
+            change_type: Some(ToolDiffChangeType::Added),
+            truncated: None,
+            precomputed: None,
+        };
+        assert_eq!(tool_diff_line_counts(&added), (2, 0));
+
+        let deleted = ToolDiff {
+            path: "old.rs".to_string(),
+            old_text: Some("one\ntwo\nthree\n".to_string()),
+            new_text: String::new(),
+            change_type: Some(ToolDiffChangeType::Deleted),
+            truncated: None,
+            precomputed: None,
+        };
+        assert_eq!(tool_diff_line_counts(&deleted), (0, 3));
+    }
+}

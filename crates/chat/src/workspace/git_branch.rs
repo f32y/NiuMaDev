@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use gpui_tokio::spawn_blocking;
+use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::workspace::WorkspaceGitBranch;
 
 use super::singleflight_cache::SingleflightLruCache;
@@ -195,7 +196,7 @@ impl GitBranchReader {
     }
 
     pub async fn get_branch(&self, dir_path: &Path) -> WorkspaceGitBranch {
-        let key = normalize_cache_key(dir_path);
+        let key = normalize_path_for_compare(&dir_path.to_string_lossy());
 
         self.cache
             .get_or_run(
@@ -321,9 +322,4 @@ fn parse_gitdir_pointer(content: &str) -> Option<String> {
 
 fn is_hex_commit_sha(raw: &str) -> bool {
     (7..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn normalize_cache_key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    text.trim_end_matches('/').to_string()
 }

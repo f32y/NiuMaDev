@@ -7,6 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use gpui_tokio::run_blocking;
 use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
+use nmd_base::url::is_loopback_host;
 use nmd_html_render::inject_csp_meta_into_html;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
@@ -126,10 +127,7 @@ impl RemoteHostService {
         })?;
 
         let is_loopback_http = parsed_endpoint.scheme() == "http"
-            && matches!(
-                parsed_endpoint.host_str(),
-                Some("127.0.0.1" | "localhost" | "[::1]")
-            );
+            && parsed_endpoint.host_str().is_some_and(is_loopback_host);
 
         if parsed_endpoint.scheme() != "https" && !is_loopback_http {
             return Err(RemoteError::new(

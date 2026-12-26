@@ -8,12 +8,13 @@ use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_agent_core::active_turn::ActiveTurnSlot;
 use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
-    OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
-    ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest, SteerOutcome,
-    TurnCheckpointType, build_workspace_roots, normalize_chat_title,
+    OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptSubmission, ProviderTelemetryHandle,
+    RewindChatOutcome, RewindChatRequest, SteerOutcome, TurnCheckpointType, build_workspace_roots,
+    normalize_chat_title,
 };
 use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
@@ -23,12 +24,13 @@ use nmd_agent_core::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStopOutcome,
+    is_thought_level_option_id,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -48,15 +50,13 @@ use crate::codex::title::CodexTitleGenerator;
 const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 65_536;
 const STEER_TURN_ID_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-struct ActiveCodexTurn {
+struct CodexTurnMeta {
     local_seq: u64,
     thread_id: String,
     turn_id: Option<String>,
     turn_id_tx: watch::Sender<Option<String>>,
     cancel_token: Option<WriteCancelToken>,
-    cancel_requested: bool,
     interrupt_sent: bool,
-    done_tx: Option<oneshot::Sender<Result<PromptOutcome, ChatError>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,7 @@ struct CodexClientState {
     active_workspace_roots: Vec<String>,
     config: CodexConfigSnapshot,
     next_turn_seq: u64,
-    active_turn: Option<ActiveCodexTurn>,
+    active_turn: ActiveTurnSlot<CodexTurnMeta>,
     last_turn_usage: Option<ContextUsage>,
     last_compaction: Option<(Option<String>, CodexCompactionSource)>,
     streamed_agent_items: HashSet<String>,
@@ -136,7 +136,7 @@ impl CodexClient {
                 allow_bypass_permissions: server.allow_bypass_permissions(),
             },
             next_turn_seq: 0,
-            active_turn: None,
+            active_turn: ActiveTurnSlot::new(),
             last_turn_usage: None,
             last_compaction: None,
             streamed_agent_items: HashSet::new(),
@@ -592,7 +592,7 @@ impl AgentClient for CodexClient {
                 if !guard.initialized {
                     return Err(ChatError::not_ready("Codex client is not initialized"));
                 }
-                if guard.active_turn.is_some() {
+                if guard.active_turn.is_active() {
                     return Err(ChatError::busy("Codex turn is already in progress"));
                 }
 
@@ -668,7 +668,7 @@ impl AgentClient for CodexClient {
                 if guard.closed {
                     return Err(ChatError::not_ready("Codex client is closed"));
                 }
-                if guard.active_turn.is_some() {
+                if guard.active_turn.is_active() {
                     return Err(ChatError::busy("Codex turn is already in progress"));
                 }
             }
@@ -677,49 +677,44 @@ impl AgentClient for CodexClient {
                 .server
                 .enqueue_request("turn/start", turn_params)
                 .await?;
-            let (done_tx, mut done_rx) = oneshot::channel();
 
-            let rejection = {
+            let mut done_rx = {
                 let mut guard = self.state.lock();
 
                 if guard.closed {
-                    Some((
-                        pending_call.cancel_token,
-                        ChatError::not_ready("Codex client is closed"),
-                    ))
-                } else if guard.active_turn.is_some() {
-                    Some((
-                        pending_call.cancel_token,
-                        ChatError::busy("Codex turn is already in progress"),
-                    ))
-                } else {
-                    guard.streamed_agent_items.clear();
-                    guard.streamed_reasoning_items.clear();
-                    guard.command_output_tails.clear();
-                    guard.last_turn_usage = None;
-                    guard.next_turn_seq = guard.next_turn_seq.wrapping_add(1);
-                    let local_seq = guard.next_turn_seq;
-                    let (turn_id_tx, _turn_id_rx) = watch::channel(None);
+                    let _ = pending_call.cancel_token.cancel();
+                    return Err(ChatError::not_ready("Codex client is closed"));
+                }
 
-                    guard.active_turn = Some(ActiveCodexTurn {
+                guard.next_turn_seq = guard.next_turn_seq.wrapping_add(1);
+                let local_seq = guard.next_turn_seq;
+                let (turn_id_tx, _turn_id_rx) = watch::channel(None);
+
+                let waiter = match guard.active_turn.try_begin(
+                    CodexTurnMeta {
                         local_seq,
                         thread_id: thread_id.clone(),
                         turn_id: None,
                         turn_id_tx,
-                        cancel_token: Some(pending_call.cancel_token),
-                        cancel_requested: false,
+                        cancel_token: Some(pending_call.cancel_token.clone()),
                         interrupt_sent: false,
-                        done_tx: Some(done_tx),
-                    });
+                    },
+                    "Codex turn is already in progress",
+                ) {
+                    Ok(waiter) => waiter,
+                    Err(error) => {
+                        let _ = pending_call.cancel_token.cancel();
+                        return Err(error);
+                    }
+                };
 
-                    None
-                }
+                guard.streamed_agent_items.clear();
+                guard.streamed_reasoning_items.clear();
+                guard.command_output_tails.clear();
+                guard.last_turn_usage = None;
+
+                waiter
             };
-
-            if let Some((cancel_token, error)) = rejection {
-                let _ = cancel_token.cancel();
-                return Err(error);
-            }
 
             let start_result = pending_call.response.await;
 
@@ -744,21 +739,21 @@ impl AgentClient for CodexClient {
                         let mut guard = self.state.lock();
 
                         if let Some(turn) = guard.active_turn.as_mut() {
-                            turn.cancel_token = None;
+                            turn.meta.cancel_token = None;
 
-                            if turn.turn_id.is_none()
+                            if turn.meta.turn_id.is_none()
                                 && let Some(ref tid) = resp_turn_id
                             {
-                                turn.turn_id = Some(tid.clone());
-                                let _ = turn.turn_id_tx.send(Some(tid.clone()));
+                                turn.meta.turn_id = Some(tid.clone());
+                                let _ = turn.meta.turn_id_tx.send(Some(tid.clone()));
                             }
 
-                            if turn.cancel_requested
-                                && !turn.interrupt_sent
-                                && let Some(tid) = turn.turn_id.clone()
+                            if turn.cancel_requested()
+                                && !turn.meta.interrupt_sent
+                                && let Some(tid) = turn.meta.turn_id.clone()
                             {
-                                turn.interrupt_sent = true;
-                                Some((turn.thread_id.clone(), tid))
+                                turn.meta.interrupt_sent = true;
+                                Some((turn.meta.thread_id.clone(), tid))
                             } else {
                                 None
                             }
@@ -799,22 +794,19 @@ impl AgentClient for CodexClient {
                     }
                 }
                 Err(error) => {
-                    if let Ok(settled) = done_rx.try_recv() {
+                    if let Some(settled) = done_rx.try_recv() {
                         return settled;
                     }
 
-                    let mut guard = self.state.lock();
-                    guard.active_turn = None;
-                    drop(guard);
+                    self.state.lock().active_turn.clear();
 
                     return Err(map_codex_error(error));
                 }
             }
 
-            done_rx.await.unwrap_or(Ok(PromptOutcome {
-                stop_reason: PromptStopReason::Cancelled,
-                usage: None,
-            }))
+            done_rx
+                .await_outcome("Codex turn terminated unexpectedly before completion")
+                .await
         })
     }
 
@@ -836,21 +828,21 @@ impl AgentClient for CodexClient {
                 let Some(turn) = guard.active_turn.as_ref() else {
                     return Ok(SteerOutcome::NoActiveTurn);
                 };
-                if turn.cancel_requested {
+                if turn.cancel_requested() {
                     return Ok(SteerOutcome::NoActiveTurn);
                 }
 
-                let thread_id = if turn.thread_id.is_empty() {
+                let thread_id = if turn.meta.thread_id.is_empty() {
                     external_chat_id.as_str().to_string()
                 } else {
-                    turn.thread_id.clone()
+                    turn.meta.thread_id.clone()
                 };
 
                 (
                     thread_id,
-                    turn.local_seq,
-                    turn.turn_id.clone(),
-                    turn.turn_id_tx.subscribe(),
+                    turn.meta.local_seq,
+                    turn.meta.turn_id.clone(),
+                    turn.meta.turn_id_tx.subscribe(),
                     Arc::clone(&guard.skills_by_name),
                 )
             };
@@ -895,12 +887,12 @@ impl AgentClient for CodexClient {
                 let Some(turn) = guard
                     .active_turn
                     .as_ref()
-                    .filter(|turn| turn.local_seq == local_seq && !turn.cancel_requested)
+                    .filter(|turn| turn.meta.local_seq == local_seq && !turn.cancel_requested())
                 else {
                     return Ok(SteerOutcome::NoActiveTurn);
                 };
 
-                if let Some(tid) = turn.turn_id.as_ref()
+                if let Some(tid) = turn.meta.turn_id.as_ref()
                     && !tid.is_empty()
                 {
                     expected_turn_id = tid.clone();
@@ -933,9 +925,9 @@ impl AgentClient for CodexClient {
                                     .active_turn
                                     .as_ref()
                                     .filter(|turn| {
-                                        turn.local_seq == local_seq && !turn.cancel_requested
+                                        turn.meta.local_seq == local_seq && !turn.cancel_requested()
                                     })
-                                    .and_then(|turn| turn.turn_id.clone())
+                                    .and_then(|turn| turn.meta.turn_id.clone())
                                     .filter(|tid| !tid.is_empty() && tid != &expected_turn_id);
 
                                 if let Some(updated_tid) = latest {
@@ -969,25 +961,18 @@ impl AgentClient for CodexClient {
         Box::pin(async move {
             let cancel_token = {
                 let mut guard = self.state.lock();
-                let Some(turn) = guard.active_turn.as_mut() else {
+                guard.pending_server_requests.cancel_all();
+                let Some(turn) = guard.active_turn.request_cancel() else {
                     return Ok(());
                 };
-                turn.cancel_requested = true;
-                turn.cancel_token.take()
+                turn.meta.cancel_token.take()
             };
 
             if let Some(token) = cancel_token
                 && token.cancel() == WriteCancelOutcome::RemovedFromQueue
             {
-                let finished = self.state.lock().active_turn.take();
-
-                if let Some(mut finished) = finished
-                    && let Some(tx) = finished.done_tx.take()
-                {
-                    let _ = tx.send(Ok(PromptOutcome {
-                        stop_reason: PromptStopReason::Cancelled,
-                        usage: None,
-                    }));
+                if let Some(finished) = self.state.lock().active_turn.take() {
+                    finished.finish_cancelled(None);
                 }
 
                 return Ok(());
@@ -996,12 +981,12 @@ impl AgentClient for CodexClient {
             let interrupt_target = {
                 let mut guard = self.state.lock();
 
-                if let Some(turn) = guard.active_turn.as_mut()
-                    && !turn.interrupt_sent
-                    && let Some(turn_id) = turn.turn_id.clone()
+                if let Some(meta) = guard.active_turn.meta_mut()
+                    && !meta.interrupt_sent
+                    && let Some(turn_id) = meta.turn_id.clone()
                 {
-                    turn.interrupt_sent = true;
-                    Some((turn.thread_id.clone(), turn_id))
+                    meta.interrupt_sent = true;
+                    Some((meta.thread_id.clone(), turn_id))
                 } else {
                     None
                 }
@@ -1052,7 +1037,7 @@ impl AgentClient for CodexClient {
             match config_id.as_str() {
                 "mode" => self.apply_mode_change(thread_id, &value).await,
                 "model" => self.apply_model_change(thread_id, &value).await,
-                "thought_level" | "reasoning_effort" | "effort" => {
+                id if is_thought_level_option_id(id) => {
                     self.apply_effort_change(thread_id, &value).await
                 }
                 other => Err(ChatError::unsupported(format!(
@@ -1074,7 +1059,7 @@ impl AgentClient for CodexClient {
                     "Codex does not support native file rewind",
                 ));
             }
-            if self.state.lock().active_turn.is_some() {
+            if self.state.lock().active_turn.is_active() {
                 return Err(ChatError::busy("Cannot rewind while a turn is running"));
             }
 
@@ -1283,16 +1268,11 @@ impl AgentClient for CodexClient {
             };
 
             if let Some(mut turn) = active_turn {
-                if let Some(token) = turn.cancel_token.take() {
+                if let Some(token) = turn.meta.cancel_token.take() {
                     let _ = token.cancel();
                 }
 
-                if let Some(tx) = turn.done_tx.take() {
-                    let _ = tx.send(Ok(PromptOutcome {
-                        stop_reason: PromptStopReason::Cancelled,
-                        usage: None,
-                    }));
-                }
+                turn.finish_cancelled(None);
             }
 
             self.title_gen.close();

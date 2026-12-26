@@ -18,6 +18,7 @@ use nmd_agent_core::agent_client::{
     InlineImageSource, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
     TurnUsageMetricsScope, extract_inline_images_from_value,
 };
+use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::diff_builder::build_precomputed_unified_diff;
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_u64, non_empty_trimmed, parse_map_ref, parse_value_ref,
@@ -52,25 +53,17 @@ pub fn parse_version_from_user_agent(user_agent: &str) -> Option<String> {
 }
 
 pub fn is_codex_auth_error(message: &str) -> bool {
-    contains_any_ascii_ci(
-        message,
-        &[
-            "unauthorized",
-            "401",
-            "authentication",
-            "not authenticated",
-            "not logged in",
-            "login required",
-            "token expired",
-            "invalid api key",
-            "invalid_api_key",
-            "missing bearer",
-            "auth required",
-            "openai_api_key",
-            "codex login",
-            "sign in",
-        ],
-    )
+    is_common_auth_error(message)
+        || contains_any_ascii_ci(
+            message,
+            &[
+                "401",
+                "authentication",
+                "openai_api_key",
+                "codex login",
+                "sign in",
+            ],
+        )
 }
 
 pub fn normalize_codex_plan_steps(raw: Option<&Value>) -> Vec<PlanStep> {

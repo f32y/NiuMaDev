@@ -154,19 +154,15 @@ pub(super) fn spawn_message_pump(
                 CodexServerMessage::ServerClosed { reason } => {
                     title_gen.close();
 
-                    let should_emit = {
+                    let (active_turn, should_emit) = {
                         let mut guard = state.lock();
-
-                        if let Some(mut turn) = guard.active_turn.take()
-                            && let Some(tx) = turn.done_tx.take()
-                        {
-                            let _ = tx.send(Err(ChatError::not_ready(reason.clone())));
-                        }
-
                         guard.pending_server_requests.cancel_all();
-
-                        !guard.closed
+                        (guard.active_turn.take(), !guard.closed)
                     };
+
+                    if let Some(turn) = active_turn {
+                        turn.finish_error(ChatError::not_ready(reason.clone()));
+                    }
 
                     if should_emit {
                         let _ = events_tx.send(ClientEvent::Disconnected { reason });
@@ -584,19 +580,19 @@ pub(super) fn handle_notification(
                 guard.last_compaction = None;
 
                 if let Some(turn) = guard.active_turn.as_mut() {
-                    if turn.turn_id.is_none()
+                    if turn.meta.turn_id.is_none()
                         && let Some(ref tid) = turn_id
                     {
-                        turn.turn_id = Some(tid.clone());
-                        let _ = turn.turn_id_tx.send(Some(tid.clone()));
+                        turn.meta.turn_id = Some(tid.clone());
+                        let _ = turn.meta.turn_id_tx.send(Some(tid.clone()));
                     }
 
-                    if turn.cancel_requested
-                        && !turn.interrupt_sent
-                        && let Some(tid) = turn.turn_id.clone()
+                    if turn.cancel_requested()
+                        && !turn.meta.interrupt_sent
+                        && let Some(tid) = turn.meta.turn_id.clone()
                     {
-                        turn.interrupt_sent = true;
-                        Some((turn.thread_id.clone(), tid))
+                        turn.meta.interrupt_sent = true;
+                        Some((turn.meta.thread_id.clone(), tid))
                     } else {
                         None
                     }
@@ -693,8 +689,8 @@ pub(super) fn emit_codex_compaction_once(
         let effective_turn = turn_id.or_else(|| {
             guard
                 .active_turn
-                .as_ref()
-                .and_then(|turn| turn.turn_id.clone())
+                .meta()
+                .and_then(|meta| meta.turn_id.clone())
         });
 
         let duplicate = guard
@@ -1010,12 +1006,7 @@ pub(super) fn handle_server_request(
 }
 
 pub(super) fn settle_turn_with_error(state: &Arc<Mutex<CodexClientState>>, message: &str) {
-    let finished = state.lock().active_turn.take();
-
-    let Some(mut turn) = finished else {
-        return;
-    };
-    let Some(done_tx) = turn.done_tx.take() else {
+    let Some(turn) = state.lock().active_turn.take() else {
         return;
     };
 
@@ -1025,7 +1016,7 @@ pub(super) fn settle_turn_with_error(state: &Arc<Mutex<CodexClientState>>, messa
         ChatError::internal(message)
     };
 
-    let _ = done_tx.send(Err(err));
+    turn.finish_error(err);
 }
 
 pub(super) fn settle_turn_from_status(
@@ -1043,10 +1034,7 @@ pub(super) fn settle_turn_from_status(
         (guard.active_turn.take(), guard.last_turn_usage)
     };
 
-    let Some(mut active) = finished else {
-        return;
-    };
-    let Some(done_tx) = active.done_tx.take() else {
+    let Some(active) = finished else {
         return;
     };
 
@@ -1077,7 +1065,7 @@ pub(super) fn settle_turn_from_status(
         }),
     };
 
-    let _ = done_tx.send(result);
+    active.finish(result);
 }
 
 pub(super) fn extract_response_thread_id(response: &Value) -> Result<String, ChatError> {
@@ -1148,7 +1136,7 @@ mod tests {
                 allow_bypass_permissions: false,
             },
             next_turn_seq: 0,
-            active_turn: None,
+            active_turn: ActiveTurnSlot::new(),
             last_turn_usage: None,
             last_compaction: None,
             streamed_agent_items: HashSet::new(),

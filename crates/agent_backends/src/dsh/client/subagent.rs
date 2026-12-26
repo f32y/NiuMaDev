@@ -878,7 +878,7 @@ mod subagent_tests {
                 allow_bypass_permissions: false,
             },
             registered_commands: HashSet::new(),
-            active_turn: None,
+            active_turn: ActiveTurnSlot::new(),
             last_turn_usage: None,
             context_used_tokens: None,
             context_window_tokens: None,

@@ -14,8 +14,10 @@ use nmd_agent_core::agent_client::{
     OpenSessionRequest, OwnedProcessTree, PermissionDecision, ProcessOwnership, PromptOutcome,
     PromptStopReason, PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
 };
+use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::interaction_bridge::{PendingInteractionMap, bridge_cancellable_interaction};
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_base::path::local_path_to_file_uri;
@@ -67,16 +69,19 @@ struct AcpSharedState {
     replaying: bool,
     active_session_id: Option<String>,
     tool_call_mcp_targets: HashMap<ToolCallId, McpPermissionTarget>,
+    pending_interactions: PendingInteractionMap<String>,
 }
 
 impl AcpSharedState {
     fn reset_for_session(&mut self, session_id: &str) {
         self.active_session_id = Some(session_id.to_string());
         self.tool_call_mcp_targets.clear();
+        self.pending_interactions.cancel_all();
     }
 
     fn clear_on_close(&mut self) {
         self.tool_call_mcp_targets.clear();
+        self.pending_interactions.cancel_all();
     }
 
     fn record_mcp_target(&mut self, tool_call_id: ToolCallId, target: McpPermissionTarget) {
@@ -201,7 +206,9 @@ impl AcpClient {
 
         let shared = Arc::new(Mutex::new(AcpSharedState::default()));
         let perm_shared = Arc::clone(&shared);
+        let elicit_shared = Arc::clone(&shared);
         let notif_shared = Arc::clone(&shared);
+        let close_shared = Arc::clone(&shared);
         let plugin = create_dialect_plugin(dialect, &env_overrides);
         let notif_plugin = Arc::clone(&plugin);
         let client_name = client_identity.name.clone();
@@ -214,7 +221,7 @@ impl AcpClient {
                 .v1()
                 .name(client_name)
                 .on_receive_request(
-                    async move |request: acp::RequestPermissionRequest, responder, connection| {
+                    async move |request: acp::RequestPermissionRequest, responder, _connection| {
                         let mut prompt = normalize_permission_request(&request);
 
                         if prompt.mcp_target.is_none()
@@ -227,68 +234,65 @@ impl AcpClient {
                             prompt.mcp_target = Some(cached);
                         }
 
-                        let (tx, rx) = oneshot::channel::<PermissionDecision>();
+                        let request_id = prompt.permission_request_id.clone();
 
-                        if perm_tx
-                            .send(ClientEvent::PermissionRequested {
-                                prompt,
-                                responder: tx,
-                            })
-                            .is_err()
-                        {
-                            return responder
-                                .respond(build_permission_response(PermissionDecision::Cancelled));
-                        }
+                        bridge_cancellable_interaction(
+                            &perm_shared,
+                            |state| &mut state.pending_interactions,
+                            request_id,
+                            &perm_tx,
+                            |responder| ClientEvent::PermissionRequested { prompt, responder },
+                            PermissionDecision::Cancelled,
+                            move |decision| {
+                                let _ = responder.respond(build_permission_response(decision));
+                            },
+                        );
 
-                        connection.spawn(async move {
-                            let decision = rx.await.unwrap_or(PermissionDecision::Cancelled);
-                            responder.respond(build_permission_response(decision))
-                        })
+                        Ok(())
                     },
                     on_receive_request!(),
                 )
                 .on_receive_request(
-                    async move |request: acp::CreateElicitationRequest, responder, connection| {
+                    async move |request: acp::CreateElicitationRequest, responder, _connection| {
                         match normalize_elicitation_request(&request) {
                             NormalizedElicitation::Form(prompt) => {
-                                let (tx, rx) = oneshot::channel::<QuestionDecision>();
+                                let request_id = prompt.question_request_id.clone();
 
-                                if elicit_tx
-                                    .send(ClientEvent::QuestionRequested {
+                                bridge_cancellable_interaction(
+                                    &elicit_shared,
+                                    |state| &mut state.pending_interactions,
+                                    request_id,
+                                    &elicit_tx,
+                                    |responder| ClientEvent::QuestionRequested {
                                         prompt,
-                                        responder: tx,
-                                    })
-                                    .is_err()
-                                {
-                                    return responder.respond(build_question_elicitation_response(
-                                        QuestionDecision::Cancelled,
-                                    ));
-                                }
+                                        responder,
+                                    },
+                                    QuestionDecision::Cancelled,
+                                    move |decision| {
+                                        let _ = responder
+                                            .respond(build_question_elicitation_response(decision));
+                                    },
+                                );
 
-                                connection.spawn(async move {
-                                    let decision = rx.await.unwrap_or(QuestionDecision::Cancelled);
-                                    responder.respond(build_question_elicitation_response(decision))
-                                })
+                                Ok(())
                             }
                             NormalizedElicitation::Url(prompt) => {
-                                let (tx, rx) = oneshot::channel::<UrlDecision>();
+                                let request_id = prompt.elicitation_request_id.clone();
 
-                                if elicit_tx
-                                    .send(ClientEvent::UrlRequested {
-                                        prompt,
-                                        responder: tx,
-                                    })
-                                    .is_err()
-                                {
-                                    return responder.respond(build_url_elicitation_response(
-                                        UrlDecision::Cancelled,
-                                    ));
-                                }
+                                bridge_cancellable_interaction(
+                                    &elicit_shared,
+                                    |state| &mut state.pending_interactions,
+                                    request_id,
+                                    &elicit_tx,
+                                    |responder| ClientEvent::UrlRequested { prompt, responder },
+                                    UrlDecision::Cancelled,
+                                    move |decision| {
+                                        let _ = responder
+                                            .respond(build_url_elicitation_response(decision));
+                                    },
+                                );
 
-                                connection.spawn(async move {
-                                    let decision = rx.await.unwrap_or(UrlDecision::Cancelled);
-                                    responder.respond(build_url_elicitation_response(decision))
-                                })
+                                Ok(())
                             }
                             NormalizedElicitation::Unsupported => {
                                 responder.respond(acp::CreateElicitationResponse::new(
@@ -320,6 +324,7 @@ impl AcpClient {
                     on_receive_notification!(),
                 )
                 .on_close(async move |_connection| {
+                    close_shared.lock().pending_interactions.cancel_all();
                     let _ = close_tx.send(ClientEvent::Disconnected {
                         reason: "ACP agent connection closed".to_string(),
                     });
@@ -797,6 +802,8 @@ impl AgentClient for AcpClient {
         external_chat_id: ExternalChatId,
     ) -> BoxFuture<'_, Result<(), ChatError>> {
         Box::pin(async move {
+            self.shared.lock().pending_interactions.cancel_all();
+
             self.connection
                 .send_notification(acp::CancelNotification::new(acp::SessionId::new(
                     external_chat_id.as_str(),
@@ -1017,7 +1024,7 @@ fn extract_bearer_token(headers: &[McpKeyValueEntry]) -> Option<String> {
 }
 
 fn map_acp_error(error: AcpError) -> ChatError {
-    if i32::from(error.code) == ACP_AUTH_REQUIRED_CODE {
+    if i32::from(error.code) == ACP_AUTH_REQUIRED_CODE || is_common_auth_error(&error.message) {
         return ChatError::auth_required(error.message);
     }
     ChatError::internal(format!("ACP error ({}): {}", error.code, error.message))
@@ -1146,5 +1153,33 @@ mod tests {
             matches!(&with_http[0], acp::McpServer::Http(h) if h.name == HTML_RENDER_MCP_SERVER_NAME)
         );
         assert!(matches!(&with_http[1], acp::McpServer::Http(h) if h.name == "ida"));
+    }
+
+    #[test]
+    fn map_acp_error_classifies_auth_code_and_common_auth_text() {
+        use nmd_base::error::DomainErrorCode;
+
+        let by_code = map_acp_error(AcpError::new(ACP_AUTH_REQUIRED_CODE, "Session expired"));
+        assert_eq!(by_code.code(), DomainErrorCode::AuthRequired);
+
+        let by_text = map_acp_error(AcpError::new(-32603, "Unauthorized: invalid API key"));
+        assert_eq!(by_text.code(), DomainErrorCode::AuthRequired);
+
+        let generic = map_acp_error(AcpError::new(-32603, "Unexpected EOF while reading file"));
+        assert_eq!(generic.code(), DomainErrorCode::Internal);
+    }
+
+    #[test]
+    fn acp_shared_state_cancels_pending_interactions_on_reset_and_close() {
+        let mut state = AcpSharedState::default();
+        let (tx1, mut rx1) = oneshot::channel();
+        state.pending_interactions.insert("req-1".to_string(), tx1);
+        state.reset_for_session("sess-2");
+        assert!(rx1.try_recv().is_ok());
+
+        let (tx2, mut rx2) = oneshot::channel();
+        state.pending_interactions.insert("req-2".to_string(), tx2);
+        state.clear_on_close();
+        assert!(rx2.try_recv().is_ok());
     }
 }

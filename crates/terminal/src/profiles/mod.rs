@@ -1,20 +1,20 @@
+pub use nmd_base::shell::{format_shell_args as format_args, parse_shell_args as parse_args};
+
 use std::collections::{BTreeMap, HashSet};
+use std::env;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use std::{env, mem};
 
 use nmd_base::id::TerminalProfileId;
 use nmd_platform::fs::is_executable_file;
-use nmd_platform::login_env::get_env_value;
+use nmd_platform::login_env::{LoginShellEnv, get_env_value};
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use tokio::process::Command as AsyncCommand;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::time::timeout;
 use tracing::warn;
-
-use crate::pty::resolve_cwd;
 
 const WSL_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const IGNORED_WSL_DISTROS: &[&str] = &["docker-desktop", "docker-desktop-data"];
@@ -79,168 +79,109 @@ pub fn parse_wsl_distro_list_output(bytes: &[u8]) -> Vec<String> {
     result
 }
 
-/// Quote-aware argument tokenizer supporting single quotes, double quotes, and
-/// backslash escapes inside double quotes or unquoted spans.
-pub fn parse_args(raw: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut quote: Option<char> = None;
-    let mut chars = raw.chars().peekable();
+/// Recognized shell families for escaping, integration, and platform-specific handling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShellKind {
+    PowerShell,
+    Cmd,
+    Zsh,
+    Bash,
+    Fish,
+    PosixSh,
+    Other,
+}
 
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some('\'') => {
-                if ch == '\'' {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
-            }
-            Some('"') => {
-                if ch == '"' {
-                    quote = None;
-                } else if ch == '\\'
-                    && let Some(&next) = chars.peek()
-                    && matches!(next, '"' | '\\')
-                {
-                    chars.next();
-                    current.push(next);
-                } else {
-                    current.push(ch);
-                }
-            }
-            Some(_) => unreachable!(),
-            None => match ch {
-                '\'' | '"' => {
-                    quote = Some(ch);
-                    in_token = true;
-                }
-                c if c.is_whitespace() => {
-                    if in_token {
-                        args.push(mem::take(&mut current));
-                        in_token = false;
-                    }
-                }
-                '\\' => {
-                    if let Some(&next) = chars.peek()
-                        && (next.is_whitespace() || matches!(next, '"' | '\'' | '\\'))
-                    {
-                        chars.next();
-                        current.push(next);
-                    } else {
-                        current.push('\\');
-                    }
-
-                    in_token = true;
-                }
-                _ => {
-                    current.push(ch);
-                    in_token = true;
-                }
-            },
+impl ShellKind {
+    /// Classifies a shell executable path or command name into its shell family.
+    pub fn from_command(command: &str) -> Self {
+        match command_basename(command).to_ascii_lowercase().as_str() {
+            "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => Self::PowerShell,
+            "cmd" | "cmd.exe" => Self::Cmd,
+            "zsh" | "zsh.exe" => Self::Zsh,
+            "bash" | "bash.exe" => Self::Bash,
+            "fish" | "fish.exe" => Self::Fish,
+            "sh" | "sh.exe" => Self::PosixSh,
+            _ => Self::Other,
         }
     }
 
-    if in_token {
-        args.push(current);
+    pub const fn is_powershell(self) -> bool {
+        matches!(self, Self::PowerShell)
     }
-
-    args
-}
-
-/// Formats argument vectors into a display string compatible with `parse_args`.
-pub fn format_args(args: &[String]) -> String {
-    args.iter()
-        .map(|arg| {
-            if !arg.is_empty()
-                && !arg
-                    .chars()
-                    .any(|c| c.is_whitespace() || matches!(c, '"' | '\''))
-            {
-                arg.clone()
-            } else {
-                let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
-                format!("\"{escaped}\"")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Returns true when the command invokes Windows PowerShell or PowerShell 7.
 #[cfg(windows)]
 pub fn is_powershell_command(command: &str) -> bool {
-    let base = command_basename(command).to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe"
-    )
+    ShellKind::from_command(command).is_powershell()
 }
 
 /// Escapes a filesystem path for drag-and-drop insertion into the target shell.
 pub fn escape_path_for_shell(path: &Path, shell_command: &str) -> String {
     let text = path.to_string_lossy();
-    let base = command_basename(shell_command).to_ascii_lowercase();
 
-    if matches!(
-        base.as_str(),
-        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe"
-    ) {
-        if !text.is_empty()
-            && !text.chars().any(|c| {
-                c.is_whitespace()
-                    || matches!(
-                        c,
-                        '\'' | '"' | '$' | '`' | '&' | ';' | '(' | ')' | '{' | '}'
-                    )
-            })
-        {
-            return text.into_owned();
+    match ShellKind::from_command(shell_command) {
+        ShellKind::PowerShell => {
+            if !text.is_empty()
+                && !text.chars().any(|c| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '\'' | '"' | '$' | '`' | '&' | ';' | '(' | ')' | '{' | '}'
+                        )
+                })
+            {
+                return text.into_owned();
+            }
+
+            format!("'{}'", text.replace('\'', "''"))
         }
+        ShellKind::Cmd => {
+            if !text.is_empty()
+                && !text
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '"'))
+            {
+                return text.into_owned();
+            }
 
-        return format!("'{}'", text.replace('\'', "''"));
-    }
-    if matches!(base.as_str(), "cmd" | "cmd.exe") {
-        if !text.is_empty()
-            && !text
-                .chars()
-                .any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '"'))
-        {
-            return text.into_owned();
+            format!("\"{}\"", text.replace('"', "\\\""))
         }
+        ShellKind::Zsh
+        | ShellKind::Bash
+        | ShellKind::Fish
+        | ShellKind::PosixSh
+        | ShellKind::Other => {
+            // POSIX shells (zsh, bash, fish, sh, WSL)
+            if !text.is_empty()
+                && !text.chars().any(|c| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '\'' | '"'
+                                | '\\'
+                                | '$'
+                                | '`'
+                                | '&'
+                                | '|'
+                                | ';'
+                                | '('
+                                | ')'
+                                | '<'
+                                | '>'
+                                | '*'
+                                | '?'
+                                | '['
+                                | ']'
+                        )
+                })
+            {
+                return text.into_owned();
+            }
 
-        return format!("\"{}\"", text.replace('"', "\\\""));
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
     }
-
-    // POSIX shells (zsh, bash, fish, sh, WSL)
-    if !text.is_empty()
-        && !text.chars().any(|c| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '\'' | '"'
-                        | '\\'
-                        | '$'
-                        | '`'
-                        | '&'
-                        | '|'
-                        | ';'
-                        | '('
-                        | ')'
-                        | '<'
-                        | '>'
-                        | '*'
-                        | '?'
-                        | '['
-                        | ']'
-                )
-        })
-    {
-        return text.into_owned();
-    }
-
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 pub(crate) fn command_basename(command: &str) -> &str {
@@ -311,16 +252,28 @@ pub async fn detect_terminal_profiles() -> Vec<TerminalProfile> {
     let platform = TargetPlatform::current();
     let env_map: BTreeMap<String, String> = env::vars().collect();
 
-    detect_terminal_profiles_with(
-        platform,
-        &env_map,
-        |path| is_executable_file(Path::new(path)),
-        |wsl_exe| {
-            let wsl = wsl_exe.to_string();
-            async move { probe_wsl_distros(&wsl).await }
-        },
-    )
-    .await
+    match platform {
+        TargetPlatform::Windows => {
+            detect_windows_profiles(
+                &env_map,
+                &|path| is_executable_file(Path::new(path)),
+                &|executable| {
+                    LoginShellEnv::resolve_executable(executable, &env_map)
+                        .map(|path| path.to_string_lossy().into_owned())
+                },
+                |wsl_exe| {
+                    let wsl = wsl_exe.to_string();
+                    async move { probe_wsl_distros(&wsl).await }
+                },
+            )
+            .await
+        }
+        TargetPlatform::MacOs | TargetPlatform::Linux => {
+            detect_unix_profiles(platform, &env_map, &|path| {
+                is_executable_file(Path::new(path))
+            })
+        }
+    }
 }
 
 /// Injectable profile detection used by both production discovery and unit tests.
@@ -336,7 +289,13 @@ where
 {
     match platform {
         TargetPlatform::Windows => {
-            detect_windows_profiles(env_map, &is_executable, list_wsl_distros).await
+            detect_windows_profiles(
+                env_map,
+                &is_executable,
+                &|executable| resolve_windows_path_with(executable, env_map, &is_executable),
+                list_wsl_distros,
+            )
+            .await
         }
         TargetPlatform::MacOs | TargetPlatform::Linux => {
             detect_unix_profiles(platform, env_map, &is_executable)
@@ -368,6 +327,7 @@ fn detected_profile(
 async fn detect_windows_profiles<F, Fut>(
     env_map: &BTreeMap<String, String>,
     is_executable: &impl Fn(&str) -> bool,
+    resolve_in_path: &impl Fn(&str) -> Option<String>,
     list_wsl_distros: F,
 ) -> Vec<TerminalProfile>
 where
@@ -378,11 +338,10 @@ where
     let system_root = get_env_value(env_map, "SystemRoot").unwrap_or("C:\\Windows");
     let program_files = get_env_value(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
 
-    let pwsh =
-        find_in_path("pwsh.exe", env_map, TargetPlatform::Windows, is_executable).or_else(|| {
-            let candidate = join_win(program_files, &["PowerShell", "7", "pwsh.exe"]);
-            is_executable(&candidate).then_some(candidate)
-        });
+    let pwsh = resolve_in_path("pwsh.exe").or_else(|| {
+        let candidate = join_win(program_files, &["PowerShell", "7", "pwsh.exe"]);
+        is_executable(&candidate).then_some(candidate)
+    });
 
     if let Some(command) = pwsh {
         profiles.push(detected_profile(
@@ -394,13 +353,7 @@ where
         ));
     }
 
-    let win_ps = find_in_path(
-        "powershell.exe",
-        env_map,
-        TargetPlatform::Windows,
-        is_executable,
-    )
-    .or_else(|| {
+    let win_ps = resolve_in_path("powershell.exe").or_else(|| {
         let candidate = join_win(
             system_root,
             &["System32", "WindowsPowerShell", "v1.0", "powershell.exe"],
@@ -421,7 +374,7 @@ where
     let cmd_exe = get_env_value(env_map, "COMSPEC")
         .filter(|path| is_executable(path))
         .map(str::to_string)
-        .or_else(|| find_in_path("cmd.exe", env_map, TargetPlatform::Windows, is_executable))
+        .or_else(|| resolve_in_path("cmd.exe"))
         .unwrap_or_else(|| join_win(system_root, &["System32", "cmd.exe"]));
 
     profiles.push(detected_profile(
@@ -432,7 +385,7 @@ where
         TerminalProfileIcon::Cmd,
     ));
 
-    if let Some(command) = resolve_git_bash_path(env_map, is_executable) {
+    if let Some(command) = resolve_git_bash_path(env_map, is_executable, resolve_in_path) {
         profiles.push(detected_profile(
             "detected:git-bash",
             "Git Bash",
@@ -442,11 +395,10 @@ where
         ));
     }
 
-    let wsl_exe =
-        find_in_path("wsl.exe", env_map, TargetPlatform::Windows, is_executable).or_else(|| {
-            let candidate = join_win(system_root, &["System32", "wsl.exe"]);
-            is_executable(&candidate).then_some(candidate)
-        });
+    let wsl_exe = resolve_in_path("wsl.exe").or_else(|| {
+        let candidate = join_win(system_root, &["System32", "wsl.exe"]);
+        is_executable(&candidate).then_some(candidate)
+    });
 
     if let Some(wsl_command) = wsl_exe {
         for distro in list_wsl_distros(&wsl_command).await {
@@ -534,6 +486,7 @@ fn detect_unix_profiles(
 fn resolve_git_bash_path(
     env_map: &BTreeMap<String, String>,
     is_executable: &impl Fn(&str) -> bool,
+    resolve_in_path: &impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let mut candidates = Vec::new();
     let program_files = get_env_value(env_map, "ProgramFiles").unwrap_or("C:\\Program Files");
@@ -549,7 +502,7 @@ fn resolve_git_bash_path(
         ));
     }
 
-    if let Some(git_exe) = find_in_path("git.exe", env_map, TargetPlatform::Windows, is_executable)
+    if let Some(git_exe) = resolve_in_path("git.exe")
         && let Some(parent) = win_dirname(&git_exe)
         && let Some(root) = win_dirname(parent)
     {
@@ -561,37 +514,21 @@ fn resolve_git_bash_path(
         .find(|candidate| is_executable(candidate))
 }
 
-fn find_in_path(
+fn resolve_windows_path_with(
     executable: &str,
     env_map: &BTreeMap<String, String>,
-    platform: TargetPlatform,
     is_executable: &impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let path_value = get_env_value(env_map, "PATH")?;
+    let path_value = env_map
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| value.as_str())?;
 
-    let delimiter = if platform == TargetPlatform::Windows {
-        ';'
-    } else {
-        ':'
-    };
-
-    for dir in path_value.split(delimiter) {
-        if dir.is_empty() {
-            continue;
-        }
-
-        let full = if platform == TargetPlatform::Windows {
-            join_win(dir, &[executable])
-        } else {
-            format!("{}/{}", dir.trim_end_matches('/'), executable)
-        };
-
-        if is_executable(&full) {
-            return Some(full);
-        }
-    }
-
-    None
+    path_value
+        .split(';')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| join_win(dir, &[executable]))
+        .find(|full| is_executable(full))
 }
 
 fn join_win(base: &str, parts: &[&str]) -> String {
@@ -653,21 +590,6 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
     parse_wsl_distro_list_output(&output.stdout)
 }
 
-/// Resolves a profile's working directory against an optional workspace fallback.
-pub fn resolve_profile_cwd(
-    profile: &TerminalProfile,
-    workspace_cwd: Option<&str>,
-) -> Option<PathBuf> {
-    let preferred = profile
-        .starting_directory
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .or(workspace_cwd);
-
-    resolve_cwd(preferred)
-}
-
 #[cfg(test)]
 mod tests {
     use futures::executor::block_on;
@@ -702,6 +624,28 @@ mod tests {
         );
         let formatted = format_args(&parsed);
         assert_eq!(parse_args(&formatted), parsed);
+
+        let with_backslashes = vec![r"C:\Users\dev\script.ps1".to_string(), r"a\b".to_string()];
+        let formatted_bs = format_args(&with_backslashes);
+        assert_eq!(parse_args(&formatted_bs), with_backslashes);
+    }
+
+    #[test]
+    fn shell_kind_classifies_common_shells() {
+        assert_eq!(
+            ShellKind::from_command(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            ShellKind::PowerShell
+        );
+        assert_eq!(ShellKind::from_command("powershell"), ShellKind::PowerShell);
+        assert_eq!(ShellKind::from_command("cmd.exe"), ShellKind::Cmd);
+        assert_eq!(ShellKind::from_command("/bin/zsh"), ShellKind::Zsh);
+        assert_eq!(ShellKind::from_command("/usr/bin/bash"), ShellKind::Bash);
+        assert_eq!(
+            ShellKind::from_command("/opt/homebrew/bin/fish"),
+            ShellKind::Fish
+        );
+        assert_eq!(ShellKind::from_command("/bin/sh"), ShellKind::PosixSh);
+        assert_eq!(ShellKind::from_command("/usr/bin/nu"), ShellKind::Other);
     }
 
     #[tokio::test]

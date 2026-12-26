@@ -24,6 +24,7 @@ use nmd_agent_core::agent_client::{
     PromptSubmission, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block,
 };
+use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_f64, lenient_opt_u64, lenient_u64, non_empty_trimmed,
     parse_value_ref,
@@ -714,16 +715,8 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
 }
 
 pub fn is_dsh_auth_error(message: &str) -> bool {
-    contains_any_ascii_ci(
-        message,
-        &[
-            "unauthorized",
-            "invalid api key",
-            "deepseek_api_key",
-            "authentication",
-            "api key",
-        ],
-    )
+    is_common_auth_error(message)
+        || contains_any_ascii_ci(message, &["deepseek_api_key", "authentication", "api key"])
 }
 
 #[cfg(test)]

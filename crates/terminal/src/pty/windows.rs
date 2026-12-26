@@ -1,5 +1,6 @@
 pub use nmd_platform::ProcessTree;
 
+use std::collections::BTreeMap;
 use std::ffi::{self, OsStr, OsString};
 use std::future::Future;
 use std::io::{Error, ErrorKind, Result};
@@ -15,6 +16,7 @@ use std::{env, mem, ptr};
 
 use gpui_tokio::{BlockingHandle, spawn_blocking};
 use nmd_platform::KillOnCloseJob;
+use nmd_platform::login_env::set_env_key;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -471,20 +473,44 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
 }
 
 fn build_environment_block(overrides: &[(String, String)]) -> Vec<u16> {
-    let mut values: Vec<(OsString, OsString)> = env::vars_os().collect();
-    set_env_case_insensitive(&mut values, "COLORTERM", "truecolor");
-    set_env_case_insensitive(&mut values, "TERM_PROGRAM", TERM_PROGRAM_NAME);
+    let mut env_map = BTreeMap::new();
+    let mut non_utf8_entries = Vec::new();
+
+    for (key, value) in env::vars_os() {
+        match (key.into_string(), value.into_string()) {
+            (Ok(k), Ok(v)) => set_env_key(&mut env_map, k, v),
+            (Ok(k), Err(v)) => non_utf8_entries.push((OsString::from(k), v)),
+            (Err(k), Ok(v)) => non_utf8_entries.push((k, OsString::from(v))),
+            (Err(k), Err(v)) => non_utf8_entries.push((k, v)),
+        }
+    }
+
+    set_env_key(&mut env_map, "COLORTERM", "truecolor");
+    set_env_key(&mut env_map, "TERM_PROGRAM", TERM_PROGRAM_NAME);
     let mut term_features = env::var("TERM_FEATURES").unwrap_or_default();
 
     if !term_features.contains('P') {
         term_features.push('P');
     }
 
-    set_env_case_insensitive(&mut values, "TERM_FEATURES", &term_features);
+    set_env_key(&mut env_map, "TERM_FEATURES", term_features);
 
     for (key, value) in overrides {
-        set_env_case_insensitive(&mut values, key, value);
+        set_env_key(&mut env_map, key.as_str(), value.as_str());
     }
+
+    non_utf8_entries.retain(|(existing, _)| {
+        let existing_lossy = existing.to_string_lossy();
+        !env_map
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(&existing_lossy))
+    });
+
+    let mut values: Vec<(OsString, OsString)> = env_map
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .chain(non_utf8_entries)
+        .collect();
 
     values.sort_by(|(left, _), (right, _)| {
         left.to_string_lossy()
@@ -504,12 +530,6 @@ fn build_environment_block(overrides: &[(String, String)]) -> Vec<u16> {
     block.push(0);
 
     block
-}
-
-fn set_env_case_insensitive(values: &mut Vec<(OsString, OsString)>, key: &str, value: &str) {
-    let folded = key.to_lowercase();
-    values.retain(|(existing, _)| existing.to_string_lossy().to_lowercase() != folded);
-    values.push((key.into(), value.into()));
 }
 
 fn command_line(shell: &str, args: &[String]) -> String {

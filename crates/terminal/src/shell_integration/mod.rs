@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use tracing::warn;
 
-use crate::profiles::{TargetPlatform, command_basename};
+use crate::profiles::{ShellKind, TargetPlatform};
 
 pub const POWERSHELL_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.ps1");
 pub const ZSH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.zsh");
@@ -21,13 +21,6 @@ pub struct ShellIntegrationLaunch {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub bootstrap: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShellType {
-    PowerShell,
-    Zsh,
-    Bash,
 }
 
 /// Encodes a PowerShell script as UTF-16LE Base64 for `-EncodedCommand`.
@@ -63,10 +56,8 @@ pub fn resolve_shell_integration_for_platform(
     env_map: &BTreeMap<String, String>,
     data_dir: Option<&Path>,
 ) -> Option<ShellIntegrationLaunch> {
-    let ty = classify_shell(shell)?;
-
-    match ty {
-        ShellType::PowerShell => {
+    match ShellKind::from_command(shell) {
+        ShellKind::PowerShell => {
             if !has_only_safe_powershell_args(args) {
                 return None;
             }
@@ -89,7 +80,7 @@ pub fn resolve_shell_integration_for_platform(
                 bootstrap: None,
             })
         }
-        ShellType::Zsh => {
+        ShellKind::Zsh => {
             // ConPTY does not support pre-spawn ECHO-off bootstrap injection.
             if platform == TargetPlatform::Windows || !has_only_safe_posix_args(args) {
                 return None;
@@ -120,7 +111,7 @@ pub fn resolve_shell_integration_for_platform(
                 bootstrap: Some(bootstrap_line(&script_path)),
             })
         }
-        ShellType::Bash => {
+        ShellKind::Bash => {
             if platform == TargetPlatform::Windows || !has_only_safe_posix_args(args) {
                 return None;
             }
@@ -152,15 +143,7 @@ pub fn resolve_shell_integration_for_platform(
                 bootstrap: Some(bootstrap_line(&script_path)),
             })
         }
-    }
-}
-
-fn classify_shell(shell: &str) -> Option<ShellType> {
-    match command_basename(shell).to_ascii_lowercase().as_str() {
-        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => Some(ShellType::PowerShell),
-        "zsh" => Some(ShellType::Zsh),
-        "bash" | "bash.exe" => Some(ShellType::Bash),
-        _ => None,
+        ShellKind::Cmd | ShellKind::Fish | ShellKind::PosixSh | ShellKind::Other => None,
     }
 }
 

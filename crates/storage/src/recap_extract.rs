@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use nmd_base::format::truncate_chars_plain;
-use nmd_protocol::chat::{ToolDiff, ToolDiffChangeType, TranscriptItem};
+use nmd_chat_core::diff::tool_diff_line_counts;
+use nmd_protocol::chat::{ToolDiff, TranscriptItem};
 
 const MAX_TOOL_NAME_CHARS: usize = 96;
 
@@ -128,13 +129,6 @@ fn count_unicode_chars(text: &str) -> u64 {
     text.trim().chars().count() as u64
 }
 
-fn count_text_lines(text: &str) -> u64 {
-    if text.is_empty() {
-        return 0;
-    }
-    text.lines().count() as u64
-}
-
 fn summarize_tool_diffs(diffs: &[ToolDiff]) -> (u64, u64, u64) {
     let mut total_added = 0u64;
     let mut total_deleted = 0u64;
@@ -147,14 +141,9 @@ fn summarize_tool_diffs(diffs: &[ToolDiff]) -> (u64, u64, u64) {
             touched_paths.insert(path);
         }
 
-        let (added, deleted) = if let Some(pre) = &diff.precomputed {
-            (u64::from(pre.added), u64::from(pre.deleted))
-        } else {
-            estimate_diff_line_counts(diff)
-        };
-
-        total_added = total_added.saturating_add(added);
-        total_deleted = total_deleted.saturating_add(deleted);
+        let (added, deleted) = tool_diff_line_counts(diff);
+        total_added = total_added.saturating_add(u64::from(added));
+        total_deleted = total_deleted.saturating_add(u64::from(deleted));
     }
 
     let file_count = if !touched_paths.is_empty() {
@@ -166,57 +155,14 @@ fn summarize_tool_diffs(diffs: &[ToolDiff]) -> (u64, u64, u64) {
     (total_added, total_deleted, file_count)
 }
 
-fn estimate_diff_line_counts(diff: &ToolDiff) -> (u64, u64) {
-    match diff.change_type {
-        Some(ToolDiffChangeType::Added) => return (count_text_lines(&diff.new_text), 0),
-        Some(ToolDiffChangeType::Deleted) => {
-            return (0, count_text_lines(diff.old_text.as_deref().unwrap_or("")));
-        }
-        _ => {}
-    }
-
-    let Some(old_text) = diff.old_text.as_deref() else {
-        return (count_text_lines(&diff.new_text), 0);
-    };
-    if old_text == diff.new_text {
-        return (0, 0);
-    }
-    if diff.new_text.is_empty() {
-        return (0, count_text_lines(old_text));
-    }
-    if old_text.is_empty() {
-        return (count_text_lines(&diff.new_text), 0);
-    }
-
-    let old_lines: Vec<&str> = old_text.lines().collect();
-    let new_lines: Vec<&str> = diff.new_text.lines().collect();
-    let mut prefix = 0usize;
-    let min_len = old_lines.len().min(new_lines.len());
-
-    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
-        prefix += 1;
-    }
-
-    let mut suffix = 0usize;
-
-    while suffix < (min_len - prefix)
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let deleted = old_lines.len().saturating_sub(prefix + suffix) as u64;
-    let added = new_lines.len().saturating_sub(prefix + suffix) as u64;
-    (added, deleted)
-}
-
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
         BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, FileReference,
         FileReferenceType, PrecomputedToolDiff, SubagentItem, SubagentStatus, SubagentSummary,
-        ToolCallItem, ToolCallStatus, ToolCallType, TurnOutcome, UserMessageItem,
+        ToolCallItem, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome,
+        UserMessageItem,
     };
     use nmd_protocol::fixtures::{assistant_msg_at, thought_msg_at, turn_status_span};
 

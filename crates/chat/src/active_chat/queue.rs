@@ -113,14 +113,7 @@ impl SessionSupervisor {
             return Err(ChatError::busy("Cannot submit prompt while rewinding"));
         }
 
-        let busy = matches!(
-            self.publisher.slots().phase,
-            ChatPhase::Prompting
-                | ChatPhase::AwaitingPermission
-                | ChatPhase::Cancelling
-                | ChatPhase::Starting
-                | ChatPhase::Replaying
-        );
+        let busy = self.publisher.slots().phase.is_working();
 
         if busy {
             let refs_opt = (!references.is_empty()).then_some(references);

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::io::{self, Error, ErrorKind};
 use std::mem::MaybeUninit;
@@ -9,7 +10,8 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, ready};
 use std::{env, ptr};
 
-use nmd_platform::fs::is_executable_file;
+use nmd_platform::login_env::LoginShellEnv;
+use nmd_platform::path::resolve_home_dir;
 use nmd_platform::process::collect_tree_pids;
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -245,7 +247,7 @@ struct ShellUser {
 impl ShellUser {
     fn from_env() -> io::Result<Self> {
         let user = env::var("USER").ok();
-        let home = env::var("HOME").ok();
+        let home = resolve_home_dir().map(|path| path.to_string_lossy().into_owned());
         let shell = env::var("SHELL").ok();
 
         if let (Some(user), Some(home), Some(shell)) = (user.clone(), home.clone(), shell.clone()) {
@@ -349,7 +351,9 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
 
     let user = ShellUser::from_env().unwrap_or_else(|_| ShellUser {
         user: env::var("USER").unwrap_or_default(),
-        home: env::var("HOME").unwrap_or_default(),
+        home: resolve_home_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         shell: options.shell.clone(),
     });
 
@@ -540,31 +544,21 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
 }
 
 fn require_executable_shell(shell: &str) -> io::Result<()> {
+    let env_map: BTreeMap<String, String> = env::vars().collect();
+
+    if LoginShellEnv::resolve_executable(shell, &env_map).is_some() {
+        return Ok(());
+    }
+
     let path = Path::new(shell);
 
-    if path.is_absolute() || shell.contains('/') {
-        if is_executable_file(path) {
-            return Ok(());
-        }
+    let message = if path.is_absolute() || shell.contains('/') {
+        format!("shell `{shell}` is not an executable program")
+    } else {
+        format!("shell `{shell}` was not found on PATH")
+    };
 
-        return Err(Error::new(
-            ErrorKind::NotFound,
-            format!("shell `{shell}` is not an executable program"),
-        ));
-    }
-
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            if is_executable_file(&dir.join(shell)) {
-                return Ok(());
-            }
-        }
-    }
-
-    Err(Error::new(
-        ErrorKind::NotFound,
-        format!("shell `{shell}` was not found on PATH"),
-    ))
+    Err(Error::new(ErrorKind::NotFound, message))
 }
 
 fn terminal_type() -> &'static str {

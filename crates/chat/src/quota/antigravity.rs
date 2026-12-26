@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_f64, lenient_timestamp_ms, lossy_vec, non_empty_trimmed,
     parse_map_ref, parse_value_ref,
 };
-use nmd_agent_core::normalize_common::contains_any_ascii_ci;
 use nmd_agent_core::provider_env::{remove_env_key, resolve_provider_command, set_env_key};
 use nmd_agent_core::utils::{
     BoundedCommandError, BoundedCommandSpec, parse_embedded_json_object, run_bounded_command,
@@ -48,22 +48,7 @@ fn slug_token(value: &str) -> String {
 }
 
 fn is_antigravity_auth_error(text: &str) -> bool {
-    contains_any_ascii_ci(
-        text,
-        &[
-            "not signed in",
-            "not logged in",
-            "unauthenticated",
-            "authentication required",
-            "login required",
-            "please sign in",
-            "please log in",
-            "no active credentials",
-            "unauthorized",
-            "auth failed",
-            "authentication failed",
-        ],
-    )
+    is_common_auth_error(text)
 }
 
 fn parse_numeric_suffix_unit(normalized: &str, suffixes: &[&str]) -> Option<u32> {

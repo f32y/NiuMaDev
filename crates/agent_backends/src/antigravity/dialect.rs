@@ -8,13 +8,13 @@ use std::time::Duration;
 use gpui_tokio::spawn_blocking;
 use nmd_agent_core::agent_client::{BoxFuture, ClientEvent, LoadedSubagentHistory, SubagentDelta};
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::title_coordinator::TitleGenerationCoordinator;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use nmd_protocol::provider::ProviderType;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use super::background_tasks::{
@@ -41,8 +41,7 @@ struct AntigravityDialectState {
     last_brain_subagent_snapshots: HashMap<String, BrainSubagentFingerprint>,
     had_live_subagent_activity: bool,
     brain_scan_in_flight: bool,
-    last_emitted_title: Option<String>,
-    title_task: Option<JoinHandle<()>>,
+    title_coordinator: TitleGenerationCoordinator,
 }
 
 struct BrainScanGuard {
@@ -131,15 +130,24 @@ impl AntigravityDialectPlugin {
         session_id: &str,
         events_tx: &mpsc::UnboundedSender<ClientEvent>,
     ) {
-        if self.state.lock().last_emitted_title.is_some() {
+        let Some(mut ticket) = self
+            .state
+            .lock()
+            .title_coordinator
+            .begin_replacing_untitled()
+        else {
             return;
-        }
+        };
 
         let roots = Arc::clone(&self.roots);
         let sid = session_id.to_string();
 
         if let Some(title) = fetch_cached_title(Arc::clone(&roots), sid.clone()).await {
-            emit_antigravity_fallback_title(&self.state, events_tx, title);
+            emit_antigravity_fallback_title(&self.state, events_tx, ticket.epoch, title);
+            return;
+        }
+
+        if !self.state.lock().title_coordinator.is_current(ticket.epoch) {
             return;
         }
 
@@ -147,25 +155,29 @@ impl AntigravityDialectPlugin {
         // prompt completion; schedule a short bounded follow-up that yields to live ACP updates.
         let state = Arc::clone(&self.state);
         let tx = events_tx.clone();
+        let epoch = ticket.epoch;
 
         let task = tokio::spawn(async move {
             for delay_ms in ANTIGRAVITY_TITLE_POLL_DELAYS_MS {
-                sleep(Duration::from_millis(*delay_ms)).await;
+                tokio::select! {
+                    _ = &mut ticket.cancel_rx => return,
+                    _ = sleep(Duration::from_millis(*delay_ms)) => {}
+                }
 
-                if state.lock().last_emitted_title.is_some() {
+                if !state.lock().title_coordinator.is_current(epoch) {
                     return;
                 }
 
                 if let Some(title) = fetch_cached_title(Arc::clone(&roots), sid.clone()).await {
-                    emit_antigravity_fallback_title(&state, &tx, title);
+                    emit_antigravity_fallback_title(&state, &tx, epoch, title);
                     return;
                 }
             }
+
+            let _ = state.lock().title_coordinator.finish(epoch);
         });
 
-        if let Some(prev) = self.state.lock().title_task.replace(task) {
-            prev.abort();
-        }
+        self.state.lock().title_coordinator.attach_task(epoch, task);
     }
 }
 
@@ -186,15 +198,11 @@ impl AcpDialectPlugin for AntigravityDialectPlugin {
             {
                 let mut state = self.state.lock();
                 state.last_brain_subagent_snapshots.clear();
-                state.last_emitted_title = None;
+                state.title_coordinator.reset_session();
                 state.had_live_subagent_activity = false;
 
                 if !capture_baseline {
                     state.baseline_brain_subagents.clear();
-                }
-
-                if let Some(task) = state.title_task.take() {
-                    task.abort();
                 }
             }
 
@@ -286,8 +294,8 @@ impl AcpDialectPlugin for AntigravityDialectPlugin {
         });
     }
 
-    fn on_live_title_emitted(&self, title: &str) {
-        self.state.lock().last_emitted_title = Some(title.to_string());
+    fn on_live_title_emitted(&self, _title: &str) {
+        self.state.lock().title_coordinator.mark_title_emitted();
     }
 
     fn on_prompt_finished<'a>(
@@ -338,11 +346,7 @@ impl AcpDialectPlugin for AntigravityDialectPlugin {
         state.background_observer.clear();
         state.subagent_observer.clear();
         state.last_brain_subagent_snapshots.clear();
-        state.last_emitted_title = None;
-
-        if let Some(task) = state.title_task.take() {
-            task.abort();
-        }
+        state.title_coordinator.close();
     }
 }
 
@@ -391,14 +395,15 @@ fn emit_changed_brain_subagents(
 fn emit_antigravity_fallback_title(
     state_lock: &Mutex<AntigravityDialectState>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    epoch: u64,
     title: String,
 ) {
+    if !state_lock
+        .lock()
+        .title_coordinator
+        .try_claim_title_emission(epoch)
     {
-        let mut state = state_lock.lock();
-        if state.last_emitted_title.is_some() {
-            return;
-        }
-        state.last_emitted_title = Some(title.clone());
+        return;
     }
 
     let _ = events_tx.send(ClientEvent::SessionInfoUpdated {

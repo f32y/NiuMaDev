@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_core::agent_client::{ClientEvent, provisional_title_from_prompt};
+use nmd_agent_core::agent_client::ClientEvent;
+use nmd_agent_core::title_coordinator::TitleGenerationCoordinator;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -21,10 +22,7 @@ const CODEX_TITLE_PROMPT_CHARS: usize = 2_000;
 const CODEX_TITLE_GENERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct TitleGenState {
-    closed: bool,
-    in_flight: bool,
-    epoch: u64,
-    cancel_tx: Option<oneshot::Sender<()>>,
+    coordinator: TitleGenerationCoordinator,
     ephemeral_thread: Option<(String, mpsc::UnboundedSender<(String, Value)>)>,
 }
 
@@ -48,10 +46,7 @@ impl CodexTitleGenerator {
             subscriber_id,
             events_tx,
             state: Mutex::new(TitleGenState {
-                closed: false,
-                in_flight: false,
-                epoch: 0,
-                cancel_tx: None,
+                coordinator: TitleGenerationCoordinator::new(),
                 ephemeral_thread: None,
             }),
         })
@@ -59,24 +54,13 @@ impl CodexTitleGenerator {
 
     /// Cancels any in-flight title generation so a user-authored rename always wins.
     pub(super) fn cancel(&self) {
-        let mut guard = self.state.lock();
-        guard.epoch = guard.epoch.wrapping_add(1);
-        if let Some(cancel_tx) = guard.cancel_tx.take() {
-            let _ = cancel_tx.send(());
-        }
+        self.state.lock().coordinator.cancel();
     }
 
     /// Permanently stops title generation when the parent Codex client closes or disconnects.
     pub(super) fn close(&self) {
         let mut guard = self.state.lock();
-        guard.closed = true;
-        guard.in_flight = false;
-        guard.epoch = guard.epoch.wrapping_add(1);
-
-        if let Some(cancel_tx) = guard.cancel_tx.take() {
-            let _ = cancel_tx.send(());
-        }
-
+        guard.coordinator.close();
         guard.ephemeral_thread = None;
     }
 
@@ -125,23 +109,12 @@ impl CodexTitleGenerator {
         model: Option<String>,
         prompt: String,
     ) {
-        let Some(provisional_title) = provisional_title_from_prompt(&prompt) else {
+        let Some(provisional_title) = TitleGenerationCoordinator::provisional_title(&prompt) else {
             return;
         };
 
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-        let epoch = {
-            let mut guard = self.state.lock();
-
-            if guard.closed || guard.in_flight {
-                return;
-            }
-
-            guard.in_flight = true;
-            guard.cancel_tx = Some(cancel_tx);
-
-            guard.epoch
+        let Some(ticket) = self.state.lock().coordinator.try_begin() else {
+            return;
         };
 
         let generator = Arc::clone(self);
@@ -149,13 +122,13 @@ impl CodexTitleGenerator {
         tokio::spawn(async move {
             generator
                 .run(
-                    epoch,
+                    ticket.epoch,
                     root_thread_id,
                     cwd,
                     model,
                     prompt,
                     provisional_title,
-                    cancel_rx,
+                    ticket.cancel_rx,
                 )
                 .await;
         });
@@ -210,7 +183,7 @@ impl CodexTitleGenerator {
                 {
                     let mut guard = self.state.lock();
 
-                    if guard.closed || guard.epoch != epoch {
+                    if !guard.coordinator.is_current(epoch) {
                         cancelled = true;
                     } else {
                         guard.ephemeral_thread = Some((ephemeral_tid.clone(), notif_tx));
@@ -394,14 +367,7 @@ impl CodexTitleGenerator {
                 .await;
         }
 
-        let should_apply = {
-            let mut guard = self.state.lock();
-            if guard.epoch == epoch {
-                guard.in_flight = false;
-                guard.cancel_tx = None;
-            }
-            !cancelled && !guard.closed && guard.epoch == epoch
-        };
+        let should_apply = !cancelled && self.state.lock().coordinator.finish(epoch);
 
         if !should_apply {
             return;

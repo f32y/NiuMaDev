@@ -79,6 +79,18 @@ impl_str_enum!(ToolCallStatus, parse => Pending {
     Cancelled => "cancelled",
 });
 
+impl ToolCallStatus {
+    /// Returns `true` while the tool call has not finished executing.
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::InProgress)
+    }
+
+    /// Returns `true` when the tool call ended unsuccessfully or was cancelled.
+    pub const fn is_failed(self) -> bool {
+        matches!(self, Self::Failed | Self::Cancelled)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]

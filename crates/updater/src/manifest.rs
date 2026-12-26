@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::env;
 
 use nmd_base::id::is_valid_sha256_hex;
+use nmd_base::url::is_loopback_host;
 use nmd_protocol::state::UpdateChannel;
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use url::{Host, Url};
+use url::Url;
 
 /// Application-supplied release coordinates, origin allowlists, and CLI flags for the updater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +122,7 @@ pub fn feed_url_for_channel(base_url: &str, channel: UpdateChannel) -> Result<Ur
 
     match parsed.scheme() {
         "https" => Ok(parsed),
-        "http" if is_loopback_url(&parsed) => Ok(parsed),
+        "http" if parsed.host_str().is_some_and(is_loopback_host) => Ok(parsed),
         scheme => Err(format!(
             "update feed URL must use https (got unsupported scheme '{scheme}')"
         )),
@@ -145,11 +146,11 @@ pub fn validate_download_url(
         return Err("update download URL must not include credentials".to_string());
     }
 
-    let loopback_allowed = is_loopback_url(feed_url);
+    let loopback_allowed = feed_url.host_str().is_some_and(is_loopback_host);
 
     match candidate.scheme() {
         "https" => {}
-        "http" if loopback_allowed && is_loopback_url(&candidate) => {}
+        "http" if loopback_allowed && candidate.host_str().is_some_and(is_loopback_host) => {}
         scheme => {
             return Err(format!(
                 "update download URL must use https (rejected scheme '{scheme}')"
@@ -205,7 +206,7 @@ pub fn validate_release_page_url(raw: Option<&str>, tag: &str, policy: &UpdatePo
 
 /// Returns `true` when `digest` is a 64-character hexadecimal SHA-256 string.
 pub fn is_valid_sha256(digest: &str) -> bool {
-    is_valid_sha256_hex(digest.trim())
+    is_valid_sha256_hex(&digest.trim().to_ascii_lowercase())
 }
 
 /// Parses a semantic version string, allowing an optional leading `v`.
@@ -280,15 +281,6 @@ pub fn resolve_available_update(
         },
         target_key: target_key.to_string(),
     }))
-}
-
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(addr)) => addr.is_loopback(),
-        Some(Host::Ipv6(addr)) => addr.is_loopback(),
-        None => false,
-    }
 }
 
 #[cfg(test)]

@@ -94,6 +94,43 @@ pub struct PermissionPrompt {
     pub mcp_target: Option<McpPermissionTarget>,
 }
 
+impl PermissionPrompt {
+    /// Selects the standard non-MCP quick-approve option (`AllowOnce`, falling back to
+    /// `AllowAlways`).
+    pub fn quick_approve_option_id(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|opt| {
+                opt.option_type == PermissionOptionType::AllowOnce
+                    && !is_client_mcp_approval_option_id(&opt.option_id)
+            })
+            .or_else(|| {
+                self.options.iter().find(|opt| {
+                    opt.option_type == PermissionOptionType::AllowAlways
+                        && !is_client_mcp_approval_option_id(&opt.option_id)
+                })
+            })
+            .map(|opt| opt.option_id.as_str())
+    }
+
+    /// Selects the standard quick-deny decision (`RejectOnce` / `RejectAlways`, falling back to
+    /// `Cancelled`).
+    pub fn quick_deny_decision(&self) -> PermissionDecision {
+        self.options
+            .iter()
+            .find(|opt| {
+                matches!(
+                    opt.option_type,
+                    PermissionOptionType::RejectOnce | PermissionOptionType::RejectAlways
+                )
+            })
+            .map(|opt| PermissionDecision::Selected {
+                option_id: opt.option_id.clone(),
+            })
+            .unwrap_or(PermissionDecision::Cancelled)
+    }
+}
+
 /// Structured MCP server/tool attribution attached to a `PermissionPrompt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]

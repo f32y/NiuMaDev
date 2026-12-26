@@ -958,24 +958,16 @@ fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> 
 
     let candidates: Vec<Option<PathBuf>> = vec![
         options.agent_home.clone(),
-        options
-            .env
-            .get("HOME")
-            .filter(|v| !v.trim().is_empty())
+        get_env_value(&options.env, "HOME")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from),
-        options
-            .env
-            .get("USERPROFILE")
-            .filter(|v| !v.trim().is_empty())
+        get_env_value(&options.env, "USERPROFILE")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from),
-        env::var("HOME")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from),
-        env::var("USERPROFILE")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from),
+        resolve_home_dir_from_lookup(|key| get_env_value(&options.env, key).map(str::to_string)),
+        resolve_home_dir(),
     ];
 
     for path in candidates.into_iter().flatten() {
