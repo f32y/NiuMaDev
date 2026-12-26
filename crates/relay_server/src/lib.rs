@@ -28,6 +28,7 @@ use hyper::service::service_fn;
 use hyper::upgrade::{OnUpgrade, on as upgrade_on};
 use hyper_util::rt::TokioIo;
 use nmd_remote_core::protocol::is_valid_remote_device_id;
+use nmd_remote_core::transport_policy::WS_CLOSE_HOST_OFFLINE;
 use parking_lot::RwLock;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -49,7 +50,7 @@ use crate::state::{BindingCheckError, BindingStore, ControlSignal, RelayHub, Upg
 
 pub const MAX_RELAY_FRAME_BYTES: usize = 128 * 1024;
 pub const DEFAULT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
-pub const CLOSE_HOST_OFFLINE: u16 = 4404;
+pub const CLOSE_HOST_OFFLINE: u16 = WS_CLOSE_HOST_OFFLINE;
 
 type RespBody = Full<Bytes>;
 
@@ -569,7 +570,7 @@ fn handle_client_upgrade(
             if let Ok(mut ws) = upgrade_to_ws(on_upgrade).await {
                 let _ = ws
                     .close(Some(CloseFrame {
-                        code: CloseCode::from(CLOSE_HOST_OFFLINE),
+                        code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
                         reason: "host offline".into(),
                     }))
                     .await;
@@ -583,7 +584,7 @@ fn handle_client_upgrade(
             if let Ok(mut ws) = upgrade_to_ws(on_upgrade).await {
                 let _ = ws
                     .close(Some(CloseFrame {
-                        code: CloseCode::from(CLOSE_HOST_OFFLINE),
+                        code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
                         reason: "host offline".into(),
                     }))
                     .await;
@@ -632,7 +633,7 @@ fn handle_client_upgrade(
 
                     let _ = client_ws
                         .close(Some(CloseFrame {
-                            code: CloseCode::from(CLOSE_HOST_OFFLINE),
+                            code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
                             reason: "accept timeout".into(),
                         }))
                         .await;
@@ -646,7 +647,7 @@ fn handle_client_upgrade(
                         Err(_) => {
                             let _ = client_ws
                                 .close(Some(CloseFrame {
-                                    code: CloseCode::from(CLOSE_HOST_OFFLINE),
+                                    code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
                                     reason: "host unavailable".into(),
                                 }))
                                 .await;

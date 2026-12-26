@@ -28,7 +28,9 @@ use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::cache::DiskSnapshotCache;
-use crate::chat::{BackgroundTaskHandle, ChatSessionHandle, SubagentSessionHandle};
+use crate::chat::{
+    BackgroundTaskHandle, ChatSessionHandle, HostRefreshCallback, SubagentSessionHandle,
+};
 use crate::diagnostics::init_mobile_logging;
 use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
@@ -289,12 +291,7 @@ impl MobileCore {
         let host_ids: Vec<DeviceId> = self.state.lock().clients.keys().cloned().collect();
 
         for host_id in host_ids {
-            let effects = self
-                .state
-                .lock()
-                .catalog
-                .step(CatalogSyncInput::UserRefreshHost { host_id });
-            self.dispatch_effects(effects);
+            self.refresh_host_catalog(host_id);
         }
     }
 
@@ -492,6 +489,7 @@ impl MobileCore {
             is_hibernated,
             client,
             Arc::clone(&self.cache),
+            self.host_refresh_callback(),
             self.events_tx.subscribe(),
             observer,
         ))
@@ -687,6 +685,33 @@ impl MobileCore {
         self.dispatch_effects(effects);
     }
 
+    fn refresh_host_catalog(&self, host_id: DeviceId) {
+        refresh_host_catalog(
+            self.runtime.handle(),
+            &self.state,
+            &self.cache,
+            &self.observer,
+            host_id,
+        );
+    }
+
+    fn host_refresh_callback(&self) -> HostRefreshCallback {
+        let tokio = self.runtime.handle().clone();
+        let state = Arc::downgrade(&self.state);
+        let cache = Arc::downgrade(&self.cache);
+        let observer = Arc::downgrade(&self.observer);
+
+        Arc::new(move |host_id| {
+            let (Some(state), Some(cache), Some(observer)) =
+                (state.upgrade(), cache.upgrade(), observer.upgrade())
+            else {
+                return;
+            };
+
+            refresh_host_catalog(&tokio, &state, &cache, &observer, host_id);
+        })
+    }
+
     fn dispatch_effects(&self, effects: Vec<CatalogSyncEffect>) {
         dispatch_catalog_effects(
             self.runtime.handle(),
@@ -748,6 +773,20 @@ impl Drop for MobileCore {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn refresh_host_catalog(
+    tokio: &TokioHandle,
+    state: &Arc<Mutex<CoreState>>,
+    cache: &Arc<DiskSnapshotCache>,
+    observer: &Arc<dyn CoreObserver>,
+    host_id: DeviceId,
+) {
+    let effects = state
+        .lock()
+        .catalog
+        .step(CatalogSyncInput::UserRefreshHost { host_id });
+    dispatch_catalog_effects(tokio, state, cache, observer, effects);
 }
 
 fn process_client_event(
@@ -1096,5 +1135,70 @@ mod tests {
             decrypt_push_payload_json(sealed, key.to_vec(), "fedcba9876543210".to_string())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn host_refresh_callback_steps_catalog_and_noops_after_core_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use nmd_remote_core::protocol::RemoteConnectionPath;
+
+        struct CountingObserver {
+            hosts_changed: Arc<AtomicUsize>,
+        }
+
+        impl CoreObserver for CountingObserver {
+            fn hosts_changed(&self) {
+                self.hosts_changed.fetch_add(1, Ordering::SeqCst);
+            }
+
+            fn host_data_changed(&self, _host_id: String) {}
+
+            fn feed_changed(&self) {}
+        }
+
+        let dir = tempdir().unwrap();
+        let hosts_changed = Arc::new(AtomicUsize::new(0));
+
+        let core = MobileCore::new(
+            dir.path().to_string_lossy().into_owned(),
+            "Unit Test iPhone".to_string(),
+            "ios".to_string(),
+            "3.0.0".to_string(),
+            Box::new(CountingObserver {
+                hosts_changed: Arc::clone(&hosts_changed),
+            }),
+        )
+        .unwrap();
+
+        let host_id = DeviceId::from("0123456789abcdef");
+
+        {
+            let mut st = core.state.lock();
+            let _ = st.catalog.step(CatalogSyncInput::RegisterHost {
+                host_id: host_id.clone(),
+            });
+
+            let _ = st.catalog.step(CatalogSyncInput::ConnectionStateChanged {
+                host_id: host_id.clone(),
+                state: HostConnectionState::Online {
+                    path: RemoteConnectionPath::Lan,
+                },
+            });
+        }
+
+        let callback = core.host_refresh_callback();
+        let before_count = hosts_changed.load(Ordering::SeqCst);
+        callback(host_id.clone());
+
+        assert!(core.state.lock().catalog.is_host_syncing(&host_id));
+        assert!(hosts_changed.load(Ordering::SeqCst) > before_count);
+
+        core.shutdown();
+        drop(core);
+
+        let after_drop_count = hosts_changed.load(Ordering::SeqCst);
+        callback(host_id);
+        assert_eq!(hosts_changed.load(Ordering::SeqCst), after_drop_count);
     }
 }

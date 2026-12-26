@@ -77,6 +77,11 @@ impl RemoteRelayHint {
 
         out
     }
+
+    /// Returns owned unique non-empty relay URLs in preference order (primary first, then fallbacks).
+    pub fn candidate_urls(&self) -> Vec<String> {
+        self.all_urls().into_iter().map(str::to_string).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,6 +11,9 @@ use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatPatch, SubagentStreamEve
 use nmd_remote_core::protocol::{
     RemoteClientHello, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
 };
+use nmd_remote_core::transport_policy::{
+    HANDSHAKE_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_PAIRING_FAILED,
+};
 use nmd_remote_core::{NoiseHandshake, PrefaceType, derive_device_id, encode_public_key_b64};
 use nmd_storage::records::{RemoteDeviceHandshakeUpdate, StoredRemotePairedDevice};
 use tokio::sync::broadcast;
@@ -22,8 +25,7 @@ use super::config::sanitize_device_name;
 use super::rpc::RpcSessionState;
 use super::{ConnectedClient, RemoteHostService, now_ms};
 use crate::ws_channel::{
-    ChannelInbound, EncryptedChannel, HostSocket, WS_CLOSE_DEVICE_REVOKED,
-    spawn_host_encrypted_channel,
+    ChannelInbound, EncryptedChannel, HostSocket, spawn_host_encrypted_channel,
 };
 
 impl RemoteHostService {
@@ -55,7 +57,9 @@ impl RemoteHostService {
 
     pub(super) async fn handle_pairing_handshake(&self, mut sock: HostSocket, prologue: &[u8]) {
         let Some(psk) = self.inner.pairing.lock().current_psk() else {
-            let _ = sock.send_close(4401, "no active pairing").await;
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "no active pairing")
+                .await;
             return;
         };
 
@@ -68,7 +72,12 @@ impl RemoteHostService {
                 }
             };
 
-        let msg1 = match timeout(Duration::from_secs(10), sock.read_binary_msg(true)).await {
+        let msg1 = match timeout(
+            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
+            sock.read_binary_msg(true),
+        )
+        .await
+        {
             Ok(Ok(bytes)) => bytes,
             _ => return,
         };
@@ -77,7 +86,9 @@ impl RemoteHostService {
             Ok(raw) => raw,
             Err(_) => {
                 self.inner.pairing.lock().record_failure();
-                let _ = sock.send_close(4401, "pairing failed").await;
+                let _ = sock
+                    .send_close(WS_CLOSE_PAIRING_FAILED, "pairing failed")
+                    .await;
                 return;
             }
         };
@@ -152,7 +163,12 @@ impl RemoteHostService {
             Err(_) => return,
         };
 
-        let msg1 = match timeout(Duration::from_secs(10), sock.read_binary_msg(true)).await {
+        let msg1 = match timeout(
+            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
+            sock.read_binary_msg(true),
+        )
+        .await
+        {
             Ok(Ok(bytes)) => bytes,
             _ => return,
         };

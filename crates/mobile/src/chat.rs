@@ -44,6 +44,8 @@ const MOBILE_PAGE_CONFIG: SyncPageConfig = SyncPageConfig {
     older_page_size: OLDER_PAGE_SIZE,
 };
 
+pub(crate) type HostRefreshCallback = Arc<dyn Fn(DeviceId) + Send + Sync>;
+
 fn sync_err_from_transport(err: &RemoteTransportError) -> SyncRpcError {
     SyncRpcError {
         message: err.to_string(),
@@ -209,6 +211,7 @@ struct PendingCacheWrite {
 pub struct ChatSessionHandle {
     base: SessionBase,
     cache: Arc<DiskSnapshotCache>,
+    on_request_host_refresh: HostRefreshCallback,
     engine: Mutex<ChatSyncEngine>,
     dirty: Arc<AtomicBool>,
     dirty_notify: Arc<Notify>,
@@ -225,6 +228,7 @@ impl ChatSessionHandle {
         is_hibernated: bool,
         client: RemoteHostClient,
         cache: Arc<DiskSnapshotCache>,
+        on_request_host_refresh: HostRefreshCallback,
         events_rx: broadcast::Receiver<ClientHostEvent>,
         observer: Box<dyn StateObserver>,
     ) -> Arc<Self> {
@@ -244,6 +248,7 @@ impl ChatSessionHandle {
         let handle = Arc::new(Self {
             base,
             cache,
+            on_request_host_refresh,
             engine: Mutex::new(engine),
             dirty: Arc::new(AtomicBool::new(false)),
             dirty_notify: Arc::new(Notify::new()),
@@ -491,9 +496,11 @@ impl ChatSessionHandle {
             ChatSyncEffect::RetryConnection { .. } => {
                 self.base.client.retry_now();
             }
+            ChatSyncEffect::RequestHostRefresh { host_id } => {
+                (self.on_request_host_refresh)(host_id);
+            }
             ChatSyncEffect::ReadChatCache { .. }
             | ChatSyncEffect::SendRpc { .. }
-            | ChatSyncEffect::RequestHostRefresh { .. }
             | ChatSyncEffect::NotifyError { .. }
             | ChatSyncEffect::PromptSubmitAborted { .. } => {}
         }
@@ -1210,4 +1217,116 @@ pub fn compute_tool_diff_json(diff_json: String) -> Result<String, MobileError> 
             message: err.to_string(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_remote::{ClientIdentityMeta, ClientSecretStore, NetworkPreference, PairedHostStore};
+    use nmd_remote_core::DeviceKey;
+    use nmd_remote_core::protocol::{RemoteConnectionPath, RemoteDevicePlatform};
+    use nmd_remote_core::sync::ClientConnectionState;
+    use tempfile::tempdir;
+    use tokio::runtime::Builder as TokioBuilder;
+
+    use super::*;
+
+    struct NoopStateObserver;
+
+    impl StateObserver for NoopStateObserver {
+        fn changed(&self) {}
+    }
+
+    #[test]
+    fn wake_response_request_host_refresh_triggers_callback() {
+        let dir = tempdir().unwrap();
+
+        let runtime = TokioBuilder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let secrets =
+            ClientSecretStore::open_with_key(dir.path().to_path_buf(), [0x42u8; 32]).unwrap();
+        let store = Arc::new(PairedHostStore::open(secrets).unwrap());
+        let device_key = DeviceKey::generate().unwrap();
+        let host_id = DeviceId::from("0123456789abcdef");
+        let chat_id = ChatId::from("chat-hibernated");
+        let (events_tx, events_rx) = broadcast::channel(16);
+
+        let client = {
+            let _guard = runtime.enter();
+
+            RemoteHostClient::spawn(
+                host_id.clone(),
+                device_key,
+                ClientIdentityMeta {
+                    device_name: "Test iPhone".to_string(),
+                    platform: RemoteDevicePlatform::Ios,
+                    app_version: "3.0.0".to_string(),
+                },
+                store,
+                NetworkPreference::Auto,
+                events_tx,
+            )
+        };
+
+        let cache = Arc::new(DiskSnapshotCache::open(dir.path().join("cache")));
+        let refreshed_hosts: Arc<Mutex<Vec<DeviceId>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&refreshed_hosts);
+        let on_refresh: HostRefreshCallback = Arc::new(move |target| {
+            recorded.lock().push(target);
+        });
+
+        let session = ChatSessionHandle::open(
+            runtime.handle().clone(),
+            host_id.as_str().to_string(),
+            chat_id,
+            true,
+            client.clone(),
+            cache,
+            on_refresh,
+            events_rx,
+            Box::new(NoopStateObserver),
+        );
+
+        let wake_effects = {
+            let mut engine = session.engine.lock();
+
+            let _ = engine.step(ChatSyncInput::ConnectionStateChanged {
+                state: ClientConnectionState::Online {
+                    path: RemoteConnectionPath::Lan,
+                },
+            });
+
+            let wake_start = engine.step(ChatSyncInput::UserWake);
+
+            let req_id = wake_start
+                .into_iter()
+                .find_map(|eff| match eff {
+                    ChatSyncEffect::SendRpc { req_id, .. } => Some(req_id),
+                    _ => None,
+                })
+                .expect("UserWake should emit ChatLoad RPC");
+
+            engine.step(ChatSyncInput::WakeResponse {
+                req_id,
+                result: SyncRpcResult::ok(()),
+            })
+        };
+
+        assert!(wake_effects.iter().any(|eff| matches!(
+            eff,
+            ChatSyncEffect::RequestHostRefresh { host_id: target } if target == &host_id
+        )));
+
+        for effect in wake_effects {
+            session.apply_local_effect(effect);
+        }
+
+        assert_eq!(*refreshed_hosts.lock(), vec![host_id]);
+
+        session.detach();
+        client.shutdown();
+    }
 }

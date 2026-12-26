@@ -20,7 +20,13 @@ use nmd_remote_core::protocol::{
     RemoteHostHello, RemoteRelayHint, RemoteResponseResult,
 };
 use nmd_remote_core::sync::connection::{
-    ConnectionRetryPolicy, DialFailureKind, LAN_UPGRADE_INTERVAL_SECS, ordered_relay_urls,
+    ConnectionRetryPolicy, DialFailureKind, ordered_relay_urls,
+};
+use nmd_remote_core::transport_policy::{
+    DialErrorKind, EARLY_BINARY_BUFFER_CAP, LAN_DIAL_TIMEOUT_MS, LAN_HEAD_START_MS,
+    RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_STAGGER_DELAY_MS,
+    RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, WsCloseKind, allocate_monotonic_hello_ms,
+    classify_ws_close_code, dial_error_priority,
 };
 use nmd_remote_core::{DeviceKey, NoiseTransport, PairingUri};
 use parking_lot::Mutex;
@@ -42,17 +48,17 @@ use crate::error::RemoteTransportError;
 use crate::store::{PairedHostRecord, PairedHostStore};
 use crate::utils::to_ws_origin;
 use crate::ws_channel::{
-    ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx, WS_CLOSE_RELAY_QUOTA,
-    client_handshake, spawn_encrypted_channel,
+    ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx, client_handshake,
+    spawn_encrypted_channel,
 };
 
-const LAN_HEAD_START: Duration = Duration::from_millis(300);
-const RELAY_STAGGER_DELAY: Duration = Duration::from_millis(250);
-const LAN_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
-const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(12);
-const RELAY_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-const RPC_TIMEOUT: Duration = Duration::from_secs(20);
-const LAN_UPGRADE_INTERVAL: Duration = Duration::from_secs(LAN_UPGRADE_INTERVAL_SECS);
+const LAN_HEAD_START: Duration = Duration::from_millis(LAN_HEAD_START_MS);
+const RELAY_STAGGER_DELAY: Duration = Duration::from_millis(RELAY_STAGGER_DELAY_MS);
+const LAN_DIAL_TIMEOUT: Duration = Duration::from_millis(LAN_DIAL_TIMEOUT_MS);
+const RELAY_DIAL_TIMEOUT: Duration = Duration::from_millis(RELAY_DIAL_TIMEOUT_MS);
+const RELAY_OPEN_TIMEOUT: Duration = Duration::from_millis(RELAY_OPEN_TIMEOUT_MS);
+const RPC_TIMEOUT: Duration = Duration::from_millis(RPC_TIMEOUT_MS);
+const LAN_UPGRADE_INTERVAL: Duration = Duration::from_millis(RELAY_TO_LAN_UPGRADE_INTERVAL_MS);
 
 type RpcWaiter = oneshot::Sender<Result<Value, RemoteTransportError>>;
 
@@ -205,7 +211,7 @@ pub async fn pair_with_uri(
 ) -> Result<PairedHostRecord, RemoteTransportError> {
     let uri = PairingUri::parse(uri_str)?;
     let now = now_ms();
-    let hello_ms = now.max(1);
+    let hello_ms = allocate_monotonic_hello_ms(0, now);
 
     let target = DialTarget {
         host_id: &uri.host_id,
@@ -899,7 +905,7 @@ impl RemoteHostClient {
             if let Some(tx) = waiters.binaries.remove(&transfer_id) {
                 Some((tx, bytes))
             } else {
-                if waiters.early_binaries.len() < 16 {
+                if waiters.early_binaries.len() < EARLY_BINARY_BUFFER_CAP {
                     waiters.early_binaries.insert(transfer_id, bytes);
                 }
                 None
@@ -1257,7 +1263,7 @@ async fn dial_relay_and_handshake(
                             "relay closed before open frame"
                         );
 
-                        if code == WS_CLOSE_RELAY_QUOTA {
+                        if classify_ws_close_code(code) == WsCloseKind::RelayQuotaExceeded {
                             return Err(RemoteTransportError::RelayQuotaExceeded);
                         }
                     }
@@ -1307,15 +1313,18 @@ fn bump_watch(tx: &watch::Sender<u64>) {
     tx.send_modify(|n| *n = n.wrapping_add(1));
 }
 
-fn error_priority(err: &RemoteTransportError) -> u8 {
+fn transport_error_kind(err: &RemoteTransportError) -> DialErrorKind {
     match err {
-        RemoteTransportError::VersionMismatch { .. } => 7,
-        RemoteTransportError::DeviceRevoked => 6,
-        RemoteTransportError::ClosedAfterPreface => 5,
-        RemoteTransportError::HostOffline => 4,
-        RemoteTransportError::RelayQuotaExceeded => 3,
-        RemoteTransportError::HandshakeTimeout => 2,
-        _ => 1,
+        RemoteTransportError::VersionMismatch { .. } => DialErrorKind::VersionMismatch,
+        RemoteTransportError::DeviceRevoked => DialErrorKind::DeviceRevoked,
+        RemoteTransportError::ClosedAfterPreface => DialErrorKind::ClosedAfterPreface,
+        RemoteTransportError::HostOffline => DialErrorKind::HostOffline,
+        RemoteTransportError::RelayQuotaExceeded => DialErrorKind::RelayQuotaExceeded,
+        RemoteTransportError::Config(_) => DialErrorKind::Config,
+        RemoteTransportError::HandshakeTimeout | RemoteTransportError::RequestTimeout => {
+            DialErrorKind::Timeout
+        }
+        _ => DialErrorKind::Transport,
     }
 }
 
@@ -1324,7 +1333,12 @@ fn pick_higher_priority_error(
     candidate: RemoteTransportError,
 ) -> RemoteTransportError {
     match current {
-        Some(existing) if error_priority(&existing) >= error_priority(&candidate) => existing,
+        Some(existing)
+            if dial_error_priority(transport_error_kind(&existing))
+                >= dial_error_priority(transport_error_kind(&candidate)) =>
+        {
+            existing
+        }
         _ => candidate,
     }
 }

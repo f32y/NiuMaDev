@@ -1,5 +1,10 @@
 //! Noise-encrypted multiplexed WebSocket and WebTransport channel shared by host and client.
 
+pub use nmd_remote_core::transport_policy::{
+    WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_HOST_OFFLINE, WS_CLOSE_KEEPALIVE_TIMEOUT,
+    WS_CLOSE_PAIRING_FAILED, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH,
+};
+
 use std::sync::Arc;
 #[cfg(any(feature = "client", feature = "host"))]
 use std::time::{Duration, Instant};
@@ -10,6 +15,13 @@ use futures::StreamExt;
 use nmd_remote_core::protocol::RemoteControlMessage;
 #[cfg(feature = "client")]
 use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello};
+#[cfg(feature = "host")]
+use nmd_remote_core::transport_policy::MAX_WT_MESSAGE_BYTES;
+#[cfg(any(feature = "client", feature = "host"))]
+use nmd_remote_core::transport_policy::{
+    HANDSHAKE_TIMEOUT_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_PONG_TIMEOUT_MS,
+};
+use nmd_remote_core::transport_policy::{WsCloseKind, classify_ws_close_code};
 #[cfg(feature = "client")]
 use nmd_remote_core::{ClientHandshakeMachine, DeviceKey, HandshakeError};
 #[cfg(any(feature = "client", feature = "host"))]
@@ -37,26 +49,17 @@ use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
 use crate::lan_wt::IncomingWebTransportStream;
 
-pub const WS_CLOSE_VERSION_MISMATCH: u16 = 4400;
-pub const WS_CLOSE_DEVICE_REVOKED: u16 = 4403;
-pub const WS_CLOSE_HOST_OFFLINE: u16 = 4404;
-pub const WS_CLOSE_KEEPALIVE_TIMEOUT: u16 = 4408;
-pub const WS_CLOSE_RELAY_QUOTA: u16 = 4429;
+#[cfg(any(feature = "client", feature = "host"))]
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(HANDSHAKE_TIMEOUT_MS);
 
 #[cfg(any(feature = "client", feature = "host"))]
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const KEEPALIVE_IDLE: Duration = Duration::from_millis(KEEPALIVE_IDLE_MS);
 
 #[cfg(any(feature = "client", feature = "host"))]
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(25);
-
-#[cfg(any(feature = "client", feature = "host"))]
-const KEEPALIVE_PONG_TIMEOUT: Duration = Duration::from_secs(5);
+const KEEPALIVE_PONG_TIMEOUT: Duration = Duration::from_millis(KEEPALIVE_PONG_TIMEOUT_MS);
 
 #[cfg(any(feature = "client", feature = "host"))]
 const OUTBOUND_QUEUE_CAP: usize = 256;
-
-#[cfg(feature = "host")]
-const MAX_WT_MESSAGE_BYTES: usize = 65_535 + 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelCloseReason {
@@ -517,13 +520,15 @@ pub fn classify_close_frame(frame: Option<&CloseFrame>) -> ChannelCloseReason {
 
     let code: u16 = frame.code.into();
 
-    match code {
-        1000 | 1001 => ChannelCloseReason::Normal,
-        WS_CLOSE_DEVICE_REVOKED => ChannelCloseReason::DeviceRevoked,
-        WS_CLOSE_HOST_OFFLINE => ChannelCloseReason::HostOffline,
-        WS_CLOSE_RELAY_QUOTA => ChannelCloseReason::RelayQuotaExceeded,
-        WS_CLOSE_KEEPALIVE_TIMEOUT => ChannelCloseReason::KeepaliveTimeout,
-        _ => ChannelCloseReason::Transport(format!("ws close {code}: {}", frame.reason)),
+    match classify_ws_close_code(code) {
+        WsCloseKind::Normal => ChannelCloseReason::Normal,
+        WsCloseKind::DeviceRevoked => ChannelCloseReason::DeviceRevoked,
+        WsCloseKind::HostOffline => ChannelCloseReason::HostOffline,
+        WsCloseKind::RelayQuotaExceeded => ChannelCloseReason::RelayQuotaExceeded,
+        WsCloseKind::KeepaliveTimeout => ChannelCloseReason::KeepaliveTimeout,
+        WsCloseKind::VersionMismatch | WsCloseKind::PairingFailed | WsCloseKind::Transport => {
+            ChannelCloseReason::Transport(format!("ws close {code}: {}", frame.reason))
+        }
     }
 }
 
@@ -649,4 +654,45 @@ async fn recv_wt_event(wt: &mut IncomingWebTransportStream) -> RawChannelEvent {
     }
 
     RawChannelEvent::Binary(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close_frame(code: u16, reason: &str) -> CloseFrame {
+        CloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn classify_close_frame_delegates_to_transport_policy() {
+        assert_eq!(classify_close_frame(None), ChannelCloseReason::Normal);
+        assert_eq!(
+            classify_close_frame(Some(&close_frame(1000, "done"))),
+            ChannelCloseReason::Normal
+        );
+        assert_eq!(
+            classify_close_frame(Some(&close_frame(WS_CLOSE_DEVICE_REVOKED, "revoked"))),
+            ChannelCloseReason::DeviceRevoked
+        );
+        assert_eq!(
+            classify_close_frame(Some(&close_frame(WS_CLOSE_HOST_OFFLINE, "offline"))),
+            ChannelCloseReason::HostOffline
+        );
+        assert_eq!(
+            classify_close_frame(Some(&close_frame(WS_CLOSE_RELAY_QUOTA, "quota"))),
+            ChannelCloseReason::RelayQuotaExceeded
+        );
+        assert_eq!(
+            classify_close_frame(Some(&close_frame(WS_CLOSE_KEEPALIVE_TIMEOUT, "timeout"))),
+            ChannelCloseReason::KeepaliveTimeout
+        );
+        assert_eq!(
+            classify_close_frame(Some(&close_frame(WS_CLOSE_PAIRING_FAILED, "bad psk"))),
+            ChannelCloseReason::Transport("ws close 4401: bad psk".to_string())
+        );
+    }
 }

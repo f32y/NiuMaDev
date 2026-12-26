@@ -10,6 +10,9 @@ use gpui_tokio::run_blocking;
 use nmd_base::id::DeviceId;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_remote_core::protocol::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
+use nmd_remote_core::transport_policy::{
+    PairedHostEndpoints, allocate_monotonic_hello_ms, merge_host_hello_endpoints,
+};
 use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,10 @@ pub struct PairedHostRecord {
     pub platform: RemoteDevicePlatform,
     pub app_version: String,
     pub lan_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wt_cert_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wss_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RemoteRelayHint>,
     pub paired_at_ms: u64,
@@ -57,6 +64,8 @@ impl PairedHostRecord {
             platform: hello.platform,
             app_version: hello.app_version.clone(),
             lan_addresses: hello.lan_addresses.clone(),
+            lan_wt_cert_hashes: hello.lan_wt_cert_hashes.clone(),
+            lan_wss_urls: hello.lan_wss_urls.clone(),
             relay: hello.relay.clone(),
             paired_at_ms: now_ms,
             last_connected_at_ms: now_ms,
@@ -72,10 +81,17 @@ impl PairedHostRecord {
         self.app_version = hello.app_version.clone();
         self.last_connected_at_ms = connected_at_ms;
 
-        if !hello.lan_addresses.is_empty() || hello.relay.is_some() {
-            self.lan_addresses = hello.lan_addresses.clone();
-            self.relay = hello.relay.clone();
-        }
+        let existing = PairedHostEndpoints {
+            lan_addresses: self.lan_addresses.clone(),
+            lan_wt_cert_hashes: self.lan_wt_cert_hashes.clone(),
+            lan_wss_urls: self.lan_wss_urls.clone(),
+            relay: self.relay.clone(),
+        };
+        let merged = merge_host_hello_endpoints(&existing, hello);
+        self.lan_addresses = merged.lan_addresses;
+        self.lan_wt_cert_hashes = merged.lan_wt_cert_hashes;
+        self.lan_wss_urls = merged.lan_wss_urls;
+        self.relay = merged.relay;
     }
 }
 
@@ -310,9 +326,10 @@ impl PairedHostStore {
     ) -> Result<u64, RemoteTransportError> {
         self.mutate_and_persist(|hosts| {
             let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-                return (false, now_ms.max(1));
+                return (false, allocate_monotonic_hello_ms(0, now_ms));
             };
-            let next = now_ms.max(existing.last_sent_hello_ms.saturating_add(1));
+
+            let next = allocate_monotonic_hello_ms(existing.last_sent_hello_ms, now_ms);
             existing.last_sent_hello_ms = next;
             (true, next)
         })
@@ -414,4 +431,69 @@ fn load_or_create_file_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteT
     write_atomic(&key_path, &key)?;
 
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_remote_core::protocol::REMOTE_PROTOCOL_MAJOR;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn sample_hello(
+        lan_addresses: Vec<String>,
+        lan_wt_cert_hashes: Vec<String>,
+        lan_wss_urls: Vec<String>,
+        relay: Option<RemoteRelayHint>,
+    ) -> RemoteHostHello {
+        RemoteHostHello {
+            host_id: DeviceId::from("0123456789abcdef"),
+            host_name: "Desktop".to_string(),
+            platform: RemoteDevicePlatform::Macos,
+            app_version: "3.0.0".to_string(),
+            protocol_version: REMOTE_PROTOCOL_MAJOR,
+            lan_addresses,
+            lan_wt_cert_hashes,
+            lan_wss_urls,
+            relay,
+        }
+    }
+
+    #[test]
+    fn store_allocates_monotonic_hello_ms_and_merges_host_hello_endpoints() {
+        let dir = tempdir().unwrap();
+        let secrets =
+            ClientSecretStore::open_with_key(dir.path().to_path_buf(), [0x24u8; 32]).unwrap();
+        let store = PairedHostStore::open(secrets).unwrap();
+        let host_id = DeviceId::from("0123456789abcdef");
+
+        let relay = RemoteRelayHint {
+            url: "https://relay.example".to_string(),
+            access_key: "key".to_string(),
+            fallback_urls: vec!["https://fallback.example".to_string()],
+        };
+
+        let initial_hello = sample_hello(
+            vec!["192.168.1.5:47470".to_string()],
+            vec!["cert-hash-1".to_string()],
+            vec!["wss://lan.example/v3".to_string()],
+            Some(relay.clone()),
+        );
+        let record = PairedHostRecord::from_pairing(&[0x11u8; 32], &initial_hello, 100, 500);
+        store.upsert(record).unwrap();
+
+        assert_eq!(store.allocate_hello_ms(&host_id, 400).unwrap(), 501);
+        assert_eq!(store.allocate_hello_ms(&host_id, 501).unwrap(), 502);
+        assert_eq!(store.allocate_hello_ms(&host_id, 900).unwrap(), 900);
+
+        let empty_hello = sample_hello(Vec::new(), Vec::new(), Vec::new(), None);
+        let kept = store
+            .apply_host_hello(&host_id, &empty_hello, 1_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.lan_addresses, vec!["192.168.1.5:47470"]);
+        assert_eq!(kept.lan_wt_cert_hashes, vec!["cert-hash-1"]);
+        assert_eq!(kept.lan_wss_urls, vec!["wss://lan.example/v3"]);
+        assert_eq!(kept.relay, Some(relay));
+    }
 }

@@ -29,6 +29,12 @@ pub use crate::push::{
     MAX_SEALED_PUSH_B64_LEN, build_bounded_push_payload, derive_collapse_id, open_push_payload,
     seal_push_payload,
 };
+pub use crate::push_coordinator::{
+    HostPushRegistrationState, PUSH_MAX_AUTO_RETRIES, PUSH_RETRY_BASE_DELAY_MS,
+    PUSH_RETRY_MAX_DELAY_MS, PushRegistrationCoordinator, PushRegistrationPlan,
+    candidate_push_relay_urls, compute_push_registration_fingerprint, plan_push_registration,
+    push_retry_delay_ms,
+};
 pub use crate::render_payload::{
     ChatRenderPayload, DiffPayloadError, DiffResultPayload, SubagentRenderPayload,
     active_turn_for_replica, compute_diff_payload_json, group_replica_rows, normalize_view_slots,
@@ -41,6 +47,18 @@ pub use crate::replica::{
 pub use crate::session_codec::{
     ClientHandshakeMachine, DecodedTransportPacket, EncryptedFrameCodec, HandshakeError,
 };
+pub use crate::transport_policy::{
+    DialErrorKind, EARLY_BINARY_BUFFER_CAP, HANDSHAKE_TIMEOUT_MS, KEEPALIVE_IDLE_MS,
+    KEEPALIVE_PONG_TIMEOUT_MS, LAN_DIAL_TIMEOUT_MS, LAN_HEAD_START_MS, MAX_WT_MESSAGE_BYTES,
+    PairedHostEndpoints, RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_STAGGER_DELAY_MS,
+    RELAY_TICKET_PREFETCH_MS, RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, TransportConstants,
+    WAKEUP_PING_TIMEOUT_MS, WEB_DIAL_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_GOING_AWAY,
+    WS_CLOSE_HOST_OFFLINE, WS_CLOSE_KEEPALIVE_TIMEOUT, WS_CLOSE_NORMAL, WS_CLOSE_PAIRING_FAILED,
+    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH, WsCloseKind,
+    allocate_monotonic_hello_ms, classify_ws_close_code, classify_ws_close_to_retry_failure,
+    dial_error_priority, is_terminal_ws_close_code, merge_host_hello_endpoints,
+    pick_higher_priority_failure,
+};
 
 pub mod base32;
 pub mod error;
@@ -52,7 +70,9 @@ pub mod pairing;
 pub mod preface;
 pub mod protocol;
 pub mod push;
+pub mod push_coordinator;
 pub mod render_payload;
 pub mod replica;
 pub mod session_codec;
 pub mod sync;
+pub mod transport_policy;
