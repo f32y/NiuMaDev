@@ -16,14 +16,14 @@ use gpui::{
 use gpui::{Bounds, point};
 use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms};
 use nmd_chat_ui::ContextUsageRing;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::{ActiveLocale, UiLocale, tr};
 use nmd_protocol::chat::{
     ChatSessionStats, ContextComposition, ContextSegment, ContextUsage, ContextUsageScope,
     TokenUsageBreakdown,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, RenderCounter, ScrollArea, Theme, hover_popover_card,
-    wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, RenderCounter, ScrollArea, Theme, h_between, h_flex,
+    h_stack, hover_popover_card, v_stack, wrap_hover_popover,
 };
 
 const POPOVER_WIDTH_PX: f32 = 264.0;
@@ -35,14 +35,11 @@ const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(140);
 const WARN_THRESHOLD: f32 = 0.65;
 const DANGER_THRESHOLD: f32 = 0.85;
 
-/// Computes the maximum inner content height that still fits inside the current window viewport
-/// with `POPOVER_VIEWPORT_MARGIN_PX` top/bottom margin and the card's 1px top/bottom borders.
 fn popover_max_content_height(viewport_height: Pixels) -> Pixels {
-    let vertical_chrome = px(POPOVER_VIEWPORT_MARGIN_PX * 2.0 + POPOVER_BORDER_TOTAL_PX);
-    (viewport_height - vertical_chrome).max(px(POPOVER_MIN_HEIGHT_PX))
+    let chrome = px(POPOVER_VIEWPORT_MARGIN_PX * 2.0 + POPOVER_BORDER_TOTAL_PX);
+    (viewport_height - chrome).max(px(POPOVER_MIN_HEIGHT_PX))
 }
 
-/// Returns `true` when the trigger ring should be visible in the composer toolbar.
 pub(super) fn is_context_usage_visible(usage: Option<ContextUsage>) -> bool {
     usage.is_some_and(|u| u.used_tokens > 0 || u.window_tokens > 0)
 }
@@ -62,8 +59,6 @@ pub(super) struct TokenUsageRowModel {
     pub nested: bool,
 }
 
-/// Computes visual trigger fingerprint so updates while the popover is closed skip redraws
-/// when the 18px ring appearance has not changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TriggerVisualFingerprint {
     visible: bool,
@@ -72,15 +67,11 @@ struct TriggerVisualFingerprint {
 
 impl TriggerVisualFingerprint {
     fn from_usage(usage: Option<ContextUsage>) -> Self {
-        let visible = is_context_usage_visible(usage);
-        let ratio_per_mille = usage
-            .and_then(ContextUsage::used_ratio)
-            .map(|r| (r * 1000.0).round() as u16)
-            .unwrap_or(0);
-
         Self {
-            visible,
-            ratio_per_mille,
+            visible: is_context_usage_visible(usage),
+            ratio_per_mille: usage
+                .and_then(ContextUsage::used_ratio)
+                .map_or(0, |r| (r * 1000.0).round() as u16),
         }
     }
 }
@@ -97,18 +88,18 @@ pub(crate) struct ContextUsagePopover {
 
 impl ContextUsagePopover {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if is_context_usage_visible(this.usage) || this.popover.is_mounted() {
-                cx.notify();
-            }
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            // The ring trigger renders no localized text, so only redraw while the popover is mounted.
-            if this.popover.is_mounted() {
-                cx.notify();
-            }
-        });
+        let _subscriptions = vec![
+            cx.observe_global::<Theme>(|this, cx| {
+                if is_context_usage_visible(this.usage) || this.popover.is_mounted() {
+                    cx.notify();
+                }
+            }),
+            cx.observe_global::<UiLocale>(|this, cx| {
+                if this.popover.is_mounted() {
+                    cx.notify();
+                }
+            }),
+        ];
 
         Self {
             usage: None,
@@ -117,7 +108,7 @@ impl ContextUsagePopover {
             last_trigger_visual: TriggerVisualFingerprint::from_usage(None),
             popover: HoverPopoverController::new(HOVER_OPEN_DELAY, HOVER_CLOSE_DELAY),
             render_count: RenderCounter::new(),
-            _subscriptions: vec![theme_sub, locale_sub],
+            _subscriptions,
         }
     }
 
@@ -185,7 +176,6 @@ impl ContextUsagePopover {
     ) -> AnyElement {
         let theme = cx.theme();
         let ratio = usage.used_ratio();
-        let used_percent = usage.used_percent();
 
         let accent_tone = match ratio {
             Some(r) if r >= DANGER_THRESHOLD => theme.danger,
@@ -207,18 +197,12 @@ impl ContextUsagePopover {
             .to_string(),
         };
 
-        let header = div()
-            .flex()
-            .flex_col()
+        let header = v_stack(6.0)
             .flex_shrink_0()
-            .gap(px(6.0))
             .px(px(12.0))
             .py(px(10.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(8.0))
                     .child(
                         div()
@@ -227,7 +211,7 @@ impl ContextUsagePopover {
                             .text_color(theme.fg_muted)
                             .child(tr!(cx, "composer.context_panel_title")),
                     )
-                    .when_some(used_percent, |el, percent| {
+                    .when_some(usage.used_percent(), |el, percent| {
                         el.child(
                             div()
                                 .flex_shrink_0()
@@ -265,99 +249,112 @@ impl ContextUsagePopover {
                 )
             });
 
-        let segment_rows = self
-            .composition
-            .as_ref()
-            .map(|comp| build_context_segment_rows(comp, usage.max_tokens()))
-            .unwrap_or_default();
-
-        let current_rows = usage
-            .current
-            .filter(|breakdown| {
-                has_token_breakdown_categories(*breakdown) || usage.cumulative.is_some()
-            })
-            .map(|breakdown| build_token_usage_rows(breakdown, cx))
-            .unwrap_or_default();
-
-        let session_stats = self.session_stats.filter(|stats| stats.steps > 0);
-        let cumulative = usage.cumulative;
-        let max_content_height = popover_max_content_height(window.viewport_size().height);
         let mut content = ScrollArea::keyed("composer-context-usage-popover-body")
             .debug_selector(|| "composer-context-usage-popover-body".to_string())
-            .max_h(max_content_height)
+            .max_h(popover_max_content_height(window.viewport_size().height))
             .child(header);
 
-        if !segment_rows.is_empty() {
-            content = content.child(render_section(
-                tr!(cx, "composer.context_composition_heading"),
-                segment_rows
-                    .into_iter()
-                    .map(|row| render_segment_row(row, theme))
-                    .collect(),
-                theme,
-                "composer-context-usage-section-composition",
-            ));
-        }
+        let segment_rows: Vec<_> = self
+            .composition
+            .as_ref()
+            .map(|c| build_context_segment_rows(c, usage.max_tokens()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                let color = if row.deferred {
+                    theme.fg_muted
+                } else {
+                    theme.fg_primary
+                };
 
-        if !current_rows.is_empty() {
-            content = content.child(render_section(
+                let trailing = h_stack(6.0)
+                    .child(
+                        div()
+                            .text_color(theme.fg_muted)
+                            .child(format!("{}%", row.percent)),
+                    )
+                    .child(
+                        div()
+                            .text_color(color)
+                            .child(format_compact_tokens(row.tokens)),
+                    )
+                    .into_any_element();
+
+                render_kv_row(row.label, color, false, trailing, theme)
+            })
+            .collect();
+
+        content = push_section(
+            content,
+            tr!(cx, "composer.context_composition_heading"),
+            segment_rows,
+            theme,
+            "composer-context-usage-section-composition",
+        );
+
+        if let Some(current) = usage
+            .current
+            .filter(|b| has_token_breakdown_categories(*b) || usage.cumulative.is_some())
+        {
+            content = push_token_section(
+                content,
                 tr!(cx, "composer.context_current_heading"),
-                current_rows
-                    .into_iter()
-                    .map(|row| render_token_usage_row(row, theme))
-                    .collect(),
-                theme,
+                current,
                 "composer-context-usage-section-current",
-            ));
+                cx,
+            );
         }
 
-        if let Some(stats) = session_stats {
-            let stat_rows = [
+        if let Some(stats) = self.session_stats.filter(|s| s.steps > 0) {
+            let rows = [
+                ("composer.context_session_turns", stats.turns.to_string()),
+                ("composer.context_session_steps", stats.steps.to_string()),
                 (
-                    tr!(cx, "composer.context_session_turns"),
-                    stats.turns.to_string(),
-                ),
-                (
-                    tr!(cx, "composer.context_session_steps"),
-                    stats.steps.to_string(),
-                ),
-                (
-                    tr!(cx, "composer.context_session_model_time"),
+                    "composer.context_session_model_time",
                     format_session_wall_time(stats.model_ms),
                 ),
                 (
-                    tr!(cx, "composer.context_session_tool_time"),
+                    "composer.context_session_tool_time",
                     format_session_wall_time(stats.tool_ms),
                 ),
-            ];
+            ]
+            .into_iter()
+            .map(|(key, val)| {
+                render_kv_row(
+                    cx.t(key),
+                    theme.fg_muted,
+                    false,
+                    div()
+                        .text_color(theme.fg_primary)
+                        .child(val)
+                        .into_any_element(),
+                    theme,
+                )
+            })
+            .collect();
 
-            content = content.child(render_section(
+            content = push_section(
+                content,
                 tr!(cx, "composer.context_session_heading"),
-                stat_rows
-                    .into_iter()
-                    .map(|(label, value)| render_stat_row(label, value, theme))
-                    .collect(),
+                rows,
                 theme,
                 "composer-context-usage-section-session",
-            ));
+            );
         }
 
-        if let Some(cumulative) = cumulative {
+        if let Some(cumulative) = usage.cumulative {
             let heading = match cumulative.scope {
                 ContextUsageScope::Thread => tr!(cx, "composer.context_thread_total"),
                 ContextUsageScope::LastTurn => tr!(cx, "composer.context_last_turn"),
             };
 
-            let rows = build_token_usage_rows(cumulative.breakdown, cx);
-
-            content = content.child(render_section(
+            content = push_token_section(
+                content,
                 heading,
-                rows.into_iter()
-                    .map(|row| render_token_usage_row(row, theme))
-                    .collect(),
-                theme,
+                cumulative.breakdown,
                 "composer-context-usage-section-cumulative",
-            ));
+                cx,
+            );
         }
 
         hover_popover_card(
@@ -365,7 +362,7 @@ impl ContextUsagePopover {
             theme,
             px(POPOVER_WIDTH_PX),
         )
-        .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             this.popover
                 .on_popover_hover(*hovered, |v| &mut v.popover, cx);
         }))
@@ -385,23 +382,20 @@ impl Render for ContextUsagePopover {
         let ratio = usage.used_ratio().unwrap_or(0.0);
         let hover_surface = cx.theme().bg_control_hover;
 
-        let trigger = div()
+        let trigger = h_flex()
             .id("composer-context-usage")
             .debug_selector(|| "composer-context-usage".to_string())
             .relative()
-            .flex()
-            .items_center()
             .justify_center()
             .size(px(24.0))
             .rounded(px(6.0))
             .bg(Hsla::transparent_black())
-            .hover(move |style| style.bg(hover_surface))
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if *hovered && !this.is_visible() {
-                    return;
+            .hover(move |s| s.bg(hover_surface))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !(*hovered && !this.is_visible()) {
+                    this.popover
+                        .on_trigger_hover(*hovered, |v| &mut v.popover, cx);
                 }
-                this.popover
-                    .on_trigger_hover(*hovered, |v| &mut v.popover, cx);
             }))
             .child(self.popover.bounds_probe())
             .child(ContextUsageRing::new(ratio).size(18.0));
@@ -416,12 +410,12 @@ impl Render for ContextUsagePopover {
     }
 }
 
-pub(super) fn has_token_breakdown_categories(breakdown: TokenUsageBreakdown) -> bool {
-    breakdown.input_tokens.is_some()
-        || breakdown.cache_read_input_tokens.is_some()
-        || breakdown.cache_write_input_tokens.is_some()
-        || breakdown.output_tokens.is_some()
-        || breakdown.reasoning_output_tokens.is_some()
+pub(super) fn has_token_breakdown_categories(b: TokenUsageBreakdown) -> bool {
+    b.input_tokens.is_some()
+        || b.cache_read_input_tokens.is_some()
+        || b.cache_write_input_tokens.is_some()
+        || b.output_tokens.is_some()
+        || b.reasoning_output_tokens.is_some()
 }
 
 pub(super) fn build_context_segment_rows(
@@ -430,23 +424,23 @@ pub(super) fn build_context_segment_rows(
 ) -> Vec<ContextSegmentRowModel> {
     let denominator = composition
         .max_tokens
-        .filter(|&max| max > 0)
-        .or_else(|| fallback_max_tokens.filter(|&max| max > 0))
+        .filter(|&m| m > 0)
+        .or_else(|| fallback_max_tokens.filter(|&m| m > 0))
         .unwrap_or_else(|| composition.segments.iter().map(|s| s.tokens).sum());
 
-    let mut rows: Vec<ContextSegmentRowModel> = composition
+    let mut rows: Vec<_> = composition
         .segments
         .iter()
-        .filter(|segment| segment.tokens > 0)
-        .map(|segment: &ContextSegment| ContextSegmentRowModel {
-            label: segment.label.clone(),
-            tokens: segment.tokens,
+        .filter(|s| s.tokens > 0)
+        .map(|s: &ContextSegment| ContextSegmentRowModel {
+            label: s.label.clone(),
+            tokens: s.tokens,
             percent: if denominator == 0 {
                 0
             } else {
-                (segment.tokens as f64 * 100.0 / denominator as f64).round() as u32
+                (s.tokens as f64 * 100.0 / denominator as f64).round() as u32
             },
-            deferred: segment.deferred,
+            deferred: s.deferred,
         })
         .collect();
     rows.sort_by_key(|row| Reverse(row.tokens));
@@ -464,44 +458,32 @@ pub(super) fn build_token_usage_rows(
         nested: false,
     }];
 
-    if let Some(tokens) = usage.input_tokens {
-        rows.push(TokenUsageRowModel {
-            label: tr!(cx, "composer.context_input"),
-            tokens,
-            nested: false,
-        });
-    }
-
-    if let Some(tokens) = usage.cache_read_input_tokens {
-        rows.push(TokenUsageRowModel {
-            label: tr!(cx, "composer.context_cache_read"),
-            tokens,
-            nested: true,
-        });
-    }
-
-    if let Some(tokens) = usage.cache_write_input_tokens {
-        rows.push(TokenUsageRowModel {
-            label: tr!(cx, "composer.context_cache_write"),
-            tokens,
-            nested: true,
-        });
-    }
-
-    if let Some(tokens) = usage.output_tokens {
-        rows.push(TokenUsageRowModel {
-            label: tr!(cx, "composer.context_output"),
-            tokens,
-            nested: false,
-        });
-    }
-
-    if let Some(tokens) = usage.reasoning_output_tokens {
-        rows.push(TokenUsageRowModel {
-            label: tr!(cx, "composer.context_reasoning"),
-            tokens,
-            nested: true,
-        });
+    for (tokens, key, nested) in [
+        (usage.input_tokens, "composer.context_input", false),
+        (
+            usage.cache_read_input_tokens,
+            "composer.context_cache_read",
+            true,
+        ),
+        (
+            usage.cache_write_input_tokens,
+            "composer.context_cache_write",
+            true,
+        ),
+        (usage.output_tokens, "composer.context_output", false),
+        (
+            usage.reasoning_output_tokens,
+            "composer.context_reasoning",
+            true,
+        ),
+    ] {
+        if let Some(tokens) = tokens {
+            rows.push(TokenUsageRowModel {
+                label: cx.t(key),
+                tokens,
+                nested,
+            });
+        }
     }
 
     rows
@@ -515,70 +497,74 @@ pub(super) fn format_session_wall_time(millis: u64) -> String {
     }
 }
 
-fn render_section(
+fn push_token_section(
+    content: ScrollArea,
+    heading: SharedString,
+    breakdown: TokenUsageBreakdown,
+    debug_name: &'static str,
+    cx: &App,
+) -> ScrollArea {
+    let theme = cx.theme();
+    let rows = build_token_usage_rows(breakdown, cx)
+        .into_iter()
+        .map(|row| render_token_usage_row(row, theme))
+        .collect();
+    push_section(content, heading, rows, theme, debug_name)
+}
+
+fn push_section(
+    content: ScrollArea,
     heading: SharedString,
     rows: Vec<AnyElement>,
     theme: &Theme,
     debug_name: &'static str,
-) -> AnyElement {
-    div()
-        .debug_selector(move || debug_name.to_string())
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .gap(px(4.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .border_t_1()
-        .border_color(theme.border_subtle)
-        .child(
-            div()
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_muted)
-                .child(heading),
-        )
-        .children(rows)
-        .into_any_element()
+) -> ScrollArea {
+    if rows.is_empty() {
+        return content;
+    }
+
+    content.child(
+        v_stack(4.0)
+            .debug_selector(move || debug_name.to_string())
+            .flex_shrink_0()
+            .px(px(12.0))
+            .py(px(8.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_muted)
+                    .child(heading),
+            )
+            .children(rows),
+    )
 }
 
-fn render_segment_row(row: ContextSegmentRowModel, theme: &Theme) -> AnyElement {
-    let label_color = if row.deferred {
-        theme.fg_muted
-    } else {
-        theme.fg_primary
-    };
-
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
+fn render_kv_row(
+    label: impl Into<SharedString>,
+    label_color: Hsla,
+    indented: bool,
+    trailing: AnyElement,
+    theme: &Theme,
+) -> AnyElement {
+    h_between()
         .gap(px(8.0))
         .text_size(px(11.0))
+        .when(indented, |el| el.pl(px(10.0)))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(label_color)
-                .child(row.label),
+                .child(label.into()),
         )
         .child(
             div()
-                .flex()
-                .items_center()
                 .flex_shrink_0()
-                .gap(px(6.0))
                 .font_family(theme.mono_font_family.clone())
-                .child(
-                    div()
-                        .text_color(theme.fg_muted)
-                        .child(format!("{}%", row.percent)),
-                )
-                .child(
-                    div()
-                        .text_color(label_color)
-                        .child(format_compact_tokens(row.tokens)),
-                ),
+                .child(trailing),
         )
         .into_any_element()
 }
@@ -590,98 +576,71 @@ fn render_token_usage_row(row: TokenUsageRowModel, theme: &Theme) -> AnyElement 
         theme.fg_primary
     };
 
-    let mut el = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .text_size(px(11.0));
+    let trailing = div()
+        .text_color(color)
+        .child(format_compact_tokens(row.tokens))
+        .into_any_element();
 
-    if row.nested {
-        el = el.pl(px(10.0));
-    }
-
-    el.child(
-        div()
-            .min_w_0()
-            .truncate()
-            .text_color(color)
-            .child(row.label),
-    )
-    .child(
-        div()
-            .flex_shrink_0()
-            .font_family(theme.mono_font_family.clone())
-            .text_color(color)
-            .child(format_compact_tokens(row.tokens)),
-    )
-    .into_any_element()
-}
-
-fn render_stat_row(label: SharedString, value: String, theme: &Theme) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .text_size(px(11.0))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.fg_muted)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.fg_primary)
-                .child(value),
-        )
-        .into_any_element()
+    render_kv_row(row.label, color, row.nested, trailing, theme)
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext, size};
+    use nmd_protocol::chat::ScopedTokenUsage;
 
     use super::*;
+    use crate::views::test_support::init_test_app;
+
+    fn seg(label: &str, tokens: u64, deferred: bool) -> ContextSegment {
+        ContextSegment {
+            label: label.to_string(),
+            tokens,
+            color: None,
+            deferred,
+        }
+    }
+
+    fn breakdown(
+        total: u64,
+        input: u64,
+        cache_read: u64,
+        cache_write: u64,
+        output: u64,
+        reasoning: u64,
+    ) -> TokenUsageBreakdown {
+        TokenUsageBreakdown {
+            total_tokens: total,
+            input_tokens: Some(input),
+            cache_read_input_tokens: Some(cache_read),
+            cache_write_input_tokens: Some(cache_write),
+            output_tokens: Some(output),
+            reasoning_output_tokens: Some(reasoning),
+        }
+    }
+
+    fn make_comp(segments: Vec<ContextSegment>, used: u64, max: u64) -> ContextComposition {
+        ContextComposition {
+            segments,
+            used_tokens: used,
+            max_tokens: Some(max),
+            raw_max_tokens: None,
+            auto_compact_threshold: None,
+        }
+    }
 
     #[test]
     fn segment_rows_sort_descending_drop_zeros_and_compute_percentages() {
-        let comp = ContextComposition {
-            segments: vec![
-                ContextSegment {
-                    label: "Messages".to_string(),
-                    tokens: 20_000,
-                    color: None,
-                    deferred: false,
-                },
-                ContextSegment {
-                    label: "Empty".to_string(),
-                    tokens: 0,
-                    color: None,
-                    deferred: false,
-                },
-                ContextSegment {
-                    label: "System prompt".to_string(),
-                    tokens: 50_000,
-                    color: None,
-                    deferred: false,
-                },
-                ContextSegment {
-                    label: "MCP tools (deferred)".to_string(),
-                    tokens: 10_000,
-                    color: None,
-                    deferred: true,
-                },
+        let comp = make_comp(
+            vec![
+                seg("Messages", 20_000, false),
+                seg("Empty", 0, false),
+                seg("System prompt", 50_000, false),
+                seg("MCP tools (deferred)", 10_000, true),
             ],
-            used_tokens: 80_000,
-            max_tokens: Some(200_000),
-            raw_max_tokens: None,
-            auto_compact_threshold: None,
-        };
+            80_000,
+            200_000,
+        );
         let rows = build_context_segment_rows(&comp, None);
 
         assert_eq!(rows.len(), 3);
@@ -712,14 +671,9 @@ mod tests {
 
     #[gpui::test]
     fn popover_clamps_to_compact_viewport_without_overflowing_window(cx: &mut TestAppContext) {
-        use gpui::{VisualTestContext, size};
-        use nmd_protocol::chat::ScopedTokenUsage;
-
-        use crate::views::test_support::init_test_app;
-
         init_test_app(cx);
         let viewport_height = 420.0;
-        let window = cx.open_window(size(px(600.0), px(viewport_height)), |_window, cx| {
+        let window = cx.open_window(size(px(600.0), px(viewport_height)), |_, cx| {
             ContextUsagePopover::new(cx)
         });
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
@@ -728,59 +682,23 @@ mod tests {
         let usage = ContextUsage {
             used_tokens: 150_000,
             window_tokens: 200_000,
-            current: Some(TokenUsageBreakdown {
-                total_tokens: 150_000,
-                input_tokens: Some(140_000),
-                cache_read_input_tokens: Some(110_000),
-                cache_write_input_tokens: Some(10_000),
-                output_tokens: Some(10_000),
-                reasoning_output_tokens: Some(2_000),
-            }),
+            current: Some(breakdown(150_000, 140_000, 110_000, 10_000, 10_000, 2_000)),
             cumulative: Some(ScopedTokenUsage {
                 scope: ContextUsageScope::Thread,
-                breakdown: TokenUsageBreakdown {
-                    total_tokens: 450_000,
-                    input_tokens: Some(410_000),
-                    cache_read_input_tokens: Some(320_000),
-                    cache_write_input_tokens: Some(40_000),
-                    output_tokens: Some(40_000),
-                    reasoning_output_tokens: Some(8_000),
-                },
+                breakdown: breakdown(450_000, 410_000, 320_000, 40_000, 40_000, 8_000),
             }),
         };
 
-        let composition = ContextComposition {
-            segments: vec![
-                ContextSegment {
-                    label: "System prompt".to_string(),
-                    tokens: 25_000,
-                    color: None,
-                    deferred: false,
-                },
-                ContextSegment {
-                    label: "System tools".to_string(),
-                    tokens: 15_000,
-                    color: None,
-                    deferred: false,
-                },
-                ContextSegment {
-                    label: "MCP tools".to_string(),
-                    tokens: 10_000,
-                    color: None,
-                    deferred: false,
-                },
-                ContextSegment {
-                    label: "Messages".to_string(),
-                    tokens: 100_000,
-                    color: None,
-                    deferred: false,
-                },
+        let composition = make_comp(
+            vec![
+                seg("System prompt", 25_000, false),
+                seg("System tools", 15_000, false),
+                seg("MCP tools", 10_000, false),
+                seg("Messages", 100_000, false),
             ],
-            used_tokens: 150_000,
-            max_tokens: Some(200_000),
-            raw_max_tokens: None,
-            auto_compact_threshold: None,
-        };
+            150_000,
+            200_000,
+        );
 
         let stats = ChatSessionStats {
             turns: 4,

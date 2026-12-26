@@ -27,8 +27,25 @@ use nmd_storage::records::{ChatListFilter, ChatRecord, WorkspaceConfig};
 use tokio::sync::watch;
 use tracing::warn;
 
-use super::session_startup::start_or_reconnect_chat;
 use super::{AppRuntime, call_tokio};
+
+macro_rules! bot_rpc {
+    ($(
+        $pub_fn:ident($($arg:ident: $arg_ty:ty),*) -> $ret:ty => $service_fn:ident, $label:literal;
+    )*) => {
+        $(
+            pub fn $pub_fn(
+                &self,
+                $($arg: $arg_ty,)*
+                cx: &App,
+            ) -> impl Future<Output = Result<$ret>> + 'static + use<> {
+                self.call_bot_service(cx, $label, move |service| async move {
+                    service.$service_fn($($arg),*).await
+                })
+            }
+        )*
+    };
+}
 
 impl AppRuntime {
     /// Computes the Bot Home directory path purely in memory without touching the filesystem.
@@ -36,46 +53,41 @@ impl AppRuntime {
         is_valid_bot_slug(slug).then(|| self.inner.bots_root.join(slug))
     }
 
-    pub fn bot_service(&self) -> Option<BotRuntimeService> {
+    fn bot_service(&self) -> Option<BotRuntimeService> {
         self.inner.bot_service.lock().clone()
     }
 
-    pub fn automation_scheduler(&self) -> Option<AutomationSchedulerService> {
+    fn automation_scheduler(&self) -> Option<AutomationSchedulerService> {
         self.inner.automation_scheduler.lock().clone()
     }
 
     pub fn bot_catalog_snapshot(&self) -> Arc<BotCatalogSnapshot> {
         self.bot_service()
-            .map(|service| service.catalog_snapshot())
-            .unwrap_or_else(|| Arc::new(BotCatalogSnapshot::default()))
+            .map_or_else(Default::default, |s| s.catalog_snapshot())
     }
 
     pub fn bot_items_snapshot(&self) -> Arc<BotItemsSnapshot> {
         self.bot_service()
-            .map(|service| service.items_snapshot())
-            .unwrap_or_else(|| Arc::new(BotItemsSnapshot::default()))
+            .map_or_else(Default::default, |s| s.items_snapshot())
     }
 
     pub fn bot_automations_snapshot(&self) -> Arc<BotAutomationsSnapshot> {
         self.bot_service()
-            .map(|service| service.automations_snapshot())
-            .unwrap_or_else(|| Arc::new(BotAutomationsSnapshot::default()))
+            .map_or_else(Default::default, |s| s.automations_snapshot())
     }
 
     pub fn subscribe_bot_catalog(&self) -> Option<watch::Receiver<Arc<BotCatalogSnapshot>>> {
-        self.bot_service()
-            .map(|service| service.subscribe_catalog())
+        self.bot_service().map(|s| s.subscribe_catalog())
     }
 
     pub fn subscribe_bot_items(&self) -> Option<watch::Receiver<Arc<BotItemsSnapshot>>> {
-        self.bot_service().map(|service| service.subscribe_items())
+        self.bot_service().map(|s| s.subscribe_items())
     }
 
     pub fn subscribe_bot_automations(
         &self,
     ) -> Option<watch::Receiver<Arc<BotAutomationsSnapshot>>> {
-        self.bot_service()
-            .map(|service| service.subscribe_automations())
+        self.bot_service().map(|s| s.subscribe_automations())
     }
 
     fn call_bot_service<T, E, F, Fut>(
@@ -86,12 +98,11 @@ impl AppRuntime {
     ) -> impl Future<Output = Result<T>> + 'static + use<T, E, F, Fut>
     where
         T: Send + 'static,
-        E: Into<anyhow::Error> + 'static,
+        E: Into<anyhow::Error> + Send + 'static,
         F: FnOnce(BotRuntimeService) -> Fut + Send + 'static,
         Fut: Future<Output = result::Result<T, E>> + Send + 'static,
     {
         let service = self.bot_service();
-
         call_tokio(cx, join_err_label, async move {
             let service = service.context("Bot runtime is still starting")?;
             op(service).await.map_err(Into::into)
@@ -102,45 +113,39 @@ impl AppRuntime {
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<WorkspaceConfig>>> + 'static + use<> {
-        let db = self.inner.db.clone();
-        call_tokio(cx, "list bot home workspaces task failed", async move {
-            let _ = db.flush().await;
-            Ok(db.read(|db| db.list_bot_home_workspaces()).await?)
-        })
+        self.call_runtime(
+            cx,
+            true,
+            "list bot home workspaces task failed",
+            |rt| async move { rt.db().read(|db| db.list_bot_home_workspaces()).await },
+        )
     }
 
     pub fn list_bot_chats(
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<Vec<ChatRecord>>> + 'static + use<> {
-        let db = self.inner.db.clone();
+        self.call_runtime(cx, true, "list bot chats task failed", |rt| async move {
+            rt.db()
+                .read(|db| {
+                    let mut chats = Vec::new();
 
-        call_tokio(cx, "list bot chats task failed", async move {
-            let _ = db.flush().await;
-
-            let bot_workspaces = db.read(|db| db.list_bot_home_workspaces()).await?;
-            let mut chats = Vec::new();
-
-            for workspace in bot_workspaces {
-                let ws_id = workspace.id.clone();
-
-                let mut ws_chats = db
-                    .read(move |db| {
-                        db.list_chats(&ChatListFilter {
-                            workspace_id: Some(ws_id),
+                    for workspace in db.list_bot_home_workspaces()? {
+                        let mut ws_chats = db.list_chats(&ChatListFilter {
+                            workspace_id: Some(workspace.id),
                             include_archived: false,
                             include_bot_homes: true,
                             chat_type: Some(ChatType::Main),
                             parent_chat_id: None,
-                        })
-                    })
-                    .await?;
-                chats.append(&mut ws_chats);
-            }
+                        })?;
+                        chats.append(&mut ws_chats);
+                    }
 
-            chats.sort_by_key(|chat| Reverse(chat.updated_at_ms));
+                    chats.sort_by_key(|chat| Reverse(chat.updated_at_ms));
 
-            Ok(chats)
+                    Ok(chats)
+                })
+                .await
         })
     }
 
@@ -163,28 +168,6 @@ impl AppRuntime {
         })
     }
 
-    pub fn update_bot(
-        &self,
-        bot_id: BotId,
-        patch: BotRecordPatch,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotSummary>> + 'static + use<> {
-        self.call_bot_service(cx, "update bot task failed", move |service| async move {
-            service.update_bot(bot_id, patch).await
-        })
-    }
-
-    pub fn delete_bot(
-        &self,
-        bot_id: BotId,
-        remove_home_dir: bool,
-        cx: &App,
-    ) -> impl Future<Output = Result<Vec<ChatId>>> + 'static + use<> {
-        self.call_bot_service(cx, "delete bot task failed", move |service| async move {
-            service.delete_bot(bot_id, remove_home_dir).await
-        })
-    }
-
     /// Creates and persists a new main conversation inside a Bot's Home workspace, updating
     /// `bot.home_chat_id` when `set_as_home_chat` is requested.
     pub fn create_bot_chat(
@@ -201,9 +184,13 @@ impl AppRuntime {
 
         call_tokio(cx, "create bot chat task failed", async move {
             let home_dir = resolve_bot_home_dir(&bots_root, &bot.slug)?;
-            let cwd = home_dir.to_string_lossy().into_owned();
-            let mut record =
-                new_local_chat_record(&bot.workspace_id, &provider, cwd, title.as_deref());
+
+            let mut record = new_local_chat_record(
+                &bot.workspace_id,
+                &provider,
+                home_dir.to_string_lossy().into_owned(),
+                title.as_deref(),
+            );
             record.last_model_id = bot.model_override.clone();
             record.last_thought_level = bot.thought_level_override.clone();
             record.last_mode_id = bot.permission_mode.clone();
@@ -222,7 +209,7 @@ impl AppRuntime {
             if set_as_home_chat && let Some(service) = service {
                 let _ = service
                     .update_bot(
-                        bot.id.clone(),
+                        bot.id,
                         BotRecordPatch {
                             home_chat_id: FieldPatch::Set(record.chat_id.clone()),
                             ..BotRecordPatch::default()
@@ -235,104 +222,6 @@ impl AppRuntime {
         })
     }
 
-    pub fn read_bot_home_files(
-        &self,
-        bot_id: BotId,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotHomeFiles>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "read bot home files task failed",
-            move |service| async move { service.read_home_files(bot_id).await },
-        )
-    }
-
-    pub fn save_bot_soul(
-        &self,
-        bot_id: BotId,
-        content: String,
-        cx: &App,
-    ) -> impl Future<Output = Result<()>> + 'static + use<> {
-        self.call_bot_service(cx, "save bot soul task failed", move |service| async move {
-            service.save_soul(bot_id, content).await
-        })
-    }
-
-    pub fn save_bot_owner_memory(
-        &self,
-        bot_id: BotId,
-        content: String,
-        cx: &App,
-    ) -> impl Future<Output = Result<Option<BotMemoryHistoryEntry>>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "save bot memory task failed",
-            move |service| async move { service.save_owner_memory(bot_id, content).await },
-        )
-    }
-
-    pub fn undo_bot_memory_history(
-        &self,
-        bot_id: BotId,
-        history_id: i64,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotMemoryHistoryEntry>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "undo bot memory task failed",
-            move |service| async move { service.undo_memory_history(bot_id, history_id).await },
-        )
-    }
-
-    pub fn list_bot_memory_history(
-        &self,
-        bot_id: BotId,
-        limit: usize,
-        cx: &App,
-    ) -> impl Future<Output = Result<Vec<BotMemoryHistoryEntry>>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "list bot memory history task failed",
-            move |service| async move { service.list_memory_history(bot_id, limit).await },
-        )
-    }
-
-    pub fn create_bot_item(
-        &self,
-        request: CreateBotItemRequest,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotItemRecord>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "create bot item task failed",
-            move |service| async move { service.create_item(request).await },
-        )
-    }
-
-    pub fn update_bot_item(
-        &self,
-        request: UpdateBotItemRequest,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotItemRecord>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "update bot item task failed",
-            move |service| async move { service.update_item(request).await },
-        )
-    }
-
-    pub fn get_bot_item_detail(
-        &self,
-        item_ref: BotItemRef,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotItemDetail>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "get bot item detail task failed",
-            move |service| async move { service.get_item_detail(item_ref).await },
-        )
-    }
-
     /// Submits an owner answer to a `NeedsYou` Bot work item. If the origin chat is dormant,
     /// attempts to reconnect and deliver the wake-up prompt off the UI thread.
     pub fn answer_bot_item(
@@ -343,7 +232,6 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<AnswerBotItemResult>> + 'static + use<> {
         let bridge = self.clone();
-        let inner = Arc::clone(&self.inner);
 
         self.call_bot_service(
             cx,
@@ -357,75 +245,9 @@ impl AppRuntime {
                     && let Some(wake_chat_id) = outcome.wake_chat_id.clone()
                     && !outcome.wake_prompt.trim().is_empty()
                 {
-                    let wake_prompt = outcome.wake_prompt.clone();
-                    let chat_lookup = wake_chat_id.clone();
-
-                    let chat_opt = inner
-                        .db
-                        .read(move |db| db.get_chat(&chat_lookup))
-                        .await
-                        .ok()
-                        .flatten();
-
-                    if let Some(chat) = chat_opt {
-                        let provider_id = chat
-                            .provider_id
-                            .clone()
-                            .unwrap_or_else(|| chat.provider_type.as_str().into());
-
-                        let provider_opt = inner
-                            .db
-                            .read(move |db| db.get_provider(&provider_id))
-                            .await
-                            .ok()
-                            .flatten();
-
-                        if let Some(provider) = provider_opt {
-                            let start_lock = bridge.chat_start_lock(&chat.chat_id);
-                            let _start_guard = start_lock.lock().await;
-
-                            let active_result = if let Some(active) =
-                                inner.chat_runtime.get_active_chat(&chat.chat_id)
-                            {
-                                Ok(active)
-                            } else {
-                                start_or_reconnect_chat(
-                                    &inner.chat_runtime,
-                                    &inner.db,
-                                    &inner.pending_options,
-                                    &inner.provider_option_templates,
-                                    &chat.chat_id,
-                                    &chat.workspace_id,
-                                    &provider,
-                                    false,
-                                )
-                                .await
-                            };
-
-                            match active_result {
-                                Ok(active) => {
-                                    if let Err(err) =
-                                        active.submit_prompt(wake_prompt, Vec::new(), Vec::new())
-                                    {
-                                        warn!(
-                                            chat_id = chat.chat_id.as_str(),
-                                            %err,
-                                            "failed to submit wake prompt to reconnected bot chat"
-                                        );
-                                    } else {
-                                        outcome.woke_live_chat = true;
-                                    }
-                                }
-                                Err(err) => {
-                                    warn!(
-                                        chat_id = chat.chat_id.as_str(),
-                                        error = %err.message,
-                                        "failed to reconnect dormant bot chat after answering item"
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    outcome.woke_live_chat = bridge
+                        .try_wake_dormant_bot_chat(wake_chat_id, outcome.wake_prompt.clone())
+                        .await;
                 }
 
                 Ok::<_, anyhow::Error>(outcome)
@@ -433,40 +255,73 @@ impl AppRuntime {
         )
     }
 
-    pub fn create_bot_automation(
-        &self,
-        request: CreateBotAutomationRequest,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotAutomationRecord>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "create bot automation task failed",
-            move |service| async move { service.create_automation(request).await },
-        )
-    }
+    async fn try_wake_dormant_bot_chat(&self, chat_id: ChatId, wake_prompt: String) -> bool {
+        let inner = &self.inner;
+        let chat_lookup = chat_id.clone();
 
-    pub fn update_bot_automation(
-        &self,
-        request: UpdateBotAutomationRequest,
-        cx: &App,
-    ) -> impl Future<Output = Result<BotAutomationRecord>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "update bot automation task failed",
-            move |service| async move { service.update_automation(request).await },
-        )
-    }
+        let Some(chat) = inner
+            .db
+            .read(move |db| db.get_chat(&chat_lookup))
+            .await
+            .ok()
+            .flatten()
+        else {
+            return false;
+        };
 
-    pub fn delete_bot_automation(
-        &self,
-        automation_id: BotAutomationId,
-        cx: &App,
-    ) -> impl Future<Output = Result<bool>> + 'static + use<> {
-        self.call_bot_service(
-            cx,
-            "delete bot automation task failed",
-            move |service| async move { service.delete_automation(automation_id).await },
-        )
+        let provider_id = chat
+            .provider_id
+            .clone()
+            .unwrap_or_else(|| chat.provider_type.as_str().into());
+
+        let Some(provider) = inner
+            .db
+            .read(move |db| db.get_provider(&provider_id))
+            .await
+            .ok()
+            .flatten()
+        else {
+            return false;
+        };
+
+        let start_lock = self.chat_start_lock(&chat.chat_id);
+        let _start_guard = start_lock.lock().await;
+
+        let active = match inner.chat_runtime.get_active_chat(&chat.chat_id) {
+            Some(active) => Ok(active),
+            None => {
+                self.start_or_reconnect_chat_with(
+                    &inner.chat_runtime,
+                    &chat.chat_id,
+                    &chat.workspace_id,
+                    &provider,
+                    false,
+                )
+                .await
+            }
+        };
+
+        match active {
+            Ok(active) => match active.submit_prompt(wake_prompt, Vec::new(), Vec::new()) {
+                Ok(()) => true,
+                Err(err) => {
+                    warn!(
+                        chat_id = chat.chat_id.as_str(),
+                        %err,
+                        "failed to submit wake prompt to reconnected bot chat"
+                    );
+                    false
+                }
+            },
+            Err(err) => {
+                warn!(
+                    chat_id = chat.chat_id.as_str(),
+                    error = %err.message,
+                    "failed to reconnect dormant bot chat after answering item"
+                );
+                false
+            }
+        }
     }
 
     pub fn run_bot_automation_now(
@@ -475,10 +330,25 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<BotAutomationRunRecord>> + 'static + use<> {
         let scheduler = self.automation_scheduler();
-
         call_tokio(cx, "run bot automation now task failed", async move {
             let scheduler = scheduler.context("Automation scheduler is still starting")?;
             Ok(scheduler.run_now(automation_id).await?)
         })
+    }
+
+    bot_rpc! {
+        update_bot(bot_id: BotId, patch: BotRecordPatch) -> BotSummary => update_bot, "update bot task failed";
+        delete_bot(bot_id: BotId, remove_home_dir: bool) -> Vec<ChatId> => delete_bot, "delete bot task failed";
+        read_bot_home_files(bot_id: BotId) -> BotHomeFiles => read_home_files, "read bot home files task failed";
+        save_bot_soul(bot_id: BotId, content: String) -> () => save_soul, "save bot soul task failed";
+        save_bot_owner_memory(bot_id: BotId, content: String) -> Option<BotMemoryHistoryEntry> => save_owner_memory, "save bot memory task failed";
+        undo_bot_memory_history(bot_id: BotId, history_id: i64) -> BotMemoryHistoryEntry => undo_memory_history, "undo bot memory task failed";
+        list_bot_memory_history(bot_id: BotId, limit: usize) -> Vec<BotMemoryHistoryEntry> => list_memory_history, "list bot memory history task failed";
+        create_bot_item(request: CreateBotItemRequest) -> BotItemRecord => create_item, "create bot item task failed";
+        update_bot_item(request: UpdateBotItemRequest) -> BotItemRecord => update_item, "update bot item task failed";
+        get_bot_item_detail(item_ref: BotItemRef) -> BotItemDetail => get_item_detail, "get bot item detail task failed";
+        create_bot_automation(request: CreateBotAutomationRequest) -> BotAutomationRecord => create_automation, "create bot automation task failed";
+        update_bot_automation(request: UpdateBotAutomationRequest) -> BotAutomationRecord => update_automation, "update bot automation task failed";
+        delete_bot_automation(automation_id: BotAutomationId) -> bool => delete_automation, "delete bot automation task failed";
     }
 }

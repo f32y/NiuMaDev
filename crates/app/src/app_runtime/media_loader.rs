@@ -15,6 +15,7 @@ use nmd_chat_ui::{
 };
 use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::BlobRef;
+use reqwest::Client;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy as RedirectPolicy;
 use tokio::runtime::Handle as TokioHandle;
@@ -50,8 +51,7 @@ impl AppRuntime {
                 if is_blocked_network_or_device_path(path.as_ref()) {
                     return Err("Network or device image paths are not allowed".to_string());
                 }
-                let expanded = expand_leading_tilde(path.as_ref());
-                read_local_image_file(&expanded)
+                read_local_image_file(&expand_leading_tilde(path.as_ref()))
             }
             ImageSourceRef::RemoteUrl { url } => {
                 let client = inner
@@ -81,7 +81,7 @@ impl AppRuntime {
     }
 }
 
-pub(super) fn build_remote_image_http_client() -> reqwest::Client {
+pub(super) fn build_remote_image_http_client() -> Client {
     let redirect_policy = RedirectPolicy::custom(|attempt| {
         if attempt.previous().len() >= REMOTE_IMAGE_MAX_REDIRECTS {
             return attempt.error("too many redirects");
@@ -96,18 +96,25 @@ pub(super) fn build_remote_image_http_client() -> reqwest::Client {
         }
     });
 
-    reqwest::Client::builder()
+    Client::builder()
         .user_agent(format!("{APP_NAME}/{APP_VERSION}"))
         .connect_timeout(REMOTE_IMAGE_CONNECT_TIMEOUT)
         .timeout(REMOTE_IMAGE_REQUEST_TIMEOUT)
         .redirect(redirect_policy)
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .unwrap_or_else(|_| Client::new())
+}
+
+fn remote_size_limit_err() -> String {
+    format!(
+        "Remote image exceeds {} MiB size limit",
+        MAX_REMOTE_IMAGE_FILE_BYTES / (1024 * 1024)
+    )
 }
 
 pub(super) fn fetch_remote_image_bytes(
     raw_url: &str,
-    client: &reqwest::Client,
+    client: &Client,
     handle: &TokioHandle,
 ) -> result::Result<LoadedImageBytes, String> {
     let trimmed = raw_url.trim();
@@ -130,18 +137,19 @@ pub(super) fn fetch_remote_image_bytes(
             .send()
             .await
             .map_err(|err| format!("Failed to fetch image: {err}"))?;
-        let status = response.status();
 
-        if !status.is_success() {
-            return Err(format!("Image server returned HTTP {}", status.as_u16()));
-        }
-        if let Some(declared_len) = response.content_length()
-            && declared_len > MAX_REMOTE_IMAGE_FILE_BYTES
-        {
+        if !response.status().is_success() {
             return Err(format!(
-                "Remote image exceeds {} MiB size limit",
-                MAX_REMOTE_IMAGE_FILE_BYTES / (1024 * 1024)
+                "Image server returned HTTP {}",
+                response.status().as_u16()
             ));
+        }
+
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_REMOTE_IMAGE_FILE_BYTES)
+        {
+            return Err(remote_size_limit_err());
         }
 
         let header_content_type = response
@@ -160,12 +168,8 @@ pub(super) fn fetch_remote_image_bytes(
         {
             if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_REMOTE_IMAGE_FILE_BYTES
             {
-                return Err(format!(
-                    "Remote image exceeds {} MiB size limit",
-                    MAX_REMOTE_IMAGE_FILE_BYTES / (1024 * 1024)
-                ));
+                return Err(remote_size_limit_err());
             }
-
             bytes.extend_from_slice(&chunk);
         }
 
@@ -181,9 +185,7 @@ pub(super) fn fetch_remote_image_bytes(
         let media_type = match (detected, header_is_image) {
             (Some(mime), _) => Some(mime),
             (None, true) => header_content_type,
-            (None, false) => {
-                return Err("Remote URL did not return a supported image".to_string());
-            }
+            (None, false) => return Err("Remote URL did not return a supported image".to_string()),
         };
 
         Ok(LoadedImageBytes {
@@ -203,9 +205,7 @@ pub(super) fn fetch_remote_image_bytes(
 
 /// Reads a bounded local image file off the UI thread for `nmd_chat_ui::ImageByteLoader`.
 pub(super) fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBytes, String> {
-    if let Some(raw) = path.to_str()
-        && is_blocked_network_or_device_path(raw)
-    {
+    if path.to_str().is_some_and(is_blocked_network_or_device_path) {
         return Err("Network or device image paths are not allowed".to_string());
     }
 
@@ -221,6 +221,7 @@ pub(super) fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBy
     if !meta.is_file() {
         return Err("Target path is not a regular file".to_string());
     }
+
     if meta.len() > MAX_LOCAL_IMAGE_FILE_BYTES {
         return Err(format!(
             "Image exceeds {} MiB size limit",
@@ -229,9 +230,7 @@ pub(super) fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBy
     }
 
     let file_stamp = local_file_stamp_from_metadata(&meta);
-
     let bytes = fs::read(path).map_err(|err| format!("Could not read image: {err}"))?;
-
     let media_type = detect_media_type_from_bytes_and_path(&bytes, Some(path));
 
     Ok(LoadedImageBytes {

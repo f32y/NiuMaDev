@@ -14,6 +14,7 @@ use nmd_chat::mcp::SharedMcpStatus;
 use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
 };
+use nmd_chat::runtime::CommitMode;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
@@ -33,49 +34,43 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use super::{
-    AppRuntime, McpVerifyOutcome, call_tokio_unit, now_ms, spawn_bg, spawn_tokio_opt,
-    spawn_tokio_or_else, spawn_tokio_result,
-};
+use super::{AppRuntime, McpVerifyOutcome, bridge_bg, bridge_tokio, bridge_tokio_err, now_ms};
+
+macro_rules! runtime_provider_mcp_ops {
+    (
+        $(sync $s_fn:ident($($sa:ident: $st:ty),*) -> $sret:ty;)*
+        $(fut $f_fn:ident($($fa:ident: $ft:ty),*) -> $fret:ty, $flabel:literal => |$frt:ident| $fbody:expr;)*
+    ) => {
+        $(
+            pub fn $s_fn(&self $(, $sa: $st)*) -> $sret {
+                self.inner.chat_runtime.$s_fn($($sa),*)
+            }
+        )*
+        $(
+            pub fn $f_fn(
+                &self,
+                $($fa: $ft,)*
+                cx: &App,
+            ) -> impl Future<Output = Result<$fret>> + 'static + use<> {
+                self.call_runtime(cx, false, $flabel, move |$frt| async move { $fbody })
+            }
+        )*
+    };
+}
 
 impl AppRuntime {
     pub fn upsert_mcp_server(&self, server: &McpServerConfig) {
-        self.inner
+        let _ = self
+            .inner
             .chat_runtime
-            .upsert_mcp_server_detached(server.clone());
+            .commit_mcp_server_upsert(server.clone(), CommitMode::Detached);
     }
 
     pub fn delete_mcp_server(&self, server_id: &McpServerId) {
-        self.inner
+        let _ = self
+            .inner
             .chat_runtime
-            .delete_mcp_server_detached(server_id);
-    }
-
-    /// Lock-free snapshot of runtime status for managed/shared MCP servers.
-    pub fn shared_mcp_statuses(&self) -> Arc<[SharedMcpStatus]> {
-        self.inner.chat_runtime.shared_mcp_statuses()
-    }
-
-    /// Lock-free subscription to managed/shared MCP server status updates.
-    pub fn subscribe_shared_mcp_statuses(&self) -> watch::Receiver<Arc<[SharedMcpStatus]>> {
-        self.inner.chat_runtime.subscribe_shared_mcp_statuses()
-    }
-
-    pub fn set_mcp_shared_idle_shutdown(&self, policy: McpSharedIdleShutdown) {
-        self.inner.chat_runtime.set_mcp_shared_idle_shutdown(policy);
-    }
-
-    pub fn start_shared_mcp_server(
-        &self,
-        server: McpServerConfig,
-        cwd: Option<PathBuf>,
-        cx: &App,
-    ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
-        self.call_runtime(
-            cx,
-            "start shared MCP task failed",
-            move |runtime| async move { runtime.start_shared_mcp_server(server, cwd).await },
-        )
+            .commit_mcp_server_delete(server_id, CommitMode::Detached);
     }
 
     pub fn stop_shared_mcp_server(
@@ -84,32 +79,13 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = ()> + 'static + use<> {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        call_tokio_unit(cx, async move {
+        let task = Tokio::spawn(cx, async move {
             runtime.stop_shared_mcp_server(&server_id).await;
-        })
-    }
+        });
 
-    pub fn restart_shared_mcp_server(
-        &self,
-        server: McpServerConfig,
-        cwd: Option<PathBuf>,
-        cx: &App,
-    ) -> impl Future<Output = Result<SharedMcpStatus>> + 'static + use<> {
-        self.call_runtime(
-            cx,
-            "restart shared MCP task failed",
-            move |runtime| async move { runtime.restart_shared_mcp_server(server, cwd).await },
-        )
-    }
-
-    /// Lock-free snapshot of currently always-allowed MCP servers.
-    pub fn always_allowed_mcp_servers(&self) -> Arc<[McpServerApproval]> {
-        self.inner.chat_runtime.always_allowed_mcp_servers()
-    }
-
-    /// Lock-free subscription to always-allowed MCP server approval updates.
-    pub fn subscribe_mcp_approvals(&self) -> watch::Receiver<Arc<[McpServerApproval]>> {
-        self.inner.chat_runtime.subscribe_mcp_approvals()
+        async move {
+            let _ = task.await;
+        }
     }
 
     pub fn revoke_mcp_server_approval(
@@ -118,21 +94,12 @@ impl AppRuntime {
         cx: &App,
     ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         let server_name = server_name.to_string();
-        self.call_runtime(
-            cx,
-            "revoke MCP approval task failed",
-            move |runtime| async move { runtime.revoke_mcp_server_approval(&server_name).await },
-        )
-    }
 
-    pub fn clear_all_mcp_server_approvals(
-        &self,
-        cx: &App,
-    ) -> impl Future<Output = Result<bool>> + 'static + use<> {
         self.call_runtime(
             cx,
-            "clear MCP approvals task failed",
-            move |runtime| async move { runtime.clear_all_mcp_server_approvals().await },
+            false,
+            "revoke MCP approval task failed",
+            move |rt| async move { rt.revoke_mcp_server_approval(&server_name).await },
         )
     }
 
@@ -142,9 +109,9 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Vec<DiscoveredExternalMcp>, &mut AsyncApp) + 'static,
     ) {
-        spawn_bg(
+        bridge_bg(
             cx,
-            move || {
+            async move {
                 let home_dir = resolve_home_dir();
                 let ws_root = workspace
                     .as_ref()
@@ -177,59 +144,31 @@ impl AppRuntime {
     ) {
         match server.transport {
             McpTransportConfig::Stdio { command, .. } => {
-                spawn_bg(cx, move || probe_mcp_stdio(&command), on_result);
+                bridge_bg(cx, async move { probe_mcp_stdio(&command) }, on_result);
             }
             McpTransportConfig::Http { url, launch, .. }
             | McpTransportConfig::Sse { url, launch, .. } => {
-                let tokio_task =
-                    Tokio::spawn(
-                        cx,
-                        async move { probe_mcp_http(&url, launch.as_ref()).await },
-                    );
-
-                cx.spawn(async move |cx| {
-                    let outcome = match tokio_task.await {
-                        Ok(res) => res,
-                        Err(err) => McpVerifyOutcome {
+                bridge_tokio(
+                    cx,
+                    async move { probe_mcp_http(&url, launch.as_ref()).await },
+                    |res| {
+                        res.unwrap_or_else(|err| McpVerifyOutcome {
                             ok: false,
                             detail: format!("Probe failed: {err}"),
                             latency_ms: 0,
-                        },
-                    };
-
-                    on_result(outcome, cx);
-                })
-                .detach();
+                        })
+                    },
+                    on_result,
+                );
             }
         }
     }
 
-    pub fn save_provider(
-        &self,
-        submitted: ProviderConfig,
-        cx: &App,
-    ) -> impl Future<Output = Result<ProviderConfig>> + 'static {
-        self.call_runtime(cx, "Save provider task failed", move |runtime| async move {
-            runtime.save_provider(&submitted).await
-        })
-    }
-
-    pub fn save_providers_batch(
-        &self,
-        submitted: Vec<ProviderConfig>,
-        cx: &App,
-    ) -> impl Future<Output = Result<Vec<ProviderConfig>>> + 'static + use<> {
-        self.call_runtime(
-            cx,
-            "Batch save providers task failed",
-            move |runtime| async move { runtime.save_providers_batch(&submitted).await },
-        )
-    }
-
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
-        self.inner
+        let _ = self
+            .inner
             .chat_runtime
-            .delete_provider_detached(provider_id);
+            .commit_provider_delete(provider_id, CommitMode::Detached);
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
     }
 
@@ -239,24 +178,15 @@ impl AppRuntime {
         existing_sort_order: Option<u32>,
         cx: &App,
     ) -> Result<ProviderConfig> {
-        let template = self
-            .inner
-            .chat_runtime
-            .reset_builtin_provider_detached(provider_id, existing_sort_order)?;
-        self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
-        Ok(template)
-    }
+        let (template, _commit) = self.inner.chat_runtime.commit_builtin_provider_reset(
+            provider_id,
+            existing_sort_order,
+            CommitMode::Detached,
+        )?;
 
-    pub fn set_global_env(
-        &self,
-        submitted: Vec<ProviderEnvVar>,
-        cx: &App,
-    ) -> impl Future<Output = Result<Vec<ProviderEnvVar>>> + 'static {
-        self.call_runtime(
-            cx,
-            "Save global env task failed",
-            move |runtime| async move { runtime.set_global_env(&submitted).await },
-        )
+        self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
+
+        Ok(template)
     }
 
     /// Verifies a saved or unsaved provider draft CLI on Tokio and relays the status snapshot.
@@ -269,15 +199,15 @@ impl AppRuntime {
         let runtime = Arc::clone(&self.inner.chat_runtime);
         let fallback_id = draft.id.clone();
 
-        spawn_tokio_result(
+        bridge_tokio_err(
             cx,
-            "Verification failed",
             async move {
                 runtime
                     .verify_provider_draft(&draft)
                     .await
                     .map_err(|err| format!("Verification failed: {err}"))
             },
+            |err| format!("Verification failed: {err}"),
             move |outcome, cx| {
                 let snapshot = outcome.unwrap_or_else(|err| ProviderStatusSnapshot {
                     provider_id: fallback_id,
@@ -302,8 +232,6 @@ impl AppRuntime {
         *self.inner.onboarding_candidates_override.lock() = candidates;
     }
 
-    /// Concurrently detects all configured providers (ignoring `enabled = false`) plus any
-    /// installed unconfigured `ACP_PRESETS` for the onboarding wizard.
     pub fn detect_onboarding_harnesses(
         &self,
         cx: &mut App,
@@ -311,17 +239,14 @@ impl AppRuntime {
     ) {
         #[cfg(test)]
         if let Some(overridden) = self.inner.onboarding_candidates_override.lock().clone() {
-            cx.spawn(async move |cx| {
-                on_result(overridden, cx);
-            })
-            .detach();
+            cx.spawn(async move |cx| on_result(overridden, cx)).detach();
             return;
         }
 
         let db = self.inner.db.clone();
         let cipher = Arc::clone(&self.inner.cipher);
 
-        spawn_tokio_or_else(
+        bridge_tokio(
             cx,
             async move {
                 let (providers, secrets_by_provider, global_env) = db
@@ -344,12 +269,11 @@ impl AppRuntime {
 
                 run_detect_onboarding_harnesses(providers, secrets_by_provider, global_env).await
             },
-            Vec::new,
+            |res| res.unwrap_or_default(),
             on_result,
         );
     }
 
-    /// Probes all configured providers concurrently on Tokio for CLI availability and version.
     pub fn probe_all_providers(
         &self,
         cx: &mut App,
@@ -357,15 +281,14 @@ impl AppRuntime {
     ) {
         let runtime = Arc::clone(&self.inner.chat_runtime);
 
-        spawn_tokio_or_else(
+        bridge_tokio(
             cx,
             async move { runtime.probe_all_providers().await.unwrap_or_default() },
-            Vec::new,
+            |res| res.unwrap_or_default(),
             on_result,
         );
     }
 
-    /// Probes one saved provider on Tokio for CLI availability and version.
     pub fn probe_provider(
         &self,
         provider_id: ProviderId,
@@ -373,56 +296,45 @@ impl AppRuntime {
         on_result: impl FnOnce(Option<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.chat_runtime);
-        spawn_tokio_opt(
+
+        bridge_tokio(
             cx,
             async move { runtime.probe_provider(&provider_id).await.ok() },
+            |res| res.ok().flatten(),
             on_result,
         );
     }
 
-    /// Discovers live models for a saved provider via the Tokio runtime and caches them in SQLite.
     pub fn refresh_provider_models(
         &self,
         provider_id: ProviderId,
         cx: &mut App,
         on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        self.spawn_ready_runtime(
+        self.bridge_ready_runtime(
             cx,
             "Model discovery failed",
-            "Runtime is still starting",
-            move |runtime| async move { runtime.refresh_provider_models(&provider_id).await },
+            || Err("Runtime is still starting".to_string()),
+            move |rt| async move { rt.refresh_provider_models(&provider_id).await },
             on_result,
         );
     }
 
-    /// Discovers live models using a materialized provider draft (without waiting for async save).
     pub fn refresh_provider_models_for_draft(
         &self,
         draft: ProviderConfig,
         cx: &mut App,
         on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
     ) {
-        self.spawn_ready_runtime(
+        self.bridge_ready_runtime(
             cx,
             "Model discovery failed",
-            "Runtime is still starting",
-            move |runtime| async move { runtime.refresh_provider_models_for_draft(&draft).await },
+            || Err("Runtime is still starting".to_string()),
+            move |rt| async move { rt.refresh_provider_models_for_draft(&draft).await },
             on_result,
         );
     }
 
-    /// Lock-free read of cached provider subscription quotas.
-    pub fn get_provider_quotas(&self) -> Vec<ProviderQuotaSnapshot> {
-        self.inner.chat_runtime.get_provider_quotas()
-    }
-
-    /// Subscribes to live and probed provider subscription quota updates.
-    pub fn subscribe_provider_quotas(&self) -> watch::Receiver<Vec<ProviderQuotaSnapshot>> {
-        self.inner.chat_runtime.subscribe_provider_quotas()
-    }
-
-    /// Probes subscription quotas for one or all supported providers via Tokio and relays results.
     pub fn refresh_provider_quota(
         &self,
         provider_id: Option<ProviderId>,
@@ -432,26 +344,15 @@ impl AppRuntime {
     ) {
         let cached = self.get_provider_quotas();
 
-        self.spawn_ready_runtime_or(
+        self.bridge_ready_runtime(
             cx,
             "Quota refresh failed",
-            move || cached,
-            move |runtime| async move { runtime.refresh_provider_quota(provider_id, force).await },
+            move || Ok(cached),
+            move |rt| async move { rt.refresh_provider_quota(provider_id, force).await },
             on_result,
         );
     }
 
-    /// Lock-free read of the current in-memory ccusage token usage snapshot.
-    pub fn get_token_usage(&self) -> TokenUsageSnapshot {
-        self.inner.chat_runtime.get_token_usage()
-    }
-
-    /// Subscribes to live ccusage token usage snapshot updates.
-    pub fn subscribe_token_usage(&self) -> watch::Receiver<TokenUsageSnapshot> {
-        self.inner.chat_runtime.subscribe_token_usage()
-    }
-
-    /// Probes local token usage via headless `npx ccusage@latest` on Tokio and relays the snapshot.
     pub fn refresh_token_usage(
         &self,
         options: RefreshTokenUsageOptions,
@@ -460,13 +361,32 @@ impl AppRuntime {
     ) {
         let cached = self.get_token_usage();
 
-        self.spawn_ready_runtime_or(
+        self.bridge_ready_runtime(
             cx,
             "Token usage refresh failed",
-            move || cached,
-            move |runtime| async move { runtime.refresh_token_usage(options).await },
+            move || Ok(cached),
+            move |rt| async move { rt.refresh_token_usage(options).await },
             on_result,
         );
+    }
+
+    runtime_provider_mcp_ops! {
+        sync shared_mcp_statuses() -> Arc<[SharedMcpStatus]>;
+        sync subscribe_shared_mcp_statuses() -> watch::Receiver<Arc<[SharedMcpStatus]>>;
+        sync set_mcp_shared_idle_shutdown(policy: McpSharedIdleShutdown) -> ();
+        sync always_allowed_mcp_servers() -> Arc<[McpServerApproval]>;
+        sync subscribe_mcp_approvals() -> watch::Receiver<Arc<[McpServerApproval]>>;
+        sync get_provider_quotas() -> Vec<ProviderQuotaSnapshot>;
+        sync subscribe_provider_quotas() -> watch::Receiver<Vec<ProviderQuotaSnapshot>>;
+        sync get_token_usage() -> TokenUsageSnapshot;
+        sync subscribe_token_usage() -> watch::Receiver<TokenUsageSnapshot>;
+
+        fut start_shared_mcp_server(server: McpServerConfig, cwd: Option<PathBuf>) -> SharedMcpStatus, "start shared MCP task failed" => |rt| rt.start_shared_mcp_server(server, cwd).await;
+        fut restart_shared_mcp_server(server: McpServerConfig, cwd: Option<PathBuf>) -> SharedMcpStatus, "restart shared MCP task failed" => |rt| rt.restart_shared_mcp_server(server, cwd).await;
+        fut clear_all_mcp_server_approvals() -> bool, "clear MCP approvals task failed" => |rt| rt.clear_all_mcp_server_approvals().await;
+        fut save_provider(submitted: ProviderConfig) -> ProviderConfig, "Save provider task failed" => |rt| rt.save_provider(&submitted).await;
+        fut save_providers_batch(submitted: Vec<ProviderConfig>) -> Vec<ProviderConfig>, "Batch save providers task failed" => |rt| rt.save_providers_batch(&submitted).await;
+        fut set_global_env(submitted: Vec<ProviderEnvVar>) -> Vec<ProviderEnvVar>, "Save global env task failed" => |rt| rt.set_global_env(&submitted).await;
     }
 }
 
@@ -488,10 +408,9 @@ fn probe_mcp_stdio(command: &str) -> McpVerifyOutcome {
 
     let env_map = LoginShellEnv::resolve();
 
-    if let Some(resolved) = LoginShellEnv::resolve_executable(trimmed, &env_map) {
-        verify_outcome(true, resolved.display().to_string(), started)
-    } else {
-        verify_outcome(false, format!("Executable not found: {trimmed}"), started)
+    match LoginShellEnv::resolve_executable(trimmed, &env_map) {
+        Some(resolved) => verify_outcome(true, resolved.display().to_string(), started),
+        None => verify_outcome(false, format!("Executable not found: {trimmed}"), started),
     }
 }
 
@@ -513,6 +432,7 @@ async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVeri
             ),
         };
     }
+
     let Some(addr) = extract_http_host_port(&valid) else {
         return verify_outcome(
             false,
@@ -521,15 +441,14 @@ async fn probe_mcp_http(url: &str, launch: Option<&McpManagedLaunch>) -> McpVeri
         );
     };
 
-    match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
-        Ok(Ok(_stream)) => verify_outcome(true, format!("Connected to {addr}"), started),
-        Ok(Err(err)) => launch.map_or_else(
-            || verify_outcome(false, format!("Connection failed ({addr}): {err}"), started),
-            |cfg| probe_mcp_stdio(&cfg.command),
-        ),
-        Err(_) => launch.map_or_else(
-            || verify_outcome(false, format!("Connection timed out ({addr})"), started),
-            |cfg| probe_mcp_stdio(&cfg.command),
-        ),
+    let failure_msg = match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
+        Ok(Ok(_stream)) => return verify_outcome(true, format!("Connected to {addr}"), started),
+        Ok(Err(err)) => format!("Connection failed ({addr}): {err}"),
+        Err(_) => format!("Connection timed out ({addr})"),
+    };
+
+    match launch {
+        Some(cfg) => probe_mcp_stdio(&cfg.command),
+        None => verify_outcome(false, failure_msg, started),
     }
 }

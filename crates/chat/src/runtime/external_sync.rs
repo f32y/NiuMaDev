@@ -15,14 +15,13 @@ use tokio::time::timeout;
 
 use super::{ChatRuntime, ResumeChatRequest};
 use crate::background_task_output::load_background_task_output_blocking;
-use crate::client_factory::{ClientSpawnRequest, MODEL_DISCOVERY_TIMEOUT};
+use crate::client_factory::MODEL_DISCOVERY_TIMEOUT;
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::external_sessions::jsonl::read_file_watermark;
 use crate::external_sessions::{
     DiscoveredRemoteChat, hydrate_external_chat_file, inspect_chat_external_sync,
 };
-use crate::host_events::HostEvent;
 use crate::time::now_ms;
 
 impl ChatRuntime {
@@ -47,11 +46,12 @@ impl ChatRuntime {
 
             self.db
                 .read(move |db| {
-                    let tasks = db.list_chat_background_tasks(&chat_id_read)?;
-                    let found = tasks
+                    let found = db
+                        .list_chat_background_tasks(&chat_id_read)?
                         .into_iter()
                         .find(|entry| entry.summary.task_id == task_id_read)
                         .map(|entry| entry.summary);
+
                     let ext = db
                         .get_chat(&chat_id_read)?
                         .map(|record| record.external_chat_id.as_str().to_string());
@@ -94,43 +94,36 @@ impl ChatRuntime {
             {
                 continue;
             }
+
             let Ok((env_overrides, unset_env)) = self.resolve_provider_env(provider).await else {
                 continue;
             };
 
-            let debug_log_path = self.resolve_debug_log_path(provider);
+            let req = self.build_spawn_request(
+                provider.clone(),
+                PathBuf::from(&cwd),
+                env_overrides,
+                unset_env,
+            );
 
-            let spawn_res = timeout(
+            let Ok(Ok((client, _events_rx))) = timeout(
                 MODEL_DISCOVERY_TIMEOUT,
-                self.client_factory.spawn_client(ClientSpawnRequest {
-                    provider: provider.clone(),
-                    cwd: PathBuf::from(&cwd),
-                    additional_dirs: Vec::new(),
-                    env_overrides,
-                    unset_env,
-                    mcp_servers: Vec::new(),
-                    mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
-                    debug_log_path,
-                    discovered_models: Vec::new(),
-                    telemetry: None,
-                }),
+                self.client_factory.spawn_client(req),
             )
-            .await;
-
-            let Ok(Ok((client, _events_rx))) = spawn_res else {
+            .await
+            else {
                 continue;
             };
 
             let listed = match timeout(MODEL_DISCOVERY_TIMEOUT, client.initialize()).await {
-                Ok(Ok(_)) => match timeout(
+                Ok(Ok(_)) => timeout(
                     MODEL_DISCOVERY_TIMEOUT,
                     client.list_chats(Some(cwd.clone())),
                 )
                 .await
-                {
-                    Ok(Ok(chats)) => chats,
-                    _ => Vec::new(),
-                },
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
                 _ => Vec::new(),
             };
 
@@ -157,16 +150,11 @@ impl ChatRuntime {
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<(ChatRecord, ExternalChatSyncStatus), ChatError> {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
-        let was_live = self
-            .get_active_chat(chat_id)
-            .is_some_and(|active| active.is_live());
-        let chat_id_read = chat_id.clone();
-
+        let was_live = self.is_chat_live(chat_id);
         let record = self
-            .db
-            .read(move |db| db.get_chat(&chat_id_read))
+            .get_chat(chat_id)
             .await?
-            .ok_or_else(|| ChatError::not_found(format!("Chat {} not found", chat_id.as_str())))?;
+            .ok_or_else(|| Self::chat_not_found(chat_id))?;
 
         let import_meta = record.backend_meta.external_import.clone().ok_or_else(|| {
             ChatError::invalid_request("Chat is not an imported external session")
@@ -200,6 +188,7 @@ impl ChatRuntime {
                     if !items.is_empty() {
                         tx.replace_transcript(&chat_id_write, &items)?;
                     }
+
                     let Some(mut next_record) = tx.read().get_chat(&chat_id_write)? else {
                         return Ok(None);
                     };
@@ -240,7 +229,7 @@ impl ChatRuntime {
                 })
             })
             .await?
-            .ok_or_else(|| ChatError::not_found(format!("Chat {} not found", chat_id.as_str())))?;
+            .ok_or_else(|| Self::chat_not_found(chat_id))?;
 
         if was_live && let Some(provider_cfg) = provider {
             let _ = self
@@ -254,17 +243,8 @@ impl ChatRuntime {
                 .await;
         }
 
-        let chat_id_final = chat_id.clone();
-
-        let final_record = self
-            .db
-            .read(move |db| db.get_chat(&chat_id_final))
-            .await?
-            .unwrap_or(updated_record);
-
-        self.host_events.emit(HostEvent::ChatSummaryChanged {
-            chat_id: chat_id.clone(),
-        });
+        let final_record = self.get_chat(chat_id).await?.unwrap_or(updated_record);
+        self.emit_chat_summary_changed(chat_id);
         let sync_status = inspect_chat_external_sync(&final_record, now_ms());
         Ok((final_record, sync_status))
     }

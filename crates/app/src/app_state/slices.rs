@@ -138,81 +138,74 @@ pub struct StatusBarPrefsSlice {
 impl AppState {
     pub fn shell_layout_slice(&self) -> ShellLayoutSlice {
         ShellLayoutSlice {
-            sidebar_open: self.sidebar_open,
-            sidebar_width_px: self.sidebar_width.round() as u32,
-            active_surface: self.active_surface,
+            sidebar_open: self.layout.sidebar_open,
+            sidebar_width_px: self.layout.sidebar_width.round() as u32,
+            active_surface: self.sel.surface,
         }
     }
 
     pub fn topbar_slice(&self) -> TopbarSlice {
-        let workspace_name = self.active_workspace().map(|ws| ws.name.clone());
         let active_chat = self.active_chat();
         let active_terminal = self.active_terminal();
 
         let (active_terminal_display_title, active_terminal_profile_icon) =
-            if let Some(term) = active_terminal {
-                let merged_profiles = self.merged_terminal_profiles();
-
-                let title = terminal_display_title(term, &merged_profiles, "Terminal");
-                let icon = find_terminal_profile(&merged_profiles, term.profile_id.as_deref())
-                    .map(|profile| profile.icon);
+            active_terminal.map_or((None, None), |term| {
+                let merged = self.merged_terminal_profiles();
+                let title = terminal_display_title(term, &merged, "Terminal");
+                let icon =
+                    find_terminal_profile(&merged, term.profile_id.as_deref()).map(|p| p.icon);
                 (Some(title), icon)
-            } else {
-                (None, None)
-            };
-
-        let active_chat_drawer_open = active_chat
-            .and_then(|chat| self.chat_drawer(&chat.chat_id))
-            .is_some_and(TerminalSummary::is_drawer_open);
-        let active_chat_right_panel_open =
-            active_chat.is_some_and(|chat| self.is_right_panel_open(&chat.chat_id));
-        let active_chat_bot_id = active_chat.and_then(|chat| self.chat_bot_id(&chat.chat_id));
+            });
 
         TopbarSlice {
-            sidebar_open: self.sidebar_open,
-            sidebar_width_px: self.sidebar_width.round() as u32,
-            workspace_id: self.active_workspace_id.clone(),
-            workspace_name,
+            sidebar_open: self.layout.sidebar_open,
+            sidebar_width_px: self.layout.sidebar_width.round() as u32,
+            workspace_id: self.sel.workspace_id.clone(),
+            workspace_name: self.active_workspace().map(|ws| ws.name.clone()),
             chat_id: active_chat.map(|chat| chat.chat_id.clone()),
             chat_title: active_chat.map(|chat| chat.title.clone()),
-            active_chat_bot_id,
+            active_chat_bot_id: active_chat.and_then(|chat| self.chat_bot_id(&chat.chat_id)),
             active_chat_hibernated: active_chat.is_some_and(|chat| chat.hibernated),
-            active_chat_drawer_open,
-            active_chat_right_panel_open,
-            active_terminal: active_terminal.map(|term| TopbarTerminalSummary {
-                id: term.id.clone(),
-                hibernated: term.hibernated,
-                state: term.state,
-                cols: term.cols,
-                rows: term.rows,
-                uses_conpty: term.uses_conpty,
+            active_chat_drawer_open: active_chat
+                .and_then(|chat| self.chat_drawer(&chat.chat_id))
+                .is_some_and(TerminalSummary::is_drawer_open),
+            active_chat_right_panel_open: active_chat
+                .is_some_and(|chat| self.is_right_panel_open(&chat.chat_id)),
+            active_terminal: active_terminal.map(|t| TopbarTerminalSummary {
+                id: t.id.clone(),
+                hibernated: t.hibernated,
+                state: t.state,
+                cols: t.cols,
+                rows: t.rows,
+                uses_conpty: t.uses_conpty,
             }),
             active_terminal_display_title,
             active_terminal_profile_icon,
-            active_surface: self.active_surface,
-            can_go_back: self.nav_history.can_go_back(),
-            can_go_forward: self.nav_history.can_go_forward(),
+            active_surface: self.sel.surface,
+            can_go_back: self.sel.nav.can_go_back(),
+            can_go_forward: self.sel.nav.can_go_forward(),
         }
     }
 
     pub fn sidebar_slice(&self) -> SidebarSlice {
-        let providers: Vec<SidebarProviderSummary> = self
+        let providers = self
+            .cfg
             .providers
             .iter()
-            .map(|provider| SidebarProviderSummary {
-                id: provider.id.clone(),
-                name: provider.name.clone(),
-                ty: provider.ty(),
-                icon: provider.icon.clone(),
-                accent_color: provider.accent_color.clone(),
-                enabled: provider.enabled,
+            .map(|p| SidebarProviderSummary {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                ty: p.ty(),
+                icon: p.icon.clone(),
+                accent_color: p.accent_color.clone(),
+                enabled: p.enabled,
             })
             .collect();
 
-        let terminals: Vec<TerminalSummary> = self
+        let terminals = self
             .terminals
             .iter()
-            .filter(|term| term.is_workspace_tab())
+            .filter(|t| t.is_workspace_tab())
             .cloned()
             .collect();
 
@@ -220,99 +213,98 @@ impl AppState {
 
         let default_terminal_profile_id = resolve_effective_default_profile(
             &terminal_profiles,
-            self.preferences.terminal.default_profile_id.as_ref(),
+            self.cfg.prefs.terminal.default_profile_id.as_ref(),
         )
-        .map(|profile| profile.id.clone());
+        .map(|p| p.id.clone());
 
-        let chats: Vec<ChatSummary> = self
+        let chats = self
             .chats
             .iter()
-            .filter(|chat| chat.bot_id.is_none() && !self.is_bot_home_workspace(&chat.workspace_id))
+            .filter(|c| c.bot_id.is_none() && !self.is_bot_home_workspace(&c.workspace_id))
             .cloned()
             .collect();
 
         SidebarSlice {
             workspaces: self.workspaces.clone(),
-            collapsed_workspaces: self.collapsed_workspaces.clone(),
+            collapsed_workspaces: self.layout.collapsed_ws.clone(),
             chats,
             terminals,
-            workspace_tab_order: self.workspace_tab_order.clone(),
+            workspace_tab_order: self.layout.tab_order.clone(),
             providers,
-            default_provider_id: self.preferences.default_provider_id.clone(),
+            default_provider_id: self.cfg.prefs.default_provider_id.clone(),
             terminal_profiles,
             default_terminal_profile_id,
-            active_workspace_id: self.active_workspace_id.clone(),
-            active_chat_id: self.active_chat_id.clone(),
-            active_terminal_id: self.active_terminal_id.clone(),
-            active_surface: self.active_surface,
+            active_workspace_id: self.sel.workspace_id.clone(),
+            active_chat_id: self.sel.chat_id.clone(),
+            active_terminal_id: self.sel.terminal_id.clone(),
+            active_surface: self.sel.surface,
         }
     }
 
     pub fn active_content_slice(&self) -> ActiveContentSlice {
         let active_chat = self.active_chat().cloned();
-        let active_terminal = self.active_terminal().cloned();
         let active_chat_drawer = active_chat
             .as_ref()
-            .and_then(|chat| self.chat_drawer(&chat.chat_id))
+            .and_then(|c| self.chat_drawer(&c.chat_id))
             .cloned();
-
         let parent_chat = active_chat
             .as_ref()
-            .and_then(|chat| chat.parent_chat_id.as_ref())
-            .and_then(|parent_id| self.chats.iter().find(|chat| &chat.chat_id == parent_id));
-        let parent_chat_available = parent_chat.is_some();
-        let parent_chat_title = parent_chat.map(|chat| chat.title.clone());
-        let provider_name = active_chat
-            .as_ref()
-            .and_then(|chat| self.provider_by_id(&chat.provider_id))
-            .map(|provider| provider.name.clone());
+            .and_then(|c| c.parent_chat_id.as_ref())
+            .and_then(|id| self.chat_ref(id));
+        let prefs = &self.cfg.prefs;
 
-        let active_chat_external_sync = if self.preferences.monitor_external_session_changes {
-            active_chat
-                .as_ref()
-                .and_then(|chat| self.external_sync_statuses.get(&chat.chat_id))
-                .cloned()
-        } else {
-            None
-        };
+        let active_chat_external_sync = prefs
+            .monitor_external_session_changes
+            .then(|| {
+                active_chat
+                    .as_ref()
+                    .and_then(|c| self.external_sync_statuses.get(&c.chat_id))
+                    .cloned()
+            })
+            .flatten();
 
         ActiveContentSlice {
-            active_surface: self.active_surface,
+            active_surface: self.sel.surface,
             active_workspace: self.active_workspace().cloned(),
+            provider_name: active_chat
+                .as_ref()
+                .and_then(|c| self.provider_by_id(&c.provider_id))
+                .map(|p| p.name.clone()),
             active_chat,
-            active_terminal,
+            active_terminal: self.active_terminal().cloned(),
             active_chat_drawer,
-            terminal_drawer_height: self.terminal_drawer_height,
-            terminal_prefs_revision: self.terminal_prefs_revision,
+            terminal_drawer_height: self.layout.drawer_height,
+            terminal_prefs_revision: self.revs.terminal_prefs,
             active_chat_external_sync,
-            monitor_external_session_changes: self.preferences.monitor_external_session_changes,
-            auto_load_external_images: self.preferences.auto_load_external_images,
-            parent_chat_title,
-            parent_chat_available,
-            provider_name,
-            providers_revision: self.providers_revision,
-            chat_width: self.preferences.chat_width,
-            runtime_ready: self.runtime_ready,
-            runtime_error: self.runtime_error.clone(),
-            cached_background_views: self.background_views.len(),
-            pending_jump_revision: self.pending_jump_revision,
+            monitor_external_session_changes: prefs.monitor_external_session_changes,
+            auto_load_external_images: prefs.auto_load_external_images,
+            parent_chat_title: parent_chat.map(|c| c.title.clone()),
+            parent_chat_available: parent_chat.is_some(),
+            providers_revision: self.revs.providers,
+            chat_width: prefs.chat_width,
+            runtime_ready: self.host.runtime_ready,
+            runtime_error: self.host.runtime_error.clone(),
+            cached_background_views: self.sel.bg_views.len(),
+            pending_jump_revision: self.revs.pending_jump,
         }
     }
 
     pub fn composer_prefs_slice(&self) -> ComposerPrefsSlice {
+        let prefs = &self.cfg.prefs;
+
         ComposerPrefsSlice {
-            send_shortcut: self.preferences.send_shortcut,
-            busy_submit_behavior: self.preferences.busy_submit_behavior,
-            merge_provider_skills_in_slash: self.preferences.merge_provider_skills_in_slash,
-            chat_width: self.preferences.chat_width,
-            providers_revision: self.providers_revision,
+            send_shortcut: prefs.send_shortcut,
+            busy_submit_behavior: prefs.busy_submit_behavior,
+            merge_provider_skills_in_slash: prefs.merge_provider_skills_in_slash,
+            chat_width: prefs.chat_width,
+            providers_revision: self.revs.providers,
         }
     }
 
     pub fn status_bar_prefs_slice(&self) -> StatusBarPrefsSlice {
         StatusBarPrefsSlice {
-            items: normalize_status_bar_items(&self.preferences.status_bar_items),
-            chat_width: self.preferences.chat_width,
+            items: normalize_status_bar_items(&self.cfg.prefs.status_bar_items),
+            chat_width: self.cfg.prefs.chat_width,
         }
     }
 }

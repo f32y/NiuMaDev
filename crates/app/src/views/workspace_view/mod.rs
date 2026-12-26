@@ -2,6 +2,8 @@
 //! `HibernatedChatView`, or the active chat layout (`ChatView` + `ComposerView` + `StatusBar`)
 //! mounted as flat parallel `PaneSlot` islands.
 
+pub(crate) mod chat_session_host;
+
 mod chat_activity;
 mod empty_states;
 mod events;
@@ -16,11 +18,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
-    div, px,
+    KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task,
+    WeakEntity, Window, div, px,
 };
 use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
@@ -33,7 +34,7 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
-use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::ExternalChatSyncState;
@@ -44,16 +45,17 @@ use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
 use nmd_ui::{
-    ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, Theme,
+    ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, Theme, v_flex,
 };
 use tracing::warn;
 
+use self::chat_session_host::{WindowRuntimeMirror, resolve_chat_provider};
 use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
 use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
 use super::chat_stream::{
-    ChatStreamAttachment, ChatViewHostConfig, StreamAttachmentEvent,
-    extract_chat_selection_with_window, prepend_history_page, spawn_chat_view,
+    ChatStreamAttachment, StreamAttachmentEvent, extract_chat_selection_with_window,
+    prepend_history_page, spawn_chat_view,
 };
 use super::composer_view::{ComposerSessionState, ComposerView};
 use super::right_sidebar::{ParentChatContext, RightSidebarEvent, RightSidebarPane};
@@ -61,16 +63,13 @@ use super::settings_helpers::OverlayToastExt;
 use super::status_bar::StatusBar;
 use super::subagent_sheet::SubagentSheet;
 use super::terminal_panes::TerminalDrawerPane;
-#[cfg(test)]
-use super::terminal_panes::{
-    build_terminal_action_labels, build_terminal_config, build_terminal_theme,
-};
 use super::topbar_view::{TopbarView, sidebar_occupied_width_px};
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_RATIO,
-    RightPanelSizing, TerminalSummary, WindowRuntimeState, resolve_right_panel_split_bounds,
+    RightPanelSizing, SideChatEntry, TerminalSummary, WindowRuntimeState,
+    resolve_right_panel_split_bounds,
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
@@ -120,6 +119,54 @@ impl TerminalPendingState {
     }
 }
 
+#[derive(Default)]
+struct WorkspaceRevisions {
+    terminal_cmd_seq: u64,
+    terminal_prefs: u64,
+    data: u64,
+    drawer_height: u64,
+    right_panel: u64,
+    right_panel_width: u64,
+    provider_models_refreshing: u64,
+}
+
+struct RightPanelUi {
+    open: bool,
+    maximized: bool,
+    sizing: RightPanelSizing,
+    animate: bool,
+}
+
+impl RightPanelUi {
+    fn flags_for_chat(store: &AppState, chat_id: Option<&ChatId>) -> (bool, bool) {
+        chat_id
+            .map(|id| {
+                (
+                    store.is_right_panel_open(id),
+                    store.is_right_panel_maximized(id),
+                )
+            })
+            .unwrap_or((false, false))
+    }
+
+    fn sync(&mut self, store: &AppState, chat_id: Option<&ChatId>, suppress_animate: bool) -> bool {
+        let (next_open, next_max) = Self::flags_for_chat(store, chat_id);
+        let changed = self.open != next_open || self.maximized != next_max;
+        let involves_max = self.maximized || next_max;
+
+        if suppress_animate || involves_max {
+            self.animate = false;
+        } else if self.open != next_open {
+            self.animate = true;
+        }
+
+        self.open = next_open;
+        self.maximized = next_max;
+
+        changed
+    }
+}
+
 pub(crate) struct WorkspaceView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -133,10 +180,7 @@ pub(crate) struct WorkspaceView {
     terminal_drawer_open: bool,
     animate_terminal_drawer: bool,
     right_sidebar: Entity<RightSidebarPane>,
-    right_panel_open: bool,
-    right_panel_maximized: bool,
-    right_panel_sizing: RightPanelSizing,
-    animate_right_panel: bool,
+    right_panel: RightPanelUi,
     pending_side_chat_creates: HashMap<ChatId, Vec<String>>,
     running_items_tray: Entity<RunningItemsTrayView>,
     trust_modal: Entity<WorkspaceTrustModalHost>,
@@ -148,13 +192,7 @@ pub(crate) struct WorkspaceView {
     cached_views: HashMap<ChatId, CachedChatEntry>,
     hosted_terminals: HashMap<TerminalId, HostedTerminal>,
     terminal_pending: HashMap<TerminalId, TerminalPendingState>,
-    last_terminal_cmd_seq: u64,
-    last_terminal_prefs_revision: u64,
-    last_data_revision: u64,
-    last_drawer_height_revision: u64,
-    last_right_panel_revision: u64,
-    last_right_panel_width_revision: u64,
-    last_provider_models_refreshing_revision: u64,
+    revs: WorkspaceRevisions,
     active_terminal_id: Option<TerminalId>,
     chat_states: HashMap<ChatId, ChatWorkspaceState>,
     next_trust_check_gen: u64,
@@ -166,10 +204,8 @@ pub(crate) struct WorkspaceView {
     last_git_cwd: Option<String>,
     git_poll_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
-    window_visible: bool,
+    window_runtime: WindowRuntimeMirror,
     window_active: bool,
-    display_refresh_interval: Option<Duration>,
-    frame_rate_limit: FrameRateLimit,
     #[cfg(test)]
     allow_local_pty_spawn: bool,
     _subscriptions: Vec<Subscription>,
@@ -185,330 +221,132 @@ impl WorkspaceView {
     ) -> Self {
         let provider_health_store = store.read(cx).provider_health_store().clone();
 
-        let (
-            last_slice,
-            last_data_revision,
-            last_drawer_height_revision,
-            last_right_panel_revision,
-            last_right_panel_width_revision,
-            last_provider_models_refreshing_revision,
-            right_panel_sizing,
-        ) = {
+        let (last_slice, revs, right_panel_sizing, window_runtime_entity) = {
             let s = store.read(cx);
+            let slice = s.active_content_slice();
+
+            let revs = WorkspaceRevisions {
+                terminal_cmd_seq: 0,
+                terminal_prefs: slice.terminal_prefs_revision,
+                data: s.data_revision(),
+                drawer_height: s.drawer_height_revision(),
+                right_panel: s.right_panel_revision(),
+                right_panel_width: s.right_panel_width_revision(),
+                provider_models_refreshing: provider_health_store.read(cx).refreshing_revision(),
+            };
 
             (
-                s.active_content_slice(),
-                s.data_revision(),
-                s.drawer_height_revision(),
-                s.right_panel_revision(),
-                s.right_panel_width_revision(),
-                provider_health_store.read(cx).refreshing_revision(),
+                slice,
+                revs,
                 s.right_panel_sizing(),
+                s.window_runtime().clone(),
             )
         };
 
         let terminal_drawer_open = slice_drawer_open(&last_slice);
 
-        let (right_panel_open, right_panel_maximized) = last_slice
-            .active_chat
-            .as_ref()
-            .filter(|chat| !chat.hibernated)
-            .map(|chat| {
-                let s = store.read(cx);
-                (
-                    s.is_right_panel_open(&chat.chat_id),
-                    s.is_right_panel_maximized(&chat.chat_id),
-                )
-            })
-            .unwrap_or((false, false));
+        let (right_open, right_maximized) = RightPanelUi::flags_for_chat(
+            store.read(cx),
+            last_slice
+                .active_chat
+                .as_ref()
+                .filter(|c| !c.hibernated)
+                .map(|c| &c.chat_id),
+        );
 
-        let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
         let window_handle = window.window_handle();
-        let window_runtime = store.read(cx).window_runtime().clone();
-
-        let (window_visible, display_refresh_interval, frame_rate_limit) = {
-            let rt = window_runtime.read(cx);
-            (
-                rt.window_visible(),
-                rt.display_refresh_interval(),
-                rt.frame_rate_limit(),
-            )
-        };
-
+        let window_runtime = WindowRuntimeMirror::from_entity(&window_runtime_entity, cx);
         let window_active = window.is_window_active();
+
         let minimap = cx.new(MinimapView::new);
         let chat_host = ChatTranscriptHost::new(cx);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
-
         let right_sidebar =
             cx.new(|cx| RightSidebarPane::new(store.clone(), overlays.clone(), window, cx));
         let initial_chat_width = last_slice.chat_width;
-        let running_items_tray = cx.new(|_cx| RunningItemsTrayView::new(initial_chat_width));
+        let running_items_tray = cx.new(|_| RunningItemsTrayView::new(initial_chat_width));
         let overlays_for_trust = overlays.clone();
-        let trust_modal = cx.new(|_cx| WorkspaceTrustModalHost::new(overlays_for_trust));
+        let trust_modal = cx.new(|_| WorkspaceTrustModalHost::new(overlays_for_trust));
         let composer_height = composer.read(cx).desired_height(cx);
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let (
-                data_rev,
-                drawer_rev,
-                live_drawer_height,
-                right_panel_rev,
-                right_width_rev,
-                live_right_sizing,
-            ) = {
-                let s = store.read(cx);
-
-                (
-                    s.data_revision(),
-                    s.drawer_height_revision(),
-                    s.terminal_drawer_height(),
-                    s.right_panel_revision(),
-                    s.right_panel_width_revision(),
-                    s.right_panel_sizing(),
-                )
-            };
-
-            if data_rev == this.last_data_revision {
-                let mut should_notify = false;
-
-                if drawer_rev != this.last_drawer_height_revision {
-                    this.last_drawer_height_revision = drawer_rev;
-
-                    if this.last_slice.terminal_drawer_height != live_drawer_height {
-                        this.last_slice.terminal_drawer_height = live_drawer_height;
-                        if this.terminal_drawer_open {
-                            this.animate_terminal_drawer = false;
-                            should_notify = true;
-                        }
-                    }
+        let _subscriptions = vec![
+            cx.observe(&store, |this, store, cx| {
+                this.handle_store_update(store, cx)
+            }),
+            cx.observe(&window_runtime_entity, |this, rt, cx| {
+                this.sync_window_runtime(*rt.read(cx), cx);
+            }),
+            cx.observe(&provider_health_store, |this, health, cx| {
+                let rev = health.read(cx).refreshing_revision();
+                if rev != this.revs.provider_models_refreshing {
+                    this.revs.provider_models_refreshing = rev;
+                    this.sync_composer_models_refreshing(cx);
                 }
-
-                if right_width_rev != this.last_right_panel_width_revision {
-                    this.last_right_panel_width_revision = right_width_rev;
-
-                    if !this.right_panel_sizing.approx_eq(live_right_sizing) {
-                        this.right_panel_sizing = live_right_sizing;
-                        if this.right_panel_open && !this.right_panel_maximized {
-                            this.animate_right_panel = false;
-                            should_notify = true;
-                        }
-                    }
-                }
-
-                if right_panel_rev != this.last_right_panel_revision {
-                    this.last_right_panel_revision = right_panel_rev;
-                    if this.sync_right_panel_visibility(store.read(cx)) {
-                        should_notify = true;
-                    }
-                }
-
-                if should_notify {
-                    cx.notify();
-                }
-
-                return;
-            }
-
-            let right_panel_rev_changed = right_panel_rev != this.last_right_panel_revision;
-            let right_width_changed = !this.right_panel_sizing.approx_eq(live_right_sizing);
-            this.last_data_revision = data_rev;
-            this.last_drawer_height_revision = drawer_rev;
-            this.last_right_panel_revision = right_panel_rev;
-            this.last_right_panel_width_revision = right_width_rev;
-
-            if right_width_changed {
-                this.right_panel_sizing = live_right_sizing;
-                this.animate_right_panel = false;
-            }
-
-            let next = store.read(cx).active_content_slice();
-            let mut synced_chat = false;
-
-            if this.last_slice != next {
-                let external_images_changed =
-                    this.last_slice.auto_load_external_images != next.auto_load_external_images;
-                let monitoring_enabled_now = !this.last_slice.monitor_external_session_changes
-                    && next.monitor_external_session_changes;
-                let terminal_prefs_changed =
-                    this.last_terminal_prefs_revision != next.terminal_prefs_revision;
-
-                let external_images_only = external_images_changed && {
-                    let mut normalized = next.clone();
-                    normalized.auto_load_external_images =
-                        this.last_slice.auto_load_external_images;
-                    this.last_slice == normalized
-                };
-
-                let terminal_prefs_only = terminal_prefs_changed && {
-                    let mut normalized = next.clone();
-                    normalized.terminal_prefs_revision = this.last_slice.terminal_prefs_revision;
-                    this.last_slice == normalized
-                };
-
-                let non_structural_metadata_only =
-                    active_content_non_structural_only(&this.last_slice, &next);
-                let entered_workspace = this.last_slice.active_surface != ActiveSurface::Workspace
-                    && next.active_surface == ActiveSurface::Workspace;
-                let switched_chat = this.last_slice.active_chat.as_ref().map(|c| &c.chat_id)
-                    != next.active_chat.as_ref().map(|c| &c.chat_id);
-                let active_terminal_toggled =
-                    this.last_slice.active_terminal.is_some() != next.active_terminal.is_some();
-                let next_drawer_open = slice_drawer_open(&next);
-                let drawer_height_changed =
-                    this.last_slice.terminal_drawer_height != next.terminal_drawer_height;
-
-                if switched_chat || active_terminal_toggled || entered_workspace {
-                    this.animate_terminal_drawer = false;
-                    this.animate_right_panel = false;
-                } else if this.terminal_drawer_open != next_drawer_open {
-                    this.animate_terminal_drawer = true;
-                } else if drawer_height_changed {
-                    this.animate_terminal_drawer = false;
-                }
-
-                this.terminal_drawer_open = next_drawer_open;
-                this.last_slice = next;
-
-                if external_images_changed {
-                    this.propagate_auto_load_external_images(cx);
-                }
-                if terminal_prefs_changed {
-                    this.last_terminal_prefs_revision = this.last_slice.terminal_prefs_revision;
-                    this.propagate_terminal_preferences(cx);
-                }
-
-                if !external_images_only && !terminal_prefs_only && !non_structural_metadata_only {
-                    this.sync_active_chat(entered_workspace, cx);
-                    this.sync_active_terminals(cx);
-                    synced_chat = true;
-
-                    if monitoring_enabled_now {
-                        this.check_external_sync_in_background(true, cx);
-                    }
-
-                    cx.notify();
-                } else if this.prune_hosted_terminals(cx) {
-                    this.sync_drawer_pane(cx);
-                }
-            } else {
-                this.prune_composer_drafts(cx);
-                if this.prune_hosted_terminals(cx) {
-                    this.sync_drawer_pane(cx);
-                }
-            }
-
-            if !synced_chat {
-                let mut should_notify =
-                    right_width_changed && this.right_panel_open && !this.right_panel_maximized;
-
-                if right_panel_rev_changed && this.sync_right_panel_visibility(store.read(cx)) {
-                    should_notify = true;
-                }
-                if should_notify {
-                    cx.notify();
-                }
-            }
-
-            this.sync_git_branch_polling(cx);
-        });
-
-        let provider_health_sub = cx.observe(&provider_health_store, |this, health_store, cx| {
-            let rev = health_store.read(cx).refreshing_revision();
-
-            if rev == this.last_provider_models_refreshing_revision {
-                return;
-            }
-
-            this.last_provider_models_refreshing_revision = rev;
-            this.sync_composer_models_refreshing(cx);
-        });
-
-        let minimap_sub = cx.subscribe(&minimap, |this, _minimap, event, cx| {
-            this.handle_minimap_event(event, cx);
-        });
-        let composer_sub =
-            cx.subscribe_in(&composer, window, |this, _composer, event, window, cx| {
+            }),
+            cx.subscribe(&minimap, |this, _, event, cx| {
+                this.handle_minimap_event(event, cx)
+            }),
+            cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
                 this.handle_composer_event(event, window, cx);
-            });
-        let drawer_sub = cx.subscribe(&terminal_drawer_pane, |this, _drawer, action, cx| {
-            this.handle_terminal_drawer_action(action, cx);
-        });
-
-        let right_sidebar_sub =
-            cx.subscribe(&right_sidebar, |this, _panel, event, cx| match event {
-                RightSidebarEvent::ChatViewEvent(chat_event) => {
-                    this.handle_chat_view_event(chat_event, cx);
-                }
-            });
-
-        let running_tray_sub =
-            cx.subscribe(&running_items_tray, |this, _tray, event, cx| match event {
+            }),
+            cx.subscribe(&terminal_drawer_pane, |this, _, action, cx| {
+                this.handle_terminal_drawer_action(action, cx);
+            }),
+            cx.subscribe(&right_sidebar, |this, _, event, cx| match event {
+                RightSidebarEvent::ChatViewEvent(ev) => this.handle_chat_view_event(ev, cx),
+            }),
+            cx.subscribe(&running_items_tray, |this, _, event, cx| match event {
                 RunningItemsTrayEvent::OpenSubagent {
                     chat_id,
                     subagent_id,
-                } => {
-                    this.open_subagent_sheet(chat_id.clone(), subagent_id.clone(), cx);
-                }
+                } => this.open_subagent_sheet(chat_id.clone(), subagent_id.clone(), cx),
                 RunningItemsTrayEvent::StopSubagent {
                     chat_id,
                     subagent_id,
-                } => {
-                    this.stop_subagent_for_chat(chat_id.clone(), subagent_id.clone(), cx);
-                }
+                } => this.stop_subagent_for_chat(chat_id.clone(), subagent_id.clone(), cx),
                 RunningItemsTrayEvent::OpenBackgroundTask { chat_id, task_id } => {
                     this.open_background_task_sheet(chat_id.clone(), task_id.clone(), cx);
                 }
                 RunningItemsTrayEvent::StopBackgroundTask { chat_id, task_id } => {
                     this.stop_background_task_for_chat(chat_id.clone(), task_id.clone(), cx);
                 }
-            });
-
-        let trust_modal_sub = cx.subscribe(&trust_modal, |this, _modal, event, cx| {
-            this.trust_modal_open = false;
-
-            this.resolve_workspace_trust(
-                event.pending.clone(),
-                event.approval,
-                event.continue_prompt,
-                cx,
-            );
-        });
-
-        let overlays_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let cmd = overlays
-                .read(cx)
-                .terminal_command_request()
-                .map(|(seq, command)| (seq, command.clone()));
-
-            if let Some((seq, command)) = cmd
-                && seq != this.last_terminal_cmd_seq
-            {
-                this.last_terminal_cmd_seq = seq;
-
-                match command {
-                    TerminalControlCommand::Clear(term_id) => this.clear_terminal(&term_id, cx),
-                    TerminalControlCommand::Restart(term_id) => this.restart_terminal(&term_id, cx),
+            }),
+            cx.subscribe(&trust_modal, |this, _, event, cx| {
+                this.trust_modal_open = false;
+                this.resolve_workspace_trust(
+                    event.pending.clone(),
+                    event.approval,
+                    event.continue_prompt,
+                    cx,
+                );
+            }),
+            cx.observe(&overlays, |this, overlays, cx| {
+                let cmd = overlays
+                    .read(cx)
+                    .terminal_command_request()
+                    .map(|(seq, c)| (seq, c.clone()));
+                if let Some((seq, cmd)) = cmd
+                    && seq != this.revs.terminal_cmd_seq
+                {
+                    this.revs.terminal_cmd_seq = seq;
+                    match cmd {
+                        TerminalControlCommand::Clear(id) => this.clear_terminal(&id, cx),
+                        TerminalControlCommand::Restart(id) => this.restart_terminal(&id, cx),
+                    }
                 }
-            }
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            this.propagate_terminal_themes(cx);
-            cx.notify();
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            this.propagate_terminal_labels(cx);
-            this.sync_drawer_pane(cx);
-            cx.notify();
-        });
-
-        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
-            this.sync_window_runtime(*rt.read(cx), cx);
-        });
+            }),
+            cx.observe_global::<Theme>(|this, cx| {
+                this.propagate_terminal_appearance(false, cx);
+                cx.notify();
+            }),
+            cx.observe_global::<UiLocale>(|this, cx| {
+                this.propagate_terminal_labels(cx);
+                this.sync_drawer_pane(cx);
+                cx.notify();
+            }),
+        ];
 
         let mut pane = Self {
             store,
@@ -523,10 +361,12 @@ impl WorkspaceView {
             terminal_drawer_open,
             animate_terminal_drawer: false,
             right_sidebar,
-            right_panel_open,
-            right_panel_maximized,
-            right_panel_sizing,
-            animate_right_panel: false,
+            right_panel: RightPanelUi {
+                open: right_open,
+                maximized: right_maximized,
+                sizing: right_panel_sizing,
+                animate: false,
+            },
             pending_side_chat_creates: HashMap::new(),
             running_items_tray,
             trust_modal,
@@ -538,13 +378,7 @@ impl WorkspaceView {
             cached_views: HashMap::new(),
             hosted_terminals: HashMap::new(),
             terminal_pending: HashMap::new(),
-            last_terminal_cmd_seq: 0,
-            last_terminal_prefs_revision,
-            last_data_revision,
-            last_drawer_height_revision,
-            last_right_panel_revision,
-            last_right_panel_width_revision,
-            last_provider_models_refreshing_revision,
+            revs,
             active_terminal_id: None,
             chat_states: HashMap::new(),
             next_trust_check_gen: 0,
@@ -556,26 +390,11 @@ impl WorkspaceView {
             last_git_cwd: None,
             git_poll_task: None,
             window_handle,
-            window_visible,
+            window_runtime,
             window_active,
-            display_refresh_interval,
-            frame_rate_limit,
             #[cfg(test)]
             allow_local_pty_spawn: false,
-            _subscriptions: vec![
-                store_sub,
-                window_runtime_sub,
-                provider_health_sub,
-                minimap_sub,
-                composer_sub,
-                drawer_sub,
-                right_sidebar_sub,
-                running_tray_sub,
-                trust_modal_sub,
-                overlays_sub,
-                theme_sub,
-                locale_sub,
-            ],
+            _subscriptions,
         };
         pane.sync_active_chat(false, cx);
 
@@ -583,6 +402,134 @@ impl WorkspaceView {
         pane.check_external_sync_in_background(true, cx);
 
         pane
+    }
+
+    fn apply_side_revisions(&mut self, store: &AppState, apply_drawer_height: bool) -> bool {
+        let mut should_notify = false;
+        let drawer_rev = store.drawer_height_revision();
+
+        if drawer_rev != self.revs.drawer_height {
+            self.revs.drawer_height = drawer_rev;
+            let live_drawer_height = store.terminal_drawer_height();
+
+            if apply_drawer_height && self.last_slice.terminal_drawer_height != live_drawer_height {
+                self.last_slice.terminal_drawer_height = live_drawer_height;
+                if self.terminal_drawer_open {
+                    self.animate_terminal_drawer = false;
+                    should_notify = true;
+                }
+            }
+        }
+
+        let right_width_rev = store.right_panel_width_revision();
+
+        if right_width_rev != self.revs.right_panel_width {
+            self.revs.right_panel_width = right_width_rev;
+            let live_right_sizing = store.right_panel_sizing();
+
+            if !self.right_panel.sizing.approx_eq(live_right_sizing) {
+                self.right_panel.sizing = live_right_sizing;
+                self.right_panel.animate = false;
+                if self.right_panel.open && !self.right_panel.maximized {
+                    should_notify = true;
+                }
+            }
+        }
+
+        let right_panel_rev = store.right_panel_revision();
+
+        if right_panel_rev != self.revs.right_panel {
+            self.revs.right_panel = right_panel_rev;
+
+            if self
+                .right_panel
+                .sync(store, self.active_chat_id.as_ref(), false)
+            {
+                should_notify = true;
+            }
+        }
+
+        should_notify
+    }
+
+    fn handle_store_update(&mut self, store: Entity<AppState>, cx: &mut Context<Self>) {
+        let data_rev = store.read(cx).data_revision();
+
+        if data_rev == self.revs.data {
+            if self.apply_side_revisions(store.read(cx), true) {
+                cx.notify();
+            }
+            return;
+        }
+
+        self.revs.data = data_rev;
+        let next = store.read(cx).active_content_slice();
+        let mut synced_chat = false;
+
+        if self.last_slice != next {
+            let external_images_changed =
+                self.last_slice.auto_load_external_images != next.auto_load_external_images;
+            let monitoring_enabled_now = !self.last_slice.monitor_external_session_changes
+                && next.monitor_external_session_changes;
+            let terminal_prefs_changed = self.revs.terminal_prefs != next.terminal_prefs_revision;
+            let structural_unchanged = active_content_non_structural_only(&self.last_slice, &next);
+
+            let entered_workspace = self.last_slice.active_surface != ActiveSurface::Workspace
+                && next.active_surface == ActiveSurface::Workspace;
+            let switched_chat = self.last_slice.active_chat.as_ref().map(|c| &c.chat_id)
+                != next.active_chat.as_ref().map(|c| &c.chat_id);
+            let terminal_toggled =
+                self.last_slice.active_terminal.is_some() != next.active_terminal.is_some();
+            let next_drawer_open = slice_drawer_open(&next);
+            let drawer_h_changed =
+                self.last_slice.terminal_drawer_height != next.terminal_drawer_height;
+
+            if switched_chat || terminal_toggled || entered_workspace {
+                self.animate_terminal_drawer = false;
+                self.right_panel.animate = false;
+            } else if self.terminal_drawer_open != next_drawer_open {
+                self.animate_terminal_drawer = true;
+            } else if drawer_h_changed {
+                self.animate_terminal_drawer = false;
+            }
+
+            self.terminal_drawer_open = next_drawer_open;
+            self.last_slice = next;
+
+            if external_images_changed {
+                self.propagate_auto_load_external_images(cx);
+            }
+            if terminal_prefs_changed {
+                self.revs.terminal_prefs = self.last_slice.terminal_prefs_revision;
+                self.propagate_terminal_appearance(true, cx);
+            }
+
+            if !structural_unchanged {
+                self.sync_active_chat(entered_workspace, cx);
+                self.sync_active_terminals(cx);
+                synced_chat = true;
+
+                if monitoring_enabled_now {
+                    self.check_external_sync_in_background(true, cx);
+                }
+
+                cx.notify();
+            }
+        } else {
+            self.prune_composer_drafts(cx);
+        }
+
+        if !synced_chat && self.prune_hosted_terminals(cx) {
+            self.sync_drawer_pane(cx);
+        }
+
+        let side_notify = self.apply_side_revisions(store.read(cx), false);
+
+        if !synced_chat && side_notify {
+            cx.notify();
+        }
+
+        self.sync_git_branch_polling(cx);
     }
 
     pub fn refresh_active_git_branch(&mut self, cx: &mut Context<Self>) {
@@ -595,34 +542,24 @@ impl WorkspaceView {
 
     /// Captures per-tab GPUI view memory estimates from cached `ChatView` and `TerminalPane` instances.
     pub(crate) fn collect_ui_memory_snapshot(&self, cx: &App) -> WorkspaceUiMemorySnapshot {
-        let mut chat_ui_bytes = HashMap::with_capacity(self.cached_views.len());
-
-        for (chat_id, entry) in &self.cached_views {
-            chat_ui_bytes.insert(chat_id.clone(), entry.pane.read(cx).estimate_memory_bytes());
-        }
-
-        let mut terminal_ui_stats = HashMap::with_capacity(self.hosted_terminals.len());
-
-        for (term_id, hosted) in &self.hosted_terminals {
-            terminal_ui_stats.insert(
-                term_id.clone(),
-                hosted.pane.read(cx).estimated_ui_memory_bytes(),
-            );
-        }
-
         WorkspaceUiMemorySnapshot {
-            chat_ui_bytes,
-            terminal_ui_stats,
+            chat_ui_bytes: self
+                .cached_views
+                .iter()
+                .map(|(id, e)| (id.clone(), e.pane.read(cx).estimate_memory_bytes()))
+                .collect(),
+            terminal_ui_stats: self
+                .hosted_terminals
+                .iter()
+                .map(|(id, h)| (id.clone(), h.pane.read(cx).estimated_ui_memory_bytes()))
+                .collect(),
         }
     }
 
-    pub(crate) fn flush_pending_drafts(&mut self, cx: &mut gpui::App) {
-        self.composer.update(cx, |composer, cx| {
-            composer.flush_pending_draft(cx);
-        });
-        self.right_sidebar.update(cx, |sidebar, cx| {
-            sidebar.flush_pending_drafts(cx);
-        });
+    pub(crate) fn flush_pending_drafts(&mut self, cx: &mut App) {
+        self.composer.update(cx, |c, cx| c.flush_pending_draft(cx));
+        self.right_sidebar
+            .update(cx, |s, cx| s.flush_pending_drafts(cx));
     }
 
     pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -634,7 +571,7 @@ impl WorkspaceView {
 
         if !active {
             self.flush_pending_drafts(cx);
-        } else if self.window_visible {
+        } else if self.window_runtime.window_visible {
             self.refresh_active_git_branch(cx);
             self.check_external_sync_in_background(false, cx);
         }
@@ -643,90 +580,60 @@ impl WorkspaceView {
     }
 
     fn sync_window_runtime(&mut self, rt: WindowRuntimeState, cx: &mut Context<Self>) {
-        let visible_changed = self.window_visible != rt.window_visible();
-        let interval_changed = self.display_refresh_interval != rt.display_refresh_interval();
-        let limit_changed = self.frame_rate_limit != rt.frame_rate_limit();
+        let panes: Vec<_> = self.cached_views.values().map(|e| e.pane.clone()).collect();
 
-        if !visible_changed && !interval_changed && !limit_changed {
+        if !self.window_runtime.sync_views(rt, &panes, cx) {
             return;
         }
 
-        let panes: Vec<Entity<ChatView>> = self
-            .cached_views
-            .values()
-            .map(|entry| entry.pane.clone())
-            .collect();
+        let visible = self.window_runtime.window_visible;
 
-        if visible_changed {
-            let visible = rt.window_visible();
-            self.window_visible = visible;
-
-            for pane in &panes {
-                pane.update(cx, |pane, cx| pane.set_window_visible(visible, cx));
-            }
-
-            if let Some((_, sheet, _)) = &self.background_task_sheet {
-                let sheet = sheet.clone();
-                sheet.update(cx, |sheet, cx| sheet.set_window_visible(visible, cx));
-            }
-
-            self.sync_terminal_visibility(cx);
-
-            if visible {
-                self.sync_composer_for_active_chat(cx);
-                self.sync_status_bar_metrics_for_active_chat(cx);
-                self.refresh_active_git_branch(cx);
-            }
-
-            self.sync_git_branch_polling(cx);
+        if let Some((_, sheet, _)) = &self.background_task_sheet {
+            sheet
+                .clone()
+                .update(cx, |s, cx| s.set_window_visible(visible, cx));
         }
 
-        if interval_changed {
-            let interval = rt.display_refresh_interval();
-            self.display_refresh_interval = interval;
+        self.sync_terminal_visibility(cx);
 
-            for pane in &panes {
-                pane.update(cx, |pane, _cx| pane.set_display_refresh_interval(interval));
-            }
+        if visible {
+            self.sync_composer_for_active_chat(cx);
+            self.sync_status_bar_metrics_for_active_chat(cx);
+            self.refresh_active_git_branch(cx);
         }
 
-        if limit_changed {
-            let limit = rt.frame_rate_limit();
-            self.frame_rate_limit = limit;
-
-            for pane in &panes {
-                pane.update(cx, |pane, cx| pane.set_frame_rate_limit(limit, cx));
-            }
-        }
+        self.sync_git_branch_polling(cx);
     }
 
     fn should_poll_git_branch(&self, cx: &App) -> bool {
-        if !self.window_visible || !self.window_active {
+        if !self.window_runtime.window_visible || !self.window_active {
             return false;
         }
-        let Some(chat) = self.last_slice.active_chat.as_ref() else {
+        let Some(chat) = self
+            .last_slice
+            .active_chat
+            .as_ref()
+            .filter(|c| !c.hibernated)
+        else {
             return false;
         };
-        if chat.hibernated {
-            return false;
-        }
 
-        let show_git_branch = self
+        let show_git = self
             .store
             .read(cx)
             .status_bar_prefs_slice()
             .items
             .iter()
-            .any(|item| item.id == StatusBarItemId::GitBranch && item.visible);
+            .any(|i| i.id == StatusBarItemId::GitBranch && i.visible);
 
-        if !show_git_branch {
+        if !show_git {
             return false;
         }
 
         let phase = self
             .cached_views
             .get(&chat.chat_id)
-            .map_or(chat.phase, |entry| entry.pane.read(cx).slots().phase);
+            .map_or(chat.phase, |e| e.pane.read(cx).slots().phase);
 
         matches!(
             phase,
@@ -749,7 +656,7 @@ impl WorkspaceView {
                     .timer(BUSY_GIT_BRANCH_POLL_INTERVAL)
                     .await;
 
-                let keep_going = this
+                let keep = this
                     .update(cx, |this, cx| {
                         if !this.should_poll_git_branch(cx) {
                             this.git_poll_task = None;
@@ -760,7 +667,7 @@ impl WorkspaceView {
                     })
                     .unwrap_or(false);
 
-                if !keep_going {
+                if !keep {
                     break;
                 }
             }
@@ -769,44 +676,183 @@ impl WorkspaceView {
 
     fn propagate_auto_load_external_images(&self, cx: &mut Context<Self>) {
         let enabled = self.last_slice.auto_load_external_images;
-
-        let panes: Vec<Entity<ChatView>> = self
-            .cached_views
-            .values()
-            .map(|entry| entry.pane.clone())
-            .collect();
+        let panes: Vec<_> = self.cached_views.values().map(|e| e.pane.clone()).collect();
 
         for pane in panes {
-            pane.update(cx, |pane, cx| {
-                pane.set_auto_load_external_images(enabled, cx);
-            });
+            pane.update(cx, |p, cx| p.set_auto_load_external_images(enabled, cx));
         }
 
         if let Some((_, sheet, _)) = &self.subagent_sheet {
-            let sheet = sheet.clone();
-            sheet.update(cx, |sheet, cx| {
-                sheet.set_auto_load_external_images(enabled, cx);
-            });
+            sheet
+                .clone()
+                .update(cx, |s, cx| s.set_auto_load_external_images(enabled, cx));
         }
     }
 
     fn sync_status_bar_metrics_for_active_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(chat_id) = self.active_chat_id.as_ref() else {
-            return;
-        };
-        let Some(entry) = self.cached_views.get(chat_id) else {
+        let Some(pane) = self.active_chat_pane() else {
             return;
         };
 
         let (metrics, phase) = {
-            let pane_ref = entry.pane.read(cx);
-            (pane_ref.latest_metrics().cloned(), pane_ref.slots().phase)
+            let p = pane.read(cx);
+            (p.latest_metrics().cloned(), p.slots().phase)
         };
 
         self.status_bar.update(cx, |bar, cx| {
             bar.set_phase(phase, cx);
             bar.set_metrics(metrics, cx);
         });
+    }
+
+    pub(super) fn active_chat_pane(&self) -> Option<Entity<ChatView>> {
+        self.active_chat_id
+            .as_ref()
+            .and_then(|id| self.cached_views.get(id))
+            .map(|e| e.pane.clone())
+    }
+
+    pub(super) fn cached_pane_weak(&self, chat_id: &ChatId) -> Option<WeakEntity<ChatView>> {
+        self.cached_views.get(chat_id).map(|e| e.pane.downgrade())
+    }
+
+    pub(super) fn defer_focus_when(
+        &self,
+        resolve: impl FnOnce(&Self, &App) -> Option<FocusHandle> + 'static,
+        should_focus: impl FnOnce(&Window, &App) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let weak_self = cx.weak_entity();
+        let window_handle = self.window_handle;
+
+        cx.defer(move |cx| {
+            let Some(handle) = weak_self
+                .upgrade()
+                .and_then(|this| resolve(this.read(cx), cx))
+            else {
+                return;
+            };
+
+            let _ = window_handle.update(cx, |_, window, cx| {
+                if should_focus(window, cx) {
+                    window.focus(&handle, cx);
+                }
+            });
+        });
+    }
+
+    pub(super) fn set_chat_phase(&self, chat_id: &ChatId, phase: ChatPhase, cx: &mut App) {
+        self.store
+            .update(cx, |s, cx| s.update_chat_phase(chat_id, phase, cx));
+    }
+
+    pub(super) fn active_open_drawer(&self) -> Option<&TerminalSummary> {
+        self.last_slice
+            .active_chat
+            .as_ref()
+            .is_some_and(|c| !c.hibernated)
+            .then(|| {
+                self.last_slice
+                    .active_chat_drawer
+                    .as_ref()
+                    .filter(|d| d.is_drawer_open() && !d.hibernated)
+            })
+            .flatten()
+    }
+
+    fn has_active_chat_surface(&self) -> bool {
+        self.last_slice.active_surface == ActiveSurface::Workspace
+            && self.last_slice.active_terminal.is_none()
+    }
+
+    fn unmaximize_right_panel(&self, chat_id: &ChatId, cx: &mut App) {
+        if self.right_panel.maximized {
+            self.store
+                .update(cx, |s, cx| s.set_right_panel_maximized(chat_id, false, cx));
+        }
+    }
+
+    fn workspace_name_and_root_for_chat(
+        &self,
+        chat: &ChatSummary,
+    ) -> (String, Option<SharedString>) {
+        let ws = self.last_slice.active_workspace.as_ref();
+        let name = ws.map_or_else(|| chat.cwd.clone(), |ws| ws.name.clone());
+
+        let root = ws
+            .map(|ws| SharedString::from(ws.root_path.clone()))
+            .or_else(|| {
+                (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
+            });
+
+        (name, root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_history_jump_load(
+        &self,
+        chat_id: ChatId,
+        before_index: usize,
+        target_seq: usize,
+        pane_weak: WeakEntity<ChatView>,
+        clear_minimap_pending: bool,
+        on_loaded: impl FnOnce(&mut ChatView, &mut Context<ChatView>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let load_fut = self.store.read(cx).runtime().load_history_through_seq(
+            &chat_id,
+            before_index,
+            target_seq,
+            cx,
+        );
+
+        cx.spawn(async move |this, cx| {
+            let result = load_fut.await;
+
+            if clear_minimap_pending {
+                let _ = this.update(cx, |this, cx| {
+                    this.minimap
+                        .update(cx, |m, cx| m.set_pending_jump(None, cx));
+                });
+            }
+
+            if let Ok(prepared) = result {
+                let _ = pane_weak.update(cx, |pane, cx| {
+                    prepend_history_page(pane, prepared, cx);
+                    on_loaded(pane, cx);
+                });
+            }
+        })
+    }
+
+    pub(super) fn spawn_create_side_chat(
+        &self,
+        parent_chat_id: ChatId,
+        window_handle: AnyWindowHandle,
+        on_ok: impl FnOnce(&mut Self, SideChatEntry, &mut Window, &mut Context<Self>) + 'static,
+        on_err: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self
+            .store
+            .update(cx, |s, cx| s.create_side_chat(&parent_chat_id, None, cx));
+
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(entry) => {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| on_ok(this, entry, window, cx));
+                });
+            }
+            Err(err) => {
+                let _ = this.update(cx, |this, cx| {
+                    on_err(this, cx);
+                    let msg = tr!(cx, "side_chat.create_failed");
+                    this.overlays
+                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -819,35 +865,21 @@ impl WorkspaceView {
         if self.last_slice.active_surface != ActiveSurface::Workspace {
             return;
         }
-        if self.right_panel_open
-            && self.right_panel_maximized
+        if self.right_panel.open
+            && self.right_panel.maximized
             && self.last_slice.active_terminal.is_none()
         {
-            self.right_sidebar.update(cx, |panel, cx| {
-                let _ = panel.open_active_side_find(window, cx);
-            });
+            self.right_sidebar
+                .update(cx, |p, cx| _ = p.open_active_side_find(window, cx));
             return;
         }
-
         if let Some((_, sheet, _)) = &self.subagent_sheet {
-            let sheet = sheet.clone();
-            sheet.update(cx, |sheet, cx| {
-                sheet.open_find(window, cx);
-            });
+            sheet.clone().update(cx, |s, cx| s.open_find(window, cx));
             return;
         }
-
-        let Some(chat_id) = &self.active_chat_id else {
-            return;
-        };
-        let Some(entry) = self.cached_views.get(chat_id) else {
-            return;
-        };
-
-        let pane = entry.pane.clone();
-        pane.update(cx, |pane, cx| {
-            pane.open_find(window, cx);
-        });
+        if let Some(pane) = self.active_chat_pane() {
+            pane.update(cx, |p, cx| p.open_find(window, cx));
+        }
     }
 
     /// Focuses the composer input, or quotes the current message selection into it if non-empty.
@@ -859,16 +891,9 @@ impl WorkspaceView {
             return;
         };
 
-        if self.right_panel_maximized {
-            self.store.update(cx, |store, cx| {
-                store.set_right_panel_maximized(&chat_id, false, cx);
-            });
-        }
+        self.unmaximize_right_panel(&chat_id, cx);
 
-        if let Some(pane) = self
-            .cached_views
-            .get(&chat_id)
-            .map(|entry| entry.pane.clone())
+        if let Some(pane) = self.active_chat_pane()
             && extract_chat_selection_with_window(
                 self,
                 &pane,
@@ -876,16 +901,15 @@ impl WorkspaceView {
                 window,
                 cx,
                 |this, selected, mut window, cx| {
-                    let quoted = this.composer.update(cx, |composer, cx| {
-                        composer.insert_quote(selected.as_ref(), window.as_deref_mut(), cx)
+                    let quoted = this.composer.update(cx, |c, cx| {
+                        c.insert_quote(selected.as_ref(), window.as_deref_mut(), cx)
                     });
 
                     if quoted {
                         let msg = tr!(cx, "chat.quoted_to_input");
                         this.overlays.toast_ok(msg, None, cx);
                     } else if let Some(window) = window {
-                        let handle = this.composer_focus_handle(cx);
-                        window.focus(&handle, cx);
+                        window.focus(&this.composer_focus_handle(cx), cx);
                     }
                 },
             )
@@ -893,85 +917,62 @@ impl WorkspaceView {
             return;
         }
 
-        let handle = self.composer_focus_handle(cx);
-        window.focus(&handle, cx);
+        window.focus(&self.composer_focus_handle(cx), cx);
     }
 
-    /// Toggles the per-chat auxiliary right sidebar and synchronizes keyboard focus:
-    /// - Opening focuses the active side chat input when a side tab is open (keeping the
-    ///   empty/history view intact without creating an empty side chat record when no tab
-    ///   is open).
-    /// - Closing immediately returns focus to the main composer when appropriate so keystrokes
-    ///   do not land in the collapsing side panel during the close animation.
+    /// Toggles the per-chat auxiliary right sidebar and synchronizes keyboard focus.
     pub fn toggle_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.last_slice.active_surface != ActiveSurface::Workspace
-            || self.last_slice.active_terminal.is_some()
-        {
+        if !self.has_active_chat_surface() {
             return;
         }
         let Some(chat_id) = self.active_chat_id.clone() else {
             return;
         };
 
-        let was_open = self.store.read(cx).is_right_panel_open(&chat_id);
+        if self.store.read(cx).is_right_panel_open(&chat_id) {
+            let focus_in_right = self.right_sidebar.read(cx).contains_focused(window, cx);
+            self.store
+                .update(cx, |s, cx| s.set_right_panel_open(&chat_id, false, cx));
 
-        if was_open {
-            let focus_was_in_right_sidebar =
-                self.right_sidebar.read(cx).contains_focused(window, cx);
-            self.store.update(cx, |store, cx| {
-                store.set_right_panel_open(&chat_id, false, cx);
-            });
-
-            let focus_in_terminal_drawer = self.terminal_drawer_open
+            let focus_in_drawer = self.terminal_drawer_open
                 && self
                     .last_slice
                     .active_chat_drawer
                     .as_ref()
-                    .and_then(|drawer| self.hosted_terminals.get(&drawer.id))
-                    .is_some_and(|hosted| {
-                        hosted
-                            .pane
+                    .and_then(|d| self.hosted_terminals.get(&d.id))
+                    .is_some_and(|h| {
+                        h.pane
                             .read(cx)
                             .focus_handle(cx)
                             .contains_focused(window, cx)
                     });
 
-            if (focus_was_in_right_sidebar || !focus_in_terminal_drawer)
-                && self.should_focus_composer(focus_was_in_right_sidebar, cx)
+            if (focus_in_right || !focus_in_drawer)
+                && self.should_focus_composer(focus_in_right, cx)
             {
-                let handle = self.composer_focus_handle(cx);
-                window.focus(&handle, cx);
+                window.focus(&self.composer_focus_handle(cx), cx);
             }
         } else {
-            self.store.update(cx, |store, cx| {
-                store.set_right_panel_open(&chat_id, true, cx);
-            });
-            self.right_sidebar.update(cx, |panel, cx| {
-                let _ = panel.focus_active_side_input(window, cx);
-            });
+            self.store
+                .update(cx, |s, cx| s.set_right_panel_open(&chat_id, true, cx));
+            self.right_sidebar
+                .update(cx, |p, cx| _ = p.focus_active_side_input(window, cx));
         }
     }
 
     /// Expands the auxiliary right sidebar and either quotes the current transcript selection
     /// into a side chat or focuses the side chat input (creating a new side tab if none is open).
     pub fn focus_or_quote_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.last_slice.active_surface != ActiveSurface::Workspace
-            || self.last_slice.active_terminal.is_some()
-            || self.active_chat_id.is_none()
-        {
+        if !self.has_active_chat_surface() || self.active_chat_id.is_none() {
             return;
         }
 
-        let selection_source = if let Some((_, sheet, _)) = &self.subagent_sheet {
-            Some((sheet.read(cx).chat_view().clone(), true))
-        } else {
-            self.active_chat_id
-                .as_ref()
-                .and_then(|chat_id| self.cached_views.get(chat_id))
-                .map(|entry| (entry.pane.clone(), false))
+        let selection_source = match &self.subagent_sheet {
+            Some((_, sheet, _)) => Some((sheet.read(cx).chat_view().clone(), true)),
+            None => self.active_chat_pane().map(|pane| (pane, false)),
         };
 
-        if let Some((pane, from_subagent_sheet)) = selection_source
+        if let Some((pane, from_sheet)) = selection_source
             && extract_chat_selection_with_window(
                 self,
                 &pane,
@@ -979,7 +980,7 @@ impl WorkspaceView {
                 window,
                 cx,
                 move |this, selected, window, cx| {
-                    if from_subagent_sheet {
+                    if from_sheet {
                         this.close_subagent_sheet(true, false, cx);
                     }
                     this.open_side_chat_with_optional_quote(Some(selected.to_string()), window, cx);
@@ -998,9 +999,7 @@ impl WorkspaceView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        if self.last_slice.active_surface != ActiveSurface::Workspace
-            || self.last_slice.active_terminal.is_some()
-        {
+        if !self.has_active_chat_surface() {
             return;
         }
         let Some(parent_chat_id) = self.active_chat_id.clone() else {
@@ -1016,15 +1015,14 @@ impl WorkspaceView {
             .active_side_chat_id()
             .cloned();
 
-        if let Some(side_chat_id) = active_side_id {
-            self.store.update(cx, |store, cx| {
-                store.set_right_panel_open(&parent_chat_id, true, cx);
-            });
-            let quoted = self.right_sidebar.update(cx, |panel, cx| {
-                panel.queue_quote_or_focus_for_side_chat(side_chat_id, normalized_quote, window, cx)
+        if let Some(side_id) = active_side_id {
+            self.store.update(cx, |s, cx| {
+                s.set_right_panel_open(&parent_chat_id, true, cx)
             });
 
-            if quoted {
+            if self.right_sidebar.update(cx, |p, cx| {
+                p.queue_quote_or_focus_for_side_chat(side_id, normalized_quote, window, cx)
+            }) {
                 let msg = tr!(cx, "side_chat.quoted_to_input");
                 self.overlays.toast_ok(msg, None, cx);
             }
@@ -1032,79 +1030,66 @@ impl WorkspaceView {
             return;
         }
 
-        if let Some(pending_quotes) = self.pending_side_chat_creates.get_mut(&parent_chat_id) {
+        if let Some(pending) = self.pending_side_chat_creates.get_mut(&parent_chat_id) {
             if let Some(text) = normalized_quote {
-                pending_quotes.push(text);
+                pending.push(text);
             }
             return;
         }
 
-        let initial_quotes = normalized_quote.into_iter().collect();
-        self.pending_side_chat_creates
-            .insert(parent_chat_id.clone(), initial_quotes);
-        let task = self.store.update(cx, |store, cx| {
-            store.create_side_chat(&parent_chat_id, None, cx)
-        });
-        let window_handle = self.window_handle;
+        self.pending_side_chat_creates.insert(
+            parent_chat_id.clone(),
+            normalized_quote.into_iter().collect(),
+        );
+        let (ok_parent, err_parent) = (parent_chat_id.clone(), parent_chat_id.clone());
 
-        cx.spawn(async move |this, cx| match task.await {
-            Ok(entry) => {
-                let _ = window_handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        let pending_quotes = this
-                            .pending_side_chat_creates
-                            .remove(&parent_chat_id)
-                            .unwrap_or_default();
+        self.spawn_create_side_chat(
+            parent_chat_id,
+            self.window_handle,
+            move |this, entry, window, cx| {
+                let quotes = this
+                    .pending_side_chat_creates
+                    .remove(&ok_parent)
+                    .unwrap_or_default();
 
-                        if this.active_chat_id.as_ref() != Some(&parent_chat_id)
-                            || this.last_slice.active_surface != ActiveSurface::Workspace
-                            || this.last_slice.active_terminal.is_some()
-                        {
-                            return;
-                        }
+                if this.active_chat_id.as_ref() != Some(&ok_parent)
+                    || !this.has_active_chat_surface()
+                {
+                    return;
+                }
 
-                        let mut quoted_any = false;
+                let mut quoted_any = false;
 
-                        if pending_quotes.is_empty() {
-                            this.right_sidebar.update(cx, |panel, cx| {
-                                panel.queue_quote_or_focus_for_side_chat(
-                                    entry.chat_id.clone(),
-                                    None,
-                                    Some(window),
-                                    cx,
-                                );
-                            });
-                        } else {
-                            for quote_text in pending_quotes {
-                                let inserted = this.right_sidebar.update(cx, |panel, cx| {
-                                    panel.queue_quote_or_focus_for_side_chat(
-                                        entry.chat_id.clone(),
-                                        Some(quote_text),
-                                        Some(window),
-                                        cx,
-                                    )
-                                });
-                                quoted_any |= inserted;
-                            }
-                        }
+                let items: Vec<Option<String>> = if quotes.is_empty() {
+                    vec![None]
+                } else {
+                    quotes.into_iter().map(Some).collect()
+                };
 
-                        if quoted_any {
-                            let msg = tr!(cx, "side_chat.quoted_to_input");
-                            this.overlays.toast_ok(msg, None, cx);
-                        }
+                for text in items {
+                    let has_quote = text.is_some();
+
+                    let quoted = this.right_sidebar.update(cx, |p, cx| {
+                        p.queue_quote_or_focus_for_side_chat(
+                            entry.chat_id.clone(),
+                            text,
+                            Some(window),
+                            cx,
+                        )
                     });
-                });
-            }
-            Err(err) => {
-                let _ = this.update(cx, |this, cx| {
-                    this.pending_side_chat_creates.remove(&parent_chat_id);
-                    let msg = tr!(cx, "side_chat.create_failed");
-                    this.overlays
-                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
-                });
-            }
-        })
-        .detach();
+                    quoted_any |= has_quote && quoted;
+                }
+
+                if quoted_any {
+                    let msg = tr!(cx, "side_chat.quoted_to_input");
+                    this.overlays.toast_ok(msg, None, cx);
+                }
+            },
+            move |this, _| {
+                this.pending_side_chat_creates.remove(&err_parent);
+            },
+            cx,
+        );
     }
 
     /// Toggles the composer model/options picker popover when available for the active chat.
@@ -1116,15 +1101,9 @@ impl WorkspaceView {
             return;
         };
 
-        if self.right_panel_maximized {
-            self.store.update(cx, |store, cx| {
-                store.set_right_panel_maximized(&chat_id, false, cx);
-            });
-        }
-
-        self.composer.update(cx, |composer, cx| {
-            let _ = composer.toggle_model_picker(window, cx);
-        });
+        self.unmaximize_right_panel(&chat_id, cx);
+        self.composer
+            .update(cx, |c, cx| _ = c.toggle_model_picker(window, cx));
     }
 
     /// Cancels the active chat turn (or pending trust check) when generation is in progress.
@@ -1140,9 +1119,11 @@ impl WorkspaceView {
         }
 
         let is_running = self.composer.read(cx).is_running_turn()
-            || self.last_slice.active_chat.as_ref().is_some_and(|chat| {
-                chat.chat_id == chat_id && !chat.hibernated && chat.phase.is_working()
-            });
+            || self
+                .last_slice
+                .active_chat
+                .as_ref()
+                .is_some_and(|c| c.chat_id == chat_id && !c.hibernated && c.phase.is_working());
 
         if !is_running {
             return false;
@@ -1176,72 +1157,35 @@ impl WorkspaceView {
         if self.last_slice.active_surface != ActiveSurface::Workspace {
             return false;
         }
-
-        if let Some(chat_id) = &self.active_chat_id
-            && let Some(entry) = self.cached_views.get(chat_id)
-            && entry.pane.read(cx).is_find_open()
+        if let Some(pane) = self.active_chat_pane()
+            && pane.read(cx).is_find_open()
         {
-            let pane = entry.pane.clone();
-            pane.update(cx, |pane, cx| pane.close_find(cx));
+            pane.update(cx, |p, cx| p.close_find(cx));
+            return true;
+        }
+        if self
+            .composer
+            .update(cx, |c, cx| c.dismiss_transient_ui(Some(window), cx))
+        {
             return true;
         }
 
-        let dismissed = self.composer.update(cx, |composer, cx| {
-            composer.dismiss_transient_ui(Some(window), cx)
-        });
-
-        if dismissed {
-            return true;
-        }
-        if is_escape_bound_to_stop_generation(cx) {
-            return self.cancel_active_turn_if_running(cx);
-        }
-
-        false
+        is_escape_bound_to_stop_generation(cx) && self.cancel_active_turn_if_running(cx)
     }
 
     fn should_focus_composer(&self, allow_when_find_open: bool, cx: &App) -> bool {
         let blocked_by_find = !allow_when_find_open
             && self
-                .active_chat_id
-                .as_ref()
-                .and_then(|id| self.cached_views.get(id))
-                .is_some_and(|entry| entry.pane.read(cx).is_find_open());
+                .active_chat_pane()
+                .is_some_and(|pane| pane.read(cx).is_find_open());
 
-        self.last_slice.active_surface == ActiveSurface::Workspace
-            && self.last_slice.active_terminal.is_none()
+        self.has_active_chat_surface()
             && self.active_chat_id.is_some()
-            && !self.right_panel_maximized
+            && !self.right_panel.maximized
             && !blocked_by_find
             && self.subagent_sheet.is_none()
             && !self.trust_modal_open
             && !self.overlays.read(cx).has_blocking_modal()
-    }
-
-    fn sync_right_panel_visibility(&mut self, store: &AppState) -> bool {
-        let (next_right_open, next_right_maximized) = self
-            .active_chat_id
-            .as_ref()
-            .map(|chat_id| {
-                (
-                    store.is_right_panel_open(chat_id),
-                    store.is_right_panel_maximized(chat_id),
-                )
-            })
-            .unwrap_or((false, false));
-
-        if self.right_panel_open == next_right_open
-            && self.right_panel_maximized == next_right_maximized
-        {
-            return false;
-        }
-
-        let involves_maximize = self.right_panel_maximized || next_right_maximized;
-        self.right_panel_open = next_right_open;
-        self.right_panel_maximized = next_right_maximized;
-        self.animate_right_panel = !involves_maximize;
-
-        true
     }
 
     pub(crate) fn focus_active_side_input_if_maximized(
@@ -1249,16 +1193,12 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.right_panel_open
-            || !self.right_panel_maximized
-            || self.last_slice.active_surface != ActiveSurface::Workspace
-            || self.last_slice.active_terminal.is_some()
+        if !self.right_panel.open || !self.right_panel.maximized || !self.has_active_chat_surface()
         {
             return false;
         }
-
         self.right_sidebar
-            .update(cx, |panel, cx| panel.focus_active_side_input(window, cx))
+            .update(cx, |p, cx| p.focus_active_side_input(window, cx))
     }
 
     pub(crate) fn can_focus_composer_on_interaction(&self, cx: &App) -> bool {
@@ -1274,26 +1214,14 @@ impl WorkspaceView {
     }
 
     fn schedule_focus_composer_inner(&self, allow_when_find_open: bool, cx: &mut Context<Self>) {
-        let weak_self = cx.weak_entity();
-        let window_handle = self.window_handle;
-
-        cx.defer(move |cx| {
-            let Some(this) = weak_self.upgrade() else {
-                return;
-            };
-
-            let focus_handle = {
-                let view = this.read(cx);
-                if !view.should_focus_composer(allow_when_find_open, cx) {
-                    return;
-                }
-                view.composer.read(cx).input_focus_handle(cx)
-            };
-
-            let _ = window_handle.update(cx, |_root, window, cx| {
-                window.focus(&focus_handle, cx);
-            });
-        });
+        self.defer_focus_when(
+            move |view, cx| {
+                view.should_focus_composer(allow_when_find_open, cx)
+                    .then(|| view.composer.read(cx).input_focus_handle(cx))
+            },
+            |_, _| true,
+            cx,
+        );
     }
 
     pub(crate) fn has_pending_trust_modal(&self) -> bool {
@@ -1306,40 +1234,32 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
-            if event.keystroke.key == "escape" {
-                let sheet = sheet.clone();
-                let closed_find = sheet.update(cx, |sheet, cx| sheet.close_find_if_open(cx));
-                if !closed_find {
-                    self.close_subagent_sheet(true, true, cx);
-                }
-                return true;
-            }
+        let is_escape = event.keystroke.key == "escape";
 
-            return false;
+        if let Some((_, sheet, _)) = &self.subagent_sheet {
+            if is_escape && !sheet.clone().update(cx, |s, cx| s.close_find_if_open(cx)) {
+                self.close_subagent_sheet(true, true, cx);
+            }
+            return is_escape;
         }
         if self.background_task_sheet.is_some() {
-            if event.keystroke.key == "escape" {
+            if is_escape {
                 self.background_task_sheet = None;
                 cx.notify();
-                return true;
             }
-
-            return false;
+            return is_escape;
         }
-
-        if self.right_panel_open && event.keystroke.key == "escape" {
-            let handled = self
+        if self.right_panel.open
+            && is_escape
+            && self
                 .right_sidebar
-                .update(cx, |panel, cx| panel.handle_escape_if_focused(window, cx));
-            if handled {
-                return true;
-            }
+                .update(cx, |p, cx| p.handle_escape_if_focused(window, cx))
+        {
+            return true;
         }
 
-        self.composer.update(cx, |composer, cx| {
-            composer.handle_question_key_down(event, window, cx)
-        })
+        self.composer
+            .update(cx, |c, cx| c.handle_question_key_down(event, window, cx))
     }
 
     pub fn load_rewound_draft(
@@ -1348,9 +1268,8 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.composer.update(cx, |composer, cx| {
-            composer.load_rewound_draft(draft, window, cx);
-        });
+        self.composer
+            .update(cx, |c, cx| c.load_rewound_draft(draft, window, cx));
     }
 
     #[cfg(test)]
@@ -1365,9 +1284,7 @@ impl WorkspaceView {
 
     #[cfg(test)]
     pub(crate) fn hosted_terminal_pane(&self, id: &TerminalId) -> Option<Entity<TerminalPane>> {
-        self.hosted_terminals
-            .get(id)
-            .map(|entry| entry.pane.clone())
+        self.hosted_terminals.get(id).map(|e| e.pane.clone())
     }
 
     #[cfg(test)]
@@ -1380,22 +1297,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalPane>> {
         let summary = self.store.read(cx).terminal_by_id(&terminal_id)?.clone();
-
-        let (config, term_theme, labels) = {
-            let store = self.store.read(cx);
-
-            let ws_root = store
-                .workspaces()
-                .iter()
-                .find(|ws| ws.id == summary.workspace_id)
-                .map(|ws| ws.root_path.as_str());
-
-            (
-                build_terminal_config(store, ws_root),
-                build_terminal_theme(store, summary.profile_id.as_ref(), cx.theme()),
-                build_terminal_action_labels(cx),
-            )
-        };
+        let (_, config, term_theme, labels) =
+            self.build_terminal_pane_setup(&summary.workspace_id, summary.profile_id.as_ref(), cx);
 
         Some(self.mount_terminal_session(
             terminal_id,
@@ -1413,8 +1316,7 @@ impl WorkspaceView {
 
     #[cfg(test)]
     pub(crate) fn active_chat_view(&self) -> Option<Entity<ChatView>> {
-        let id = self.active_chat_id.as_ref()?;
-        self.cached_views.get(id).map(|entry| entry.pane.clone())
+        self.active_chat_pane()
     }
 
     #[cfg(test)]
@@ -1452,13 +1354,13 @@ impl WorkspaceView {
         reset_pane_flag: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some((prev_chat_id, _task)) = self.earlier_find_load_task.take()
+        if let Some((prev_id, _)) = self.earlier_find_load_task.take()
             && reset_pane_flag
-            && let Some(entry) = self.cached_views.get(&prev_chat_id)
+            && let Some(entry) = self.cached_views.get(&prev_id)
         {
-            entry.pane.update(cx, |pane, cx| {
-                pane.finish_earlier_find_load(false, cx);
-            });
+            entry
+                .pane
+                .update(cx, |p, cx| p.finish_earlier_find_load(false, cx));
         }
     }
 
@@ -1473,25 +1375,22 @@ impl WorkspaceView {
         self.earlier_find_task = None;
         self.cancel_earlier_find_load(true, cx);
         self.git_poll_task = None;
-        self.right_panel_open = false;
-        self.right_panel_maximized = false;
-        self.animate_right_panel = false;
-        self.right_sidebar.update(cx, |panel, cx| {
-            panel.set_parent_chat(None, cx);
-        });
+        self.right_panel.open = false;
+        self.right_panel.maximized = false;
+        self.right_panel.animate = false;
 
+        self.right_sidebar
+            .update(cx, |p, cx| p.set_parent_chat(None, cx));
         self.close_subagent_sheet(false, false, cx);
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.dismiss_cache_expired_confirm_if_chat_mismatch(None, cx);
-        });
-        self.minimap.update(cx, |minimap, cx| {
-            minimap.clear(cx);
+        self.overlays.update(cx, |o, cx| {
+            o.dismiss_cache_expired_confirm_if_chat_mismatch(None, cx);
         });
 
+        self.minimap.update(cx, |m, cx| m.clear(cx));
         self.chat_host.clear(cx);
         self.clear_running_items_tray(cx);
-        self.composer.update(cx, |composer, cx| {
-            composer.sync_session(ComposerSessionState::default(), cx);
+        self.composer.update(cx, |c, cx| {
+            c.sync_session(ComposerSessionState::default(), cx)
         });
         self.prune_composer_drafts(cx);
 
@@ -1512,33 +1411,16 @@ impl WorkspaceView {
             self.clear_active_chat_surface(true, cx);
             return;
         };
-
         if chat.hibernated {
             self.clear_active_chat_surface(false, cx);
             return;
         }
 
         let chat_id = chat.chat_id.clone();
+        let (workspace_name, workspace_root) = self.workspace_name_and_root_for_chat(&chat);
+        let switched = self.active_chat_id.as_ref() != Some(&chat_id);
 
-        let workspace_name = self
-            .last_slice
-            .active_workspace
-            .as_ref()
-            .map(|ws| ws.name.clone())
-            .unwrap_or_else(|| chat.cwd.clone());
-
-        let workspace_root = self
-            .last_slice
-            .active_workspace
-            .as_ref()
-            .map(|ws| SharedString::from(ws.root_path.clone()))
-            .or_else(|| {
-                (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
-            });
-
-        let switched_chat = self.active_chat_id.as_ref() != Some(&chat_id);
-
-        if switched_chat
+        if switched
             && self
                 .earlier_find_load_task
                 .as_ref()
@@ -1547,26 +1429,14 @@ impl WorkspaceView {
             self.cancel_earlier_find_load(true, cx);
         }
 
-        let (next_right_open, next_right_maximized) = {
-            let s = self.store.read(cx);
-            (
-                s.is_right_panel_open(&chat_id),
-                s.is_right_panel_maximized(&chat_id),
-            )
-        };
+        self.right_panel.sync(
+            self.store.read(cx),
+            Some(&chat_id),
+            switched || entered_workspace,
+        );
 
-        if switched_chat || entered_workspace || self.right_panel_maximized || next_right_maximized
-        {
-            self.animate_right_panel = false;
-        } else if self.right_panel_open != next_right_open {
-            self.animate_right_panel = true;
-        }
-
-        self.right_panel_open = next_right_open;
-        self.right_panel_maximized = next_right_maximized;
-
-        self.right_sidebar.update(cx, |panel, cx| {
-            panel.set_parent_chat(
+        self.right_sidebar.update(cx, |p, cx| {
+            p.set_parent_chat(
                 Some(ParentChatContext {
                     chat_id: chat_id.clone(),
                     workspace_name,
@@ -1576,146 +1446,117 @@ impl WorkspaceView {
             );
         });
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.dismiss_cache_expired_confirm_if_chat_mismatch(Some(&chat_id), cx);
+        self.overlays.update(cx, |o, cx| {
+            o.dismiss_cache_expired_confirm_if_chat_mismatch(Some(&chat_id), cx);
         });
-        let runtime_ready = self.last_slice.runtime_ready;
-        let chat_width = self.last_slice.chat_width;
-        let auto_load_external_images = self.last_slice.auto_load_external_images;
 
-        let needs_attach = match self.cached_views.get(&chat_id) {
-            None => true,
-            Some(entry) => runtime_ready && !entry.stream.is_live(),
-        };
+        let (runtime_ready, chat_width, auto_load) = (
+            self.last_slice.runtime_ready,
+            self.last_slice.chat_width,
+            self.last_slice.auto_load_external_images,
+        );
 
-        if needs_attach {
+        if self
+            .cached_views
+            .get(&chat_id)
+            .is_none_or(|e| runtime_ready && !e.stream.is_live())
+        {
             self.attach_chat_entry(&chat, cx);
         }
 
-        let chat_switched = self.active_chat_id.as_ref() != Some(&chat_id);
         self.active_chat_id = Some(chat_id.clone());
 
-        if let Some(entry) = self.cached_views.get(&chat_id) {
-            let pane = entry.pane.clone();
+        if let Some(pane) = self.active_chat_pane() {
             let fork_info = self.resolve_fork_banner_info(&chat);
 
-            pane.update(cx, |pane, cx| {
-                pane.set_chat_width(chat_width, cx);
-                pane.set_auto_load_external_images(auto_load_external_images, cx);
-                pane.set_fork_info(fork_info, cx);
+            pane.update(cx, |p, cx| {
+                p.set_chat_width(chat_width, cx);
+                p.set_auto_load_external_images(auto_load, cx);
+                p.set_fork_info(fork_info, cx);
             });
 
-            let (composer_state, metrics, phase, minimap_state, tray_slots, subagents_docked) = {
-                let pane_ref = pane.read(cx);
-                let slots = pane_ref.slots();
-                let is_live = self.store.read(cx).runtime().is_chat_live(&chat_id);
+            let (slots, metrics, minimap_state, plan_docked, subagents_docked) = {
+                let p = pane.read(cx);
 
                 (
-                    self.build_composer_session_state(
-                        &chat,
-                        is_live,
-                        slots,
-                        pane_ref.is_plan_docked(),
-                        cx,
-                    ),
-                    pane_ref.latest_metrics().cloned(),
-                    slots.phase,
-                    pane_ref.minimap_sync_state(),
-                    slots.clone(),
-                    pane_ref.is_subagents_docked(),
+                    p.slots().clone(),
+                    p.latest_metrics().cloned(),
+                    p.minimap_sync_state(),
+                    p.is_plan_docked(),
+                    p.is_subagents_docked(),
                 )
             };
 
-            let has_workspace = self.last_slice.active_workspace.is_some();
-            self.minimap.update(cx, |minimap, cx| {
-                minimap.sync_state(minimap_state, cx);
-            });
+            let is_live = self.store.read(cx).runtime().is_chat_live(&chat_id);
+            let has_ws = self.last_slice.active_workspace.is_some();
+            self.minimap
+                .update(cx, |m, cx| m.sync_state(minimap_state, cx));
             self.chat_host.bind_chat(&pane, cx);
-
-            self.sync_running_items_tray(&chat_id, &tray_slots, subagents_docked, chat_width, cx);
-            self.composer.update(cx, |composer, cx| {
-                composer.sync_session(composer_state, cx);
-            });
+            self.sync_running_items_tray(&chat_id, &slots, subagents_docked, chat_width, cx);
+            self.sync_composer_from_slots(&chat, is_live, &slots, plan_docked, cx);
             self.prune_composer_drafts(cx);
 
             self.status_bar.update(cx, |bar, cx| {
-                bar.set_has_workspace(has_workspace, cx);
-                bar.set_phase(phase, cx);
+                bar.set_has_workspace(has_ws, cx);
+                bar.set_phase(slots.phase, cx);
                 bar.set_metrics(metrics, cx);
             });
 
-            if (chat_switched || entered_workspace)
-                && self.last_slice.active_surface == ActiveSurface::Workspace
-                && self.last_slice.active_terminal.is_none()
-            {
+            if (switched || entered_workspace) && self.has_active_chat_surface() {
                 self.schedule_focus_composer_on_interaction(cx);
             }
-
-            if chat_switched {
+            if switched {
                 self.check_external_sync_in_background(true, cx);
             }
 
             if let Some(jump) = self
                 .store
-                .update(cx, |store, _| store.take_pending_chat_jump(&chat_id))
+                .update(cx, |s, _| s.take_pending_chat_jump(&chat_id))
             {
-                let jumped = pane.update(cx, |pane, cx| {
-                    pane.jump_to_search_hit(&jump.item_id, jump.turn, cx)
+                let jumped = pane.update(cx, |p, cx| {
+                    p.jump_to_search_hit(&jump.item_id, jump.turn, cx)
                 });
 
-                if !jumped && let Some(target_seq) = jump.seq.filter(|&seq| seq >= 0) {
-                    let before_index = pane.read(cx).cursor().start_index;
-                    let target_seq_usize = target_seq as usize;
+                if !jumped && let Some(seq) = jump.seq.filter(|&seq| seq >= 0) {
+                    let before = pane.read(cx).cursor().start_index;
+                    let target_seq = seq as usize;
 
-                    if target_seq_usize < before_index {
-                        let bridge = self.store.read(cx).runtime().clone();
-                        let target_chat = chat_id.clone();
-                        let target_item_id = jump.item_id.clone();
-                        let target_turn = jump.turn;
-                        let pane_weak = pane.downgrade();
+                    if target_seq < before {
+                        let (item_id, turn) = (jump.item_id, jump.turn);
 
-                        let load_fut = bridge.load_history_through_seq(
-                            &target_chat,
-                            before_index,
-                            target_seq_usize,
+                        self.minimap_jump_task = Some(self.spawn_history_jump_load(
+                            chat_id.clone(),
+                            before,
+                            target_seq,
+                            pane.downgrade(),
+                            false,
+                            move |p, cx| _ = p.jump_to_search_hit(&item_id, turn, cx),
                             cx,
-                        );
-
-                        self.minimap_jump_task = Some(cx.spawn(async move |_this, cx| {
-                            if let Ok(prepared) = load_fut.await {
-                                let _ = pane_weak.update(cx, |pane, cx| {
-                                    prepend_history_page(pane, prepared, cx);
-                                    pane.jump_to_search_hit(&target_item_id, target_turn, cx);
-                                });
-                            }
-                        }));
+                        ));
                     }
                 }
             }
         }
 
-        let has_pending_external_update = self
+        let has_external_update = self
             .last_slice
             .active_chat_external_sync
             .as_ref()
-            .is_some_and(|sync| {
-                sync.chat_id == chat_id && sync.status == ExternalChatSyncState::Modified
-            });
+            .is_some_and(|s| s.chat_id == chat_id && s.status == ExternalChatSyncState::Modified);
 
         if runtime_ready
-            && !has_pending_external_update
+            && !has_external_update
             && self
                 .store
-                .update(cx, |store, _| store.take_pending_warm_chat(&chat_id))
+                .update(cx, |s, _| s.take_pending_warm_chat(&chat_id))
         {
             self.warm_chat_in_background(&chat, cx);
         }
 
         if self.last_git_cwd.as_deref() != Some(chat.cwd.as_str()) {
             self.last_git_cwd = Some(chat.cwd.clone());
-            self.status_bar.update(cx, |bar, cx| {
-                bar.set_git_branch(None, cx);
-            });
+            self.status_bar
+                .update(cx, |b, cx| b.set_git_branch(None, cx));
             self.fetch_git_branch(chat.cwd, cx);
         }
 
@@ -1724,63 +1565,33 @@ impl WorkspaceView {
     }
 
     fn warm_chat_in_background(&mut self, chat: &ChatSummary, cx: &mut Context<Self>) {
-        let (bridge, provider, auto_pre_trust) = {
-            let store = self.store.read(cx);
-            let provider = store
-                .provider_by_id(&chat.provider_id)
-                .or_else(|| store.default_provider())
-                .cloned();
+        let (bridge, provider) = resolve_chat_provider(&self.store, &chat.provider_id, cx);
 
-            (
-                store.runtime().clone(),
-                provider,
-                store.preferences().auto_pre_trust_workspaces,
-            )
-        };
-
-        let Some(provider) = provider else {
+        let Some(provider) = provider.filter(|_| !bridge.is_chat_live(&chat.chat_id)) else {
             return;
         };
-        if bridge.is_chat_live(&chat.chat_id) {
-            return;
-        }
 
-        if let Some(workspace) = self.last_slice.active_workspace.clone()
-            && bridge.should_prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
-        {
-            let trust_bridge = bridge.clone();
-            let trust_provider = provider.clone();
-            let chat_id = chat.chat_id.clone();
-            let workspace_id = chat.workspace_id.clone();
-            let cwd = chat.cwd.clone();
+        let (chat_id, ws_id, cwd) = (
+            chat.chat_id.clone(),
+            chat.workspace_id.clone(),
+            chat.cwd.clone(),
+        );
 
-            let bg_task = cx.background_spawn(async move {
-                trust_bridge
-                    .prepare_workspace_trust(&workspace, &trust_provider, auto_pre_trust)
-                    .await
-            });
-
+        if let Some(bg_task) = self.spawn_workspace_trust_prep(&bridge, &provider, cx) {
             cx.spawn(async move |this, cx| {
-                let prepared = bg_task.await;
-
-                if matches!(prepared, WorkspaceTrustPrepareResult::NeedsApproval { .. }) {
+                if matches!(
+                    bg_task.await,
+                    WorkspaceTrustPrepareResult::NeedsApproval { .. }
+                ) {
                     return;
                 }
 
                 let _ = this.update(cx, |this, cx| {
-                    let still_open_and_awake = this
-                        .store
-                        .read(cx)
-                        .chats()
-                        .iter()
-                        .any(|entry| entry.chat_id == chat_id && !entry.hibernated);
-
-                    if !still_open_and_awake || this.store.read(cx).runtime().is_chat_live(&chat_id)
+                    if this.is_chat_open_and_awake(&chat_id, cx)
+                        && !this.store.read(cx).runtime().is_chat_live(&chat_id)
                     {
-                        return;
+                        this.start_background_warm_chat(chat_id, ws_id, cwd, provider, cx);
                     }
-
-                    this.start_background_warm_chat(chat_id, workspace_id, cwd, provider, cx);
                 });
             })
             .detach();
@@ -1788,13 +1599,7 @@ impl WorkspaceView {
             return;
         }
 
-        self.start_background_warm_chat(
-            chat.chat_id.clone(),
-            chat.workspace_id.clone(),
-            chat.cwd.clone(),
-            provider,
-            cx,
-        );
+        self.start_background_warm_chat(chat_id, ws_id, cwd, provider, cx);
     }
 
     fn start_background_warm_chat(
@@ -1815,88 +1620,36 @@ impl WorkspaceView {
             cwd,
             provider,
             cx,
-            move |result, async_cx| {
+            move |res, async_cx| {
                 let _ = this_weak.update(async_cx, |this, cx| {
-                    let still_open_and_awake = this
-                        .store
-                        .read(cx)
-                        .chats()
-                        .iter()
-                        .any(|entry| entry.chat_id == target_chat_id && !entry.hibernated);
-
-                    if !still_open_and_awake {
+                    if !this.is_chat_open_and_awake(&target_chat_id, cx) {
                         return;
                     }
 
-                    match result {
+                    match res {
                         Ok(()) => {
-                            if this.active_chat_id.as_ref() == Some(&target_chat_id) {
-                                this.sync_composer_for_active_chat(cx);
-                            }
+                            this.sync_composer_if_active(&target_chat_id, cx);
                             this.check_external_sync_in_background(true, cx);
                         }
                         Err(err) if err.is_auth_required => {
-                            let state = this.chat_state_mut(&target_chat_id);
-                            let existing_retry = state
-                                .auth_override
-                                .as_ref()
-                                .and_then(|entry| entry.retry_prompt.clone());
-                            state.auth_override = Some(AuthRequiredOverride {
-                                error_message: err.message,
-                                retry_prompt: existing_retry,
-                            });
-
-                            this.store.update(cx, |store, cx| {
-                                store.update_chat_phase(
-                                    &target_chat_id,
-                                    ChatPhase::AuthRequired,
-                                    cx,
-                                );
-                            });
-
-                            if this.active_chat_id.as_ref() == Some(&target_chat_id) {
-                                this.sync_composer_for_active_chat(cx);
-                            }
-                        }
-                        Err(err) => {
-                            warn!(
-                                chat_id = target_chat_id.as_str(),
-                                error = err.message.as_str(),
-                                "background harness warm-up after resume failed"
+                            this.set_auth_required(
+                                &target_chat_id,
+                                err.message,
+                                None,
+                                true,
+                                false,
+                                cx,
                             );
                         }
+                        Err(err) => warn!(
+                            chat_id = target_chat_id.as_str(),
+                            error = err.message.as_str(),
+                            "background harness warm-up after resume failed"
+                        ),
                     }
                 });
             },
         );
-    }
-
-    fn request_close_hibernated_chat(
-        &mut self,
-        chat_id: ChatId,
-        display_title: String,
-        cx: &mut Context<Self>,
-    ) {
-        let confirm_close = self.store.read(cx).preferences().confirm_before_close_tab;
-
-        if confirm_close {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.confirm_close_chat(chat_id, display_title, false, cx);
-            });
-            return;
-        }
-
-        let result = self
-            .store
-            .update(cx, |store, cx| store.close_chat_tab(&chat_id, cx));
-
-        if let Err(err) = result {
-            self.overlays.toast_err(
-                "Failed to close tab",
-                Some(SharedString::from(err.to_string())),
-                cx,
-            );
-        }
     }
 
     fn sync_composer_models_refreshing(&mut self, cx: &mut Context<Self>) {
@@ -1905,13 +1658,12 @@ impl WorkspaceView {
             self.last_slice.active_chat.as_ref().is_some_and(|chat| {
                 store
                     .provider_by_id(&chat.provider_id)
-                    .is_some_and(|provider| store.is_provider_models_refreshing(&provider.id, cx))
+                    .is_some_and(|p| store.is_provider_models_refreshing(&p.id, cx))
             })
         };
 
-        self.composer.update(cx, |composer, cx| {
-            composer.set_models_refreshing(refreshing, cx);
-        });
+        self.composer
+            .update(cx, |c, cx| c.set_models_refreshing(refreshing, cx));
     }
 
     fn build_composer_session_state(
@@ -1932,19 +1684,20 @@ impl WorkspaceView {
         )
         .with_chat_id(chat.chat_id.clone());
 
+        let cache_key = (chat.provider_id.clone(), chat.workspace_id.clone());
+
         if !slots.commands.is_empty() {
-            self.workspace_commands_cache.borrow_mut().insert(
-                (chat.provider_id.clone(), chat.workspace_id.clone()),
-                slots.commands.clone(),
-            );
+            self.workspace_commands_cache
+                .borrow_mut()
+                .insert(cache_key, slots.commands.clone());
         } else if !is_live
-            && let Some(cached_commands) = self
+            && let Some(cached) = self
                 .workspace_commands_cache
                 .borrow()
-                .get(&(chat.provider_id.clone(), chat.workspace_id.clone()))
+                .get(&cache_key)
                 .cloned()
         {
-            state.commands = cached_commands;
+            state.commands = cached;
         }
 
         let store = self.store.read(cx);
@@ -1952,24 +1705,19 @@ impl WorkspaceView {
 
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
             state.models_refreshing = store.is_provider_models_refreshing(&provider.id, cx);
-            let discovered_models = store.provider_models(&provider.id);
+            let discovered = store.provider_models(&provider.id);
 
-            let mut effective_options = if !slots.config_options.is_empty() {
+            let mut effective = if !slots.config_options.is_empty() {
                 if is_live {
                     bridge.cache_provider_option_template(&provider.id, &slots.config_options);
                 }
-
-                apply_provider_model_curation(
-                    slots.config_options.clone(),
-                    provider,
-                    discovered_models,
-                )
+                apply_provider_model_curation(slots.config_options.clone(), provider, discovered)
             } else {
                 let template = bridge.provider_option_template(&provider.id);
 
                 build_prestart_config_options(
                     provider,
-                    discovered_models,
+                    discovered,
                     template.as_deref(),
                     chat.last_mode_id.as_deref(),
                     chat.last_model_id.as_deref(),
@@ -1978,16 +1726,13 @@ impl WorkspaceView {
             };
 
             if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
-                effective_options = apply_pending_option_overlay(
-                    &effective_options,
-                    &pending,
-                    provider,
-                    discovered_models,
-                    |next_model| bridge.peek_sticky_thought_level(&provider.id, next_model),
-                );
+                effective =
+                    apply_pending_option_overlay(&effective, &pending, provider, discovered, |m| {
+                        bridge.peek_sticky_thought_level(&provider.id, m)
+                    });
             }
 
-            state.config_options = effective_options;
+            state.config_options = effective;
         }
 
         let chat_state = self.chat_states.get(&chat.chat_id);
@@ -1998,22 +1743,34 @@ impl WorkspaceView {
             state.phase = ChatPhase::AuthRequired;
 
             if state.last_error.is_none()
-                && let Some(override_info) = auth_override
+                && let Some(info) = auth_override
             {
-                state.last_error = Some(override_info.error_message.clone());
+                state.last_error = Some(info.error_message.clone());
             }
-        } else if let Some(override_info) = auth_override
+        } else if let Some(info) = auth_override
             && state.phase != ChatPhase::AuthRequired
         {
             state.phase = ChatPhase::AuthRequired;
-            state.last_error = Some(override_info.error_message.clone());
+            state.last_error = Some(info.error_message.clone());
         }
 
         state.auth_reconnecting = is_reconnecting;
-        state.has_auth_retry_prompt =
-            auth_override.is_some_and(|override_info| override_info.retry_prompt.is_some());
+        state.has_auth_retry_prompt = auth_override.is_some_and(|i| i.retry_prompt.is_some());
 
         state
+    }
+
+    pub(super) fn sync_composer_from_slots(
+        &self,
+        chat: &ChatSummary,
+        is_live: bool,
+        slots: &ViewSlots,
+        plan_docked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next_state = self.build_composer_session_state(chat, is_live, slots, plan_docked, cx);
+        self.composer
+            .update(cx, |c, cx| c.sync_session(next_state, cx));
     }
 
     fn sync_composer_for_active_chat(&mut self, cx: &mut Context<Self>) {
@@ -2025,70 +1782,63 @@ impl WorkspaceView {
         };
 
         let (slots, plan_docked) = {
-            let pane_ref = entry.pane.read(cx);
-            (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+            let p = entry.pane.read(cx);
+            (p.slots().clone(), p.is_plan_docked())
         };
 
         let is_live = self.store.read(cx).runtime().is_chat_live(&chat.chat_id);
-        let next_state = self.build_composer_session_state(&chat, is_live, &slots, plan_docked, cx);
-        self.composer.update(cx, |composer, cx| {
-            composer.sync_session(next_state, cx);
-        });
+        self.sync_composer_from_slots(&chat, is_live, &slots, plan_docked, cx);
     }
 
     fn active_chat_effective_phase(&self, chat: &ChatSummary, cx: &App) -> ChatPhase {
-        let slot_phase = self
+        match self
             .cached_views
             .get(&chat.chat_id)
-            .map(|entry| entry.pane.read(cx).slots().phase);
-
-        match slot_phase {
-            Some(phase) if phase.is_working() => phase,
+            .map(|e| e.pane.read(cx).slots().phase)
+        {
+            Some(p) if p.is_working() => p,
             _ if chat.phase.is_working() => chat.phase,
-            Some(phase) => phase,
+            Some(p) => p,
             None => chat.phase,
         }
     }
 
     fn prune_cached_views(&mut self, cx: &mut Context<Self>) {
-        let mut evicted_view_owners = Vec::new();
+        let mut evicted_owners = Vec::new();
 
         {
             let store = self.store.read(cx);
-            let bg_lru = store.background_views();
-            let chats = store.chats();
+            let (bg_lru, chats) = (store.background_views(), store.chats());
+            let is_awake = |id: &ChatId| chats.iter().any(|c| &c.chat_id == id && !c.hibernated);
 
-            self.cached_views.retain(|chat_id, entry| {
-                let still_open = chats
-                    .iter()
-                    .find(|chat| &chat.chat_id == chat_id)
-                    .is_some_and(|chat| !chat.hibernated);
-                let keep = still_open && bg_lru.contains(chat_id);
-
+            self.cached_views.retain(|id, entry| {
+                let keep = is_awake(id) && bg_lru.contains(id);
                 if !keep {
-                    evicted_view_owners.push(entry.pane.entity_id());
+                    evicted_owners.push(entry.pane.entity_id());
                 }
-
                 keep
             });
 
-            self.chat_states.retain(|chat_id, _| {
-                chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-            });
+            self.chat_states.retain(|id, _| is_awake(id));
 
-            if let Some((sheet_chat_id, _, _)) = &self.subagent_sheet
-                && !chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == sheet_chat_id && !chat.hibernated)
+            if let Some((sheet_id, _, _)) = &self.subagent_sheet
+                && !is_awake(sheet_id)
             {
                 self.subagent_sheet = None;
             }
         }
 
-        for owner_id in evicted_view_owners {
+        for owner_id in evicted_owners {
             release_owner_html_previews(owner_id, cx);
+        }
+    }
+
+    fn update_chat_state(&mut self, chat_id: &ChatId, f: impl FnOnce(&mut ChatWorkspaceState)) {
+        if let Some(state) = self.chat_states.get_mut(chat_id) {
+            f(state);
+            if state.is_empty() {
+                self.chat_states.remove(chat_id);
+            }
         }
     }
 
@@ -2097,12 +1847,19 @@ impl WorkspaceView {
     }
 
     fn prune_chat_state_if_empty(&mut self, chat_id: &ChatId) {
-        if self
-            .chat_states
-            .get(chat_id)
-            .is_some_and(ChatWorkspaceState::is_empty)
-        {
-            self.chat_states.remove(chat_id);
+        self.update_chat_state(chat_id, |_| {});
+    }
+
+    fn update_terminal_pending(
+        &mut self,
+        terminal_id: &TerminalId,
+        f: impl FnOnce(&mut TerminalPendingState),
+    ) {
+        if let Some(pending) = self.terminal_pending.get_mut(terminal_id) {
+            f(pending);
+            if pending.is_empty() {
+                self.terminal_pending.remove(terminal_id);
+            }
         }
     }
 
@@ -2113,13 +1870,7 @@ impl WorkspaceView {
     }
 
     fn prune_terminal_pending_if_empty(&mut self, terminal_id: &TerminalId) {
-        if self
-            .terminal_pending
-            .get(terminal_id)
-            .is_some_and(TerminalPendingState::is_empty)
-        {
-            self.terminal_pending.remove(terminal_id);
-        }
+        self.update_terminal_pending(terminal_id, |_| {});
     }
 
     fn prune_composer_drafts(&self, cx: &mut Context<Self>) {
@@ -2134,19 +1885,14 @@ impl WorkspaceView {
             .read(cx)
             .chats()
             .iter()
-            .map(|chat| chat.chat_id.clone())
+            .map(|c| c.chat_id.clone())
             .collect();
-
-        self.composer.update(cx, |composer, _| {
-            composer.retain_drafts(&open_ids);
-        });
+        self.composer.update(cx, |c, _| c.retain_drafts(&open_ids));
     }
 
     fn resolve_fork_banner_info(&self, chat: &ChatSummary) -> Option<ForkBannerInfo> {
-        let parent_chat_id = chat.parent_chat_id.clone()?;
-
         Some(ForkBannerInfo {
-            parent_chat_id,
+            parent_chat_id: chat.parent_chat_id.clone()?,
             parent_title: self
                 .last_slice
                 .parent_chat_title
@@ -2163,43 +1909,20 @@ impl WorkspaceView {
         let bridge = self.store.read(cx).runtime().clone();
         let chat_width = self.last_slice.chat_width;
         let fork_info = self.resolve_fork_banner_info(chat);
+        let (workspace_name, workspace_root) = self.workspace_name_and_root_for_chat(chat);
 
-        let workspace_name = self
-            .last_slice
-            .active_workspace
-            .as_ref()
-            .map(|ws| ws.name.clone())
-            .unwrap_or_else(|| chat.cwd.clone());
-
-        let workspace_root = self
-            .last_slice
-            .active_workspace
-            .as_ref()
-            .map(|ws| SharedString::from(ws.root_path.clone()))
-            .or_else(|| {
-                (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
-            });
-
-        let mut view_config = ChatViewHostConfig {
+        let mut view_config = self.window_runtime.chat_view_config(
             workspace_root,
-            image_loader: None,
-            html_loader: None,
-            render_window: Some(self.window_handle),
-            display_refresh_interval: self.display_refresh_interval,
-            frame_rate_limit: self.frame_rate_limit,
-            auto_load_external_images: self.last_slice.auto_load_external_images,
-            window_visible: self.window_visible,
-            side_chat_action_enabled: true,
-            compact_subagent_mode: false,
-            suppress_empty_hint: false,
-        };
+            self.window_handle,
+            self.last_slice.auto_load_external_images,
+        );
+        view_config.side_chat_action_enabled = true;
 
         let (pane, pane_sub) = if let Some(existing) = self.cached_views.remove(&chat_id) {
-            existing.pane.update(cx, |pane, cx| {
-                view_config.apply(pane, cx);
-                pane.set_fork_info(fork_info.clone(), cx);
+            existing.pane.update(cx, |p, cx| {
+                view_config.apply(p, cx);
+                p.set_fork_info(fork_info, cx);
             });
-
             (existing.pane, existing._pane_sub)
         } else {
             view_config.image_loader = Some(bridge.image_byte_loader(cx));
@@ -2212,21 +1935,13 @@ impl WorkspaceView {
                 &view_config,
                 cx,
             );
-
-            pane.update(cx, |pane, cx| {
-                pane.set_fork_info(fork_info, cx);
-            });
-
-            let sub = cx.subscribe(&pane, |this, _pane, event, cx| {
-                this.handle_chat_view_event(event, cx);
-            });
-
+            pane.update(cx, |p, cx| p.set_fork_info(fork_info, cx));
+            let sub = cx.subscribe(&pane, |this, _, ev, cx| this.handle_chat_view_event(ev, cx));
             (pane, sub)
         };
 
         let pane_weak = pane.downgrade();
-        let attach_bridge = bridge.clone();
-        let attach_chat_id = chat_id.clone();
+        let (attach_bridge, attach_chat_id) = (bridge.clone(), chat_id.clone());
 
         let stream = ChatStreamAttachment::attach(
             chat_id.clone(),
@@ -2243,12 +1958,18 @@ impl WorkspaceView {
                         );
                     }
 
-                    this.sync_attached_chat_metadata(
-                        &attach_chat_id,
-                        Some(meta.title),
-                        meta.latest_activity_at_ms,
-                        cx,
-                    );
+                    let sync_title = (!meta.title.trim().is_empty()).then_some(meta.title);
+
+                    if sync_title.is_some() || meta.latest_activity_at_ms.is_some() {
+                        this.store.update(cx, |s, cx| {
+                            if let Some(title) = sync_title {
+                                s.sync_chat_title(&attach_chat_id, title, cx);
+                            }
+                            if let Some(ts) = meta.latest_activity_at_ms {
+                                s.sync_chat_updated_at(&attach_chat_id, ts, cx);
+                            }
+                        });
+                    }
                 }
                 StreamAttachmentEvent::AttachError(err) => {
                     this.overlays.toast_err(
@@ -2276,40 +1997,17 @@ impl WorkspaceView {
         &self,
         bridge: AppRuntime,
         chat_id: ChatId,
-        pane_weak: gpui::WeakEntity<ChatView>,
+        pane_weak: WeakEntity<ChatView>,
         cx: &mut Context<Self>,
     ) {
         let outline_fut = bridge.outline(&chat_id, cx);
 
-        cx.spawn(async move |_this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Ok(outline) = outline_fut.await {
-                let _ = pane_weak.update(cx, |pane, cx| {
-                    pane.set_outline_entries(outline.entries, cx);
-                });
+                let _ = pane_weak.update(cx, |p, cx| p.set_outline_entries(outline.entries, cx));
             }
         })
         .detach();
-    }
-
-    fn sync_attached_chat_metadata(
-        &self,
-        chat_id: &ChatId,
-        snapshot_title: Option<String>,
-        snapshot_activity_at_ms: Option<u64>,
-        cx: &mut Context<Self>,
-    ) {
-        let sync_title = snapshot_title.filter(|title| !title.trim().is_empty());
-
-        if sync_title.is_some() || snapshot_activity_at_ms.is_some() {
-            self.store.update(cx, |store, cx| {
-                if let Some(title) = sync_title {
-                    store.sync_chat_title(chat_id, title, cx);
-                }
-                if let Some(updated_at_ms) = snapshot_activity_at_ms {
-                    store.sync_chat_updated_at(chat_id, updated_at_ms, cx);
-                }
-            });
-        }
     }
 
     fn resolve_diff_path(&self, raw_path: &str) -> PathBuf {
@@ -2323,8 +2021,8 @@ impl WorkspaceView {
         {
             return local_path_to_native_path_buf(&chat.cwd).join(&candidate);
         }
-        if let Some(workspace) = self.last_slice.active_workspace.as_ref() {
-            return local_path_to_native_path_buf(&workspace.root_path).join(&candidate);
+        if let Some(ws) = self.last_slice.active_workspace.as_ref() {
+            return local_path_to_native_path_buf(&ws.root_path).join(&candidate);
         }
 
         candidate
@@ -2336,18 +2034,8 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let chat_view = self
-            .cached_views
-            .get(&chat.chat_id)
-            .map(|entry| entry.pane.clone());
-
-        let mut chat_column = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden();
+        let chat_view = self.cached_views.get(&chat.chat_id).map(|e| e.pane.clone());
+        let mut chat_column = v_flex().flex_1().min_h_0().w_full().overflow_hidden();
 
         if self.last_slice.monitor_external_session_changes
             && let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
@@ -2358,22 +2046,18 @@ impl WorkspaceView {
                 .chat_states
                 .get(&sync.chat_id)
                 .is_some_and(|s| s.reloading_external);
-            let entity_dismiss = cx.entity().clone();
-            let entity_reload = cx.entity().clone();
+            let entity = cx.entity();
+            let entity_reload = entity.clone();
 
             chat_column = chat_column.child(render_external_sync_banner(
                 sync,
                 reloading,
                 ExternalSyncBannerHandlers {
-                    on_dismiss: Rc::new(move |chat_id, _window, cx| {
-                        entity_dismiss.update(cx, |this, cx| {
-                            this.dismiss_external_sync(chat_id, cx);
-                        });
+                    on_dismiss: Rc::new(move |id, _, cx| {
+                        entity.update(cx, |this, cx| this.dismiss_external_sync(id, cx));
                     }),
-                    on_reload: Rc::new(move |chat_id, _window, cx| {
-                        entity_reload.update(cx, |this, cx| {
-                            this.reload_external_chat(chat_id, cx);
-                        });
+                    on_reload: Rc::new(move |id, _, cx| {
+                        entity_reload.update(cx, |this, cx| this.reload_external_chat(id, cx));
                     }),
                 },
                 cx,
@@ -2381,10 +2065,10 @@ impl WorkspaceView {
         }
 
         if let Some(pane) = chat_view {
-            let stage = self
-                .chat_host
-                .render_stage(pane, Some(self.minimap.clone()));
-            chat_column = chat_column.child(stage);
+            chat_column = chat_column.child(
+                self.chat_host
+                    .render_stage(pane, Some(self.minimap.clone())),
+            );
 
             if self.running_items_tray.read(cx).has_items() {
                 chat_column = chat_column.child(self.running_items_tray.clone());
@@ -2403,17 +2087,18 @@ impl WorkspaceView {
                 px(STATUS_BAR_SLOT_HEIGHT),
             ));
 
-        let max_height = (f32::from(window.bounds().size.height) * 0.70)
+        let max_h = (f32::from(window.bounds().size.height) * 0.70)
             .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
-        let drawer_height = (self.last_slice.terminal_drawer_height as f32)
-            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
-        let store_resize = self.store.clone();
-        let store_resize_end = self.store.clone();
-        let drawer_pane = self.terminal_drawer_pane.clone();
+        let drawer_h = (self.last_slice.terminal_drawer_height as f32)
+            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_h);
 
-        div()
-            .flex()
-            .flex_col()
+        let (store_live, store_end, drawer_pane) = (
+            self.store.clone(),
+            self.store.clone(),
+            self.terminal_drawer_pane.clone(),
+        );
+
+        v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2422,28 +2107,25 @@ impl WorkspaceView {
             .child(
                 CollapsiblePane::new("workspace-terminal-drawer", PaneEdge::Bottom)
                     .open(self.terminal_drawer_open)
-                    .size(px(drawer_height))
+                    .size(px(drawer_h))
                     .animate(self.animate_terminal_drawer)
                     .debug_selector("terminal-drawer-animated-wrapper")
                     .resizable(
                         ResizableSplit::vertical(
                             "terminal-drawer-split",
-                            drawer_height,
+                            drawer_h,
                             MIN_TERMINAL_DRAWER_HEIGHT as f32,
-                            max_height,
+                            max_h,
                             DEFAULT_TERMINAL_DRAWER_HEIGHT as f32,
                         )
-                        .on_resize(move |next_height, _window, cx| {
-                            store_resize.update(cx, |store, cx| {
-                                store.set_terminal_drawer_height_live(
-                                    next_height.round() as u32,
-                                    cx,
-                                );
+                        .on_resize(move |h, _, cx| {
+                            store_live.update(cx, |s, cx| {
+                                s.set_terminal_drawer_height_live(h.round() as u32, cx);
                             });
                         })
-                        .on_resize_end(move |final_height, _window, cx| {
-                            store_resize_end.update(cx, |store, cx| {
-                                store.set_terminal_drawer_height(final_height.round() as u32, cx);
+                        .on_resize_end(move |h, _, cx| {
+                            store_end.update(cx, |s, cx| {
+                                s.set_terminal_drawer_height(h.round() as u32, cx);
                             });
                         }),
                     )
@@ -2453,15 +2135,21 @@ impl WorkspaceView {
             )
     }
 
-    pub(super) fn clear_running_items_tray(&mut self, cx: &mut Context<Self>) {
+    fn update_running_items_tray(
+        &mut self,
+        f: impl FnOnce(&mut RunningItemsTrayView, &mut Context<RunningItemsTrayView>),
+        cx: &mut Context<Self>,
+    ) {
         let was_visible = self.running_items_tray.read(cx).has_items();
-        self.running_items_tray.update(cx, |tray, cx| {
-            tray.clear(cx);
-        });
+        self.running_items_tray.update(cx, f);
 
-        if was_visible {
+        if was_visible != self.running_items_tray.read(cx).has_items() {
             cx.notify();
         }
+    }
+
+    pub(super) fn clear_running_items_tray(&mut self, cx: &mut Context<Self>) {
+        self.update_running_items_tray(|tray, cx| tray.clear(cx), cx);
     }
 
     pub(super) fn sync_running_items_tray(
@@ -2472,50 +2160,44 @@ impl WorkspaceView {
         chat_width: ChatWidthPreference,
         cx: &mut Context<Self>,
     ) {
-        let was_visible = self.running_items_tray.read(cx).has_items();
-        self.running_items_tray.update(cx, |tray, cx| {
-            tray.sync_from_slots(chat_id, slots, subagents_docked, chat_width, cx);
-        });
-        let is_visible = self.running_items_tray.read(cx).has_items();
-
-        if was_visible != is_visible {
-            cx.notify();
-        }
+        self.update_running_items_tray(
+            |tray, cx| tray.sync_from_slots(chat_id, slots, subagents_docked, chat_width, cx),
+            cx,
+        );
     }
 }
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_right_panel = self.right_panel_open && self.last_slice.active_terminal.is_none();
-        let right_panel_maximized = show_right_panel && self.right_panel_maximized;
+        let show_right = self.right_panel.open && self.last_slice.active_terminal.is_none();
 
-        if right_panel_maximized {
-            return div()
-                .relative()
-                .flex()
-                .flex_row()
-                .size_full()
-                .pr(px(INSET_MARGIN))
-                .bg(cx.theme().bg_frame)
+        let outer = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .size_full()
+            .pr(px(INSET_MARGIN))
+            .bg(cx.theme().bg_frame);
+
+        if show_right && self.right_panel.maximized {
+            return outer
                 .child(PaneSlot::fill(self.right_sidebar.clone()))
                 .child(self.trust_modal.clone());
         }
 
-        let body = if let Some(term) = &self.last_slice.active_terminal {
-            if term.hibernated {
-                self.render_hibernated_terminal(term, self.last_slice.active_workspace.as_ref(), cx)
-                    .into_any_element()
-            } else {
-                self.render_active_terminal(term, cx).into_any_element()
-            }
-        } else {
-            match &self.last_slice.active_chat {
-                None => self.render_welcome(cx).into_any_element(),
-                Some(chat) if chat.hibernated => self
-                    .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
-                    .into_any_element(),
-                Some(chat) => self.render_active_chat(chat, window, cx).into_any_element(),
-            }
+        let body = match (
+            &self.last_slice.active_terminal,
+            &self.last_slice.active_chat,
+        ) {
+            (Some(term), _) if term.hibernated => self
+                .render_hibernated_terminal(term, self.last_slice.active_workspace.as_ref(), cx)
+                .into_any_element(),
+            (Some(term), _) => self.render_active_terminal(term, cx).into_any_element(),
+            (None, None) => self.render_welcome(cx).into_any_element(),
+            (None, Some(chat)) if chat.hibernated => self
+                .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
+                .into_any_element(),
+            (None, Some(chat)) => self.render_active_chat(chat, window, cx).into_any_element(),
         };
 
         let canvas_body = div()
@@ -2523,22 +2205,14 @@ impl Render for WorkspaceView {
             .size_full()
             .overflow_hidden()
             .child(body)
-            .when_some(
-                self.subagent_sheet
-                    .as_ref()
-                    .map(|(_, sheet, _)| sheet.clone()),
-                |el, sheet| el.child(sheet),
-            )
-            .when_some(
+            .children(self.subagent_sheet.as_ref().map(|(_, s, _)| s.clone()))
+            .children(
                 self.background_task_sheet
                     .as_ref()
-                    .map(|(_, sheet, _)| sheet.clone()),
-                |el, sheet| el.child(sheet),
+                    .map(|(_, s, _)| s.clone()),
             );
 
-        let main_column = div()
-            .flex()
-            .flex_col()
+        let main_column = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2558,73 +2232,60 @@ impl Render for WorkspaceView {
             (s.sidebar_open(), s.sidebar_width())
         };
 
-        let left_occupied = sidebar_occupied_width_px(sidebar_open, sidebar_width);
-        let workspace_width = (f32::from(window.bounds().size.width) - left_occupied).max(0.0);
-        let split_bounds =
-            resolve_right_panel_split_bounds(workspace_width, INSET_MARGIN, INSET_MARGIN);
-        let right_width = self.right_panel_sizing.resolve_width(split_bounds);
-        let split_available = split_bounds.split_available;
-        let default_width = split_bounds.default_width;
+        let ws_w = (f32::from(window.bounds().size.width)
+            - sidebar_occupied_width_px(sidebar_open, sidebar_width))
+        .max(0.0);
+        let bounds = resolve_right_panel_split_bounds(ws_w, INSET_MARGIN, INSET_MARGIN);
+        let right_w = self.right_panel.sizing.resolve_width(bounds);
+        let (avail, default_w) = (bounds.split_available, bounds.default_width);
+        let (store_live, store_commit) = (self.store.clone(), self.store.clone());
 
-        let store_right_live = self.store.clone();
-        let store_right_commit = self.store.clone();
-
-        let right_sidebar_slot = CollapsiblePane::new("workspace-right-sidebar", PaneEdge::Right)
-            .open(show_right_panel)
-            .size(px(right_width))
-            .animate(self.animate_right_panel)
+        let right_slot = CollapsiblePane::new("workspace-right-sidebar", PaneEdge::Right)
+            .open(show_right)
+            .size(px(right_w))
+            .animate(self.right_panel.animate)
             .debug_selector("right-sidebar-animated-wrapper")
             .resizable(
                 ResizableSplit::horizontal(
                     "right-sidebar-split",
-                    right_width,
-                    split_bounds.min_width,
-                    split_bounds.max_width,
-                    default_width,
+                    right_w,
+                    bounds.min_width,
+                    bounds.max_width,
+                    default_w,
                 )
                 .with_thickness(px(INSET_MARGIN))
-                .on_resize(move |next_width, _window, cx| {
-                    if let Some(next_ratio) =
-                        right_panel_width_to_ratio(next_width, split_available, default_width)
-                    {
-                        store_right_live.update(cx, |store, cx| {
-                            store.set_right_panel_ratio_live(next_ratio, cx);
-                        });
+                .on_resize(move |w, _, cx| {
+                    if let Some(ratio) = right_panel_width_to_ratio(w, avail, default_w) {
+                        store_live.update(cx, |s, cx| s.set_right_panel_ratio_live(ratio, cx));
                     }
                 })
-                .on_resize_end(move |final_width, _window, cx| {
-                    if let Some(final_ratio) =
-                        right_panel_width_to_ratio(final_width, split_available, default_width)
-                    {
-                        store_right_commit.update(cx, |store, cx| {
-                            store.commit_right_panel_ratio(final_ratio, Some(final_width), cx);
+                .on_resize_end(move |w, _, cx| {
+                    if let Some(ratio) = right_panel_width_to_ratio(w, avail, default_w) {
+                        store_commit.update(cx, |s, cx| {
+                            s.commit_right_panel_ratio(ratio, Some(w), cx);
                         });
                     }
                 }),
             )
             .pane(self.right_sidebar.clone());
 
-        div()
-            .relative()
-            .flex()
-            .flex_row()
-            .size_full()
-            .pr(px(INSET_MARGIN))
-            .bg(cx.theme().bg_frame)
+        outer
             .child(main_column)
-            .child(right_sidebar_slot)
+            .child(right_slot)
             .child(self.trust_modal.clone())
     }
 }
 
-/// Returns `true` when `prev` and `next` differ only in non-structural runtime metadata
-/// (chat `updated_at_ms` / `activity`, or non-hibernated terminal OSC `title` / `cwd` / `busy` /
-/// grid size / `updated_at_ms`) that does not affect `WorkspaceView` layout or pane mounting.
+/// Returns `true` when `prev` and `next` differ only in non-structural fields
+/// (chat `updated_at_ms` / `activity`, non-hibernated terminal OSC metadata, or
+/// preference fields already propagated directly to hosted views).
 fn active_content_non_structural_only(
     prev: &ActiveContentSlice,
     next: &ActiveContentSlice,
 ) -> bool {
     let mut normalized = next.clone();
+    normalized.auto_load_external_images = prev.auto_load_external_images;
+    normalized.terminal_prefs_revision = prev.terminal_prefs_revision;
 
     if let (Some(prev_chat), Some(next_chat)) = (&prev.active_chat, normalized.active_chat.as_mut())
         && prev_chat.chat_id == next_chat.chat_id
@@ -2637,17 +2298,17 @@ fn active_content_non_structural_only(
 
     let normalize_term = |prev_term: &Option<TerminalSummary>,
                           next_term: &mut Option<TerminalSummary>| {
-        if let (Some(prev_t), Some(next_t)) = (prev_term, next_term.as_mut())
-            && prev_t.id == next_t.id
-            && !prev_t.hibernated
-            && !next_t.hibernated
+        if let (Some(p), Some(n)) = (prev_term, next_term.as_mut())
+            && p.id == n.id
+            && !p.hibernated
+            && !n.hibernated
         {
-            next_t.title = prev_t.title.clone();
-            next_t.cwd = prev_t.cwd.clone();
-            next_t.busy = prev_t.busy;
-            next_t.cols = prev_t.cols;
-            next_t.rows = prev_t.rows;
-            next_t.updated_at_ms = prev_t.updated_at_ms;
+            n.title = p.title.clone();
+            n.cwd = p.cwd.clone();
+            n.busy = p.busy;
+            n.cols = p.cols;
+            n.rows = p.rows;
+            n.updated_at_ms = p.updated_at_ms;
         }
     };
     normalize_term(&prev.active_terminal, &mut normalized.active_terminal);
@@ -2657,24 +2318,19 @@ fn active_content_non_structural_only(
 }
 
 fn right_panel_width_to_ratio(width: f32, split_available: f32, default_width: f32) -> Option<f32> {
-    if split_available <= 0.0 {
-        return None;
-    }
-
-    if (width - default_width).abs() < 0.75 {
-        Some(RIGHT_PANEL_DEFAULT_RATIO)
-    } else {
-        Some(width / split_available)
-    }
+    (split_available > 0.0).then(|| {
+        if (width - default_width).abs() < 0.75 {
+            RIGHT_PANEL_DEFAULT_RATIO
+        } else {
+            width / split_available
+        }
+    })
 }
 
 fn slice_drawer_open(slice: &ActiveContentSlice) -> bool {
-    slice
-        .active_chat
-        .as_ref()
-        .is_some_and(|chat| !chat.hibernated)
+    slice.active_chat.as_ref().is_some_and(|c| !c.hibernated)
         && slice
             .active_chat_drawer
             .as_ref()
-            .is_some_and(|drawer| drawer.is_drawer_open() && !drawer.hibernated)
+            .is_some_and(|d| d.is_drawer_open() && !d.hibernated)
 }

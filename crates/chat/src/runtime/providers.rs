@@ -14,14 +14,14 @@ use nmd_protocol::provider::{
     ProviderType,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
+use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
 use tokio::runtime::Handle as TokioHandle;
 use tracing::warn;
 
-use super::ChatRuntime;
-use crate::client_factory::ClientSpawnRequest;
+use super::{ChatRuntime, CommitMode, WriteCommit};
 use crate::error::ChatError;
-use crate::host_events::HostEvent;
+use crate::host_events::{HostEvent, HostEventBus};
 use crate::model_discovery::{
     EndpointModelFetchError, fetch_models_from_endpoint, resolve_endpoint_target,
 };
@@ -30,44 +30,40 @@ use crate::provider_ops::{
     provider_has_custom_endpoint, resolve_effective_provider_env, sanitize_endpoint_for_log,
     verify_provider_draft as run_verify_provider_draft,
 };
-use crate::quota::is_subscription_quota_provider;
+use crate::quota::{ProviderQuotaService, is_subscription_quota_provider};
 use crate::time::now_ms;
+
+type LoadedProviderContext = (
+    ProviderConfig,
+    ResolvedProviderSecrets,
+    Vec<ResolvedEnvVar>,
+    Option<Vec<DiscoveredProviderModel>>,
+);
 
 impl ChatRuntime {
     pub async fn list_providers(&self) -> Result<Vec<ProviderConfig>, ChatError> {
-        let providers = self.db.read(|db| db.list_providers_redacted()).await?;
-        Ok(providers)
+        Ok(self.db.read(|db| db.list_providers_redacted()).await?)
     }
 
     pub async fn upsert_provider(&self, provider: &ProviderConfig) -> Result<(), ChatError> {
-        let _ = self.upsert_provider_with_secrets(provider).await?;
-        Ok(())
-    }
-
-    /// Saves a provider configuration, encrypting sensitive environment variables while
-    /// preserving existing ciphertexts for untouched redacted entries. Returns the saved
-    /// redacted configuration and whether runtime-relevant settings changed.
-    pub async fn upsert_provider_with_secrets(
-        &self,
-        submitted: &ProviderConfig,
-    ) -> Result<(ProviderConfig, bool), ChatError> {
-        let mut outcomes = self
-            .save_providers_inner(slice::from_ref(submitted), false)
+        let _ = self
+            .save_providers_inner(slice::from_ref(provider), false)
             .await?;
-        Ok(outcomes
-            .pop()
-            .expect("single provider save returns one outcome"))
+        Ok(())
     }
 
     pub async fn save_provider(
         &self,
         submitted: &ProviderConfig,
     ) -> Result<ProviderConfig, ChatError> {
-        let (saved, runtime_changed) = self.upsert_provider_with_secrets(submitted).await?;
-        if runtime_changed {
-            self.invalidate_provider_pools(Some(&saved.id)).await;
-        }
-        Ok(saved)
+        let mut outcomes = self
+            .save_providers_inner(slice::from_ref(submitted), true)
+            .await?;
+
+        Ok(outcomes
+            .pop()
+            .expect("single provider save returns one outcome")
+            .0)
     }
 
     /// Saves multiple provider configurations in a single database write pass, updating
@@ -96,11 +92,13 @@ impl ChatRuntime {
         let outcomes = self
             .db
             .write(move |db| {
-                let existing = db.read().list_providers()?;
-                let mut existing_by_id: BTreeMap<ProviderId, ProviderConfig> = existing
+                let mut existing_by_id: BTreeMap<ProviderId, ProviderConfig> = db
+                    .read()
+                    .list_providers()?
                     .into_iter()
                     .map(|entry| (entry.id.clone(), entry))
                     .collect();
+
                 let mut results = Vec::with_capacity(submitted_owned.len());
 
                 for item in &submitted_owned {
@@ -166,114 +164,63 @@ impl ChatRuntime {
         Ok(redacted_all)
     }
 
-    pub async fn delete_provider(&self, provider_id: &ProviderId) -> Result<bool, ChatError> {
-        let pid = provider_id.clone();
-
-        let deleted = self
-            .db
-            .try_write(move |db| delete_provider_in_db(db, &pid))
-            .await?;
-
-        if deleted {
-            self.invalidate_provider_pools(Some(provider_id)).await;
-            self.quota_service.invalidate_provider(provider_id.clone());
-            if let Ok(all) = self.list_providers().await {
-                self.quota_service.sync_providers(all);
-            }
-            self.host_events.emit(HostEvent::ProvidersChanged);
-        }
-
-        Ok(deleted)
-    }
-
-    /// Enqueues a non-builtin provider deletion in FIFO DB order, refreshes quota metadata, and
-    /// emits `HostEvent::ProvidersChanged` only after SQLite commits.
-    pub fn delete_provider_detached(&self, provider_id: &ProviderId) {
-        let pid = provider_id.clone();
-        let quota_service = self.quota_service.clone();
-        let host_events = self.host_events.clone();
-
-        self.db.write_detached(move |db| {
-            let deleted = match delete_provider_in_db(db, &pid) {
-                Ok(deleted) => deleted,
-                Err(ChatError::Storage(err)) => return Err(err),
-                Err(_) => return Ok(()),
-            };
-
-            if deleted {
-                quota_service.invalidate_provider(pid);
-                if let Ok(all) = db.read().list_providers_redacted() {
-                    quota_service.sync_providers(all);
-                }
-                host_events.emit(HostEvent::ProvidersChanged);
-            }
-
-            Ok(())
-        });
-    }
-
-    pub async fn reset_builtin_provider(
+    /// Deletes a non-builtin provider in FIFO DB order, refreshing quota metadata and emitting
+    /// `HostEvent::ProvidersChanged` only after SQLite commits.
+    pub fn commit_provider_delete(
         &self,
         provider_id: &ProviderId,
-    ) -> Result<ProviderConfig, ChatError> {
-        let template = builtin_provider_template(provider_id, None)?;
-        let now = now_ms();
+        mode: CommitMode,
+    ) -> WriteCommit<bool> {
         let pid = provider_id.clone();
+        let pid_commit = provider_id.clone();
+        let quota_service = self.quota_service.clone();
 
-        let template = self
-            .db
-            .write(move |db| reset_builtin_provider_in_db(db, &pid, template, false, now))
-            .await?;
-        self.sync_provider_mcp_auto_allow(&template);
-        self.invalidate_provider_pools(Some(provider_id)).await;
-
-        self.quota_service.invalidate_provider(provider_id.clone());
-
-        if let Ok(all) = self.list_providers().await {
-            self.quota_service.sync_providers(all);
-        }
-
-        self.host_events.emit(HostEvent::ProvidersChanged);
-
-        Ok(template)
+        self.commit_write(
+            mode,
+            move |db| delete_provider_in_db(db, &pid),
+            move |db, deleted, events| {
+                if *deleted {
+                    sync_quota_after_provider_write(db, pid_commit, &quota_service, events);
+                }
+            },
+        )
     }
 
-    /// Validates a built-in provider reset template, enqueues the DB reset and quota sync in FIFO
-    /// order, and emits `HostEvent::ProvidersChanged` only after SQLite commits.
-    pub fn reset_builtin_provider_detached(
+    /// Validates a built-in provider reset template, resets it in SQLite in FIFO order, refreshes
+    /// quota metadata, and emits `HostEvent::ProvidersChanged` only after SQLite commits.
+    pub fn commit_builtin_provider_reset(
         &self,
         provider_id: &ProviderId,
         existing_sort_order: Option<u32>,
-    ) -> Result<ProviderConfig, ChatError> {
+        mode: CommitMode,
+    ) -> Result<(ProviderConfig, WriteCommit<ProviderConfig>), ChatError> {
         let template = builtin_provider_template(provider_id, existing_sort_order)?;
         let now = now_ms();
         let pid = provider_id.clone();
+        let pid_commit = provider_id.clone();
         let template_write = template.clone();
         let keep_sort_order = existing_sort_order.is_some();
         let quota_service = self.quota_service.clone();
-        let host_events = self.host_events.clone();
 
-        self.db.write_detached(move |db| {
-            let _ = reset_builtin_provider_in_db(db, &pid, template_write, keep_sort_order, now)?;
-            quota_service.invalidate_provider(pid);
-
-            if let Ok(all) = db.read().list_providers_redacted() {
-                quota_service.sync_providers(all);
-            }
-
-            host_events.emit(HostEvent::ProvidersChanged);
-
-            Ok(())
-        });
+        let commit = self.commit_write(
+            mode,
+            move |db| {
+                Ok(reset_builtin_provider_in_db(
+                    db,
+                    &pid,
+                    template_write,
+                    keep_sort_order,
+                    now,
+                )?)
+            },
+            move |db, _saved, events| {
+                sync_quota_after_provider_write(db, pid_commit, &quota_service, events);
+            },
+        );
 
         self.sync_provider_mcp_auto_allow(&template);
 
-        Ok(template)
-    }
-
-    pub async fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, ChatError> {
-        let env = self.db.read(|db| db.get_global_env_redacted()).await?;
-        Ok(env)
+        Ok((template, commit))
     }
 
     pub async fn set_global_env(
@@ -320,14 +267,14 @@ impl ChatRuntime {
         }
     }
 
-    pub async fn verify_provider_draft(
+    async fn read_provider_secrets(
         &self,
         draft: &ProviderConfig,
-    ) -> Result<ProviderStatusSnapshot, ChatError> {
+    ) -> Result<(ResolvedProviderSecrets, Vec<ResolvedEnvVar>), ChatError> {
         let draft_clone = draft.clone();
         let cipher = Arc::clone(&self.cipher);
 
-        let (provider_secrets, global_env) = self
+        Ok(self
             .db
             .read(move |db| {
                 Ok((
@@ -335,8 +282,45 @@ impl ChatRuntime {
                     db.resolve_global_env(&cipher)?,
                 ))
             })
-            .await?;
+            .await?)
+    }
 
+    async fn read_stored_provider_context(
+        &self,
+        provider_id: &ProviderId,
+        include_model_cache: bool,
+    ) -> Result<LoadedProviderContext, ChatError> {
+        let pid = provider_id.clone();
+        let cipher = Arc::clone(&self.cipher);
+
+        self.db
+            .read(move |db| {
+                let Some(provider) = db.get_provider(&pid)? else {
+                    return Ok(None);
+                };
+
+                let secrets = db.resolve_provider_secrets(&provider, &cipher)?;
+                let global_env = db.resolve_global_env(&cipher)?;
+
+                let cached = if include_model_cache {
+                    db.get_provider_model_cache(&pid)?
+                } else {
+                    None
+                };
+
+                Ok(Some((provider, secrets, global_env, cached)))
+            })
+            .await?
+            .ok_or_else(|| {
+                ChatError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
+            })
+    }
+
+    pub async fn verify_provider_draft(
+        &self,
+        draft: &ProviderConfig,
+    ) -> Result<ProviderStatusSnapshot, ChatError> {
+        let (provider_secrets, global_env) = self.read_provider_secrets(draft).await?;
         Ok(run_verify_provider_draft(draft, &provider_secrets, &global_env, true).await)
     }
 
@@ -344,39 +328,11 @@ impl ChatRuntime {
         &self,
         provider_id: &ProviderId,
     ) -> Result<ProviderStatusSnapshot, ChatError> {
-        let pid = provider_id.clone();
-        let cipher = Arc::clone(&self.cipher);
-
-        let (provider, provider_secrets, global_env, cached_models) = self
-            .db
-            .read(move |db| {
-                let Some(provider) = db
-                    .list_providers()?
-                    .into_iter()
-                    .find(|entry| entry.id == pid)
-                else {
-                    return Ok(None);
-                };
-
-                let provider_secrets = db.resolve_provider_secrets(&provider, &cipher)?;
-                let global_env = db.resolve_global_env(&cipher)?;
-                let cached_models = db.get_provider_model_cache(&pid)?;
-
-                Ok(Some((
-                    provider,
-                    provider_secrets,
-                    global_env,
-                    cached_models,
-                )))
-            })
-            .await?
-            .ok_or_else(|| {
-                ChatError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
-            })?;
+        let (provider, provider_secrets, global_env, cached_models) =
+            self.read_stored_provider_context(provider_id, true).await?;
         let mut snapshot =
             run_verify_provider_draft(&provider, &provider_secrets, &global_env, false).await;
         snapshot.discovered_models = cached_models;
-
         Ok(snapshot)
     }
 
@@ -399,6 +355,7 @@ impl ChatRuntime {
                 Ok((providers, global_env, model_caches, secrets_by_provider))
             })
             .await?;
+
         let global_env = Arc::new(global_env);
         let mut handles = Vec::with_capacity(providers.len());
 
@@ -439,37 +396,11 @@ impl ChatRuntime {
         &self,
         provider_id: &ProviderId,
     ) -> Result<ModelDiscoveryOutcome, ChatError> {
-        let pid = provider_id.clone();
-        let cipher = Arc::clone(&self.cipher);
-
-        let (provider, effective_env, custom_api_key) = self
-            .db
-            .read(move |db| {
-                let Some(provider) = db
-                    .list_providers()?
-                    .into_iter()
-                    .find(|entry| entry.id == pid)
-                else {
-                    return Ok(None);
-                };
-
-                let provider_secrets = db.resolve_provider_secrets(&provider, &cipher)?;
-                let global_env = db.resolve_global_env(&cipher)?;
-                let effective_env =
-                    resolve_effective_provider_env(&provider, &provider_secrets, &global_env);
-
-                Ok(Some((
-                    provider,
-                    effective_env,
-                    provider_secrets.custom_api_key,
-                )))
-            })
-            .await?
-            .ok_or_else(|| {
-                ChatError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
-            })?;
-
-        self.discover_and_cache_provider_models(provider, effective_env, custom_api_key)
+        let (provider, secrets, global_env, _) = self
+            .read_stored_provider_context(provider_id, false)
+            .await?;
+        let effective_env = resolve_effective_provider_env(&provider, &secrets, &global_env);
+        self.discover_and_cache_provider_models(provider, effective_env, secrets.custom_api_key)
             .await
     }
 
@@ -477,22 +408,15 @@ impl ChatRuntime {
         &self,
         draft: &ProviderConfig,
     ) -> Result<ModelDiscoveryOutcome, ChatError> {
-        let draft_clone = draft.clone();
-        let cipher = Arc::clone(&self.cipher);
+        let (secrets, global_env) = self.read_provider_secrets(draft).await?;
+        let effective_env = resolve_effective_provider_env(draft, &secrets, &global_env);
 
-        let (effective_env, custom_api_key) = self
-            .db
-            .read(move |db| {
-                let provider_secrets = db.resolve_provider_secrets(&draft_clone, &cipher)?;
-                let global_env = db.resolve_global_env(&cipher)?;
-                let effective_env =
-                    resolve_effective_provider_env(&draft_clone, &provider_secrets, &global_env);
-                Ok((effective_env, provider_secrets.custom_api_key))
-            })
-            .await?;
-
-        self.discover_and_cache_provider_models(draft.clone(), effective_env, custom_api_key)
-            .await
+        self.discover_and_cache_provider_models(
+            draft.clone(),
+            effective_env,
+            secrets.custom_api_key,
+        )
+        .await
     }
 
     async fn discover_and_cache_provider_models(
@@ -552,26 +476,17 @@ impl ChatRuntime {
             }
         }
 
-        let cwd = env::temp_dir();
-        let debug_log_path = self.resolve_debug_log_path(&provider);
+        let req = self.build_spawn_request(
+            provider,
+            env::temp_dir(),
+            effective_env.overrides,
+            effective_env.unset_env,
+        );
 
-        let cli_result = self
-            .client_factory
-            .discover_provider_models(ClientSpawnRequest {
-                provider,
-                cwd,
-                additional_dirs: Vec::new(),
-                env_overrides: effective_env.overrides,
-                unset_env: effective_env.unset_env,
-                mcp_servers: Vec::new(),
-                mcp_bridge_binary: self.resolved_mcp_bridge_binary(),
-                debug_log_path,
-                discovered_models: Vec::new(),
-                telemetry: None,
-            })
-            .await;
-
-        let models = match (cli_result, &fallback_reason) {
+        let models = match (
+            self.client_factory.discover_provider_models(req).await,
+            &fallback_reason,
+        ) {
             (Ok(models), _) => models,
             (Err(cli_err), Some(endpoint_err)) => {
                 return Err(ChatError::internal(format!(
@@ -634,23 +549,8 @@ impl ChatRuntime {
         &self,
         provider: &ProviderConfig,
     ) -> Result<(BTreeMap<String, String>, Vec<String>), ChatError> {
-        let provider_clone = provider.clone();
-        let cipher = Arc::clone(&self.cipher);
-
-        let effective = self
-            .db
-            .read(move |db| {
-                let provider_secrets = db.resolve_provider_secrets(&provider_clone, &cipher)?;
-                let global_env = db.resolve_global_env(&cipher)?;
-
-                Ok(resolve_effective_provider_env(
-                    &provider_clone,
-                    &provider_secrets,
-                    &global_env,
-                ))
-            })
-            .await?;
-
+        let (secrets, global_env) = self.read_provider_secrets(provider).await?;
+        let effective = resolve_effective_provider_env(provider, &secrets, &global_env);
         Ok((effective.overrides, effective.unset_env))
     }
 
@@ -693,12 +593,25 @@ impl ChatRuntime {
     }
 }
 
-fn delete_provider_in_db(db: &mut DbWrite<'_>, pid: &ProviderId) -> Result<bool, ChatError> {
-    let providers = db.read().list_providers()?;
+fn sync_quota_after_provider_write(
+    db: &DbWrite<'_>,
+    pid: ProviderId,
+    quota_service: &ProviderQuotaService,
+    events: &HostEventBus,
+) {
+    quota_service.invalidate_provider(pid);
 
-    if providers
-        .iter()
-        .find(|entry| &entry.id == pid)
+    if let Ok(all) = db.read().list_providers_redacted() {
+        quota_service.sync_providers(all);
+    }
+
+    events.emit(HostEvent::ProvidersChanged);
+}
+
+fn delete_provider_in_db(db: &mut DbWrite<'_>, pid: &ProviderId) -> Result<bool, ChatError> {
+    if db
+        .read()
+        .get_provider(pid)?
         .is_some_and(|entry| entry.is_builtin)
     {
         return Err(ChatError::invalid_request(
@@ -737,18 +650,11 @@ fn reset_builtin_provider_in_db(
     sort_order_already_resolved: bool,
     now: u64,
 ) -> Result<ProviderConfig, StorageError> {
-    if !sort_order_already_resolved
-        && let Some(existing) = db
-            .read()
-            .list_providers()?
-            .into_iter()
-            .find(|entry| &entry.id == pid)
-    {
+    if !sort_order_already_resolved && let Some(existing) = db.read().get_provider(pid)? {
         template.sort_order = existing.sort_order;
     }
 
     db.reset_provider_clearing_secrets(&template, now)?;
-
     Ok(template)
 }
 

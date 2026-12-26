@@ -16,7 +16,9 @@ use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::state::{CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT};
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_storage::mcp::{McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::mcp::{
+    McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
+};
 #[cfg(test)]
 use nmd_storage::preferences::LocalePreference;
 use nmd_storage::preferences::{
@@ -30,9 +32,115 @@ use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 use uuid::Uuid;
 
 use super::theme_locale::contrast_from_preference;
-use super::{AppState, ProviderModelNotice, StateChange};
+use super::{AppState, ProviderModelNotice, StateChange, bump};
 use crate::app_runtime::now_ms;
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
+
+fn trim_non_empty(values: Vec<String>) -> Vec<String> {
+    values
+        .into_iter()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
+fn normalize_http_transport(
+    url: &str,
+    headers: &[McpKeyValueEntry],
+    launch: Option<McpManagedLaunch>,
+) -> Result<(String, Vec<McpKeyValueEntry>, Option<McpManagedLaunch>)> {
+    let url = validate_mcp_http_url(url).map_err(|err| anyhow!(err.user_message()))?;
+    let headers = normalize_mcp_key_value_entries(headers);
+
+    let launch = match launch {
+        None => None,
+        Some(launch) => {
+            let command = launch.command.trim().to_string();
+
+            if command.is_empty() {
+                bail!("Managed HTTP/SSE MCP server requires a launch command");
+            }
+
+            Some(McpManagedLaunch {
+                command,
+                args: trim_non_empty(launch.args),
+                env: normalize_mcp_key_value_entries(&launch.env),
+            })
+        }
+    };
+
+    Ok((url, headers, launch))
+}
+
+fn normalize_mcp_server(mut server: McpServerConfig) -> Result<McpServerConfig> {
+    let name = server.name.trim().to_string();
+
+    if name.is_empty() {
+        bail!("MCP server name must not be empty");
+    }
+
+    server.name = name;
+
+    if server.scope == McpServerScope::Global {
+        server.workspace_id = None;
+    } else if server.workspace_id.is_none() {
+        bail!("workspace scope requires selecting a workspace");
+    }
+
+    server.transport = match server.transport {
+        McpTransportConfig::Stdio {
+            command,
+            args,
+            env,
+            share_via_http,
+        } => {
+            let command = command.trim().to_string();
+
+            if command.is_empty() {
+                bail!("Stdio MCP server requires a command");
+            }
+
+            McpTransportConfig::Stdio {
+                command,
+                args: trim_non_empty(args),
+                env: normalize_mcp_key_value_entries(&env),
+                share_via_http,
+            }
+        }
+        McpTransportConfig::Http {
+            url,
+            headers,
+            launch,
+        } => {
+            let (url, headers, launch) = normalize_http_transport(&url, &headers, launch)?;
+            McpTransportConfig::Http {
+                url,
+                headers,
+                launch,
+            }
+        }
+        McpTransportConfig::Sse {
+            url,
+            headers,
+            launch,
+        } => {
+            let (url, headers, launch) = normalize_http_transport(&url, &headers, launch)?;
+            McpTransportConfig::Sse {
+                url,
+                headers,
+                launch,
+            }
+        }
+    };
+
+    if server.id.as_str().trim().is_empty() {
+        server.id = McpServerId::from(format!("mcp-{}", Uuid::new_v4()));
+    }
+
+    server.updated_at_ms = now_ms();
+
+    Ok(server)
+}
 
 impl AppState {
     /// Applies a partial preferences patch, persists it, runs affected UI/runtime side effects,
@@ -51,105 +159,101 @@ impl AppState {
             };
         }
 
-        let prev = self.preferences.clone();
-        self.preferences.apply_patch(patch.clone());
+        let prev = self.cfg.prefs.clone();
+        self.cfg.prefs.apply_patch(patch.clone());
 
-        if self.preferences == prev {
+        if self.cfg.prefs == prev {
             return false;
         }
 
-        let quota_mode_changed = self.preferences.quota_display_mode != prev.quota_display_mode;
+        let prefs = &self.cfg.prefs;
+        let quota_mode_changed = prefs.quota_display_mode != prev.quota_display_mode;
 
         let quota_only = quota_mode_changed && {
             let mut probe = prev.clone();
-            probe.quota_display_mode = self.preferences.quota_display_mode;
-            probe == self.preferences
+            probe.quota_display_mode = prefs.quota_display_mode;
+            probe == *prefs
         };
 
-        let contrast_changed = self.preferences.theme_contrast != prev.theme_contrast;
-        let reduce_motion_changed = self.preferences.reduce_motion != prev.reduce_motion;
-        let antialiasing_changed = self.preferences.font_antialiasing != prev.font_antialiasing;
-        let locale_changed = self.preferences.locale != prev.locale;
-        let frame_rate_changed = self.preferences.frame_rate_limit != prev.frame_rate_limit;
-        let mcp_idle_changed =
-            self.preferences.mcp_shared_idle_shutdown != prev.mcp_shared_idle_shutdown;
-        let keybindings_changed = self.preferences.keybindings != prev.keybindings;
-        let terminal_changed = self.preferences.terminal != prev.terminal;
-        let monitor_ext_disabled = prev.monitor_external_session_changes
-            && !self.preferences.monitor_external_session_changes;
+        let contrast_changed = prefs.theme_contrast != prev.theme_contrast;
+        let reduce_motion_changed = prefs.reduce_motion != prev.reduce_motion;
+        let antialiasing_changed = prefs.font_antialiasing != prev.font_antialiasing;
 
-        let theme_changed = self.preferences.theme != prev.theme
+        let theme_changed = prefs.theme != prev.theme
             || contrast_changed
-            || self.preferences.light_theme_id != prev.light_theme_id
-            || self.preferences.dark_theme_id != prev.dark_theme_id
-            || self.preferences.accent_color != prev.accent_color
-            || self.preferences.code_theme != prev.code_theme
-            || self.preferences.diff_palette != prev.diff_palette
+            || prefs.light_theme_id != prev.light_theme_id
+            || prefs.dark_theme_id != prev.dark_theme_id
+            || prefs.accent_color != prev.accent_color
+            || prefs.code_theme != prev.code_theme
+            || prefs.diff_palette != prev.diff_palette
             || reduce_motion_changed
-            || (self.preferences.font_size - prev.font_size).abs() >= f32::EPSILON
-            || (self.preferences.transcript_font_size - prev.transcript_font_size).abs()
-                >= f32::EPSILON
-            || self.preferences.ui_font_family != prev.ui_font_family
-            || self.preferences.mono_font_family != prev.mono_font_family
-            || self.preferences.chat_font_family != prev.chat_font_family
+            || (prefs.font_size - prev.font_size).abs() >= f32::EPSILON
+            || (prefs.transcript_font_size - prev.transcript_font_size).abs() >= f32::EPSILON
+            || prefs.ui_font_family != prev.ui_font_family
+            || prefs.mono_font_family != prev.mono_font_family
+            || prefs.chat_font_family != prev.chat_font_family
             || antialiasing_changed;
 
         if contrast_changed {
-            self.contrast = contrast_from_preference(self.preferences.theme_contrast);
+            self.host.contrast = contrast_from_preference(self.cfg.prefs.theme_contrast);
         }
 
-        if monitor_ext_disabled {
+        if prev.monitor_external_session_changes && !self.cfg.prefs.monitor_external_session_changes
+        {
             self.external_sync_statuses.clear();
+
             for chat in &mut self.chats {
                 chat.has_external_update = false;
             }
         }
 
-        if terminal_changed {
-            self.terminal_prefs_revision = self.terminal_prefs_revision.wrapping_add(1);
+        if self.cfg.prefs.terminal != prev.terminal {
+            bump(&mut self.revs.terminal_prefs);
         }
 
         self.persist_preferences(patch);
 
         if reduce_motion_changed {
-            cx.set_reduce_motion(self.preferences.reduce_motion);
+            cx.set_reduce_motion(self.cfg.prefs.reduce_motion);
         }
+
         if theme_changed {
             self.apply_theme(cx);
         }
+
         if antialiasing_changed {
             cx.refresh_windows();
         }
-        if locale_changed {
+
+        if self.cfg.prefs.locale != prev.locale {
             self.apply_locale(cx);
         }
 
-        if frame_rate_changed {
+        if self.cfg.prefs.frame_rate_limit != prev.frame_rate_limit {
             self.sync_stream_coalesce();
-            let limit = self.preferences.frame_rate_limit;
-            self.window_runtime.update(cx, |rt, cx| {
-                rt.set_frame_rate_limit(limit, cx);
-            });
+            let limit = self.cfg.prefs.frame_rate_limit;
+            self.stores
+                .window
+                .update(cx, |rt, cx| rt.set_frame_rate_limit(limit, cx));
         }
 
-        if mcp_idle_changed {
+        if self.cfg.prefs.mcp_shared_idle_shutdown != prev.mcp_shared_idle_shutdown {
             self.runtime
-                .set_mcp_shared_idle_shutdown(self.preferences.mcp_shared_idle_shutdown);
+                .set_mcp_shared_idle_shutdown(self.cfg.prefs.mcp_shared_idle_shutdown);
         }
-        if keybindings_changed {
-            apply_keybindings(&self.preferences.keybindings, cx);
+
+        if self.cfg.prefs.keybindings != prev.keybindings {
+            apply_keybindings(&self.cfg.prefs.keybindings, cx);
         }
 
         if quota_mode_changed {
-            let mode = self.preferences.quota_display_mode;
-            self.quota_store.update(cx, |store, cx| {
-                store.set_display_mode(mode, cx);
-            });
+            let mode = self.cfg.prefs.quota_display_mode;
+            self.stores
+                .quota
+                .update(cx, |store, cx| store.set_display_mode(mode, cx));
         }
 
-        if !quota_only {
-            self.notify_changed(StateChange::SETTINGS, cx);
-        }
+        self.notify_if(!quota_only, StateChange::SETTINGS, cx);
 
         true
     }
@@ -166,18 +270,22 @@ impl AppState {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(target) = self.nav_history.go_back() else {
+        let Some(target) = self.sel.nav.go_back() else {
             return false;
         };
+
         self.apply_nav_target(target, cx);
+
         true
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(target) = self.nav_history.go_forward() else {
+        let Some(target) = self.sel.nav.go_forward() else {
             return false;
         };
+
         self.apply_nav_target(target, cx);
+
         true
     }
 
@@ -201,9 +309,9 @@ impl AppState {
     }
 
     pub fn step_font_sizes(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
-        let next_chat = clamp_chat_font_size(f64::from(self.preferences.font_size + delta));
+        let next_chat = clamp_chat_font_size(f64::from(self.cfg.prefs.font_size + delta));
         let next_transcript =
-            clamp_transcript_font_size(f64::from(self.preferences.transcript_font_size + delta));
+            clamp_transcript_font_size(f64::from(self.cfg.prefs.transcript_font_size + delta));
 
         self.update_prefs(
             |p| {
@@ -225,7 +333,7 @@ impl AppState {
     }
 
     pub fn set_custom_themes(&mut self, themes: Vec<CustomThemeFile>, cx: &mut Context<Self>) {
-        self.custom_themes = themes;
+        self.cfg.custom_themes = themes;
         self.apply_theme(cx);
         self.notify_changed(StateChange::SETTINGS, cx);
     }
@@ -245,25 +353,21 @@ impl AppState {
         outcome: ThemeDeleteResult,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.custom_themes = outcome.themes;
+        self.cfg.custom_themes = outcome.themes;
         let mut patch = AppPreferencesPatch::default();
-        let mut changed_selected = false;
+        let fallback = ThemeId::from(DEFAULT_THEME_ID);
 
-        if &self.preferences.light_theme_id == theme_id {
-            let fallback = ThemeId::from(DEFAULT_THEME_ID);
-            self.preferences.light_theme_id = fallback.clone();
-            patch.light_theme_id = Some(fallback);
-            changed_selected = true;
+        if &self.cfg.prefs.light_theme_id == theme_id {
+            self.cfg.prefs.light_theme_id = fallback.clone();
+            patch.light_theme_id = Some(fallback.clone());
         }
 
-        if &self.preferences.dark_theme_id == theme_id {
-            let fallback = ThemeId::from(DEFAULT_THEME_ID);
-            self.preferences.dark_theme_id = fallback.clone();
+        if &self.cfg.prefs.dark_theme_id == theme_id {
+            self.cfg.prefs.dark_theme_id = fallback.clone();
             patch.dark_theme_id = Some(fallback);
-            changed_selected = true;
         }
 
-        if changed_selected {
+        if patch.light_theme_id.is_some() || patch.dark_theme_id.is_some() {
             self.persist_preferences(patch);
         }
 
@@ -305,18 +409,12 @@ impl AppState {
         }
 
         updated.name = trimmed_name;
-        let mut deduped_dirs = Vec::new();
-        let mut seen = HashSet::new();
-        seen.insert(updated.root_path.clone());
+        let mut seen = HashSet::from([updated.root_path.clone()]);
+        updated.additional_dirs = trim_non_empty(updated.additional_dirs)
+            .into_iter()
+            .filter(|dir| seen.insert(dir.clone()))
+            .collect();
 
-        for raw in updated.additional_dirs {
-            let trimmed = raw.trim().to_string();
-            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
-                deduped_dirs.push(trimmed);
-            }
-        }
-
-        updated.additional_dirs = deduped_dirs;
         let existing = self.workspaces.iter_mut().find(|ws| ws.id == updated.id);
 
         if let Some(current) = existing.as_deref() {
@@ -346,11 +444,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             if let Ok(trusts) = bridge.list_repo_script_trusts().await {
                 let _ = this.update(cx, |this, cx| {
-                    if this.repo_script_trusts == trusts {
-                        return;
+                    if this.cfg.trusts != trusts {
+                        this.cfg.trusts = trusts;
+                        this.notify_changed(StateChange::SETTINGS, cx);
                     }
-                    this.repo_script_trusts = trusts;
-                    this.notify_changed(StateChange::SETTINGS, cx);
                 });
             }
         })
@@ -363,24 +460,20 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<bool> {
         self.runtime.delete_repo_script_trust(workspace_id);
-        let before = self.repo_script_trusts.len();
-        self.repo_script_trusts
-            .retain(|record| &record.workspace_id != workspace_id);
-        let revoked = self.repo_script_trusts.len() != before;
-
-        if revoked {
-            self.notify_changed(StateChange::SETTINGS, cx);
-        }
+        let before = self.cfg.trusts.len();
+        self.cfg.trusts.retain(|r| &r.workspace_id != workspace_id);
+        let revoked = self.cfg.trusts.len() != before;
+        self.notify_if(revoked, StateChange::SETTINGS, cx);
 
         Ok(revoked)
     }
 
     fn commit_keybindings(&mut self, cx: &mut Context<Self>) {
         self.persist_preferences(AppPreferencesPatch {
-            keybindings: Some(self.preferences.keybindings.clone()),
+            keybindings: Some(self.cfg.prefs.keybindings.clone()),
             ..AppPreferencesPatch::default()
         });
-        apply_keybindings(&self.preferences.keybindings, cx);
+        apply_keybindings(&self.cfg.prefs.keybindings, cx);
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
@@ -393,143 +486,42 @@ impl AppState {
         let normalized = spec
             .as_deref()
             .map(normalize_shortcut_spec)
-            .filter(|value| !value.is_empty());
-        self.preferences
+            .filter(|v| !v.is_empty());
+        self.cfg
+            .prefs
             .keybindings
             .insert(action_id.to_string(), normalized);
         self.commit_keybindings(cx);
     }
 
     pub fn reset_keybinding(&mut self, action_id: &str, cx: &mut Context<Self>) {
-        if self.preferences.keybindings.remove(action_id).is_some() {
+        if self.cfg.prefs.keybindings.remove(action_id).is_some() {
             self.commit_keybindings(cx);
         }
     }
 
     pub fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
-        if !self.preferences.keybindings.is_empty() {
-            self.preferences.keybindings.clear();
+        if !self.cfg.prefs.keybindings.is_empty() {
+            self.cfg.prefs.keybindings.clear();
             self.commit_keybindings(cx);
         }
     }
 
     pub fn save_mcp_server(
         &mut self,
-        mut server: McpServerConfig,
+        server: McpServerConfig,
         cx: &mut Context<Self>,
     ) -> Result<McpServerConfig> {
-        let trimmed_name = server.name.trim().to_string();
-
-        if trimmed_name.is_empty() {
-            bail!("MCP server name must not be empty");
-        }
-
-        server.name = trimmed_name;
-
-        if server.scope == McpServerScope::Global {
-            server.workspace_id = None;
-        } else if server.workspace_id.is_none() {
-            bail!("workspace scope requires selecting a workspace");
-        }
-
-        let normalize_launch =
-            |launch: Option<McpManagedLaunch>| -> Result<Option<McpManagedLaunch>> {
-                let Some(launch) = launch else {
-                    return Ok(None);
-                };
-
-                let trimmed_cmd = launch.command.trim().to_string();
-
-                if trimmed_cmd.is_empty() {
-                    bail!("Managed HTTP/SSE MCP server requires a launch command");
-                }
-
-                Ok(Some(McpManagedLaunch {
-                    command: trimmed_cmd,
-                    args: launch
-                        .args
-                        .into_iter()
-                        .map(|arg| arg.trim().to_string())
-                        .filter(|arg| !arg.is_empty())
-                        .collect(),
-                    env: normalize_mcp_key_value_entries(&launch.env),
-                }))
-            };
-
-        let is_http = matches!(server.transport, McpTransportConfig::Http { .. });
-
-        server.transport = match server.transport {
-            McpTransportConfig::Stdio {
-                command,
-                args,
-                env,
-                share_via_http,
-            } => {
-                let trimmed_cmd = command.trim().to_string();
-
-                if trimmed_cmd.is_empty() {
-                    bail!("Stdio MCP server requires a command");
-                }
-
-                McpTransportConfig::Stdio {
-                    command: trimmed_cmd,
-                    args: args
-                        .into_iter()
-                        .map(|arg| arg.trim().to_string())
-                        .filter(|arg| !arg.is_empty())
-                        .collect(),
-                    env: normalize_mcp_key_value_entries(&env),
-                    share_via_http,
-                }
-            }
-            McpTransportConfig::Http {
-                url,
-                headers,
-                launch,
-            }
-            | McpTransportConfig::Sse {
-                url,
-                headers,
-                launch,
-            } => {
-                let url = validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?;
-                let headers = normalize_mcp_key_value_entries(&headers);
-                let launch = normalize_launch(launch)?;
-
-                if is_http {
-                    McpTransportConfig::Http {
-                        url,
-                        headers,
-                        launch,
-                    }
-                } else {
-                    McpTransportConfig::Sse {
-                        url,
-                        headers,
-                        launch,
-                    }
-                }
-            }
-        };
-
-        if server.id.as_str().trim().is_empty() {
-            server.id = McpServerId::from(format!("mcp-{}", Uuid::new_v4()));
-        }
-
-        server.updated_at_ms = now_ms();
+        let server = normalize_mcp_server(server)?;
         self.runtime.upsert_mcp_server(&server);
 
-        if let Some(slot) = self
-            .mcp_servers
-            .iter_mut()
-            .find(|existing| existing.id == server.id)
-        {
+        if let Some(slot) = self.cfg.mcp_servers.iter_mut().find(|s| s.id == server.id) {
             *slot = server.clone();
         } else {
-            self.mcp_servers.push(server.clone());
+            self.cfg.mcp_servers.push(server.clone());
         }
 
-        self.mcp_servers = sort_mcp_servers(&self.mcp_servers);
+        self.cfg.mcp_servers = sort_mcp_servers(&self.cfg.mcp_servers);
         self.notify_changed(StateChange::SETTINGS, cx);
 
         Ok(server)
@@ -542,19 +534,19 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let Some(mut server) = self
+            .cfg
             .mcp_servers
             .iter()
-            .find(|entry| &entry.id == server_id)
+            .find(|e| &e.id == server_id)
             .cloned()
         else {
             bail!("MCP server not found");
         };
-        if server.enabled == enabled {
-            return Ok(());
-        }
 
-        server.enabled = enabled;
-        self.save_mcp_server(server, cx)?;
+        if server.enabled != enabled {
+            server.enabled = enabled;
+            self.save_mcp_server(server, cx)?;
+        }
 
         Ok(())
     }
@@ -565,11 +557,11 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<bool> {
         self.runtime.delete_mcp_server(server_id);
-        let before = self.mcp_servers.len();
-        self.mcp_servers.retain(|entry| &entry.id != server_id);
-        let deleted = self.mcp_servers.len() != before;
+        let before = self.cfg.mcp_servers.len();
+        self.cfg.mcp_servers.retain(|e| &e.id != server_id);
         self.notify_changed(StateChange::SETTINGS, cx);
-        Ok(deleted)
+
+        Ok(self.cfg.mcp_servers.len() != before)
     }
 
     pub fn import_mcp_servers(
@@ -583,11 +575,52 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let report = bridge.import_mcp_servers(incoming, strategy).await?;
             this.update(cx, |this, cx| {
-                this.mcp_servers = report.servers.clone();
+                this.cfg.mcp_servers = report.servers.clone();
                 this.notify_changed(StateChange::SETTINGS, cx);
                 Ok(report)
             })?
         })
+    }
+
+    fn upsert_provider_in_memory(&mut self, saved: &ProviderConfig) {
+        if let Some(slot) = self.cfg.providers.iter_mut().find(|e| e.id == saved.id) {
+            *slot = saved.clone();
+        } else {
+            self.cfg.providers.push(saved.clone());
+        }
+    }
+
+    fn sort_providers(&mut self) {
+        self.cfg.providers.sort_by(|l, r| {
+            l.sort_order
+                .cmp(&r.sort_order)
+                .then_with(|| l.id.as_str().cmp(r.id.as_str()))
+        });
+    }
+
+    fn ensure_another_provider_enabled(&self, excluded_id: &ProviderId) -> Result<()> {
+        if self
+            .cfg
+            .providers
+            .iter()
+            .any(|e| &e.id != excluded_id && e.enabled)
+        {
+            Ok(())
+        } else {
+            bail!("at least one provider must remain enabled")
+        }
+    }
+
+    pub(super) fn bump_providers_and_sync_quota(
+        &mut self,
+        clear_quota: Option<&ProviderId>,
+        cx: &mut Context<Self>,
+    ) {
+        bump(&mut self.revs.providers);
+        self.ensure_valid_default_provider();
+        self.stores.quota.update(cx, |store, cx| {
+            store.on_providers_changed(clear_quota, true, cx)
+        });
     }
 
     pub fn set_default_provider_id(
@@ -598,14 +631,16 @@ impl AppState {
         let Some(provider) = self.provider_by_id(&provider_id) else {
             bail!("provider not found");
         };
+
         if !provider.enabled {
             bail!("enable the provider before setting it as default");
         }
-        if self.preferences.default_provider_id == provider_id {
+
+        if self.cfg.prefs.default_provider_id == provider_id {
             return Ok(());
         }
 
-        self.preferences.default_provider_id = provider_id.clone();
+        self.cfg.prefs.default_provider_id = provider_id.clone();
         self.persist_preferences(AppPreferencesPatch {
             default_provider_id: Some(provider_id),
             ..AppPreferencesPatch::default()
@@ -628,22 +663,13 @@ impl AppState {
 
         provider.name = trimmed_name;
 
-        let was_enabled = self
-            .providers
-            .iter()
-            .find(|entry| entry.id == provider.id)
-            .is_some_and(|entry| entry.enabled);
+        let was_enabled = self.provider_by_id(&provider.id).is_some_and(|e| e.enabled);
 
-        if was_enabled && !provider.enabled {
-            let remaining_enabled = self
-                .providers
-                .iter()
-                .filter(|entry| entry.id != provider.id && entry.enabled)
-                .count();
-
-            if remaining_enabled == 0 {
-                return Task::ready(Err(anyhow!("at least one provider must remain enabled")));
-            }
+        if was_enabled
+            && !provider.enabled
+            && let Err(err) = self.ensure_another_provider_enabled(&provider.id)
+        {
+            return Task::ready(Err(err));
         }
 
         let save_fut = self.runtime.save_provider(provider, cx);
@@ -652,24 +678,10 @@ impl AppState {
             let saved = save_fut.await?;
 
             this.update(cx, |this, cx| {
-                if let Some(slot) = this.providers.iter_mut().find(|entry| entry.id == saved.id) {
-                    *slot = saved.clone();
-                } else {
-                    this.providers.push(saved.clone());
-                }
-
-                this.providers.sort_by(|left, right| {
-                    left.sort_order
-                        .cmp(&right.sort_order)
-                        .then_with(|| left.id.as_str().cmp(right.id.as_str()))
-                });
-
+                this.upsert_provider_in_memory(&saved);
+                this.sort_providers();
                 let clear_quota = (!is_subscription_quota_provider(&saved)).then_some(&saved.id);
-                this.providers_revision = this.providers_revision.wrapping_add(1);
-                this.ensure_valid_default_provider();
-                this.quota_store.update(cx, |store, cx| {
-                    store.on_providers_changed(clear_quota, true, cx);
-                });
+                this.bump_providers_and_sync_quota(clear_quota, cx);
                 this.notify_changed(StateChange::SETTINGS, cx);
 
                 Ok(saved)
@@ -686,6 +698,7 @@ impl AppState {
         let Some(mut provider) = self.provider_by_id(provider_id).cloned() else {
             return Task::ready(Err(anyhow!("provider not found")));
         };
+
         if provider.enabled == enabled {
             return Task::ready(Ok(provider));
         }
@@ -705,17 +718,19 @@ impl AppState {
     ) -> Task<Result<Vec<ProviderConfig>>> {
         for provider in &mut providers {
             let trimmed_name = provider.name.trim().to_string();
+
             if trimmed_name.is_empty() {
                 return Task::ready(Err(anyhow!("provider name must not be empty")));
             }
+
             provider.name = trimmed_name;
         }
 
-        // Verify that applying this batch leaves at least one enabled provider.
         let mut simulated_enabled: HashMap<ProviderId, bool> = self
+            .cfg
             .providers
             .iter()
-            .map(|entry| (entry.id.clone(), entry.enabled))
+            .map(|e| (e.id.clone(), e.enabled))
             .collect();
 
         for provider in &providers {
@@ -725,6 +740,7 @@ impl AppState {
         if !simulated_enabled.values().any(|&enabled| enabled) {
             return Task::ready(Err(anyhow!("at least one provider must remain enabled")));
         }
+
         if providers.is_empty() {
             if let Some(default_id) = default_provider_id {
                 let _ = self.set_default_provider_id(default_id, cx);
@@ -739,45 +755,29 @@ impl AppState {
 
             this.update(cx, |this, cx| {
                 for saved in &saved_batch {
-                    if let Some(slot) = this.providers.iter_mut().find(|entry| entry.id == saved.id)
-                    {
-                        *slot = saved.clone();
-                    } else {
-                        this.providers.push(saved.clone());
-                    }
+                    this.upsert_provider_in_memory(saved);
 
                     if !is_subscription_quota_provider(saved) {
-                        this.quota_store.update(cx, |store, cx| {
-                            store.on_providers_changed(Some(&saved.id), false, cx);
+                        this.stores.quota.update(cx, |s, cx| {
+                            s.on_providers_changed(Some(&saved.id), false, cx)
                         });
                     }
                 }
 
-                this.providers.sort_by(|left, right| {
-                    left.sort_order
-                        .cmp(&right.sort_order)
-                        .then_with(|| left.id.as_str().cmp(right.id.as_str()))
-                });
-
-                this.providers_revision = this.providers_revision.wrapping_add(1);
-                this.quota_store.update(cx, |store, cx| {
-                    store.on_providers_changed(None, true, cx);
-                });
+                this.sort_providers();
 
                 if let Some(default_id) = default_provider_id
-                    && this
-                        .provider_by_id(&default_id)
-                        .is_some_and(|provider| provider.enabled)
-                    && this.preferences.default_provider_id != default_id
+                    && this.provider_by_id(&default_id).is_some_and(|p| p.enabled)
+                    && this.cfg.prefs.default_provider_id != default_id
                 {
-                    this.preferences.default_provider_id = default_id.clone();
+                    this.cfg.prefs.default_provider_id = default_id.clone();
                     this.persist_preferences(AppPreferencesPatch {
                         default_provider_id: Some(default_id),
                         ..AppPreferencesPatch::default()
                     });
                 }
 
-                this.ensure_valid_default_provider();
+                this.bump_providers_and_sync_quota(None, cx);
                 this.notify_changed(StateChange::SETTINGS, cx);
 
                 Ok(saved_batch)
@@ -793,34 +793,22 @@ impl AppState {
         let Some(target) = self.provider_by_id(provider_id).cloned() else {
             bail!("provider not found");
         };
+
         if target.is_builtin {
             bail!("built-in providers cannot be deleted");
         }
 
         if target.enabled {
-            let remaining_enabled = self
-                .providers
-                .iter()
-                .filter(|entry| &entry.id != provider_id && entry.enabled)
-                .count();
-
-            if remaining_enabled == 0 {
-                bail!("at least one provider must remain enabled");
-            }
+            self.ensure_another_provider_enabled(provider_id)?;
         }
 
         self.runtime.delete_provider(provider_id, cx);
-
-        self.providers.retain(|entry| &entry.id != provider_id);
-        self.provider_model_caches.remove(provider_id);
-        self.provider_health_store.update(cx, |store, cx| {
-            store.remove_provider(provider_id, cx);
-        });
-        self.quota_store.update(cx, |store, cx| {
-            store.on_providers_changed(Some(provider_id), true, cx);
-        });
-        self.providers_revision = self.providers_revision.wrapping_add(1);
-        self.ensure_valid_default_provider();
+        self.cfg.providers.retain(|e| &e.id != provider_id);
+        self.cfg.model_caches.remove(provider_id);
+        self.stores
+            .health
+            .update(cx, |s, cx| s.remove_provider(provider_id, cx));
+        self.bump_providers_and_sync_quota(Some(provider_id), cx);
         self.notify_changed(StateChange::SETTINGS, cx);
 
         Ok(())
@@ -831,31 +819,16 @@ impl AppState {
         provider_id: &ProviderId,
         cx: &mut Context<Self>,
     ) -> Result<ProviderConfig> {
-        let existing_sort_order = self
-            .provider_by_id(provider_id)
-            .map(|entry| entry.sort_order);
+        let sort_order = self.provider_by_id(provider_id).map(|e| e.sort_order);
         let restored = self
             .runtime
-            .reset_builtin_provider(provider_id, existing_sort_order, cx)?;
+            .reset_builtin_provider(provider_id, sort_order, cx)?;
 
-        if let Some(slot) = self
-            .providers
-            .iter_mut()
-            .find(|entry| entry.id == restored.id)
-        {
-            *slot = restored.clone();
-        } else {
-            self.providers.push(restored.clone());
-        }
-
-        self.provider_health_store.update(cx, |store, cx| {
-            store.clear_notice(provider_id, cx);
-        });
-        self.quota_store.update(cx, |store, cx| {
-            store.on_providers_changed(Some(provider_id), true, cx);
-        });
-        self.providers_revision = self.providers_revision.wrapping_add(1);
-        self.ensure_valid_default_provider();
+        self.upsert_provider_in_memory(&restored);
+        self.stores
+            .health
+            .update(cx, |s, cx| s.clear_notice(provider_id, cx));
+        self.bump_providers_and_sync_quota(Some(provider_id), cx);
         self.notify_changed(StateChange::SETTINGS, cx);
 
         Ok(restored)
@@ -871,31 +844,39 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let saved = save_fut.await?;
             this.update(cx, |this, cx| {
-                this.global_env = saved.clone();
+                this.cfg.global_env = saved.clone();
                 this.notify_changed(StateChange::SETTINGS, cx);
                 Ok(saved)
             })?
         })
     }
 
-    fn apply_discovered_models_from_status(&mut self, snapshot: &ProviderStatusSnapshot) -> bool {
-        if let Some(models) = &snapshot.discovered_models
-            && !models.is_empty()
-            && self.provider_model_caches.get(&snapshot.provider_id) != Some(models)
-        {
-            self.provider_model_caches
-                .insert(snapshot.provider_id.clone(), models.clone());
-            true
-        } else {
-            false
+    fn cache_discovered_models(
+        &mut self,
+        provider_id: &ProviderId,
+        models: Vec<DiscoveredProviderModel>,
+    ) -> bool {
+        if models.is_empty() || self.cfg.model_caches.get(provider_id) == Some(&models) {
+            return false;
         }
+
+        self.cfg.model_caches.insert(provider_id.clone(), models);
+
+        true
+    }
+
+    fn apply_discovered_models_from_status(&mut self, snapshot: &ProviderStatusSnapshot) -> bool {
+        snapshot
+            .discovered_models
+            .as_ref()
+            .is_some_and(|m| self.cache_discovered_models(&snapshot.provider_id, m.clone()))
     }
 
     fn notify_provider_models_changed(&mut self, cx: &mut Context<Self>) {
-        self.providers_revision = self.providers_revision.wrapping_add(1);
-        self.quota_store.update(cx, |store, cx| {
-            store.on_providers_changed(None, true, cx);
-        });
+        bump(&mut self.revs.providers);
+        self.stores
+            .quota
+            .update(cx, |s, cx| s.on_providers_changed(None, true, cx));
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
@@ -905,9 +886,9 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let models_changed = self.apply_discovered_models_from_status(&snapshot);
-        self.provider_health_store.update(cx, |store, cx| {
-            store.apply_status(snapshot, cx);
-        });
+        self.stores
+            .health
+            .update(cx, |s, cx| s.apply_status(snapshot, cx));
 
         if models_changed {
             self.notify_provider_models_changed(cx);
@@ -929,9 +910,9 @@ impl AppState {
             models_changed |= self.apply_discovered_models_from_status(snapshot);
         }
 
-        self.provider_health_store.update(cx, |store, cx| {
-            store.apply_statuses(snapshots, cx);
-        });
+        self.stores
+            .health
+            .update(cx, |s, cx| s.apply_statuses(snapshots, cx));
 
         if models_changed {
             self.notify_provider_models_changed(cx);
@@ -944,8 +925,8 @@ impl AppState {
         refreshing: bool,
         cx: &mut Context<Self>,
     ) {
-        self.provider_health_store.update(cx, |store, cx| {
-            store.set_models_refreshing(provider_id, refreshing, cx);
+        self.stores.health.update(cx, |s, cx| {
+            s.set_models_refreshing(provider_id, refreshing, cx)
         });
     }
 
@@ -955,9 +936,8 @@ impl AppState {
         models: Vec<DiscoveredProviderModel>,
         cx: &mut Context<Self>,
     ) {
-        if !models.is_empty() && self.provider_model_caches.get(&provider_id) != Some(&models) {
-            self.provider_model_caches.insert(provider_id, models);
-            self.providers_revision = self.providers_revision.wrapping_add(1);
+        if self.cache_discovered_models(&provider_id, models) {
+            bump(&mut self.revs.providers);
             self.notify_changed(StateChange::SETTINGS, cx);
         }
     }
@@ -968,9 +948,9 @@ impl AppState {
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) {
-        self.provider_health_store.update(cx, |store, cx| {
-            store.set_model_notice(provider_id, notice, cx);
-        });
+        self.stores
+            .health
+            .update(cx, |s, cx| s.set_model_notice(provider_id, notice, cx));
     }
 
     /// Atomically settles a provider model refresh, updating refreshing state, discovered
@@ -982,44 +962,36 @@ impl AppState {
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) {
-        let mut models_changed = false;
-
-        if let Some(discovered) = models
-            && !discovered.is_empty()
-            && self.provider_model_caches.get(&provider_id) != Some(&discovered)
-        {
-            self.provider_model_caches
-                .insert(provider_id.clone(), discovered);
-            models_changed = true;
-        }
-
-        self.provider_health_store.update(cx, |store, cx| {
-            store.complete_models_refresh(&provider_id, notice, cx);
+        let models_changed = models.is_some_and(|m| self.cache_discovered_models(&provider_id, m));
+        self.stores.health.update(cx, |s, cx| {
+            s.complete_models_refresh(&provider_id, notice, cx)
         });
 
         if models_changed {
-            self.providers_revision = self.providers_revision.wrapping_add(1);
+            bump(&mut self.revs.providers);
             self.notify_changed(StateChange::SETTINGS, cx);
         }
     }
 
     pub(super) fn ensure_valid_default_provider(&mut self) {
         let current_valid = self
+            .cfg
             .providers
             .iter()
-            .any(|entry| entry.enabled && entry.id == self.preferences.default_provider_id);
+            .any(|e| e.enabled && e.id == self.cfg.prefs.default_provider_id);
 
         if current_valid {
             return;
         }
 
         if let Some(replacement) = self
+            .cfg
             .providers
             .iter()
-            .find(|entry| entry.enabled)
-            .map(|entry| entry.id.clone())
+            .find(|e| e.enabled)
+            .map(|e| e.id.clone())
         {
-            self.preferences.default_provider_id = replacement.clone();
+            self.cfg.prefs.default_provider_id = replacement.clone();
             self.persist_preferences(AppPreferencesPatch {
                 default_provider_id: Some(replacement),
                 ..AppPreferencesPatch::default()
@@ -1028,10 +1000,12 @@ impl AppState {
     }
 
     pub fn toggle_status_bar_item(&mut self, id: StatusBarItemId, cx: &mut Context<Self>) {
-        let mut items = normalize_status_bar_items(&self.preferences.status_bar_items);
-        if let Some(entry) = items.iter_mut().find(|entry| entry.id == id) {
+        let mut items = normalize_status_bar_items(&self.cfg.prefs.status_bar_items);
+
+        if let Some(entry) = items.iter_mut().find(|e| e.id == id) {
             entry.visible = !entry.visible;
         }
+
         self.update_prefs(|p| p.status_bar_items = Some(items), cx);
     }
 
@@ -1041,10 +1015,10 @@ impl AppState {
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        let providers = self.providers.clone();
-        self.quota_store.update(cx, |store, cx| {
-            store.refresh(provider_id, force, &providers, cx);
-        });
+        let providers = self.cfg.providers.clone();
+        self.stores
+            .quota
+            .update(cx, |s, cx| s.refresh(provider_id, force, &providers, cx));
     }
 
     pub fn refresh_token_usage(
@@ -1052,8 +1026,6 @@ impl AppState {
         options: RefreshTokenUsageOptions,
         cx: &mut Context<Self>,
     ) {
-        self.token_usage_store.update(cx, |store, cx| {
-            store.refresh(options, cx);
-        });
+        self.stores.usage.update(cx, |s, cx| s.refresh(options, cx));
     }
 }

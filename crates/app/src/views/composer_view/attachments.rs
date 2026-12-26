@@ -1,5 +1,6 @@
 //! Image & file attachment pipeline, clipboard media handling, lightbox opening, and strip rendering.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,39 +21,147 @@ use nmd_storage::blob_store::{
 };
 
 use super::super::clipboard_media::{
-    ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, classify_clipboard_item,
-    fallback_file_reference, inspect_external_path, prepare_image_bytes_for_attachment,
+    ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, PreparedImagePayload,
+    classify_clipboard_item, fallback_file_reference, inspect_external_path,
+    prepare_image_bytes_for_attachment,
 };
 use super::{AttachmentPreview, ComposerEvent, ComposerView};
+use crate::app_runtime::AppRuntime;
+
+fn store_prepared_image(
+    bridge: &AppRuntime,
+    prepared: PreparedImagePayload,
+) -> Result<(BlobRef, Vec<u8>, String), String> {
+    let blob = bridge
+        .store_image_blob(&prepared.bytes, prepared.media_type)
+        .map_err(|e| e.to_string())?;
+    Ok((blob, prepared.bytes, prepared.label))
+}
 
 impl ComposerView {
-    pub(super) fn push_file_reference(&mut self, file_ref: FileReference, cx: &mut Context<Self>) {
-        if !self.draft.state.add_reference(file_ref) {
-            return;
+    pub(super) fn finish_media_mutation(&mut self, sync_cache: bool, cx: &mut Context<Self>) {
+        if sync_cache {
+            self.sync_cache_expiry_timer(cx);
         }
-
         self.report_height_if_changed(cx);
         self.persist_active_draft_now(cx);
         cx.notify();
     }
 
+    pub(super) fn push_file_reference(&mut self, file_ref: FileReference, cx: &mut Context<Self>) {
+        if self.draft.state.add_reference(file_ref) {
+            self.finish_media_mutation(false, cx);
+        }
+    }
+
     pub(super) fn remove_file_reference(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.draft.state.remove_reference(index).is_some() {
-            self.sync_cache_expiry_timer(cx);
-            self.report_height_if_changed(cx);
-            self.persist_active_draft_now(cx);
-            cx.notify();
+            self.finish_media_mutation(true, cx);
         }
     }
 
     pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(removed) = self.draft.state.remove_attachment(index) {
             self.attachment_previews.remove(&removed.blob_id);
-            self.sync_cache_expiry_timer(cx);
-            self.report_height_if_changed(cx);
-            self.persist_active_draft_now(cx);
-            cx.notify();
+            self.finish_media_mutation(true, cx);
         }
+    }
+
+    pub(super) fn load_missing_attachment_previews(&mut self, cx: &mut Context<Self>) {
+        let pending_blobs: Vec<BlobRef> = self
+            .draft
+            .state
+            .attachments
+            .iter()
+            .filter(|b| {
+                self.attachment_previews
+                    .get(&b.blob_id)
+                    .is_none_or(|m| m.preview.is_none())
+            })
+            .cloned()
+            .collect();
+
+        if pending_blobs.is_empty() {
+            return;
+        }
+
+        let generation = self.draft_generation;
+        let blobs = Arc::clone(self.bridge.blob_store());
+
+        cx.spawn(async move |this, cx| {
+            let (loaded, missing) = cx
+                .background_spawn(async move {
+                    let (mut loaded, mut missing) = (Vec::new(), HashSet::new());
+
+                    for blob_ref in pending_blobs {
+                        if let Some(stored) = blobs.get(&blob_ref.blob_id) {
+                            let fmt = image_format_from_media_type(&blob_ref.media_type)
+                                .unwrap_or(ImageFormat::Png);
+                            loaded.push((
+                                blob_ref.blob_id,
+                                Arc::new(Image::from_bytes(fmt, stored.bytes)),
+                            ));
+                        } else {
+                            missing.insert(blob_ref.blob_id);
+                        }
+                    }
+
+                    (loaded, missing)
+                })
+                .await;
+
+            if loaded.is_empty() && missing.is_empty() {
+                return;
+            }
+
+            let _ = this.update(cx, |this, cx| {
+                if this.draft_generation != generation {
+                    return;
+                }
+
+                let mut updated = false;
+
+                for (blob_id, image) in loaded {
+                    if !this
+                        .draft
+                        .state
+                        .attachments
+                        .iter()
+                        .any(|b| b.blob_id == blob_id)
+                    {
+                        continue;
+                    }
+
+                    let entry = this
+                        .attachment_previews
+                        .entry(blob_id)
+                        .or_insert_with(AttachmentPreview::placeholder);
+
+                    if entry.preview.is_none() {
+                        entry.preview = Some(image);
+                        updated = true;
+                    }
+                }
+
+                let before = this.draft.state.attachments.len();
+
+                if !missing.is_empty() {
+                    this.draft
+                        .state
+                        .attachments
+                        .retain(|b| !missing.contains(&b.blob_id));
+                    this.attachment_previews
+                        .retain(|id, _| !missing.contains(id));
+                }
+
+                if this.draft.state.attachments.len() != before {
+                    this.finish_media_mutation(false, cx);
+                } else if updated {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_attachment_lightbox(&self, index: usize, cx: &mut Context<Self>) {
@@ -69,8 +178,8 @@ impl ComposerView {
                 let alt = self
                     .attachment_previews
                     .get(&blob.blob_id)
-                    .map(|meta| meta.label.clone())
-                    .filter(|label| !label.trim().is_empty());
+                    .map(|m| m.label.clone())
+                    .filter(|l| !l.trim().is_empty());
                 ImageGalleryItem::from_source(ImageSourceRef::from_blob_ref(blob), alt)
             })
             .collect();
@@ -92,6 +201,18 @@ impl ComposerView {
         });
     }
 
+    fn reject_if_images_unsupported(&self, reported: &mut bool, cx: &mut Context<Self>) -> bool {
+        if self.images_supported() {
+            return false;
+        }
+        if !*reported {
+            *reported = true;
+            self.emit_images_unsupported(cx);
+        }
+
+        true
+    }
+
     pub(super) fn open_attachment_picker(&mut self, cx: &mut Context<Self>) {
         let prompt = if self.images_supported() {
             tr!(cx, "composer.attach")
@@ -108,12 +229,9 @@ impl ComposerView {
         });
 
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.attach_paths(paths, cx);
-            });
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
+            }
         })
         .detach();
     }
@@ -141,12 +259,6 @@ impl ComposerView {
         self.pending_image_slots += 1;
 
         true
-    }
-
-    pub(super) fn release_image_slot(&mut self, target_chat_id: Option<&ChatId>, target_gen: u64) {
-        if self.matches_draft_target(target_chat_id, target_gen) {
-            self.pending_image_slots = self.pending_image_slots.saturating_sub(1);
-        }
     }
 
     pub(super) fn emit_attachment_limit(&self, cx: &mut Context<Self>) {
@@ -189,27 +301,40 @@ impl ComposerView {
             return;
         }
 
-        let preview = Arc::new(Image::from_bytes(format, bytes));
-
         self.attachment_previews.insert(
             blob_id,
             AttachmentPreview {
-                preview: Some(preview),
+                preview: Some(Arc::new(Image::from_bytes(format, bytes))),
                 label: SharedString::from(label),
             },
         );
 
-        self.report_height_if_changed(cx);
-        self.persist_active_draft_now(cx);
-        cx.notify();
+        self.finish_media_mutation(false, cx);
+    }
+
+    fn finish_stored_image_slot(
+        &mut self,
+        target_chat_id: Option<&ChatId>,
+        target_gen: u64,
+        result: Result<(BlobRef, Vec<u8>, String), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.matches_draft_target(target_chat_id, target_gen) {
+            return;
+        }
+
+        self.pending_image_slots = self.pending_image_slots.saturating_sub(1);
+
+        match result {
+            Ok((blob, bytes, label)) => self.push_stored_image_attachment(blob, bytes, label, cx),
+            Err(detail) => self.emit_attachment_error(detail, cx),
+        }
     }
 
     pub(super) fn handle_clipboard_media(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
         match classify_clipboard_item(item) {
             ClipboardMediaAction::Paths(paths) => self.attach_paths(paths, cx),
-            ClipboardMediaAction::Image(clipboard_img) => {
-                self.attach_clipboard_image(clipboard_img, cx);
-            }
+            ClipboardMediaAction::Image(img) => self.attach_clipboard_image(img, cx),
             ClipboardMediaAction::None => {}
         }
     }
@@ -224,11 +349,14 @@ impl ComposerView {
             return;
         }
 
-        let target_chat_id = self.session.chat_id.clone();
-        let target_gen = self.draft_generation;
-        let bridge = self.bridge.clone();
-        let declared_media_type = clipboard_img.format.mime_type();
-        let raw_bytes = clipboard_img.bytes;
+        let (target_chat_id, target_gen, bridge) = (
+            self.session.chat_id.clone(),
+            self.draft_generation,
+            self.bridge.clone(),
+        );
+
+        let (declared_media_type, raw_bytes) =
+            (clipboard_img.format.mime_type(), clipboard_img.bytes);
 
         cx.spawn(async move |this, cx| {
             let outcome = cx
@@ -237,36 +365,18 @@ impl ComposerView {
                         raw_bytes,
                         Some(declared_media_type),
                         "clipboard-image".to_string(),
-                    )?;
+                    )
+                    .map_err(|err| match err {
+                        PrepareImageError::TooLarge { label } => format_image_too_large(&label),
+                        PrepareImageError::Unsupported(d) | PrepareImageError::Invalid(d) => d,
+                    })?;
 
-                    let blob = bridge
-                        .store_image_blob(&prepared.bytes, prepared.media_type)
-                        .map_err(|err| PrepareImageError::Invalid(err.to_string()))?;
-
-                    Ok::<_, PrepareImageError>((blob, prepared.bytes, prepared.label))
+                    store_prepared_image(&bridge, prepared)
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
-                    return;
-                }
-
-                this.release_image_slot(target_chat_id.as_ref(), target_gen);
-
-                match outcome {
-                    Ok((blob, bytes, label)) => {
-                        this.push_stored_image_attachment(blob, bytes, label, cx);
-                    }
-                    Err(PrepareImageError::TooLarge { label }) => {
-                        this.emit_attachment_error(format_image_too_large_detail(&label), cx);
-                    }
-                    Err(
-                        PrepareImageError::Unsupported(detail) | PrepareImageError::Invalid(detail),
-                    ) => {
-                        this.emit_attachment_error(detail, cx);
-                    }
-                }
+                this.finish_stored_image_slot(target_chat_id.as_ref(), target_gen, outcome, cx);
             });
         })
         .detach();
@@ -277,14 +387,15 @@ impl ComposerView {
             return;
         }
 
-        let target_chat_id = self.session.chat_id.clone();
-        let target_gen = self.draft_generation;
-        let workspace = self.session.workspace.clone();
-        let bridge = self.bridge.clone();
+        let (target_chat_id, target_gen, workspace, bridge) = (
+            self.session.chat_id.clone(),
+            self.draft_generation,
+            self.session.workspace.clone(),
+            self.bridge.clone(),
+        );
 
         cx.spawn(async move |this, cx| {
-            let mut reported_images_unsupported = false;
-            let mut reported_limit_reached = false;
+            let (mut reported_unsupported, mut reported_limit) = (false, false);
 
             for path in paths {
                 let still_active = this
@@ -301,6 +412,7 @@ impl ComposerView {
                 let probe = cx
                     .background_spawn(async move { inspect_external_path(&probe_path) })
                     .await;
+                let is_too_large = matches!(probe, ExternalPathOutcome::TooLarge { .. });
 
                 match probe {
                     ExternalPathOutcome::Image(prepared) => {
@@ -309,16 +421,13 @@ impl ComposerView {
                                 if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
                                     return SlotReservation::Stale;
                                 }
-                                if !this.images_supported() {
-                                    if !reported_images_unsupported {
-                                        reported_images_unsupported = true;
-                                        this.emit_images_unsupported(cx);
-                                    }
+                                if this.reject_if_images_unsupported(&mut reported_unsupported, cx)
+                                {
                                     return SlotReservation::Skip;
                                 }
                                 if !this.try_reserve_image_slot() {
-                                    if !reported_limit_reached {
-                                        reported_limit_reached = true;
+                                    if !reported_limit {
+                                        reported_limit = true;
                                         this.emit_attachment_limit(cx);
                                     }
                                     return SlotReservation::Skip;
@@ -336,80 +445,51 @@ impl ComposerView {
 
                         let store_bridge = bridge.clone();
 
-                        let store_result = cx
+                        let res = cx
                             .background_spawn(async move {
-                                let blob = store_bridge
-                                    .store_image_blob(&prepared.bytes, prepared.media_type)
-                                    .map_err(|err| err.to_string())?;
-                                Ok::<_, String>((blob, prepared.bytes, prepared.label))
+                                store_prepared_image(&store_bridge, prepared)
                             })
                             .await;
 
                         let _ = this.update(cx, |this, cx| {
-                            if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
-                                return;
-                            }
-
-                            this.release_image_slot(target_chat_id.as_ref(), target_gen);
-
-                            match store_result {
-                                Ok((blob, bytes, label)) => {
-                                    this.push_stored_image_attachment(blob, bytes, label, cx);
-                                }
-                                Err(detail) => {
-                                    this.emit_attachment_error(detail, cx);
-                                }
-                            }
+                            this.finish_stored_image_slot(
+                                target_chat_id.as_ref(),
+                                target_gen,
+                                res,
+                                cx,
+                            );
                         });
                     }
-                    ExternalPathOutcome::TooLarge { label } => {
-                        let _ = this.update(cx, |this, cx| {
-                            if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
-                                return;
-                            }
-                            if !this.images_supported() {
-                                if !reported_images_unsupported {
-                                    reported_images_unsupported = true;
-                                    this.emit_images_unsupported(cx);
-                                }
-                                return;
-                            }
+                    ExternalPathOutcome::TooLarge { label }
+                    | ExternalPathOutcome::UnsupportedImage(label) => {
+                        let detail = if is_too_large {
+                            format_image_too_large(&label)
+                        } else {
+                            label
+                        };
 
-                            this.emit_attachment_error(format_image_too_large_detail(&label), cx);
-                        });
-                    }
-                    ExternalPathOutcome::UnsupportedImage(detail) => {
                         let _ = this.update(cx, |this, cx| {
-                            if !this.matches_draft_target(target_chat_id.as_ref(), target_gen) {
-                                return;
+                            if this.matches_draft_target(target_chat_id.as_ref(), target_gen)
+                                && !this.reject_if_images_unsupported(&mut reported_unsupported, cx)
+                            {
+                                this.emit_attachment_error(detail, cx);
                             }
-                            if !this.images_supported() {
-                                if !reported_images_unsupported {
-                                    reported_images_unsupported = true;
-                                    this.emit_images_unsupported(cx);
-                                }
-                                return;
-                            }
-
-                            this.emit_attachment_error(detail, cx);
                         });
                     }
                     ExternalPathOutcome::FileOrDir { is_dir } => {
                         if let Some(ws) = workspace.clone() {
-                            let raw_path = path.to_string_lossy().to_string();
-                            let weak_target = this.clone();
-                            let cb_chat_id = target_chat_id.clone();
+                            let (weak, cb_chat) = (this.clone(), target_chat_id.clone());
 
                             cx.update(|cx| {
                                 bridge.resolve_workspace_file_ref(
                                     ws,
-                                    raw_path,
+                                    path.to_string_lossy().to_string(),
                                     cx,
                                     move |resolved, async_cx| {
                                         if let Some(file_ref) = resolved {
-                                            let _ = weak_target.update(async_cx, |this, cx| {
+                                            let _ = weak.update(async_cx, |this, cx| {
                                                 if this.matches_draft_target(
-                                                    cb_chat_id.as_ref(),
+                                                    cb_chat.as_ref(),
                                                     target_gen,
                                                 ) {
                                                     this.push_file_reference(file_ref, cx);
@@ -465,28 +545,26 @@ impl ComposerView {
             })
             .collect();
 
-        let weak_open = cx.weak_entity();
-        let weak_rm_att = cx.weak_entity();
-        let weak_rm_ref = cx.weak_entity();
+        let weak = cx.weak_entity();
 
         render_attachment_strip(
             &thumbs,
             &self.draft.state.references,
             AttachmentStripHandlers {
-                on_open_lightbox: Rc::new(move |idx, _window, cx| {
-                    let _ = weak_open.update(cx, |this, cx| {
-                        this.open_attachment_lightbox(idx, cx);
-                    });
-                }),
-                on_remove_attachment: Rc::new(move |idx, _window, cx| {
-                    let _ = weak_rm_att.update(cx, |this, cx| {
-                        this.remove_attachment(idx, cx);
-                    });
-                }),
-                on_remove_reference: Rc::new(move |idx, _window, cx| {
-                    let _ = weak_rm_ref.update(cx, |this, cx| {
-                        this.remove_file_reference(idx, cx);
-                    });
+                on_open_lightbox: {
+                    let weak = weak.clone();
+                    Rc::new(move |idx, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.open_attachment_lightbox(idx, cx));
+                    })
+                },
+                on_remove_attachment: {
+                    let weak = weak.clone();
+                    Rc::new(move |idx, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.remove_attachment(idx, cx));
+                    })
+                },
+                on_remove_reference: Rc::new(move |idx, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.remove_file_reference(idx, cx));
                 }),
             },
             cx,
@@ -494,7 +572,7 @@ impl ComposerView {
     }
 }
 
-fn format_image_too_large_detail(label: &str) -> String {
+fn format_image_too_large(label: &str) -> String {
     format!(
         "{label} exceeds the {} MB limit",
         MAX_IMAGE_BLOB_BYTES / (1024 * 1024)

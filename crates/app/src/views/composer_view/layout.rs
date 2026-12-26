@@ -105,9 +105,7 @@ pub(super) fn build_auth_required_card_model(
 pub(super) fn partition_config_options(
     options: &[ChatConfigOption],
 ) -> PartitionedConfigOptions<'_> {
-    let mut mode = None;
-    let mut model = None;
-    let mut extras = Vec::new();
+    let (mut mode, mut model, mut extras) = (None, None, Vec::new());
 
     for opt in options {
         if mode.is_none() && opt.is_mode() {
@@ -131,34 +129,34 @@ fn estimate_expanded_queued_row_height(text: &str) -> f32 {
     const CHARS_PER_LINE: usize = 68;
     const MAX_SCANNED_CHARS: usize = (MAX_LINES - 1) * CHARS_PER_LINE + 1;
 
-    let mut explicit_lines = 0usize;
-    let mut chars = 0usize;
-    let mut saw_non_newline_after_break = false;
+    let (mut explicit_lines, mut chars, mut saw_content_after_break) = (0usize, 0usize, false);
 
     for ch in text.chars() {
         chars += 1;
 
         if ch == '\n' {
             explicit_lines += 1;
-            saw_non_newline_after_break = false;
+            saw_content_after_break = false;
         } else if ch != '\r' {
-            saw_non_newline_after_break = true;
+            saw_content_after_break = true;
         }
 
         if explicit_lines >= MAX_LINES || chars >= MAX_SCANNED_CHARS {
-            return (MAX_LINES as f32 * 17.0 + 18.0).min(152.0);
+            return 152.0;
         }
     }
 
-    let explicit_total = if saw_non_newline_after_break {
+    let explicit_total = if saw_content_after_break {
         explicit_lines + 1
     } else {
         explicit_lines.max(1)
     };
 
-    let wrapped_lines = chars.div_ceil(CHARS_PER_LINE).max(1);
-    let estimated_lines = explicit_total.max(wrapped_lines).min(MAX_LINES) as f32;
-    (estimated_lines * 17.0 + 18.0).min(152.0)
+    let lines = explicit_total
+        .max(chars.div_ceil(CHARS_PER_LINE).max(1))
+        .min(MAX_LINES) as f32;
+
+    (lines * 17.0 + 18.0).min(152.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -177,39 +175,40 @@ pub(crate) fn compute_composer_height_with_prompt_state(
     cache_expired_banner: bool,
 ) -> Pixels {
     // 6px top padding + 2px card borders + 44px bottom toolbar (36px min-h + 8px bottom pad).
-    let mut height = 52.0 + f32::from(textarea_height);
-
-    if is_editing_queued {
-        height += 34.0;
-    } else if cache_expired_banner {
-        height += 36.0;
-    }
-
-    if attachment_count > 0 {
-        height += 62.0;
-    } else if reference_count > 0 {
-        height += 40.0;
-    }
-
-    height += estimate_prompt_stack_height(
-        &session.pending_permissions,
-        &session.pending_questions,
-        question_collapsed,
-        question_body_height_px,
-        &session.pending_url_elicitations,
-        &session.plan,
-        session.plan_docked,
-        plan_steps_height_px,
-    );
+    let mut height = 52.0
+        + f32::from(textarea_height)
+        + if is_editing_queued {
+            34.0
+        } else if cache_expired_banner {
+            36.0
+        } else {
+            0.0
+        }
+        + if attachment_count > 0 {
+            62.0
+        } else if reference_count > 0 {
+            40.0
+        } else {
+            0.0
+        }
+        + estimate_prompt_stack_height(
+            &session.pending_permissions,
+            &session.pending_questions,
+            question_collapsed,
+            question_body_height_px,
+            &session.pending_url_elicitations,
+            &session.plan,
+            session.plan_docked,
+            plan_steps_height_px,
+        );
 
     if session.phase == ChatPhase::AuthRequired {
-        let has_error_detail = session
+        let has_error = session
             .last_error
             .as_deref()
             .is_some_and(|msg| !msg.trim().is_empty());
         let guidance = resolve_auth_guidance(active_provider, session.provider_type);
-        height +=
-            estimate_auth_required_card_height(guidance.login_command.is_some(), has_error_detail);
+        height += estimate_auth_required_card_height(guidance.login_command.is_some(), has_error);
     }
 
     if !session.queued_prompts.is_empty() {
@@ -245,7 +244,51 @@ pub(crate) fn compute_composer_height_with_prompt_state(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use gpui::{Pixels, px};
+    use nmd_base::id::ProviderId;
+    use nmd_protocol::chat::ChatPhase;
+    use nmd_protocol::provider::ProviderType;
+    use nmd_storage::provider::{
+        AcpProviderOptions, ClaudeProviderOptions, ProviderConfig, ProviderOptions,
+    };
+
+    use super::super::{ComposerSessionState, compute_composer_height_with_prompt_state};
     use super::estimate_expanded_queued_row_height;
+
+    fn test_provider(id: &str, name: &str, icon: &str, options: ProviderOptions) -> ProviderConfig {
+        ProviderConfig {
+            id: ProviderId::from(id),
+            name: name.to_string(),
+            icon: icon.to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options,
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        }
+    }
+
+    fn base_height(session: &ComposerSessionState, provider: &ProviderConfig) -> Pixels {
+        compute_composer_height_with_prompt_state(
+            px(56.0),
+            session,
+            false,
+            None,
+            Some(provider),
+            0.0,
+            0,
+            0,
+            false,
+            &HashSet::new(),
+            false,
+            false,
+        )
+    }
 
     #[test]
     fn estimate_expanded_queued_row_height_matches_exact_cap_without_full_scan() {
@@ -271,26 +314,11 @@ mod tests {
 
     #[test]
     fn auth_required_composer_height_reserves_card_and_command_space() {
-        use std::collections::HashSet;
-
-        use gpui::px;
-        use nmd_base::id::ProviderId;
-        use nmd_protocol::chat::ChatPhase;
-        use nmd_protocol::provider::ProviderType;
-        use nmd_storage::provider::{
-            AcpProviderOptions, ClaudeProviderOptions, ProviderConfig, ProviderOptions,
-        };
-
-        use super::super::{ComposerSessionState, compute_composer_height_with_prompt_state};
-
-        let claude = ProviderConfig {
-            id: ProviderId::from("claude"),
-            name: "Claude Code".to_string(),
-            icon: "claudecode".to_string(),
-            accent_color: None,
-            enabled: true,
-            is_builtin: true,
-            options: ProviderOptions::Claude(ClaudeProviderOptions {
+        let claude = test_provider(
+            "claude",
+            "Claude Code",
+            "claudecode",
+            ProviderOptions::Claude(ClaudeProviderOptions {
                 binary_path: String::new(),
                 config_dir: String::new(),
                 allow_bypass_permissions: true,
@@ -298,31 +326,20 @@ mod tests {
                 debug_log: false,
                 custom_api: None,
             }),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: None,
-            sort_order: 0,
-        };
+        );
 
-        let acp = ProviderConfig {
-            id: ProviderId::from("gemini-acp"),
-            name: "Gemini CLI".to_string(),
-            icon: "geminicli".to_string(),
-            accent_color: None,
-            enabled: true,
-            is_builtin: false,
-            options: ProviderOptions::Acp(AcpProviderOptions {
+        let acp = test_provider(
+            "gemini-acp",
+            "Gemini CLI",
+            "geminicli",
+            ProviderOptions::Acp(AcpProviderOptions {
                 preset: Some("gemini-cli".to_string()),
                 command: "gemini".to_string(),
                 args: Vec::new(),
                 debug_log: false,
                 custom_api: None,
             }),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: None,
-            sort_order: 4,
-        };
+        );
 
         let error_session = ComposerSessionState {
             provider_id: Some(claude.id.clone()),
@@ -336,52 +353,10 @@ mod tests {
             phase: ChatPhase::AuthRequired,
             ..error_session.clone()
         };
-        let empty_expanded = HashSet::new();
 
-        let error_height = compute_composer_height_with_prompt_state(
-            px(56.0),
-            &error_session,
-            false,
-            None,
-            Some(&claude),
-            0.0,
-            0,
-            0,
-            false,
-            &empty_expanded,
-            false,
-            false,
-        );
-
-        let auth_claude_height = compute_composer_height_with_prompt_state(
-            px(56.0),
-            &auth_session,
-            false,
-            None,
-            Some(&claude),
-            0.0,
-            0,
-            0,
-            false,
-            &empty_expanded,
-            false,
-            false,
-        );
-
-        let auth_acp_height = compute_composer_height_with_prompt_state(
-            px(56.0),
-            &auth_session,
-            false,
-            None,
-            Some(&acp),
-            0.0,
-            0,
-            0,
-            false,
-            &empty_expanded,
-            false,
-            false,
-        );
+        let error_height = base_height(&error_session, &claude);
+        let auth_claude_height = base_height(&auth_session, &claude);
+        let auth_acp_height = base_height(&auth_session, &acp);
 
         assert!(
             auth_claude_height > error_height,

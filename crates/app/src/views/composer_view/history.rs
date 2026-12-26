@@ -23,7 +23,7 @@ impl ComposerView {
     ) {
         if let Some(stashed_input) = self.draft.history.cancel_browsing() {
             self.input.update(cx, |input, cx| {
-                input.restore_snapshot(stashed_input, window, cx);
+                input.restore_snapshot(stashed_input, window, cx)
             });
             self.sync_input_flags(cx);
         }
@@ -31,48 +31,31 @@ impl ComposerView {
         self.sync_history_navigation_capture(cx);
     }
 
-    pub(super) fn navigate_history_up(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn step_history(&mut self, up: bool, window: &Window, cx: &mut Context<Self>) {
         if self.editing_queued_id.is_some() {
             return;
         }
 
-        let chat_id = self.session.chat_id.clone();
+        let moved = if up {
+            let chat_id = self.session.chat_id.clone();
+            self.draft
+                .step_history_up(chat_id.as_ref(), &self.input, &self.store, Some(window), cx)
+        } else {
+            self.draft.step_history_down(&self.input, Some(window), cx)
+        };
 
-        if self
-            .draft
-            .step_history_up(chat_id.as_ref(), &self.input, &self.store, Some(window), cx)
-        {
+        if moved {
             self.dismiss_completion(cx);
-            self.finish_history_input_update(cx);
+            let prev = (self.last_input_has_text, self.last_input_is_client_command);
+            self.sync_input_flags(cx);
+            self.report_height_if_changed(cx);
+            self.sync_history_navigation_capture(cx);
+
+            if prev != (self.last_input_has_text, self.last_input_is_client_command) {
+                cx.notify();
+            }
         } else {
             self.sync_history_navigation_capture(cx);
-        }
-    }
-
-    pub(super) fn navigate_history_down(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.editing_queued_id.is_some() {
-            return;
-        }
-
-        if self.draft.step_history_down(&self.input, Some(window), cx) {
-            self.dismiss_completion(cx);
-            self.finish_history_input_update(cx);
-        } else {
-            self.sync_history_navigation_capture(cx);
-        }
-    }
-
-    fn finish_history_input_update(&mut self, cx: &mut Context<Self>) {
-        let prev_has_text = self.last_input_has_text;
-        let prev_is_client_command = self.last_input_is_client_command;
-        self.sync_input_flags(cx);
-        self.report_height_if_changed(cx);
-        self.sync_history_navigation_capture(cx);
-
-        if self.last_input_has_text != prev_has_text
-            || self.last_input_is_client_command != prev_is_client_command
-        {
-            cx.notify();
         }
     }
 
@@ -101,21 +84,14 @@ impl ComposerView {
         next_chat_id: Option<&ChatId>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(prev_id) = previous_chat_id {
-            if self.store.read(cx).has_open_chat(prev_id) {
-                let entries = self.draft.history.take_entries();
+        let entries = self.draft.history.take_entries();
 
-                if entries.is_empty() {
-                    self.history_by_chat.remove(prev_id);
-                } else {
-                    self.history_by_chat.insert(prev_id.clone(), entries);
-                }
+        if let Some(prev_id) = previous_chat_id {
+            if self.store.read(cx).has_open_chat(prev_id) && !entries.is_empty() {
+                self.history_by_chat.insert(prev_id.clone(), entries);
             } else {
-                let _ = self.draft.history.take_entries();
                 self.history_by_chat.remove(prev_id);
             }
-        } else {
-            let _ = self.draft.history.take_entries();
         }
 
         self.load_history_for_chat(next_chat_id.cloned(), true, cx);
@@ -143,13 +119,15 @@ impl ComposerView {
             return;
         };
 
-        if use_cache && let Some(cached) = self.history_by_chat.remove(&chat_id) {
-            self.draft.history.reset_with_entries(cached);
+        let initial = if use_cache {
+            self.history_by_chat.remove(&chat_id).unwrap_or_default()
         } else {
-            self.draft.history.reset_with_entries(Vec::new());
-        }
+            Vec::new()
+        };
 
+        self.draft.history.reset_with_entries(initial);
         self.sync_history_navigation_capture(cx);
+
         let target_chat_id = chat_id.clone();
         let bridge = self.bridge.clone();
 

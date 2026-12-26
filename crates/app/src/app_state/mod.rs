@@ -39,15 +39,17 @@ mod terminals;
 mod theme_locale;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use gpui::{
-    App, AppContext, BorrowAppContext, Context, Entity, Global, SharedString, Task,
+    App, AppContext, BorrowAppContext, Context, Entity, Global, SharedString, Subscription, Task,
     WindowAppearance,
 };
+use gpui_tokio::Tokio;
 use nmd_app_core::effective_coalesce_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
@@ -74,12 +76,13 @@ use nmd_terminal::{merge_profiles, resolve_effective_default_profile};
 use nmd_ui::{
     DEFAULT_MONO_FONT_CANDIDATES, DEFAULT_UI_FONT_CANDIDATES, MotionConfig, SystemFontCatalogStore,
     ThemeContrast, TypographyScale, default_mono_font_family, default_ui_font_family,
-    is_dark_window, resolve_default_mono_font_family, resolve_default_mono_font_family_with,
-    resolve_default_ui_font_family, resolve_default_ui_font_family_with,
-    system_font_catalog_snapshot,
+    ensure_system_fonts_loaded, is_dark_window, resolve_default_mono_font_family,
+    resolve_default_mono_font_family_with, resolve_default_ui_font_family,
+    resolve_default_ui_font_family_with, system_font_catalog_snapshot,
 };
 use uuid::Uuid;
 
+use self::chats::{ActiveTarget, ChatTeardown, PersistLayout, UnreadClear};
 use self::models::{
     apply_workspace_tab_order, clamp_terminal_drawer_height, count_closable_workspace_tabs,
     hydrate_right_panel_sizing, normalize_workspace_path_key, partition_pinned_first,
@@ -99,6 +102,29 @@ use crate::window::PersistedWindowBounds;
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_CAPTION_FONT_CANDIDATES: &[&str] =
     &["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+
+#[inline]
+pub(super) fn bump(rev: &mut u64) {
+    *rev = rev.wrapping_add(1);
+}
+
+pub(super) fn extend_unique<T, K: Eq + Hash>(
+    dst: &mut Vec<T>,
+    src: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> K,
+) -> bool {
+    let mut existing: HashSet<K> = dst.iter().map(&key).collect();
+    let mut added = false;
+
+    for item in src {
+        if existing.insert(key(&item)) {
+            dst.push(item);
+            added = true;
+        }
+    }
+
+    added
+}
 
 /// Lightweight startup font probe results for default UI/mono families (and Windows caption
 /// glyph font), resolved via targeted OS lookups without enumerating the full system font catalog.
@@ -128,31 +154,45 @@ impl Default for PlatformFontDefaults {
 
 impl Global for PlatformFontDefaults {}
 
+fn pick_installed_font(
+    candidates: &[&'static str],
+    flags: &[bool],
+    fallback: fn() -> &'static str,
+) -> SharedString {
+    candidates
+        .iter()
+        .zip(flags.iter().copied())
+        .find_map(|(&name, installed)| {
+            (name.starts_with('.') || installed).then(|| SharedString::new_static(name))
+        })
+        .unwrap_or_else(|| SharedString::new_static(fallback()))
+}
+
+fn resolve_catalog_default_fonts(cx: &App) -> Option<(SharedString, SharedString)> {
+    let (Some(catalog), _) = system_font_catalog_snapshot(cx) else {
+        return None;
+    };
+
+    Some((
+        resolve_default_ui_font_family_with(|name| catalog.contains_case_insensitive(name)),
+        resolve_default_mono_font_family_with(|name| catalog.contains_case_insensitive(name)),
+    ))
+}
+
 /// Launches a lightweight background OS probe for only the startup default font candidates
 /// (UI, monospace, and Windows caption glyph font).
-///
-/// On Windows and macOS this queries only those 4-6 names directly via DirectWrite / CoreText
-/// so full system font enumeration (`ensure_system_fonts_loaded`) stays lazy until Settings opens.
-/// On platforms without a fast targeted probe (e.g. Linux), falls back to the background catalog scan.
 pub fn probe_platform_default_fonts_async(cx: &mut App) {
     if !cx.has_global::<PlatformFontDefaults>() {
         cx.set_global(PlatformFontDefaults::default());
     }
 
-    let should_start = {
-        let state = cx.global_mut::<PlatformFontDefaults>();
+    let state = cx.global_mut::<PlatformFontDefaults>();
 
-        if state.probe_started || state.resolved {
-            false
-        } else {
-            state.probe_started = true;
-            true
-        }
-    };
-
-    if !should_start {
+    if state.probe_started || state.resolved {
         return;
     }
+
+    state.probe_started = true;
 
     let bg_task = cx.background_spawn(async move {
         let mut candidates: Vec<&'static str> = Vec::with_capacity(
@@ -167,33 +207,23 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
         let ui_len = DEFAULT_UI_FONT_CANDIDATES.len();
         let mono_len = DEFAULT_MONO_FONT_CANDIDATES.len();
 
-        let ui_flags = &flags[..ui_len];
-        let mono_flags = &flags[ui_len..ui_len + mono_len];
+        let next_ui = pick_installed_font(
+            DEFAULT_UI_FONT_CANDIDATES,
+            &flags[..ui_len],
+            default_ui_font_family,
+        );
 
-        let next_ui = DEFAULT_UI_FONT_CANDIDATES
-            .iter()
-            .zip(ui_flags.iter().copied())
-            .find_map(|(&name, installed)| {
-                (name.starts_with('.') || installed).then(|| SharedString::new_static(name))
-            })
-            .unwrap_or_else(|| SharedString::new_static(default_ui_font_family()));
-
-        let next_mono = DEFAULT_MONO_FONT_CANDIDATES
-            .iter()
-            .zip(mono_flags.iter().copied())
-            .find_map(|(&name, installed)| {
-                (name.starts_with('.') || installed).then(|| SharedString::new_static(name))
-            })
-            .unwrap_or_else(|| SharedString::new_static(default_mono_font_family()));
+        let next_mono = pick_installed_font(
+            DEFAULT_MONO_FONT_CANDIDATES,
+            &flags[ui_len..ui_len + mono_len],
+            default_mono_font_family,
+        );
 
         #[cfg(target_os = "windows")]
-        let next_caption = {
-            let caption_flags = &flags[ui_len + mono_len..];
-            WINDOWS_CAPTION_FONT_CANDIDATES
-                .iter()
-                .zip(caption_flags.iter().copied())
-                .find_map(|(&name, installed)| installed.then_some(name))
-        };
+        let next_caption = WINDOWS_CAPTION_FONT_CANDIDATES
+            .iter()
+            .zip(flags[ui_len + mono_len..].iter().copied())
+            .find_map(|(&name, installed)| installed.then_some(name));
 
         #[cfg(target_os = "windows")]
         {
@@ -229,10 +259,8 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
                     state._probe_task = None;
                 });
             } else {
-                // Platforms without a fast targeted probe (e.g. Linux) fall back to the
-                // background full catalog scan.
                 cx.global_mut::<PlatformFontDefaults>()._probe_task = None;
-                nmd_ui::ensure_system_fonts_loaded(cx, false);
+                ensure_system_fonts_loaded(cx, false);
             }
         });
     });
@@ -301,93 +329,186 @@ pub enum WorkspaceRemovalMode {
     RemoveOnly,
 }
 
+struct DomainStores {
+    health: Entity<ProviderHealthStore>,
+    quota: Entity<QuotaStore>,
+    usage: Entity<TokenUsageStore>,
+    bot_items: Entity<BotItemsStore>,
+    bot_automations: Entity<BotAutomationsStore>,
+    window: Entity<WindowRuntimeState>,
+}
+
+impl DomainStores {
+    fn new(runtime: &AppRuntime, prefs: &AppPreferences, cx: &mut Context<AppState>) -> Self {
+        Self {
+            health: cx.new(|_| ProviderHealthStore::new()),
+            quota: cx.new(|_| QuotaStore::new(runtime.clone(), prefs.quota_display_mode)),
+            usage: cx.new(|_| TokenUsageStore::new(runtime.clone())),
+            bot_items: cx.new(|_| BotItemsStore::new()),
+            bot_automations: cx.new(|_| BotAutomationsStore::new()),
+            window: cx.new(|_| WindowRuntimeState::new(prefs.frame_rate_limit)),
+        }
+    }
+
+    fn set_window_visible(&self, visible: bool, cx: &mut Context<AppState>) {
+        self.window
+            .update(cx, |rt, cx| rt.set_window_visible(visible, cx));
+        self.quota
+            .update(cx, |s, cx| s.set_window_visible(visible, cx));
+        self.usage
+            .update(cx, |s, cx| s.set_window_visible(visible, cx));
+        self.bot_items
+            .update(cx, |s, cx| s.set_window_visible(visible, cx));
+        self.bot_automations
+            .update(cx, |s, cx| s.set_window_visible(visible, cx));
+        self.health
+            .update(cx, |s, cx| s.set_window_visible(visible, cx));
+    }
+
+    fn set_window_active(&self, active: bool, cx: &mut Context<AppState>) {
+        self.quota.update(cx, |s, _| s.set_window_active(active));
+        self.usage.update(cx, |s, _| s.set_window_active(active));
+    }
+}
+
+#[derive(Default)]
+struct AppRevisions {
+    data: u64,
+    settings: u64,
+    chats_catalog: u64,
+    feed: u64,
+    providers: u64,
+    bots: u64,
+    terminal_prefs: u64,
+    sidebar_width: u64,
+    drawer_height: u64,
+    right_panel: u64,
+    right_panel_width: u64,
+    pending_jump: u64,
+}
+
+impl AppRevisions {
+    fn bump(&mut self, change: StateChange) {
+        const ISOLATED_REVISIONS: u16 = StateChange::BOTS.0;
+
+        if (change.0 & !ISOLATED_REVISIONS) != 0 {
+            bump(&mut self.data);
+        }
+
+        if change.contains(StateChange::SETTINGS) {
+            bump(&mut self.settings);
+        }
+
+        if change.contains(StateChange::CHATS_CATALOG) {
+            bump(&mut self.chats_catalog);
+        }
+
+        if change.contains(StateChange::FEED) {
+            bump(&mut self.feed);
+        }
+
+        if change.contains(StateChange::BOTS) {
+            bump(&mut self.bots);
+        }
+    }
+}
+
+struct ShellLayoutState {
+    sidebar_open: bool,
+    sidebar_width: f32,
+    drawer_height: u32,
+    collapsed_ws: Vec<WorkspaceId>,
+    tab_order: BTreeMap<WorkspaceId, Vec<String>>,
+    window_bounds: Option<PersistedWindowBounds>,
+}
+
+struct SelectionState {
+    surface: ActiveSurface,
+    workspace_id: Option<WorkspaceId>,
+    chat_id: Option<ChatId>,
+    terminal_id: Option<TerminalId>,
+    nav: NavHistory,
+    bg_views: BackgroundViewLru,
+    last_evicted_chat: Option<ChatId>,
+}
+
+struct RightPanelState {
+    sizing: RightPanelSizing,
+    panels: HashMap<ChatId, ChatRightPanelState>,
+}
+
+struct SettingsState {
+    prefs: AppPreferences,
+    providers: Vec<ProviderConfig>,
+    global_env: Vec<ProviderEnvVar>,
+    model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
+    custom_themes: Vec<CustomThemeFile>,
+    mcp_servers: Vec<McpServerConfig>,
+    trusts: Vec<RepoScriptTrustRecord>,
+    detected_profiles: Vec<TerminalProfile>,
+    onboarding_done: bool,
+}
+
+struct HostEnvState {
+    appearance: WindowAppearance,
+    locale: ResolvedLocale,
+    contrast: ThemeContrast,
+    ui_font: SharedString,
+    mono_font: SharedString,
+    visible: bool,
+    active: bool,
+    refresh_interval: Option<Duration>,
+    runtime_ready: bool,
+    runtime_error: Option<String>,
+    last_quota_focus_ms: u64,
+}
+
+#[derive(Default)]
+struct PendingState {
+    warm_chats: HashSet<ChatId>,
+    jump: Option<PendingChatJump>,
+    term_meta: HashMap<TerminalId, (String, String, String)>,
+    term_meta_task: Option<Task<()>>,
+    bot_task: Option<Task<()>>,
+    host_task: Option<Task<()>>,
+}
+
 /// Top-level GPUI metadata store backing the desktop shell.
 pub struct AppState {
     runtime: AppRuntime,
     workspaces: Vec<WorkspaceConfig>,
     bot_home_workspaces: Vec<WorkspaceConfig>,
     removed_workspaces: Vec<WorkspaceConfig>,
-    providers: Vec<ProviderConfig>,
-    global_env: Vec<ProviderEnvVar>,
-    provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
-    providers_revision: u64,
-    provider_health_store: Entity<ProviderHealthStore>,
-    quota_store: Entity<QuotaStore>,
-    token_usage_store: Entity<TokenUsageStore>,
-    bot_items_store: Entity<BotItemsStore>,
-    bot_automations_store: Entity<BotAutomationsStore>,
-    window_runtime: Entity<WindowRuntimeState>,
-    last_quota_focus_check_ms: u64,
     bot_catalog: Arc<BotCatalogSnapshot>,
-    bots_revision: u64,
-    bot_catalog_watch_task: Option<Task<()>>,
-    host_events_watch_task: Option<Task<()>>,
     chats: Vec<ChatSummary>,
     terminals: Vec<TerminalSummary>,
-    detected_terminal_profiles: Vec<TerminalProfile>,
-    terminal_prefs_revision: u64,
     external_sync_statuses: HashMap<ChatId, ExternalChatSyncStatus>,
-    collapsed_workspaces: Vec<WorkspaceId>,
-    workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
-    active_workspace_id: Option<WorkspaceId>,
-    active_chat_id: Option<ChatId>,
-    active_terminal_id: Option<TerminalId>,
-    terminal_drawer_height: u32,
-    active_surface: ActiveSurface,
-    sidebar_open: bool,
-    sidebar_width: f32,
-    right_panel_sizing: RightPanelSizing,
-    right_panels: HashMap<ChatId, ChatRightPanelState>,
     drafts: HashMap<ChatId, StoredComposerDraft>,
-    nav_history: NavHistory,
-    background_views: BackgroundViewLru,
-    last_evicted_chat_id: Option<ChatId>,
-    preferences: AppPreferences,
-    custom_themes: Vec<CustomThemeFile>,
-    mcp_servers: Vec<McpServerConfig>,
-    repo_script_trusts: Vec<RepoScriptTrustRecord>,
-    system_appearance: WindowAppearance,
-    system_locale: ResolvedLocale,
-    window_bounds: Option<PersistedWindowBounds>,
-    onboarding_completed: bool,
-    contrast: ThemeContrast,
-    default_ui_font_family: SharedString,
-    default_mono_font_family: SharedString,
-    runtime_ready: bool,
-    runtime_error: Option<String>,
-    window_visible: bool,
-    window_active: bool,
-    display_refresh_interval: Option<Duration>,
-    pending_warm_chats: HashSet<ChatId>,
+    stores: DomainStores,
+    revs: AppRevisions,
+    layout: ShellLayoutState,
+    sel: SelectionState,
+    rp: RightPanelState,
+    cfg: SettingsState,
+    host: HostEnvState,
+    pending: PendingState,
+    _font_subs: [Subscription; 2],
     #[cfg(test)]
     notification_sink: Option<DesktopNotificationSink>,
+}
 
-    /// Monotonic counter incremented on every non-layout-drag store mutation so observers can
-    /// skip expensive slice projections during 120Hz sidebar/drawer live drags in O(1).
-    data_revision: u64,
-
-    /// Monotonic counter incremented on preferences, themes, providers, MCP, terminal profiles,
-    /// shortcuts, remote settings, onboarding, runtime readiness, and workspace config changes.
-    settings_revision: u64,
-
-    /// Monotonic counter incremented on structural chat catalog changes (create/delete/rename/
-    /// archive/hibernate/resume/reopen/import/provider switch), excluding live streaming activity.
-    chats_catalog_revision: u64,
-
-    /// Monotonic counter incremented on mutations visible to `FeedView` (surface, workspaces,
-    /// and chat catalog or activity updates), excluding terminal-only and unrelated settings churn.
-    feed_revision: u64,
-
-    sidebar_width_revision: u64,
-    drawer_height_revision: u64,
-    right_panel_revision: u64,
-    right_panel_width_revision: u64,
-    pending_chat_jump: Option<PendingChatJump>,
-    pending_jump_revision: u64,
-    pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,
-    terminal_meta_flush_task: Option<Task<()>>,
-    _platform_font_defaults_sub: gpui::Subscription,
-    _font_catalog_sub: gpui::Subscription,
+macro_rules! delegate_getters {
+    ($(
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident$(<$lt:lifetime>)?(&$this:ident $(, $arg:ident : $arg_ty:ty)*) -> $ret:ty { $expr:expr }
+    )*) => {
+        $(
+            $(#[$meta])*
+            $vis fn $name$(<$lt>)?(&$this $(, $arg : $arg_ty)*) -> $ret {
+                $expr
+            }
+        )*
+    };
 }
 
 impl AppState {
@@ -399,16 +520,10 @@ impl AppState {
     ) -> Self {
         let mut workspaces = hydrated.workspaces;
         partition_pinned_first(&mut workspaces, |ws| ws.pinned);
-        let bot_home_workspaces = hydrated.bot_home_workspaces;
-        let removed_workspaces = hydrated.removed_workspaces;
-
-        let providers = hydrated.providers;
-        let global_env = hydrated.global_env;
-        let provider_model_caches = hydrated.provider_model_caches;
         let mut chats: Vec<ChatSummary> =
             hydrated.chats.into_iter().map(ChatSummary::from).collect();
 
-        let workspace_roots: HashMap<&WorkspaceId, &str> = workspaces
+        let ws_roots: HashMap<&WorkspaceId, &str> = workspaces
             .iter()
             .filter(|ws| !ws.root_path.trim().is_empty())
             .map(|ws| (&ws.id, ws.root_path.as_str()))
@@ -421,130 +536,98 @@ impl AppState {
             .into_iter()
             .map(|record| {
                 let mut summary = TerminalSummary::from(record);
-                if let Some(&root) = workspace_roots.get(&summary.workspace_id) {
+                if let Some(&root) = ws_roots.get(&summary.workspace_id) {
                     summary.cwd = root.to_string();
                 }
                 summary
             })
             .collect();
 
-        let ui_state = hydrated.persisted_app_state.desktop_ui;
-        let preferences = hydrated.persisted_app_state.preferences;
+        let ui = hydrated.persisted_app_state.desktop_ui;
+        let prefs = hydrated.persisted_app_state.preferences;
 
-        let drafts: HashMap<ChatId, StoredComposerDraft> = hydrated
+        let drafts = hydrated
             .persisted_app_state
             .drafts
             .into_iter()
-            .filter(|(_, draft)| !draft.is_empty())
+            .filter(|(_, d)| !d.is_empty())
             .collect();
 
-        let custom_themes = hydrated.custom_themes;
-        let mcp_servers = hydrated.mcp_servers;
-        let repo_script_trusts = hydrated.repo_script_trusts;
+        let has_user_data = !workspaces.is_empty()
+            || !chats.is_empty()
+            || !hydrated.provider_model_caches.is_empty();
+        let onboarding_done = ui.onboarding_completed || has_user_data;
+        let persist_legacy_onboarding = !ui.onboarding_completed && has_user_data;
 
-        let sidebar_open = !ui_state.sidebar_collapsed;
+        let mut collapsed_ws = ui.collapsed_workspace_ids;
+        collapsed_ws.sort_by(|l, r| l.as_str().cmp(r.as_str()));
+        collapsed_ws.dedup();
 
-        let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
-        let right_panel_sizing =
-            hydrate_right_panel_sizing(ui_state.right_panel_width_bps, ui_state.right_panel_width);
-        let terminal_drawer_height = clamp_terminal_drawer_height(ui_state.terminal_drawer_height);
-        let window_bounds = ui_state.window_bounds;
+        let mut tab_order = ui.workspace_tab_order;
+        apply_workspace_tab_order(&mut chats, &terminals, &workspaces, &mut tab_order);
 
-        let has_existing_user_data =
-            !workspaces.is_empty() || !chats.is_empty() || !provider_model_caches.is_empty();
-        let onboarding_completed = ui_state.onboarding_completed || has_existing_user_data;
-        let should_persist_legacy_onboarding =
-            !ui_state.onboarding_completed && has_existing_user_data;
-        let mut collapsed_workspaces = ui_state.collapsed_workspace_ids;
-        collapsed_workspaces.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        collapsed_workspaces.dedup();
-
-        let mut workspace_tab_order = ui_state.workspace_tab_order;
-
-        apply_workspace_tab_order(
-            &mut chats,
-            &terminals,
-            &workspaces,
-            &mut workspace_tab_order,
-        );
-
-        let active_terminal_id = ui_state.active_terminal_id.filter(|id| {
+        let terminal_id = ui.active_terminal_id.filter(|id| {
             terminals
                 .iter()
-                .any(|term| &term.id == id && term.is_workspace_tab())
+                .any(|t| &t.id == id && t.is_workspace_tab())
         });
 
-        let active_chat_id = if active_terminal_id.is_some() {
+        let chat_id = if terminal_id.is_some() {
             None
         } else {
-            ui_state
-                .active_chat_id
-                .filter(|id| chats.iter().any(|chat| &chat.chat_id == id))
+            ui.active_chat_id
+                .filter(|id| chats.iter().any(|c| &c.chat_id == id))
                 .or_else(|| {
                     chats
                         .iter()
-                        .find(|chat| workspaces.iter().any(|ws| ws.id == chat.workspace_id))
+                        .find(|c| workspaces.iter().any(|ws| ws.id == c.workspace_id))
                         .or_else(|| chats.first())
-                        .map(|chat| chat.chat_id.clone())
+                        .map(|c| c.chat_id.clone())
                 })
         };
 
-        let active_workspace_id = active_terminal_id
+        let workspace_id = terminal_id
             .as_ref()
-            .and_then(|term_id| {
+            .and_then(|id| {
                 terminals
                     .iter()
-                    .find(|term| &term.id == term_id)
-                    .map(|term| term.workspace_id.clone())
+                    .find(|t| &t.id == id)
+                    .map(|t| t.workspace_id.clone())
             })
             .or_else(|| {
-                active_chat_id.as_ref().and_then(|chat_id| {
+                chat_id.as_ref().and_then(|id| {
                     chats
                         .iter()
-                        .find(|chat| &chat.chat_id == chat_id)
-                        .map(|chat| chat.workspace_id.clone())
+                        .find(|c| &c.chat_id == id)
+                        .map(|c| c.workspace_id.clone())
                 })
             })
             .or_else(|| {
-                ui_state.active_workspace_id.filter(|id| {
+                ui.active_workspace_id.filter(|id| {
                     workspaces.iter().any(|ws| &ws.id == id)
-                        || bot_home_workspaces.iter().any(|ws| &ws.id == id)
+                        || hydrated.bot_home_workspaces.iter().any(|ws| &ws.id == id)
                 })
             })
             .or_else(|| workspaces.first().map(|ws| ws.id.clone()));
 
-        let initial_target = NavTarget {
-            surface: ActiveSurface::Workspace,
-            workspace_id: active_workspace_id.clone(),
-            chat_id: active_chat_id.clone(),
-            terminal_id: active_terminal_id.clone(),
-        };
+        let mut bg_views = BackgroundViewLru::default();
 
-        let mut background_views = BackgroundViewLru::default();
-
-        if let Some(chat_id) = &active_chat_id
-            && chats
-                .iter()
-                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        if let Some(id) = &chat_id
+            && chats.iter().any(|c| &c.chat_id == id && !c.hibernated)
         {
-            background_views.touch(chat_id.clone());
+            bg_views.touch(id.clone());
         }
 
-        let (default_ui_font_family, default_mono_font_family) = if let Some(defaults) = cx
+        let (ui_font, mono_font) = if let Some(d) = cx
             .try_global::<PlatformFontDefaults>()
             .filter(|d| d.resolved)
         {
             (
-                defaults.default_ui_font_family.clone(),
-                defaults.default_mono_font_family.clone(),
+                d.default_ui_font_family.clone(),
+                d.default_mono_font_family.clone(),
             )
-        } else if let (Some(catalog), _) = system_font_catalog_snapshot(cx) {
-            (
-                resolve_default_ui_font_family_with(|name| catalog.contains_case_insensitive(name)),
-                resolve_default_mono_font_family_with(|name| {
-                    catalog.contains_case_insensitive(name)
-                }),
-            )
+        } else if let Some(fonts) = resolve_catalog_default_fonts(cx) {
+            fonts
         } else {
             (
                 resolve_default_ui_font_family(&[]),
@@ -552,135 +635,186 @@ impl AppState {
             )
         };
 
-        let _platform_font_defaults_sub = cx.observe_global::<PlatformFontDefaults>(|this, cx| {
-            let Some(defaults) = cx
+        let platform_font_sub = cx.observe_global::<PlatformFontDefaults>(|this, cx| {
+            if let Some(d) = cx
                 .try_global::<PlatformFontDefaults>()
                 .filter(|d| d.resolved)
-            else {
-                return;
-            };
-
-            let next_ui = defaults.default_ui_font_family.clone();
-            let next_mono = defaults.default_mono_font_family.clone();
-            this.apply_resolved_default_fonts(next_ui, next_mono, cx);
+            {
+                let (ui, mono) = (
+                    d.default_ui_font_family.clone(),
+                    d.default_mono_font_family.clone(),
+                );
+                this.apply_resolved_default_fonts(ui, mono, cx);
+            }
         });
 
-        let _font_catalog_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
-            let (Some(catalog), _) = system_font_catalog_snapshot(cx) else {
-                return;
-            };
-
-            let next_ui =
-                resolve_default_ui_font_family_with(|name| catalog.contains_case_insensitive(name));
-            let next_mono = resolve_default_mono_font_family_with(|name| {
-                catalog.contains_case_insensitive(name)
-            });
-            this.apply_resolved_default_fonts(next_ui, next_mono, cx);
+        let font_catalog_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
+            if let Some((ui, mono)) = resolve_catalog_default_fonts(cx) {
+                this.apply_resolved_default_fonts(ui, mono, cx);
+            }
         });
 
-        let initial_contrast = contrast_from_preference(preferences.theme_contrast);
-        let provider_health_store = cx.new(|_| ProviderHealthStore::new());
-        let quota_store =
-            cx.new(|_| QuotaStore::new(runtime.clone(), preferences.quota_display_mode));
-        let token_usage_store = cx.new(|_| TokenUsageStore::new(runtime.clone()));
-        let bot_items_store = cx.new(|_| BotItemsStore::new());
-        let bot_automations_store = cx.new(|_| BotAutomationsStore::new());
-        let window_runtime = cx.new(|_| WindowRuntimeState::new(preferences.frame_rate_limit));
+        let stores = DomainStores::new(&runtime, &prefs, cx);
+        let contrast = contrast_from_preference(prefs.theme_contrast);
+
+        let initial_target = NavTarget {
+            surface: ActiveSurface::Workspace,
+            workspace_id: workspace_id.clone(),
+            chat_id: chat_id.clone(),
+            terminal_id: terminal_id.clone(),
+        };
 
         let store = Self {
             runtime,
             workspaces,
-            bot_home_workspaces,
-            removed_workspaces,
-            providers,
-            global_env,
-            provider_model_caches,
-            providers_revision: 0,
-            provider_health_store,
-            quota_store,
-            token_usage_store,
-            bot_items_store,
-            bot_automations_store,
-            window_runtime,
-            last_quota_focus_check_ms: 0,
+            bot_home_workspaces: hydrated.bot_home_workspaces,
+            removed_workspaces: hydrated.removed_workspaces,
             bot_catalog: Arc::new(BotCatalogSnapshot::default()),
-            bots_revision: 0,
-            bot_catalog_watch_task: None,
-            host_events_watch_task: None,
             chats,
             terminals,
-            detected_terminal_profiles: Vec::new(),
-            terminal_prefs_revision: 0,
             external_sync_statuses: HashMap::new(),
-            collapsed_workspaces,
-            workspace_tab_order,
-            active_workspace_id,
-            active_chat_id,
-            active_terminal_id,
-            terminal_drawer_height,
-            active_surface: ActiveSurface::Workspace,
-            sidebar_open,
-            sidebar_width,
-            right_panel_sizing,
-            right_panels: HashMap::new(),
             drafts,
-            nav_history: NavHistory::new(initial_target),
-            background_views,
-            last_evicted_chat_id: None,
-            preferences,
-            custom_themes,
-            mcp_servers,
-            repo_script_trusts,
-            system_appearance,
-            system_locale: initial_system_locale(),
-            window_bounds,
-            onboarding_completed,
-            contrast: initial_contrast,
-            default_ui_font_family,
-            default_mono_font_family,
-            runtime_ready: false,
-            runtime_error: None,
-            window_visible: true,
-            window_active: true,
-            display_refresh_interval: None,
-            pending_warm_chats: HashSet::new(),
+            stores,
+            revs: AppRevisions::default(),
+            layout: ShellLayoutState {
+                sidebar_open: !ui.sidebar_collapsed,
+                sidebar_width: clamp_sidebar_width(ui.sidebar_width as f32),
+                drawer_height: clamp_terminal_drawer_height(ui.terminal_drawer_height),
+                collapsed_ws,
+                tab_order,
+                window_bounds: ui.window_bounds,
+            },
+            sel: SelectionState {
+                surface: ActiveSurface::Workspace,
+                workspace_id,
+                chat_id,
+                terminal_id,
+                nav: NavHistory::new(initial_target),
+                bg_views,
+                last_evicted_chat: None,
+            },
+            rp: RightPanelState {
+                sizing: hydrate_right_panel_sizing(ui.right_panel_width_bps, ui.right_panel_width),
+                panels: HashMap::new(),
+            },
+            cfg: SettingsState {
+                prefs,
+                providers: hydrated.providers,
+                global_env: hydrated.global_env,
+                model_caches: hydrated.provider_model_caches,
+                custom_themes: hydrated.custom_themes,
+                mcp_servers: hydrated.mcp_servers,
+                trusts: hydrated.repo_script_trusts,
+                detected_profiles: Vec::new(),
+                onboarding_done,
+            },
+            host: HostEnvState {
+                appearance: system_appearance,
+                locale: initial_system_locale(),
+                contrast,
+                ui_font,
+                mono_font,
+                visible: true,
+                active: true,
+                refresh_interval: None,
+                runtime_ready: false,
+                runtime_error: None,
+                last_quota_focus_ms: 0,
+            },
+            pending: PendingState::default(),
+            _font_subs: [platform_font_sub, font_catalog_sub],
             #[cfg(test)]
             notification_sink: None,
-            data_revision: 0,
-            settings_revision: 0,
-            chats_catalog_revision: 0,
-            feed_revision: 0,
-            sidebar_width_revision: 0,
-            drawer_height_revision: 0,
-            right_panel_revision: 0,
-            right_panel_width_revision: 0,
-            pending_chat_jump: None,
-            pending_jump_revision: 0,
-            pending_terminal_meta_writes: HashMap::new(),
-            terminal_meta_flush_task: None,
-            _platform_font_defaults_sub,
-            _font_catalog_sub,
         };
-        store.apply_theme(cx);
 
+        store.apply_theme(cx);
         store.apply_locale(cx);
         store.sync_stream_coalesce();
 
-        if should_persist_legacy_onboarding {
+        if persist_legacy_onboarding {
             store.persist_desktop_ui(DesktopUiStatePatch {
                 onboarding_completed: Some(true),
                 ..DesktopUiStatePatch::default()
             });
         }
 
-        apply_keybindings(&store.preferences.keybindings, cx);
-        cx.set_reduce_motion(store.preferences.reduce_motion);
+        apply_keybindings(&store.cfg.prefs.keybindings, cx);
+        cx.set_reduce_motion(store.cfg.prefs.reduce_motion);
 
         store
     }
 
-    pub fn runtime(&self) -> &AppRuntime {
-        &self.runtime
+    delegate_getters! {
+        pub fn runtime(&self) -> &AppRuntime { &self.runtime }
+        pub fn data_revision(&self) -> u64 { self.revs.data }
+        pub fn settings_revision(&self) -> u64 { self.revs.settings }
+        pub fn chats_catalog_revision(&self) -> u64 { self.revs.chats_catalog }
+        pub fn feed_revision(&self) -> u64 { self.revs.feed }
+        pub fn sidebar_width_revision(&self) -> u64 { self.revs.sidebar_width }
+        pub fn drawer_height_revision(&self) -> u64 { self.revs.drawer_height }
+        pub fn terminal_prefs_revision(&self) -> u64 { self.revs.terminal_prefs }
+        pub fn providers_revision(&self) -> u64 { self.revs.providers }
+        pub fn quota_store(&self) -> &Entity<QuotaStore> { &self.stores.quota }
+        pub fn token_usage_store(&self) -> &Entity<TokenUsageStore> { &self.stores.usage }
+        pub fn bot_items_store(&self) -> &Entity<BotItemsStore> { &self.stores.bot_items }
+        pub fn bot_automations_store(&self) -> &Entity<BotAutomationsStore> { &self.stores.bot_automations }
+        pub fn provider_health_store(&self) -> &Entity<ProviderHealthStore> { &self.stores.health }
+        pub fn window_runtime(&self) -> &Entity<WindowRuntimeState> { &self.stores.window }
+        pub fn workspaces(&self) -> &[WorkspaceConfig] { &self.workspaces }
+        pub fn providers(&self) -> &[ProviderConfig] { &self.cfg.providers }
+        pub fn global_env(&self) -> &[ProviderEnvVar] { &self.cfg.global_env }
+        pub fn default_provider_id(&self) -> &ProviderId { &self.cfg.prefs.default_provider_id }
+        pub fn chats(&self) -> &[ChatSummary] { &self.chats }
+        pub fn terminals(&self) -> &[TerminalSummary] { &self.terminals }
+        pub fn active_workspace_id(&self) -> Option<&WorkspaceId> { self.sel.workspace_id.as_ref() }
+        pub fn active_chat_id(&self) -> Option<&ChatId> { self.sel.chat_id.as_ref() }
+        pub fn active_surface(&self) -> ActiveSurface { self.sel.surface }
+        pub fn sidebar_open(&self) -> bool { self.layout.sidebar_open }
+        pub fn sidebar_width(&self) -> f32 { self.layout.sidebar_width }
+        pub fn terminal_drawer_height(&self) -> u32 { self.layout.drawer_height }
+        pub fn preferences(&self) -> &AppPreferences { &self.cfg.prefs }
+        pub fn custom_themes(&self) -> &[CustomThemeFile] { &self.cfg.custom_themes }
+        pub fn mcp_servers(&self) -> &[McpServerConfig] { &self.cfg.mcp_servers }
+        pub fn detected_terminal_profiles(&self) -> &[TerminalProfile] { &self.cfg.detected_profiles }
+        pub fn should_show_onboarding_on_startup(&self) -> bool { !self.cfg.onboarding_done }
+        pub fn is_window_visible(&self) -> bool { self.host.visible }
+        pub fn display_refresh_interval(&self) -> Option<Duration> { self.host.refresh_interval }
+        pub fn runtime_ready(&self) -> bool { self.host.runtime_ready }
+        pub fn runtime_error(&self) -> Option<&str> { self.host.runtime_error.as_deref() }
+        pub fn background_views(&self) -> &BackgroundViewLru { &self.sel.bg_views }
+        pub fn default_ui_font_family(&self) -> &SharedString { &self.host.ui_font }
+        pub fn default_mono_font_family(&self) -> &SharedString { &self.host.mono_font }
+        pub fn provider_models(&self, id: &ProviderId) -> &[DiscoveredProviderModel] { self.cfg.model_caches.get(id).map_or(&[], Vec::as_slice) }
+        pub fn provider_model_notice<'a>(&self, id: &ProviderId, cx: &'a App) -> Option<&'a ProviderModelNotice> { self.stores.health.read(cx).model_notice(id) }
+        pub fn is_provider_models_refreshing(&self, id: &ProviderId, cx: &App) -> bool { self.stores.health.read(cx).is_models_refreshing(id) }
+        pub fn provider_status<'a>(&self, id: &ProviderId, cx: &'a App) -> Option<&'a ProviderStatusSnapshot> { self.stores.health.read(cx).status(id) }
+        pub fn providers_last_checked_ms(&self, cx: &App) -> Option<u64> { self.stores.health.read(cx).last_checked_ms() }
+        pub fn repo_script_trust_for(&self, ws_id: &WorkspaceId) -> Option<&RepoScriptTrustRecord> { self.cfg.trusts.iter().find(|r| &r.workspace_id == ws_id) }
+        pub fn workspace_by_id(&self, id: &WorkspaceId) -> Option<&WorkspaceConfig> { self.workspaces.iter().chain(&self.bot_home_workspaces).find(|ws| &ws.id == id) }
+        pub fn active_workspace(&self) -> Option<&WorkspaceConfig> { self.sel.workspace_id.as_ref().and_then(|id| self.workspace_by_id(id)) }
+        pub fn active_chat(&self) -> Option<&ChatSummary> { self.sel.chat_id.as_ref().and_then(|id| self.chat_ref(id)) }
+        pub fn is_chat_id_busy(&self, chat_id: &ChatId) -> bool { self.chat_ref(chat_id).is_some_and(is_chat_busy) }
+        pub fn can_archive_chat_id(&self, chat_id: &ChatId) -> bool { self.chat_ref(chat_id).is_some_and(ChatSummary::has_content) }
+        pub fn closable_tab_count_in_workspace(&self, ws_id: &WorkspaceId) -> usize { count_closable_workspace_tabs(ws_id, &self.chats, &self.terminals) }
+        pub fn terminal_by_id(&self, id: &TerminalId) -> Option<&TerminalSummary> { self.terminals.iter().find(|t| &t.id == id) }
+        pub fn active_terminal(&self) -> Option<&TerminalSummary> { self.sel.terminal_id.as_ref().and_then(|id| self.terminals.iter().find(|t| &t.id == id && t.is_workspace_tab())) }
+        pub fn chat_drawer(&self, chat_id: &ChatId) -> Option<&TerminalSummary> { self.terminals.iter().find(|t| t.drawer_chat_id() == Some(chat_id)) }
+        pub fn merged_terminal_profiles(&self) -> Vec<TerminalProfile> { merge_profiles(&self.cfg.detected_profiles, &self.cfg.prefs.terminal.profiles) }
+        pub fn workspace_tabs(&self, ws_id: &WorkspaceId) -> Vec<WorkspaceTabRef> { resolve_workspace_tabs(ws_id, &self.layout.tab_order, &self.chats, &self.terminals) }
+        pub fn provider_by_id(&self, id: &ProviderId) -> Option<&ProviderConfig> { self.cfg.providers.iter().find(|p| &p.id == id) }
+        pub fn busy_chat_count(&self) -> usize { self.chats.iter().filter(|c| is_chat_busy(c)).count() }
+        #[cfg(test)]
+        pub fn onboarding_completed(&self) -> bool { self.cfg.onboarding_done }
+        #[cfg(test)]
+        pub fn frame_rate_limit(&self) -> FrameRateLimit { self.cfg.prefs.frame_rate_limit }
+        #[cfg(test)]
+        pub fn active_terminal_id(&self) -> Option<&TerminalId> { self.sel.terminal_id.as_ref() }
+        #[cfg(test)]
+        pub fn can_go_back(&self) -> bool { self.sel.nav.can_go_back() }
+        #[cfg(test)]
+        pub fn can_go_forward(&self) -> bool { self.sel.nav.can_go_forward() }
+        #[cfg(test)]
+        pub fn is_workspace_collapsed(&self, ws_id: &WorkspaceId) -> bool { self.layout.collapsed_ws.binary_search_by(|id| id.as_str().cmp(ws_id.as_str())).is_ok() }
     }
 
     /// Stores a deferred transcript jump target without emitting an extra notification, allowing
@@ -692,537 +826,190 @@ impl AppState {
         seq: Option<i64>,
         turn: Option<u32>,
     ) {
-        self.pending_chat_jump = Some(PendingChatJump {
+        self.pending.jump = Some(PendingChatJump {
             chat_id,
             item_id,
             seq,
             turn,
         });
 
-        self.pending_jump_revision = self.pending_jump_revision.wrapping_add(1);
+        bump(&mut self.revs.pending_jump);
     }
 
     /// Consumes the pending jump request if it targets `chat_id`.
     pub fn take_pending_chat_jump(&mut self, chat_id: &ChatId) -> Option<PendingChatJump> {
-        let matches = self
-            .pending_chat_jump
-            .as_ref()
-            .is_some_and(|pending| &pending.chat_id == chat_id);
-
-        if matches {
-            self.pending_chat_jump.take()
-        } else {
-            None
-        }
-    }
-
-    /// Monotonic revision incremented on every non-live-drag mutation to `AppState`.
-    pub fn data_revision(&self) -> u64 {
-        self.data_revision
-    }
-
-    /// Monotonic revision incremented on settings, providers, MCP, themes, shortcuts, remote,
-    /// runtime status, and workspace config mutations.
-    pub fn settings_revision(&self) -> u64 {
-        self.settings_revision
-    }
-
-    /// Monotonic revision incremented on structural chat catalog mutations (excluding live
-    /// streaming activity/timestamp/phase churn).
-    pub fn chats_catalog_revision(&self) -> u64 {
-        self.chats_catalog_revision
-    }
-
-    /// Monotonic revision incremented on mutations that can affect `FeedView` (surface,
-    /// workspaces, and chat state).
-    pub fn feed_revision(&self) -> u64 {
-        self.feed_revision
-    }
-
-    /// Monotonic revision incremented on live sidebar width drags.
-    pub fn sidebar_width_revision(&self) -> u64 {
-        self.sidebar_width_revision
-    }
-
-    /// Monotonic revision incremented on live terminal drawer height drags.
-    pub fn drawer_height_revision(&self) -> u64 {
-        self.drawer_height_revision
-    }
-
-    /// Monotonic revision incremented whenever terminal preferences change.
-    pub fn terminal_prefs_revision(&self) -> u64 {
-        self.terminal_prefs_revision
-    }
-
-    pub fn quota_store(&self) -> &Entity<QuotaStore> {
-        &self.quota_store
-    }
-
-    pub fn token_usage_store(&self) -> &Entity<TokenUsageStore> {
-        &self.token_usage_store
-    }
-
-    pub fn bot_items_store(&self) -> &Entity<BotItemsStore> {
-        &self.bot_items_store
-    }
-
-    pub fn bot_automations_store(&self) -> &Entity<BotAutomationsStore> {
-        &self.bot_automations_store
-    }
-
-    pub fn provider_health_store(&self) -> &Entity<ProviderHealthStore> {
-        &self.provider_health_store
-    }
-
-    pub fn providers_revision(&self) -> u64 {
-        self.providers_revision
-    }
-
-    pub fn workspaces(&self) -> &[WorkspaceConfig] {
-        &self.workspaces
-    }
-
-    pub fn providers(&self) -> &[ProviderConfig] {
-        &self.providers
-    }
-
-    pub fn global_env(&self) -> &[ProviderEnvVar] {
-        &self.global_env
-    }
-
-    pub fn provider_models(&self, provider_id: &ProviderId) -> &[DiscoveredProviderModel] {
-        self.provider_model_caches
-            .get(provider_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    pub fn provider_model_notice<'a>(
-        &self,
-        provider_id: &ProviderId,
-        cx: &'a App,
-    ) -> Option<&'a ProviderModelNotice> {
-        self.provider_health_store
-            .read(cx)
-            .model_notice(provider_id)
-    }
-
-    pub fn is_provider_models_refreshing(&self, provider_id: &ProviderId, cx: &App) -> bool {
-        self.provider_health_store
-            .read(cx)
-            .is_models_refreshing(provider_id)
-    }
-
-    #[cfg(test)]
-    pub fn onboarding_completed(&self) -> bool {
-        self.onboarding_completed
-    }
-
-    pub fn should_show_onboarding_on_startup(&self) -> bool {
-        !self.onboarding_completed
+        self.pending.jump.take_if(|p| &p.chat_id == chat_id)
     }
 
     pub fn set_onboarding_completed(&mut self, completed: bool, cx: &mut Context<Self>) {
-        if self.onboarding_completed == completed {
-            return;
+        if self.cfg.onboarding_done != completed {
+            self.cfg.onboarding_done = completed;
+            self.persist_desktop_ui(DesktopUiStatePatch {
+                onboarding_completed: Some(completed),
+                ..DesktopUiStatePatch::default()
+            });
+            self.notify_changed(StateChange::SETTINGS, cx);
         }
-
-        self.onboarding_completed = completed;
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            onboarding_completed: Some(completed),
-            ..DesktopUiStatePatch::default()
-        });
-        self.notify_changed(StateChange::SETTINGS, cx);
     }
 
-    pub fn provider_status<'a>(
-        &self,
-        provider_id: &ProviderId,
-        cx: &'a App,
-    ) -> Option<&'a ProviderStatusSnapshot> {
-        self.provider_health_store.read(cx).status(provider_id)
-    }
-
-    pub fn providers_last_checked_ms(&self, cx: &App) -> Option<u64> {
-        self.provider_health_store.read(cx).last_checked_ms()
-    }
-
-    pub fn default_provider_id(&self) -> &ProviderId {
-        &self.preferences.default_provider_id
-    }
-
-    pub fn chats(&self) -> &[ChatSummary] {
-        &self.chats
-    }
-
-    pub fn active_workspace_id(&self) -> Option<&WorkspaceId> {
-        self.active_workspace_id.as_ref()
-    }
-
-    pub fn active_chat_id(&self) -> Option<&ChatId> {
-        self.active_chat_id.as_ref()
-    }
-
-    pub fn active_surface(&self) -> ActiveSurface {
-        self.active_surface
-    }
-
-    pub fn sidebar_open(&self) -> bool {
-        self.sidebar_open
-    }
-
-    pub fn sidebar_width(&self) -> f32 {
-        self.sidebar_width
-    }
-
-    pub fn preferences(&self) -> &AppPreferences {
-        &self.preferences
-    }
-
-    pub fn custom_themes(&self) -> &[CustomThemeFile] {
-        &self.custom_themes
-    }
-
-    pub fn mcp_servers(&self) -> &[McpServerConfig] {
-        &self.mcp_servers
-    }
-
-    pub fn repo_script_trust_for(
-        &self,
-        workspace_id: &WorkspaceId,
-    ) -> Option<&RepoScriptTrustRecord> {
-        self.repo_script_trusts
+    fn resolve_provider(&self, preferred_id: &ProviderId) -> Option<&ProviderConfig> {
+        self.cfg
+            .providers
             .iter()
-            .find(|record| &record.workspace_id == workspace_id)
-    }
-
-    pub fn is_window_visible(&self) -> bool {
-        self.window_visible
-    }
-
-    pub fn display_refresh_interval(&self) -> Option<Duration> {
-        self.display_refresh_interval
-    }
-
-    #[cfg(test)]
-    pub fn frame_rate_limit(&self) -> FrameRateLimit {
-        self.preferences.frame_rate_limit
-    }
-
-    pub fn runtime_ready(&self) -> bool {
-        self.runtime_ready
-    }
-
-    pub fn runtime_error(&self) -> Option<&str> {
-        self.runtime_error.as_deref()
-    }
-
-    pub fn background_views(&self) -> &BackgroundViewLru {
-        &self.background_views
-    }
-
-    pub fn workspace_by_id(&self, id: &WorkspaceId) -> Option<&WorkspaceConfig> {
-        self.workspaces
-            .iter()
-            .find(|ws| &ws.id == id)
-            .or_else(|| self.bot_home_workspaces.iter().find(|ws| &ws.id == id))
-    }
-
-    pub fn active_workspace(&self) -> Option<&WorkspaceConfig> {
-        let id = self.active_workspace_id.as_ref()?;
-        self.workspace_by_id(id)
-    }
-
-    pub fn active_chat(&self) -> Option<&ChatSummary> {
-        let id = self.active_chat_id.as_ref()?;
-        self.chats.iter().find(|chat| &chat.chat_id == id)
+            .find(|p| p.enabled && &p.id == preferred_id)
+            .or_else(|| self.cfg.providers.iter().find(|p| p.enabled))
+            .or_else(|| self.cfg.providers.first())
     }
 
     pub fn default_provider_for_workspace(
         &self,
         workspace: &WorkspaceConfig,
     ) -> Option<&ProviderConfig> {
-        let preferred_id = workspace
+        let preferred = workspace
             .default_provider_id
             .as_ref()
-            .unwrap_or(&self.preferences.default_provider_id);
-
-        self.providers
-            .iter()
-            .find(|provider| provider.enabled && &provider.id == preferred_id)
-            .or_else(|| self.providers.iter().find(|provider| provider.enabled))
-            .or_else(|| self.providers.first())
+            .unwrap_or(&self.cfg.prefs.default_provider_id);
+        self.resolve_provider(preferred)
     }
 
     pub fn default_provider(&self) -> Option<&ProviderConfig> {
-        if let Some(workspace) = self.active_workspace() {
-            return self.default_provider_for_workspace(workspace);
-        }
-
-        self.providers
-            .iter()
-            .find(|provider| {
-                provider.enabled && provider.id == self.preferences.default_provider_id
-            })
-            .or_else(|| self.providers.iter().find(|provider| provider.enabled))
-            .or_else(|| self.providers.first())
+        self.active_workspace().map_or_else(
+            || self.resolve_provider(&self.cfg.prefs.default_provider_id),
+            |ws| self.default_provider_for_workspace(ws),
+        )
     }
 
-    pub fn is_chat_id_busy(&self, chat_id: &ChatId) -> bool {
-        self.chats
-            .iter()
-            .find(|chat| &chat.chat_id == chat_id)
-            .is_some_and(is_chat_busy)
-    }
-
-    pub fn can_archive_chat_id(&self, chat_id: &ChatId) -> bool {
-        self.chats
-            .iter()
-            .find(|chat| &chat.chat_id == chat_id)
-            .is_some_and(ChatSummary::has_content)
-    }
-
-    pub fn busy_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.chats
-            .iter()
-            .filter(|chat| &chat.workspace_id == workspace_id && is_chat_busy(chat))
-            .count()
-    }
-
-    pub fn busy_terminal_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+    fn busy_terminal_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
         self.terminals
             .iter()
-            .filter(|term| &term.workspace_id == workspace_id && term.is_busy_or_spawning())
+            .filter(|t| &t.workspace_id == workspace_id && t.is_busy_or_spawning())
             .count()
     }
 
     pub fn busy_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.busy_chat_count_in_workspace(workspace_id)
+        self.chats
+            .iter()
+            .filter(|c| &c.workspace_id == workspace_id && is_chat_busy(c))
+            .count()
             + self.busy_terminal_count_in_workspace(workspace_id)
     }
 
     pub fn closable_busy_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        let busy_unpinned_chats = self
-            .chats
-            .iter()
-            .filter(|chat| &chat.workspace_id == workspace_id && !chat.pinned && is_chat_busy(chat))
-            .count();
-        busy_unpinned_chats + self.busy_terminal_count_in_workspace(workspace_id)
-    }
-
-    pub fn closable_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        count_closable_workspace_tabs(workspace_id, &self.chats, &self.terminals)
-    }
-
-    pub fn non_hibernated_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
         self.chats
             .iter()
-            .filter(|chat| &chat.workspace_id == workspace_id && !chat.hibernated)
+            .filter(|c| &c.workspace_id == workspace_id && !c.pinned && is_chat_busy(c))
             .count()
+            + self.busy_terminal_count_in_workspace(workspace_id)
     }
 
     pub fn non_hibernated_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.non_hibernated_chat_count_in_workspace(workspace_id)
+        self.chats
+            .iter()
+            .filter(|c| &c.workspace_id == workspace_id && !c.hibernated)
+            .count()
             + self
                 .terminals
                 .iter()
-                .filter(|term| {
-                    &term.workspace_id == workspace_id
-                        && term.is_workspace_tab()
-                        && !term.hibernated
+                .filter(|t| {
+                    &t.workspace_id == workspace_id && t.is_workspace_tab() && !t.hibernated
                 })
                 .count()
-    }
-
-    pub fn terminals(&self) -> &[TerminalSummary] {
-        &self.terminals
-    }
-
-    pub fn terminal_by_id(&self, id: &TerminalId) -> Option<&TerminalSummary> {
-        self.terminals.iter().find(|term| &term.id == id)
-    }
-
-    #[cfg(test)]
-    pub fn active_terminal_id(&self) -> Option<&TerminalId> {
-        self.active_terminal_id.as_ref()
-    }
-
-    pub fn active_terminal(&self) -> Option<&TerminalSummary> {
-        let id = self.active_terminal_id.as_ref()?;
-        self.terminals
-            .iter()
-            .find(|term| &term.id == id && term.is_workspace_tab())
-    }
-
-    pub fn chat_drawer(&self, chat_id: &ChatId) -> Option<&TerminalSummary> {
-        self.terminals
-            .iter()
-            .find(|term| term.drawer_chat_id() == Some(chat_id))
-    }
-
-    pub fn terminal_drawer_height(&self) -> u32 {
-        self.terminal_drawer_height
-    }
-
-    pub fn detected_terminal_profiles(&self) -> &[TerminalProfile] {
-        &self.detected_terminal_profiles
-    }
-
-    pub fn merged_terminal_profiles(&self) -> Vec<TerminalProfile> {
-        merge_profiles(
-            &self.detected_terminal_profiles,
-            &self.preferences.terminal.profiles,
-        )
     }
 
     pub fn effective_default_terminal_profile(&self) -> Option<TerminalProfile> {
         let merged = self.merged_terminal_profiles();
         resolve_effective_default_profile(
             &merged,
-            self.preferences.terminal.default_profile_id.as_ref(),
+            self.cfg.prefs.terminal.default_profile_id.as_ref(),
         )
         .cloned()
     }
 
-    /// Returns mixed Chat + standalone Terminal tabs for `workspace_id` in sidebar display order.
-    pub fn workspace_tabs(&self, workspace_id: &WorkspaceId) -> Vec<WorkspaceTabRef> {
-        resolve_workspace_tabs(
-            workspace_id,
-            &self.workspace_tab_order,
-            &self.chats,
-            &self.terminals,
-        )
-    }
-
-    pub fn provider_by_id(&self, id: &ProviderId) -> Option<&ProviderConfig> {
-        self.providers.iter().find(|provider| &provider.id == id)
-    }
-
     pub(super) fn uncollapse_workspace(&mut self, workspace_id: &WorkspaceId) {
-        self.collapsed_workspaces.retain(|id| id != workspace_id);
-    }
-
-    #[cfg(test)]
-    pub fn is_workspace_collapsed(&self, workspace_id: &WorkspaceId) -> bool {
-        self.collapsed_workspaces
-            .binary_search_by(|id| id.as_str().cmp(workspace_id.as_str()))
-            .is_ok()
-    }
-
-    #[cfg(test)]
-    pub fn can_go_back(&self) -> bool {
-        self.nav_history.can_go_back()
-    }
-
-    #[cfg(test)]
-    pub fn can_go_forward(&self) -> bool {
-        self.nav_history.can_go_forward()
+        self.layout.collapsed_ws.retain(|id| id != workspace_id);
     }
 
     pub fn mark_runtime_ready(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
         match outcome {
             Ok(()) => {
-                self.runtime_ready = true;
-                self.runtime_error = None;
+                self.host.runtime_ready = true;
+                self.host.runtime_error = None;
                 let app_weak = cx.weak_entity();
-                self.quota_store.update(cx, |store, cx| {
-                    store.start_watchers(app_weak, cx);
-                });
-                self.token_usage_store.update(cx, |store, cx| {
-                    store.start_watchers(cx);
-                });
+                self.stores
+                    .quota
+                    .update(cx, |s, cx| s.start_watchers(app_weak, cx));
+                self.stores.usage.update(cx, |s, cx| s.start_watchers(cx));
                 self.start_bot_watchers(cx);
                 self.start_host_event_watcher(cx);
             }
             Err(message) => {
-                self.runtime_ready = false;
-                self.runtime_error = Some(message);
+                self.host.runtime_ready = false;
+                self.host.runtime_error = Some(message);
             }
         }
 
         self.notify_changed(StateChange::ALL, cx);
     }
 
-    pub fn window_runtime(&self) -> &Entity<WindowRuntimeState> {
-        &self.window_runtime
-    }
-
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.window_visible == visible {
+        if self.host.visible == visible {
             return;
         }
 
-        self.window_visible = visible;
+        self.host.visible = visible;
         self.sync_stream_coalesce();
-        self.window_runtime.update(cx, |rt, cx| {
-            rt.set_window_visible(visible, cx);
-        });
-
-        self.quota_store
-            .update(cx, |store, cx| store.set_window_visible(visible, cx));
-        self.token_usage_store
-            .update(cx, |store, cx| store.set_window_visible(visible, cx));
-        self.bot_items_store
-            .update(cx, |store, cx| store.set_window_visible(visible, cx));
-        self.bot_automations_store
-            .update(cx, |store, cx| store.set_window_visible(visible, cx));
-        self.provider_health_store
-            .update(cx, |store, cx| store.set_window_visible(visible, cx));
+        self.stores.set_window_visible(visible, cx);
 
         if visible {
             if self.clear_foreground_chat_unread() {
-                self.bump_revisions(StateChange::FEED);
+                self.revs.bump(StateChange::FEED);
             }
             cx.notify();
         }
     }
 
     pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        self.window_active = active;
-        self.quota_store
-            .update(cx, |store, _| store.set_window_active(active));
-        self.token_usage_store
-            .update(cx, |store, _| store.set_window_active(active));
+        self.host.active = active;
+        self.stores.set_window_active(active, cx);
 
-        if active {
-            if self.clear_foreground_chat_unread() {
-                self.notify_changed(StateChange::FEED, cx);
-            }
+        if !active {
+            return;
+        }
 
-            if self.runtime_ready && self.runtime.data_dir().is_some() {
-                let now = now_ms();
+        let unread_cleared = self.clear_foreground_chat_unread();
+        self.notify_if(unread_cleared, StateChange::FEED, cx);
 
-                if now.saturating_sub(self.last_quota_focus_check_ms) >= 2_000 {
-                    self.last_quota_focus_check_ms = now;
-                    self.refresh_provider_quotas(None, false, cx);
-                    self.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
-                }
+        if self.host.runtime_ready && self.runtime.data_dir().is_some() {
+            let now = now_ms();
+
+            if now.saturating_sub(self.host.last_quota_focus_ms) >= 2_000 {
+                self.host.last_quota_focus_ms = now;
+                self.refresh_provider_quotas(None, false, cx);
+                self.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
             }
         }
     }
 
-    fn clear_foreground_chat_unread(&mut self) -> bool {
-        if !self.window_visible
-            || !self.window_active
-            || self.active_surface != ActiveSurface::Workspace
-            || self.active_terminal_id.is_some()
+    pub(super) fn clear_foreground_chat_unread(&mut self) -> bool {
+        if !self.host.visible
+            || !self.host.active
+            || self.sel.surface != ActiveSurface::Workspace
+            || self.sel.terminal_id.is_some()
         {
             return false;
         }
-        let Some(active_chat_id) = self.active_chat_id.as_ref() else {
+
+        let Some(active_id) = self.sel.chat_id.clone() else {
             return false;
         };
 
         #[cfg(not(test))]
-        dismiss_os_notification(active_chat_id);
+        dismiss_os_notification(&active_id);
 
-        let Some(chat) = self
-            .chats
-            .iter_mut()
-            .find(|chat| &chat.chat_id == active_chat_id)
-        else {
+        let Some(chat) = self.chat_mut(&active_id) else {
             return false;
         };
+
         if !chat.activity.has_unread {
             return false;
         }
@@ -1242,82 +1029,66 @@ impl AppState {
         interval: Option<Duration>,
         cx: &mut Context<Self>,
     ) {
-        if self.display_refresh_interval == interval {
-            return;
+        if self.host.refresh_interval != interval {
+            self.host.refresh_interval = interval;
+            self.sync_stream_coalesce();
+            self.stores
+                .window
+                .update(cx, |rt, cx| rt.set_display_refresh_interval(interval, cx));
         }
-
-        self.display_refresh_interval = interval;
-        self.sync_stream_coalesce();
-        self.window_runtime.update(cx, |rt, cx| {
-            rt.set_display_refresh_interval(interval, cx);
-        });
     }
 
     fn sync_stream_coalesce(&self) {
-        let coalesce_ms = effective_coalesce_ms(
-            self.preferences.frame_rate_limit,
-            self.window_visible,
-            self.display_refresh_interval,
-        );
-        self.runtime.set_stream_coalesce_ms(coalesce_ms);
+        self.runtime.set_stream_coalesce_ms(effective_coalesce_ms(
+            self.cfg.prefs.frame_rate_limit,
+            self.host.visible,
+            self.host.refresh_interval,
+        ));
     }
 
     pub fn set_system_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
-        if self.system_appearance == appearance {
-            return;
+        if self.host.appearance != appearance {
+            self.host.appearance = appearance;
+            self.apply_theme(cx);
+            self.notify_changed(StateChange::SETTINGS, cx);
         }
-        self.system_appearance = appearance;
-        self.apply_theme(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
     }
 
     pub fn resolved_appearance(&self) -> ThemeAppearance {
-        match self.preferences.theme {
-            ThemePreference::System => {
-                if is_dark_window(self.system_appearance) {
-                    ThemeAppearance::Dark
-                } else {
-                    ThemeAppearance::Light
-                }
+        match self.cfg.prefs.theme {
+            ThemePreference::System if is_dark_window(self.host.appearance) => {
+                ThemeAppearance::Dark
             }
-            ThemePreference::Light => ThemeAppearance::Light,
+            ThemePreference::System | ThemePreference::Light => ThemeAppearance::Light,
             ThemePreference::Dark => ThemeAppearance::Dark,
         }
     }
 
     pub fn resolved_locale(&self) -> ResolvedLocale {
-        match self.preferences.locale {
-            LocalePreference::System => self.system_locale,
+        match self.cfg.prefs.locale {
+            LocalePreference::System => self.host.locale,
             LocalePreference::En => ResolvedLocale::En,
             LocalePreference::ZhCn => ResolvedLocale::ZhCn,
         }
     }
 
-    pub fn busy_chat_count(&self) -> usize {
-        self.chats.iter().filter(|chat| is_chat_busy(chat)).count()
-    }
-
-    pub fn busy_terminal_count(&self) -> usize {
-        self.terminals
-            .iter()
-            .filter(|term| term.is_busy_or_spawning())
-            .count()
-    }
-
     pub fn busy_tab_count(&self) -> usize {
-        self.busy_chat_count() + self.busy_terminal_count()
+        self.busy_chat_count()
+            + self
+                .terminals
+                .iter()
+                .filter(|t| t.is_busy_or_spawning())
+                .count()
     }
 
     pub fn set_window_bounds(&mut self, bounds: PersistedWindowBounds) {
-        if self.window_bounds == Some(bounds) {
-            return;
+        if self.layout.window_bounds != Some(bounds) {
+            self.layout.window_bounds = Some(bounds);
+            self.persist_desktop_ui(DesktopUiStatePatch {
+                window_bounds: FieldPatch::Set(bounds),
+                ..DesktopUiStatePatch::default()
+            });
         }
-
-        self.window_bounds = Some(bounds);
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            window_bounds: FieldPatch::Set(bounds),
-            ..DesktopUiStatePatch::default()
-        });
     }
 
     #[cfg(test)]
@@ -1326,67 +1097,52 @@ impl AppState {
         locale: ResolvedLocale,
         cx: &mut Context<Self>,
     ) {
-        self.system_locale = locale;
+        self.host.locale = locale;
         self.apply_locale(cx);
         self.notify_changed(StateChange::SETTINGS, cx);
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
         let appearance = self.resolved_appearance();
+        let prefs = &self.cfg.prefs;
 
         let theme_id = match appearance {
-            ThemeAppearance::Light => self.preferences.light_theme_id.as_str(),
-            ThemeAppearance::Dark => self.preferences.dark_theme_id.as_str(),
+            ThemeAppearance::Light => prefs.light_theme_id.as_str(),
+            ThemeAppearance::Dark => prefs.dark_theme_id.as_str(),
         };
 
         let builtins = builtin_themes();
 
         let selected = self
+            .cfg
             .custom_themes
             .iter()
-            .find(|theme| theme.id.as_str() == theme_id)
-            .or_else(|| builtins.iter().find(|theme| theme.id.as_str() == theme_id))
+            .chain(builtins)
+            .find(|t| t.id.as_str() == theme_id)
             .unwrap_or(&builtins[0]);
-
-        let motion = MotionConfig::new(self.preferences.reduce_motion);
-        let typography = TypographyScale::new(
-            self.preferences.font_size,
-            self.preferences.transcript_font_size,
-        );
 
         let (resolved, diff_theme) = resolve_theme_from_file(
             selected,
             appearance,
-            self.contrast,
-            self.preferences.accent_color.as_deref(),
-            self.preferences.diff_palette,
-            motion,
-            typography,
+            self.host.contrast,
+            prefs.accent_color.as_deref(),
+            prefs.diff_palette,
+            MotionConfig::new(prefs.reduce_motion),
+            TypographyScale::new(prefs.font_size, prefs.transcript_font_size),
         );
 
         let resolved = resolved
-            .with_default_font_families(
-                self.default_ui_font_family.clone(),
-                self.default_mono_font_family.clone(),
-            )
-            .with_ui_font_family(self.preferences.ui_font_family.as_deref())
-            .with_mono_font_family(self.preferences.mono_font_family.as_deref())
-            .with_prose_font_family(self.preferences.chat_font_family.as_deref())
-            .with_code_theme(Some(self.preferences.code_theme.as_str()));
+            .with_default_font_families(self.host.ui_font.clone(), self.host.mono_font.clone())
+            .with_ui_font_family(prefs.ui_font_family.as_deref())
+            .with_mono_font_family(prefs.mono_font_family.as_deref())
+            .with_prose_font_family(prefs.chat_font_family.as_deref())
+            .with_code_theme(Some(prefs.code_theme.as_str()));
 
         cx.set_text_rendering_mode(text_rendering_mode_for_antialiasing(
-            self.preferences.font_antialiasing,
+            prefs.font_antialiasing,
         ));
         cx.set_global(resolved);
         cx.set_global(diff_theme);
-    }
-
-    pub fn default_ui_font_family(&self) -> &SharedString {
-        &self.default_ui_font_family
-    }
-
-    pub fn default_mono_font_family(&self) -> &SharedString {
-        &self.default_mono_font_family
     }
 
     fn apply_resolved_default_fonts(
@@ -1395,13 +1151,13 @@ impl AppState {
         next_mono: SharedString,
         cx: &mut Context<Self>,
     ) {
-        if self.default_ui_font_family == next_ui && self.default_mono_font_family == next_mono {
+        if self.host.ui_font == next_ui && self.host.mono_font == next_mono {
             return;
         }
 
-        let mono_changed = self.default_mono_font_family != next_mono;
-        self.default_ui_font_family = next_ui;
-        self.default_mono_font_family = next_mono;
+        let mono_changed = self.host.mono_font != next_mono;
+        self.host.ui_font = next_ui;
+        self.host.mono_font = next_mono;
         self.apply_theme(cx);
 
         let change = if mono_changed {
@@ -1420,9 +1176,9 @@ impl AppState {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
+        self.layout.sidebar_open = !self.layout.sidebar_open;
         self.persist_desktop_ui(DesktopUiStatePatch {
-            sidebar_collapsed: Some(!self.sidebar_open),
+            sidebar_collapsed: Some(!self.layout.sidebar_open),
             ..DesktopUiStatePatch::default()
         });
         self.notify_changed(StateChange::LAYOUT, cx);
@@ -1431,24 +1187,22 @@ impl AppState {
     pub fn set_sidebar_width_live(&mut self, width: f32, cx: &mut Context<Self>) {
         let clamped = clamp_sidebar_width(width);
 
-        if (self.sidebar_width - clamped).abs() < 0.5 {
-            return;
+        if (self.layout.sidebar_width - clamped).abs() >= 0.5 {
+            self.layout.sidebar_width = clamped;
+            bump(&mut self.revs.sidebar_width);
+            self.notify_if_visible(cx);
         }
-
-        self.sidebar_width = clamped;
-        self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
-        self.notify_layout_only_if_visible(cx);
     }
 
     pub fn commit_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
         let clamped = clamp_sidebar_width(width);
-        self.sidebar_width = clamped;
-        self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
+        self.layout.sidebar_width = clamped;
+        bump(&mut self.revs.sidebar_width);
         self.persist_desktop_ui(DesktopUiStatePatch {
             sidebar_width: Some(clamped.round() as u32),
             ..DesktopUiStatePatch::default()
         });
-        self.notify_layout_only_if_visible(cx);
+        self.notify_if_visible(cx);
     }
 
     pub fn toggle_workspace_collapsed(
@@ -1457,36 +1211,37 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         match self
-            .collapsed_workspaces
+            .layout
+            .collapsed_ws
             .binary_search_by(|id| id.as_str().cmp(workspace_id.as_str()))
         {
             Ok(idx) => {
-                self.collapsed_workspaces.remove(idx);
+                self.layout.collapsed_ws.remove(idx);
             }
             Err(idx) => {
-                self.collapsed_workspaces.insert(idx, workspace_id.clone());
+                self.layout.collapsed_ws.insert(idx, workspace_id.clone());
             }
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
+            collapsed_workspace_ids: Some(self.layout.collapsed_ws.clone()),
             ..DesktopUiStatePatch::default()
         });
         self.notify_changed(StateChange::LAYOUT, cx);
     }
 
     pub fn set_surface(&mut self, surface: ActiveSurface, cx: &mut Context<Self>) {
-        if self.active_surface == surface {
+        if self.sel.surface == surface {
             return;
         }
 
-        self.active_surface = surface;
+        self.sel.surface = surface;
 
         if surface == ActiveSurface::Workspace {
             self.clear_foreground_chat_unread();
         }
 
-        self.nav_history.push(self.current_nav_target());
+        self.sel.nav.push(self.current_nav_target());
         self.notify_changed(StateChange::FEED.union(StateChange::LAYOUT), cx);
     }
 
@@ -1495,12 +1250,12 @@ impl AppState {
         path: &Path,
         cx: &mut Context<Self>,
     ) -> Result<WorkspaceConfig> {
-        let normalized_target = normalize_workspace_path_key(&path.to_string_lossy());
+        let key = normalize_workspace_path_key(&path.to_string_lossy());
 
         if let Some(existing) = self
             .workspaces
             .iter()
-            .find(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+            .find(|ws| normalize_workspace_path_key(&ws.root_path) == key)
             .cloned()
         {
             self.select_workspace(&existing.id, cx);
@@ -1515,17 +1270,18 @@ impl AppState {
         workspace_id: &WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
-        let Some(index) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
+        let Some(ws) = self.workspaces.iter_mut().find(|ws| &ws.id == workspace_id) else {
             bail!("workspace not found");
         };
-        if !self.workspaces[index].temporary {
+
+        if !ws.temporary {
             return Ok(false);
         }
 
         let now = now_ms();
+        ws.temporary = false;
+        ws.updated_at_ms = now;
         self.runtime.activate_workspace(workspace_id, now);
-        self.workspaces[index].temporary = false;
-        self.workspaces[index].updated_at_ms = now;
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(true)
@@ -1553,30 +1309,30 @@ impl AppState {
             bail!("workspace path must not be empty");
         }
 
-        let normalized_target = normalize_workspace_path_key(&trimmed_path);
+        let target_key = normalize_workspace_path_key(&trimmed_path);
 
-        if let Some(existing_idx) = self
+        if let Some(idx) = self
             .workspaces
             .iter()
-            .position(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+            .position(|ws| normalize_workspace_path_key(&ws.root_path) == target_key)
         {
-            let existing_id = self.workspaces[existing_idx].id.clone();
-            let promoted = !temporary && self.workspaces[existing_idx].temporary;
+            let promoted = !temporary && self.workspaces[idx].temporary;
 
             if promoted {
                 let now = now_ms();
+                let existing_id = self.workspaces[idx].id.clone();
                 self.runtime.activate_workspace(&existing_id, now);
-                self.workspaces[existing_idx].temporary = false;
-                self.workspaces[existing_idx].updated_at_ms = now;
+                self.workspaces[idx].temporary = false;
+                self.workspaces[idx].updated_at_ms = now;
             }
 
-            let existing = self.workspaces[existing_idx].clone();
+            let existing = self.workspaces[idx].clone();
             let selection_changed = self.apply_workspace_selection(&existing.id);
 
             if promoted {
                 self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
-            } else if selection_changed {
-                self.notify_changed(StateChange::FEED, cx);
+            } else {
+                self.notify_if(selection_changed, StateChange::FEED, cx);
             }
 
             return Ok(existing);
@@ -1584,45 +1340,42 @@ impl AppState {
 
         let now = now_ms();
 
-        let (workspace, restored_from_removed) = if let Some(removed_idx) = self
+        let trimmed_name = raw_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+
+        let (workspace, restored) = if let Some(idx) = self
             .removed_workspaces
             .iter()
-            .position(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+            .position(|ws| normalize_workspace_path_key(&ws.root_path) == target_key)
         {
-            let mut workspace = self.removed_workspaces.remove(removed_idx);
+            let mut ws = self.removed_workspaces.remove(idx);
 
-            if let Some(explicit_name) = raw_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                workspace.name = explicit_name.to_string();
+            if let Some(name) = trimmed_name {
+                ws.name = name;
             }
 
-            workspace.root_path = trimmed_path;
-            workspace.temporary = temporary;
-            workspace.pinned = false;
-            workspace.updated_at_ms = now;
+            ws.root_path = trimmed_path;
+            ws.temporary = temporary;
+            ws.pinned = false;
+            ws.updated_at_ms = now;
 
-            (workspace, true)
+            (ws, true)
         } else {
-            let derived_name = raw_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    Path::new(&trimmed_path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or("Workspace")
-                        .to_string()
-                });
+            let name = trimmed_name.unwrap_or_else(|| {
+                Path::new(&trimmed_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or("Workspace")
+                    .to_string()
+            });
 
-            let workspace = WorkspaceConfig {
+            let ws = WorkspaceConfig {
                 id: WorkspaceId::from(Uuid::new_v4().to_string()),
-                name: derived_name,
+                name,
                 root_path: trimmed_path,
                 additional_dirs: Vec::new(),
                 trust_policy: None,
@@ -1634,24 +1387,19 @@ impl AppState {
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-            self.runtime.upsert_workspace(&workspace);
+            self.runtime.upsert_workspace(&ws);
 
-            (workspace, false)
+            (ws, false)
         };
 
         self.workspaces.push(workspace.clone());
-        self.active_workspace_id = Some(workspace.id.clone());
-        self.active_chat_id = None;
-        self.active_terminal_id = None;
-        self.active_surface = ActiveSurface::Workspace;
-        self.nav_history.push(self.current_nav_target());
 
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: FieldPatch::Set(workspace.id.clone()),
-            active_chat_id: FieldPatch::Clear,
-            active_terminal_id: FieldPatch::Clear,
-            ..DesktopUiStatePatch::default()
-        });
+        self.activate_selection(
+            ActiveTarget::Workspace(workspace.id.clone()),
+            true,
+            UnreadClear::None,
+            Some(PersistLayout::Selection),
+        );
 
         self.notify_changed(
             StateChange::SETTINGS
@@ -1660,18 +1408,16 @@ impl AppState {
             cx,
         );
 
-        if restored_from_removed {
+        if restored {
             let bridge = self.runtime.clone();
             let ws_restore = workspace.clone();
-            let restore_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let task = Tokio::spawn(cx, async move {
                 bridge.restore_workspace_and_hydrate(ws_restore).await
             });
 
             cx.spawn(async move |this, cx| {
-                if let Ok(Ok(restored)) = restore_task.await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.apply_restored_workspace_data(restored, cx);
-                    });
+                if let Ok(Ok(data)) = task.await {
+                    let _ = this.update(cx, |s, cx| s.apply_restored_workspace_data(data, cx));
                 }
             })
             .detach();
@@ -1694,37 +1440,23 @@ impl AppState {
             return;
         };
 
-        let mut added_chats = false;
+        let added_chats = extend_unique(
+            &mut self.chats,
+            restored.chats.into_iter().map(ChatSummary::from),
+            |c| c.chat_id.clone(),
+        );
 
-        if !restored.chats.is_empty() {
-            let existing_chat_ids: HashSet<ChatId> =
-                self.chats.iter().map(|c| c.chat_id.clone()).collect();
-
-            for record in restored.chats {
-                if !existing_chat_ids.contains(&record.chat_id) {
-                    self.chats.push(ChatSummary::from(record));
-                    added_chats = true;
+        let added_terminals = extend_unique(
+            &mut self.terminals,
+            restored.terminals.into_iter().map(|record| {
+                let mut summary = TerminalSummary::from(record);
+                if !ws_root.trim().is_empty() {
+                    summary.cwd = ws_root.clone();
                 }
-            }
-        }
-
-        let mut added_terminals = false;
-
-        if !restored.terminals.is_empty() {
-            let existing_term_ids: HashSet<TerminalId> =
-                self.terminals.iter().map(|t| t.id.clone()).collect();
-
-            for record in restored.terminals {
-                if !existing_term_ids.contains(&record.id) {
-                    let mut summary = TerminalSummary::from(record);
-                    if !ws_root.trim().is_empty() {
-                        summary.cwd = ws_root.clone();
-                    }
-                    self.terminals.push(summary);
-                    added_terminals = true;
-                }
-            }
-        }
+                summary
+            }),
+            |t| t.id.clone(),
+        );
 
         let mut added_drafts = false;
 
@@ -1735,89 +1467,60 @@ impl AppState {
             }
         }
 
-        let mut added_mcp = false;
+        let added_mcp = extend_unique(&mut self.cfg.mcp_servers, restored.mcp_servers, |s| {
+            s.id.clone()
+        });
 
-        if !restored.mcp_servers.is_empty() {
-            let existing_mcp_ids: HashSet<_> =
-                self.mcp_servers.iter().map(|s| s.id.clone()).collect();
-
-            for server in restored.mcp_servers {
-                if !existing_mcp_ids.contains(&server.id) {
-                    self.mcp_servers.push(server);
-                    added_mcp = true;
-                }
-            }
-
-            if added_mcp {
-                self.mcp_servers = sort_mcp_servers(&self.mcp_servers);
-            }
+        if added_mcp {
+            self.cfg.mcp_servers = sort_mcp_servers(&self.cfg.mcp_servers);
         }
 
-        let mut added_trusts = false;
-
-        for trust in restored.repo_script_trusts {
-            let exists = self.repo_script_trusts.iter().any(|existing| {
-                existing.workspace_id == trust.workspace_id
-                    && existing.target_key == trust.target_key
-            });
-
-            if !exists {
-                self.repo_script_trusts.push(trust);
-                added_trusts = true;
-            }
-        }
+        let added_trusts = extend_unique(&mut self.cfg.trusts, restored.repo_script_trusts, |t| {
+            (t.workspace_id.clone(), t.target_key.clone())
+        });
 
         if added_chats || added_terminals {
             apply_workspace_tab_order(
                 &mut self.chats,
                 &self.terminals,
                 &self.workspaces,
-                &mut self.workspace_tab_order,
+                &mut self.layout.tab_order,
             );
         }
 
         let mut selection_updated = false;
 
         if (added_chats || added_terminals)
-            && self.active_workspace_id.as_ref() == Some(&restored.workspace_id)
-            && self.active_chat_id.is_none()
-            && self.active_terminal_id.is_none()
+            && self.sel.workspace_id.as_ref() == Some(&restored.workspace_id)
+            && self.sel.chat_id.is_none()
+            && self.sel.terminal_id.is_none()
         {
-            self.active_chat_id = self
+            if let Some(chat) = self
                 .chats
                 .iter()
-                .find(|chat| chat.workspace_id == restored.workspace_id)
-                .map(|chat| chat.chat_id.clone());
+                .find(|c| c.workspace_id == restored.workspace_id)
+            {
+                let (id, hibernated) = (chat.chat_id.clone(), chat.hibernated);
+                self.sel.chat_id = Some(id.clone());
 
-            if let Some(chat_id) = &self.active_chat_id {
-                if self
-                    .chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-                {
-                    self.background_views.touch(chat_id.clone());
+                if !hibernated {
+                    self.sel.bg_views.touch(id);
                 }
 
                 selection_updated = true;
-            } else {
-                self.active_terminal_id = self
-                    .terminals
-                    .iter()
-                    .find(|term| {
-                        term.workspace_id == restored.workspace_id && term.is_workspace_tab()
-                    })
-                    .map(|term| term.id.clone());
-
-                selection_updated = self.active_terminal_id.is_some();
+            } else if let Some(term_id) = self
+                .terminals
+                .iter()
+                .find(|t| t.workspace_id == restored.workspace_id && t.is_workspace_tab())
+                .map(|t| t.id.clone())
+            {
+                self.sel.terminal_id = Some(term_id);
+                selection_updated = true;
             }
         }
 
         if selection_updated {
-            self.persist_desktop_ui(DesktopUiStatePatch {
-                active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
-                active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
-                ..DesktopUiStatePatch::default()
-            });
+            self.persist_active_selection(PersistLayout::Selection);
         }
 
         let mut changes = StateChange::EMPTY;
@@ -1835,8 +1538,28 @@ impl AppState {
         if added_terminals {
             changes = changes.union(StateChange::TERMINALS);
         }
-        if !changes.is_empty() {
-            self.notify_changed(changes, cx);
+
+        self.notify_if(!changes.is_empty(), changes, cx);
+    }
+
+    pub(super) fn select_fallback_after_workspace_removal(&mut self) {
+        self.sel.workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
+        self.sel.terminal_id = None;
+
+        self.sel.chat_id = self.sel.workspace_id.as_ref().and_then(|ws_id| {
+            self.chats
+                .iter()
+                .find(|c| &c.workspace_id == ws_id)
+                .map(|c| c.chat_id.clone())
+        });
+
+        if self.sel.chat_id.is_none() {
+            self.sel.terminal_id = self.sel.workspace_id.as_ref().and_then(|ws_id| {
+                self.terminals
+                    .iter()
+                    .find(|t| &t.workspace_id == ws_id && t.is_workspace_tab())
+                    .map(|t| t.id.clone())
+            });
         }
     }
 
@@ -1854,27 +1577,27 @@ impl AppState {
         mode: WorkspaceRemovalMode,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let removed_terminal_ids: Vec<TerminalId> = self
+        let removed_term_ids: Vec<TerminalId> = self
             .terminals
             .iter()
-            .filter(|term| &term.workspace_id == workspace_id)
-            .map(|term| term.id.clone())
+            .filter(|t| &t.workspace_id == workspace_id)
+            .map(|t| t.id.clone())
             .collect();
 
         if let Some(registry) = self.runtime.terminal_registry() {
-            for term_id in &removed_terminal_ids {
-                registry.remove_and_shutdown(term_id);
+            for id in &removed_term_ids {
+                registry.remove_and_shutdown(id);
             }
         }
 
         let deleted_chats: Vec<(ChatId, bool)> = self
             .chats
             .iter()
-            .filter(|chat| &chat.workspace_id == workspace_id)
-            .map(|chat| (chat.chat_id.clone(), chat.persisted))
+            .filter(|c| &c.workspace_id == workspace_id)
+            .map(|c| (c.chat_id.clone(), c.persisted))
             .collect();
 
-        let removed_workspace = self
+        let removed_ws = self
             .workspaces
             .iter()
             .position(|ws| &ws.id == workspace_id)
@@ -1883,21 +1606,17 @@ impl AppState {
         match mode {
             WorkspaceRemovalMode::DeleteWithData => {
                 self.removed_workspaces.retain(|ws| &ws.id != workspace_id);
-                let chat_ids: Vec<ChatId> = deleted_chats
-                    .iter()
-                    .map(|(chat_id, _)| chat_id.clone())
-                    .collect();
-                self.runtime.delete_workspace(workspace_id, chat_ids, cx);
+                let ids = deleted_chats.iter().map(|(id, _)| id.clone()).collect();
+                self.runtime.delete_workspace(workspace_id, ids, cx);
             }
             WorkspaceRemovalMode::RemoveOnly => {
                 let now = now_ms();
 
-                if let Some(mut ws) = removed_workspace {
+                if let Some(mut ws) = removed_ws {
                     ws.pinned = false;
                     ws.temporary = false;
                     ws.updated_at_ms = now;
-                    self.removed_workspaces
-                        .retain(|existing| existing.id != ws.id);
+                    self.removed_workspaces.retain(|e| e.id != ws.id);
                     self.removed_workspaces.push(ws);
                 }
 
@@ -1911,65 +1630,35 @@ impl AppState {
         }
 
         self.uncollapse_workspace(workspace_id);
-        self.workspace_tab_order.remove(workspace_id);
-        self.mcp_servers
-            .retain(|server| server.workspace_id.as_ref() != Some(workspace_id));
-        self.repo_script_trusts
-            .retain(|record| &record.workspace_id != workspace_id);
-        self.chats.retain(|chat| &chat.workspace_id != workspace_id);
-        self.terminals
-            .retain(|term| &term.workspace_id != workspace_id);
+        self.layout.tab_order.remove(workspace_id);
+        self.cfg
+            .mcp_servers
+            .retain(|s| s.workspace_id.as_ref() != Some(workspace_id));
+        self.cfg.trusts.retain(|r| &r.workspace_id != workspace_id);
+        self.chats.retain(|c| &c.workspace_id != workspace_id);
+        self.terminals.retain(|t| &t.workspace_id != workspace_id);
 
         for (chat_id, persisted) in &deleted_chats {
-            nmd_chat_ui::release_chat_html_previews(chat_id, cx);
-
             if !persisted {
                 self.runtime.discard_unpersisted_chat(chat_id, cx);
             } else if mode == WorkspaceRemovalMode::DeleteWithData {
                 self.runtime.cancel_pending_draft_write(chat_id);
             }
 
-            self.drafts.remove(chat_id);
-            self.cleanup_right_panel_for_chat(chat_id);
-            self.background_views.remove(chat_id);
-            self.nav_history.remove_chat(chat_id);
+            self.teardown_chat_shell_state(chat_id, ChatTeardown::DeleteKeepDrawers, cx);
         }
 
-        for term_id in &removed_terminal_ids {
-            self.nav_history.remove_terminal(term_id);
+        for id in &removed_term_ids {
+            self.sel.nav.remove_terminal(id);
         }
 
-        self.nav_history.remove_workspace(workspace_id);
+        self.sel.nav.remove_workspace(workspace_id);
 
-        if self.active_workspace_id.as_ref() == Some(workspace_id) {
-            self.active_workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
-            self.active_terminal_id = None;
-
-            self.active_chat_id = self.active_workspace_id.as_ref().and_then(|ws_id| {
-                self.chats
-                    .iter()
-                    .find(|chat| &chat.workspace_id == ws_id)
-                    .map(|chat| chat.chat_id.clone())
-            });
-
-            if self.active_chat_id.is_none() {
-                self.active_terminal_id = self.active_workspace_id.as_ref().and_then(|ws_id| {
-                    self.terminals
-                        .iter()
-                        .find(|term| &term.workspace_id == ws_id && term.is_workspace_tab())
-                        .map(|term| term.id.clone())
-                });
-            }
+        if self.sel.workspace_id.as_ref() == Some(workspace_id) {
+            self.select_fallback_after_workspace_removal();
         }
 
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
-            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
-            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
-            workspace_tab_order: Some(self.workspace_tab_order.clone()),
-            ..DesktopUiStatePatch::default()
-        });
+        self.persist_active_selection(PersistLayout::WithSidebar);
 
         self.notify_changed(
             StateChange::SETTINGS
@@ -1990,19 +1679,18 @@ impl AppState {
         let Some(src_idx) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
             return Ok(false);
         };
+
         if self.workspaces[src_idx].pinned == pinned {
             return Ok(false);
         }
 
         let now = now_ms();
-        let mut workspace = self.workspaces.remove(src_idx);
-        workspace.pinned = pinned;
-        workspace.updated_at_ms = now;
+        let mut ws = self.workspaces.remove(src_idx);
+        ws.pinned = pinned;
+        ws.updated_at_ms = now;
 
-        // Place pinned workspaces at the end of the pinned partition and unpinned
-        // workspaces at the top of the unpinned partition right below pinned items.
         let insert_idx = self.workspaces.iter().take_while(|ws| ws.pinned).count();
-        self.workspaces.insert(insert_idx, workspace);
+        self.workspaces.insert(insert_idx, ws);
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
         self.runtime
@@ -2021,12 +1709,14 @@ impl AppState {
         if source_id == target_id {
             return Ok(());
         }
+
         let Some(src_idx) = self.workspaces.iter().position(|ws| &ws.id == source_id) else {
             return Ok(());
         };
         let Some(dst_idx) = self.workspaces.iter().position(|ws| &ws.id == target_id) else {
             return Ok(());
         };
+
         if self.workspaces[src_idx].pinned != self.workspaces[dst_idx].pinned {
             return Ok(());
         }
@@ -2036,7 +1726,6 @@ impl AppState {
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
         self.runtime.reorder_workspaces(&ordered_ids);
-
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(())
@@ -2059,49 +1748,41 @@ impl AppState {
     }
 
     fn apply_nav_target(&mut self, target: NavTarget, cx: &mut Context<Self>) {
-        self.active_surface = target.surface;
+        self.sel.surface = target.surface;
 
         if let Some(ws_id) = target.workspace_id
             && self.workspace_by_id(&ws_id).is_some()
         {
-            self.active_workspace_id = Some(ws_id);
+            self.sel.workspace_id = Some(ws_id);
         }
 
-        self.active_terminal_id = target.terminal_id.filter(|id| {
+        self.sel.terminal_id = target.terminal_id.filter(|id| {
             self.terminals
                 .iter()
-                .any(|term| &term.id == id && term.is_workspace_tab())
+                .any(|t| &t.id == id && t.is_workspace_tab())
         });
 
-        self.active_chat_id = if self.active_terminal_id.is_some() {
+        self.sel.chat_id = if self.sel.terminal_id.is_some() {
             None
         } else {
-            target
-                .chat_id
-                .filter(|id| self.chats.iter().any(|chat| &chat.chat_id == id))
+            target.chat_id.filter(|id| self.has_open_chat(id))
         };
 
-        if let Some(chat_id) = &self.active_chat_id {
-            self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+        if let Some(chat_id) = &self.sel.chat_id {
+            self.sel.last_evicted_chat = self.sel.bg_views.touch(chat_id.clone());
             self.clear_foreground_chat_unread();
         }
 
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
-            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
-            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(PersistLayout::Selection);
         self.notify_changed(StateChange::FEED.union(StateChange::LAYOUT), cx);
     }
 
     fn current_nav_target(&self) -> NavTarget {
         NavTarget {
-            surface: self.active_surface,
-            workspace_id: self.active_workspace_id.clone(),
-            chat_id: self.active_chat_id.clone(),
-            terminal_id: self.active_terminal_id.clone(),
+            surface: self.sel.surface,
+            workspace_id: self.sel.workspace_id.clone(),
+            chat_id: self.sel.chat_id.clone(),
+            terminal_id: self.sel.terminal_id.clone(),
         }
     }
 
@@ -2113,42 +1794,24 @@ impl AppState {
         self.runtime.patch_app_state(None, Some(patch));
     }
 
-    fn bump_revisions(&mut self, change: StateChange) {
-        const ISOLATED_REVISIONS: u16 = StateChange::BOTS.0;
-
-        if (change.0 & !ISOLATED_REVISIONS) != 0 {
-            self.data_revision = self.data_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::SETTINGS) {
-            self.settings_revision = self.settings_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::CHATS_CATALOG) {
-            self.chats_catalog_revision = self.chats_catalog_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::FEED) {
-            self.feed_revision = self.feed_revision.wrapping_add(1);
-        }
-        if change.contains(StateChange::BOTS) {
-            self.bots_revision = self.bots_revision.wrapping_add(1);
-        }
+    pub(super) fn notify_right_panel_only(&mut self, cx: &mut Context<Self>) {
+        bump(&mut self.revs.right_panel);
+        self.notify_if_visible(cx);
     }
 
-    pub(super) fn notify_right_panel_only(&mut self, cx: &mut Context<Self>) {
-        self.right_panel_revision = self.right_panel_revision.wrapping_add(1);
-        if self.window_visible {
-            cx.notify();
+    pub(super) fn notify_if(&mut self, changed: bool, change: StateChange, cx: &mut Context<Self>) {
+        if changed {
+            self.notify_changed(change, cx);
         }
     }
 
     fn notify_changed(&mut self, change: StateChange, cx: &mut Context<Self>) {
-        self.bump_revisions(change);
-        if self.window_visible {
-            cx.notify();
-        }
+        self.revs.bump(change);
+        self.notify_if_visible(cx);
     }
 
-    fn notify_layout_only_if_visible(&self, cx: &mut Context<Self>) {
-        if self.window_visible {
+    fn notify_if_visible(&self, cx: &mut Context<Self>) {
+        if self.host.visible {
             cx.notify();
         }
     }
@@ -2157,16 +1820,202 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::fmt::Debug;
     use std::fs;
+    use std::future::Future;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Duration;
 
-    use gpui::{AppContext as _, TestAppContext, WindowAppearance};
-    use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatus, ProviderStatusSnapshot};
+    use anyhow::Error;
+    use gpui::{App, AppContext as _, Entity, Subscription, TestAppContext, WindowAppearance};
+    use gpui_tokio::{Tokio, init as init_tokio};
+    use nmd_base::id::{
+        BotAutomationId, BotId, BotItemId, ChatId, ExternalChatId, ProviderId, TranscriptItemId,
+        WorkspaceId,
+    };
+    use nmd_protocol::bot::{
+        BotAutomationRecord, BotAutomationSchedule, BotAutomationTargetMode,
+        BotAutomationsSnapshot, BotCatalogSnapshot, BotItemRecord, BotItemStatus, BotItemsSnapshot,
+        BotRecord, BotSessionMeta, BotSessionMode, BotSummary,
+    };
+    use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, TranscriptItem, UserMessageItem};
+    use nmd_protocol::provider::{
+        DiscoveredProviderModel, ProviderStatus, ProviderStatusSnapshot, ProviderType,
+    };
+    use nmd_protocol::quota::{
+        ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaDisplayMode,
+        QuotaWindow, QuotaWindowType,
+    };
+    use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals};
+    use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
+    use nmd_storage::provider::ProviderApiConfig;
+    use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    use nmd_ui::init as init_ui;
+    use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{AppState, ProviderModelNotice};
+    use super::{AppState, AuxTabId, ChatSummary, ProviderModelNotice};
     use crate::app_runtime::AppRuntime;
+
+    fn open_test_store(cx: &mut TestAppContext) -> (TempDir, AppRuntime, Entity<AppState>) {
+        let dir = TempDir::new().expect("temp dir");
+        let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory bridge");
+        let hydrated = bridge.hydrate_initial_state().expect("hydrate state");
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        (dir, bridge, store)
+    }
+
+    fn count_notifies<T: 'static>(
+        cx: &mut TestAppContext,
+        entity: &Entity<T>,
+    ) -> (Rc<Cell<usize>>, Subscription) {
+        let count = Rc::new(Cell::new(0usize));
+        let counter = Rc::clone(&count);
+        let sub = cx.update(|cx| cx.observe(entity, move |_, _| counter.set(counter.get() + 1)));
+
+        (count, sub)
+    }
+
+    fn core_revs(s: &AppState) -> (u64, u64, u64, u64) {
+        (
+            s.data_revision(),
+            s.settings_revision(),
+            s.chats_catalog_revision(),
+            s.feed_revision(),
+        )
+    }
+
+    fn sample_quota(provider_id: ProviderId, used_percent: f64) -> ProviderQuotaSnapshot {
+        ProviderQuotaSnapshot {
+            provider_id,
+            provider_type: ProviderType::Claude,
+            status: ProviderQuotaStatus::Ok,
+            source: Some(ProviderQuotaSource::Sdk),
+            plan_type: Some("max".into()),
+            email: None,
+            windows: vec![QuotaWindow {
+                id: "five_hour".into(),
+                window_type: QuotaWindowType::Session,
+                label: "Session".into(),
+                group: None,
+                group_description: None,
+                used_percent,
+                resets_at_ms: None,
+                window_duration_mins: Some(300),
+            }],
+            extra_usage: None,
+            checked_at_ms: 1_750_000_000_000,
+            updated_at_ms: Some(1_750_000_000_000),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        }
+    }
+
+    fn sample_model(slug: &str, name: &str) -> DiscoveredProviderModel {
+        DiscoveredProviderModel {
+            slug: slug.into(),
+            name: name.into(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        }
+    }
+
+    fn sample_ws(
+        id: WorkspaceId,
+        name: &str,
+        root_path: String,
+        workspace_type: WorkspaceType,
+        bot_id: Option<BotId>,
+    ) -> WorkspaceConfig {
+        WorkspaceConfig {
+            id,
+            name: name.into(),
+            root_path,
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            workspace_type,
+            bot_id,
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        }
+    }
+
+    fn sample_chat(
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        cwd: String,
+        title: &str,
+        provider_id: Option<ProviderId>,
+        backend_meta: ChatBackendMeta,
+    ) -> ChatRecord {
+        ChatRecord {
+            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
+            chat_id,
+            workspace_id,
+            provider_id,
+            provider_type: ProviderType::Claude,
+            cwd,
+            title: title.into(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            pinned: false,
+            chat_type: ChatType::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta,
+            created_at_ms: 200,
+            updated_at_ms: 200,
+            last_activity_at_ms: Some(200),
+            archived_at_ms: None,
+        }
+    }
+
+    async fn wait_for(
+        cx: &mut TestAppContext,
+        attempts: usize,
+        mut cond: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        for _ in 0..attempts {
+            cx.run_until_parked();
+
+            if cond(cx) {
+                return;
+            }
+
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+    }
+
+    async fn run_tokio<T: Send + 'static, E: Debug + Send + 'static>(
+        cx: &mut TestAppContext,
+        fut: impl Future<Output = Result<T, E>> + Send + 'static,
+    ) -> T {
+        cx.update(|cx| Tokio::spawn(cx, fut))
+            .await
+            .expect("tokio join")
+            .expect("tokio task ok")
+    }
 
     #[gpui::test]
     async fn terminal_cwd_stays_in_memory_and_resets_to_workspace_root_on_hydrate(
@@ -2177,71 +2026,51 @@ mod tests {
         let ws_root = temp_dir.path().join("workspace-root");
         let nested_dir = ws_root.join("subdir");
         fs::create_dir_all(&nested_dir).expect("create workspace dirs");
-        let ws_root_str = ws_root.to_string_lossy().into_owned();
-        let nested_str = nested_dir.to_string_lossy().into_owned();
+        let (ws_root_str, nested_str) = (
+            ws_root.to_string_lossy().into_owned(),
+            nested_dir.to_string_lossy().into_owned(),
+        );
 
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let initial_hydrated = bridge
-            .rehydrate_state_for_test()
-            .await
-            .expect("initial hydrate");
-
+        let initial = bridge.rehydrate_state_for_test().await.expect("hydrate");
         let store = cx.update(|cx| {
-            cx.new(|cx| {
-                AppState::hydrate(bridge.clone(), initial_hydrated, WindowAppearance::Dark, cx)
-            })
+            cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
         });
 
-        let (workspace, term) = store.update(cx, |store, cx| {
-            let ws = store
-                .add_workspace(ws_root_str.clone(), Some("Repo".to_string()), cx)
+        let (workspace, term) = store.update(cx, |s, cx| {
+            let ws = s
+                .add_workspace(ws_root_str, Some("Repo".into()), cx)
                 .expect("add workspace");
-            let term = store
+            let term = s
                 .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
                 .expect("create terminal");
+            s.update_terminal_osc_meta(&term.id, None, Some(nested_str.clone()), cx);
+            assert_eq!(
+                s.terminal_by_id(&term.id).map(|t| t.cwd.as_str()),
+                Some(nested_str.as_str())
+            );
+            assert!(s.pending.term_meta.is_empty());
 
             (ws, term)
         });
 
-        // Runtime OSC 7 CWD update stays in memory without queuing a DB write.
-        store.update(cx, |store, cx| {
-            store.update_terminal_osc_meta(&term.id, None, Some(nested_str.clone()), cx);
-        });
-
-        store.read_with(cx, |store, _| {
-            assert_eq!(
-                store.terminal_by_id(&term.id).map(|t| t.cwd.as_str()),
-                Some(nested_str.as_str())
-            );
-            assert!(store.pending_terminal_meta_writes.is_empty());
-        });
-
-        // Simulate a stale/legacy URI saved in SQLite before an app restart.
         bridge.update_terminal_meta(&term.id, "shell", "file:///C:/projects/demo", "pwsh");
-        let rehydrated = bridge
-            .rehydrate_state_for_test()
-            .await
-            .expect("rehydrate shell state");
+        let rehydrated = bridge.rehydrate_state_for_test().await.expect("rehydrate");
         let rehydrated_store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), rehydrated, WindowAppearance::Dark, cx))
         });
 
-        rehydrated_store.read_with(cx, |store, _| {
-            let hydrated_term = store
-                .terminal_by_id(&term.id)
-                .expect("rehydrated terminal exists");
-            assert_eq!(hydrated_term.cwd, workspace.root_path);
+        rehydrated_store.read_with(cx, |s, _| {
+            assert_eq!(
+                s.terminal_by_id(&term.id).expect("terminal").cwd,
+                workspace.root_path
+            );
         });
     }
 
     #[gpui::test]
     async fn reselecting_provider_preserves_dormant_chat_options(cx: &mut TestAppContext) {
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let initial = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
-        });
+        let (dir, bridge, store) = open_test_store(cx);
 
         store.update(cx, |s, cx| {
             let ws = s
@@ -2269,10 +2098,10 @@ mod tests {
                 }
 
                 let before = s.chats[0].clone();
-                let revisions = (s.chats_catalog_revision(), s.feed_revision());
+                let revs = (s.chats_catalog_revision(), s.feed_revision());
                 assert!(!s.switch_chat_provider(id, &chat.provider_id, cx).unwrap());
                 assert_eq!(s.chats[0], before);
-                assert_eq!((s.chats_catalog_revision(), s.feed_revision()), revisions);
+                assert_eq!((s.chats_catalog_revision(), s.feed_revision()), revs);
                 assert!(bridge.pending_chat_options(id).is_some());
             }
 
@@ -2289,12 +2118,7 @@ mod tests {
     async fn normalized_workspace_and_title_edits_only_publish_real_changes(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let initial = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
-        });
+        let (dir, _bridge, store) = open_test_store(cx);
 
         store.update(cx, |s, cx| {
             let ws = s
@@ -2312,124 +2136,56 @@ mod tests {
                 .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
                 .unwrap();
 
-            let revisions = |s: &AppState| {
-                (
-                    s.data_revision(),
-                    s.settings_revision(),
-                    s.chats_catalog_revision(),
-                    s.feed_revision(),
-                )
-            };
-            let before = revisions(s);
-
+            let before = core_revs(s);
             let mut same = ws.clone();
             same.name = " Repo ".into();
             same.updated_at_ms = 0;
             same.additional_dirs = vec![ws.root_path.clone(), " ".into()];
 
             assert_eq!(s.update_workspace(same, cx).unwrap(), ws);
-
             s.rename_chat(&chat.chat_id, None, cx).unwrap();
             s.rename_terminal(&term.id, Some(" "), cx).unwrap();
-            assert_eq!(revisions(s), before);
+            assert_eq!(core_revs(s), before);
 
-            // An explicit title matching the automatic title still pins it.
             s.rename_chat(&chat.chat_id, Some("Auto title"), cx)
                 .unwrap();
             let record = s.chats[0].to_local_chat_record();
             assert_eq!(record.custom_title.as_deref(), Some("Auto title"));
-            assert!(super::ChatSummary::from(record).has_custom_title);
+            assert!(ChatSummary::from(record).has_custom_title);
             s.rename_terminal(&term.id, Some("Console"), cx).unwrap();
-            let pinned = revisions(s);
+            let pinned = core_revs(s);
             assert_ne!(pinned, before);
 
             s.rename_chat(&chat.chat_id, Some(" Auto\n title "), cx)
                 .unwrap();
             s.rename_terminal(&term.id, Some(" Console "), cx).unwrap();
-            assert_eq!(revisions(s), pinned);
+            assert_eq!(core_revs(s), pinned);
             s.rename_chat(&chat.chat_id, None, cx).unwrap();
             s.rename_terminal(&term.id, None, cx).unwrap();
             assert!(!s.chats[0].has_custom_title);
             assert_eq!(s.chats[0].title, "Auto title");
             assert!(s.terminals[0].custom_title.is_none());
-            assert_ne!(revisions(s), pinned);
+            assert_ne!(core_revs(s), pinned);
         });
     }
 
     #[gpui::test]
     async fn quota_updates_advance_only_quota_revision_and_deduplicate(cx: &mut TestAppContext) {
-        use nmd_base::id::ProviderId;
-        use nmd_protocol::provider::ProviderType;
-        use nmd_protocol::quota::{
-            ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaDisplayMode,
-            QuotaWindow, QuotaWindowType,
-        };
-
-        let temp_dir = TempDir::new().expect("create temp dir");
-        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge
-            .hydrate_initial_state()
-            .expect("hydrate initial state");
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
-
-        let app_notifies = Rc::new(Cell::new(0usize));
-        let app_counter = Rc::clone(&app_notifies);
-
-        let _app_sub = cx.update(|cx| {
-            cx.observe(&store, move |_, _| {
-                app_counter.set(app_counter.get() + 1);
-            })
-        });
-
+        let (_dir, _bridge, store) = open_test_store(cx);
+        let (app_notifies, _sub) = count_notifies(cx, &store);
         let quota_store = store.read_with(cx, |s, _| s.quota_store().clone());
+        let (base_core, base_quota) = store.read_with(cx, |s, app| {
+            (core_revs(s), s.quota_store().read(app).revision())
+        });
 
-        let (base_data, base_settings, base_catalog, base_feed, base_quota) =
-            store.read_with(cx, |s, app| {
-                (
-                    s.data_revision(),
-                    s.settings_revision(),
-                    s.chats_catalog_revision(),
-                    s.feed_revision(),
-                    s.quota_store().read(app).revision(),
-                )
-            });
-
-        let snap = ProviderQuotaSnapshot {
-            provider_id: ProviderId::from("claude-code"),
-            provider_type: ProviderType::Claude,
-            status: ProviderQuotaStatus::Ok,
-            source: Some(ProviderQuotaSource::Sdk),
-            plan_type: Some("max".to_string()),
-            email: None,
-            windows: vec![QuotaWindow {
-                id: "five_hour".to_string(),
-                window_type: QuotaWindowType::Session,
-                label: "Session".to_string(),
-                group: None,
-                group_description: None,
-                used_percent: 40.0,
-                resets_at_ms: None,
-                window_duration_mins: Some(300),
-            }],
-            extra_usage: None,
-            checked_at_ms: 1_750_000_000_000,
-            updated_at_ms: Some(1_750_000_000_000),
-            unavailable_reason: None,
-            error: None,
-            retry_at_ms: None,
-        };
-
+        let snap = sample_quota(ProviderId::from("claude-code"), 40.0);
         quota_store.update(cx, |q, cx| {
             q.apply_quotas(vec![snap.clone()], cx);
+            q.apply_quotas(vec![snap], cx);
         });
 
-        let rev_after_first = store.read_with(cx, |s, app| {
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.settings_revision(), base_settings);
-            assert_eq!(s.chats_catalog_revision(), base_catalog);
-            assert_eq!(s.feed_revision(), base_feed);
+        let rev_after = store.read_with(cx, |s, app| {
+            assert_eq!(core_revs(s), base_core);
             assert_eq!(s.quota_store().read(app).revision(), base_quota + 1);
             s.quota_store().read(app).revision()
         });
@@ -2440,16 +2196,6 @@ mod tests {
             "quota update must not notify AppState"
         );
 
-        // Applying an identical snapshot is a strict no-op (zero redraw).
-        quota_store.update(cx, |q, cx| {
-            q.apply_quotas(vec![snap], cx);
-        });
-        store.read_with(cx, |s, app| {
-            assert_eq!(s.quota_store().read(app).revision(), rev_after_first);
-            assert_eq!(s.data_revision(), base_data);
-        });
-
-        // Toggling quota display mode also isolates redraws to QuotaStore.
         store.update(cx, |s, cx| {
             s.update_prefs(|p| p.quota_display_mode = Some(QuotaDisplayMode::Used), cx);
         });
@@ -2457,37 +2203,21 @@ mod tests {
         store.read_with(cx, |s, app| {
             let quota = s.quota_store().read(app);
             assert_eq!(quota.display_mode(), QuotaDisplayMode::Used);
-            assert_eq!(quota.revision(), rev_after_first + 1);
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.settings_revision(), base_settings);
+            assert_eq!(quota.revision(), rev_after + 1);
+            assert_eq!(
+                (s.data_revision(), s.settings_revision()),
+                (base_core.0, base_core.1)
+            );
         });
 
-        assert_eq!(
-            app_notifies.get(),
-            0,
-            "quota display mode toggle must not notify AppState"
-        );
+        assert_eq!(app_notifies.get(), 0);
     }
 
     #[gpui::test]
     async fn saving_custom_endpoint_clears_provider_subscription_quota(cx: &mut TestAppContext) {
-        use nmd_protocol::provider::ProviderType;
-        use nmd_protocol::quota::{
-            ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaWindow,
-            QuotaWindowType,
-        };
-        use nmd_storage::provider::ProviderApiConfig;
-
         cx.background_executor.allow_parking();
-        cx.update(gpui_tokio::init);
-        let temp_dir = TempDir::new().expect("create temp dir");
-        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge
-            .hydrate_initial_state()
-            .expect("hydrate initial state");
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
+        cx.update(init_tokio);
+        let (_dir, _bridge, store) = open_test_store(cx);
 
         let mut claude = store.read_with(cx, |s, _| {
             s.providers()
@@ -2497,39 +2227,12 @@ mod tests {
                 .expect("claude builtin provider")
         });
         let claude_id = claude.id.clone();
-
-        let snap = ProviderQuotaSnapshot {
-            provider_id: claude_id.clone(),
-            provider_type: ProviderType::Claude,
-            status: ProviderQuotaStatus::Ok,
-            source: Some(ProviderQuotaSource::Sdk),
-            plan_type: Some("max".to_string()),
-            email: None,
-            windows: vec![QuotaWindow {
-                id: "five_hour".to_string(),
-                window_type: QuotaWindowType::Session,
-                label: "Session".to_string(),
-                group: None,
-                group_description: None,
-                used_percent: 35.0,
-                resets_at_ms: None,
-                window_duration_mins: Some(300),
-            }],
-            extra_usage: None,
-            checked_at_ms: 1_750_000_000_000,
-            updated_at_ms: Some(1_750_000_000_000),
-            unavailable_reason: None,
-            error: None,
-            retry_at_ms: None,
-        };
-
         let quota_store = store.read_with(cx, |s, _| s.quota_store().clone());
+
         quota_store.update(cx, |q, cx| {
-            q.apply_quotas(vec![snap], cx);
+            q.apply_quotas(vec![sample_quota(claude_id.clone(), 35.0)], cx);
         });
-        store.read_with(cx, |s, app| {
-            assert!(s.quota_store().read(app).quotas().contains_key(&claude_id));
-        });
+        assert!(quota_store.read_with(cx, |q, _| q.quotas().contains_key(&claude_id)));
 
         claude
             .options
@@ -2538,22 +2241,21 @@ mod tests {
                 "sk-custom",
             )));
 
-        let save_task = store.update(cx, |s, cx| s.save_provider(claude, cx));
-        save_task.await.expect("save provider with custom endpoint");
-        store.read_with(cx, |s, app| {
-            assert!(!s.quota_store().read(app).quotas().contains_key(&claude_id));
-        });
+        store
+            .update(cx, |s, cx| s.save_provider(claude, cx))
+            .await
+            .expect("save provider");
+        assert!(!quota_store.read_with(cx, |q, _| q.quotas().contains_key(&claude_id)));
 
-        // Refreshing a custom-endpoint provider is a strict no-op (zero speculative redraws).
-        let quota_rev_before = quota_store.read_with(cx, |q, _| q.revision());
+        let rev_before = quota_store.read_with(cx, |q, _| q.revision());
         store.update(cx, |s, cx| {
-            s.refresh_provider_quotas(Some(claude_id.clone()), true, cx);
+            s.refresh_provider_quotas(Some(claude_id), true, cx);
         });
 
         store.read_with(cx, |s, app| {
-            let quota = s.quota_store().read(app);
-            assert_eq!(quota.revision(), quota_rev_before);
-            assert!(!quota.is_refreshing_all(s.providers()));
+            let q = s.quota_store().read(app);
+            assert_eq!(q.revision(), rev_before);
+            assert!(!q.is_refreshing_all(s.providers()));
         });
     }
 
@@ -2561,39 +2263,17 @@ mod tests {
     async fn token_usage_updates_advance_only_token_usage_revision_and_deduplicate(
         cx: &mut TestAppContext,
     ) {
-        use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals};
+        let (_dir, _bridge, store) = open_test_store(cx);
+        let (app_notifies, _sub) = count_notifies(cx, &store);
+        let usage_store = store.read_with(cx, |s, _| s.token_usage_store().clone());
 
-        let temp_dir = TempDir::new().expect("create temp dir");
-        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge
-            .hydrate_initial_state()
-            .expect("hydrate initial state");
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        let (base_core, base_quota, base_token) = store.read_with(cx, |s, app| {
+            (
+                core_revs(s),
+                s.quota_store().read(app).revision(),
+                s.token_usage_store().read(app).revision(),
+            )
         });
-
-        let app_notifies = Rc::new(Cell::new(0usize));
-        let app_counter = Rc::clone(&app_notifies);
-
-        let _app_sub = cx.update(|cx| {
-            cx.observe(&store, move |_, _| {
-                app_counter.set(app_counter.get() + 1);
-            })
-        });
-
-        let token_usage_store = store.read_with(cx, |s, _| s.token_usage_store().clone());
-
-        let (base_data, base_settings, base_catalog, base_feed, base_quota, base_token) = store
-            .read_with(cx, |s, app| {
-                (
-                    s.data_revision(),
-                    s.settings_revision(),
-                    s.chats_catalog_revision(),
-                    s.feed_revision(),
-                    s.quota_store().read(app).revision(),
-                    s.token_usage_store().read(app).revision(),
-                )
-            });
 
         let mut snap = TokenUsageSnapshot::idle(42, "Asia/Shanghai".into(), "2026-11-04".into());
         snap.status = TokenUsageStatus::Ok;
@@ -2603,69 +2283,37 @@ mod tests {
             total_tokens: 42_000,
             ..TokenUsageTotals::default()
         };
-        token_usage_store.update(cx, |u, cx| {
+
+        usage_store.update(cx, |u, cx| {
             u.apply_snapshot(snap.clone(), cx);
+            u.apply_snapshot(snap, cx);
         });
 
-        let rev_after_first = store.read_with(cx, |s, app| {
+        store.read_with(cx, |s, app| {
             let usage = s.token_usage_store().read(app);
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.settings_revision(), base_settings);
-            assert_eq!(s.chats_catalog_revision(), base_catalog);
-            assert_eq!(s.feed_revision(), base_feed);
+            assert_eq!(core_revs(s), base_core);
             assert_eq!(s.quota_store().read(app).revision(), base_quota);
             assert_eq!(usage.revision(), base_token + 1);
             assert_eq!(usage.snapshot().totals.total_tokens, 42_000);
-
-            usage.revision()
         });
 
-        assert_eq!(
-            app_notifies.get(),
-            0,
-            "token usage update must not notify AppState"
-        );
-
-        // Applying an identical snapshot is a strict no-op (zero redraw).
-        token_usage_store.update(cx, |u, cx| {
-            u.apply_snapshot(snap, cx);
-        });
-        store.read_with(cx, |s, app| {
-            assert_eq!(s.token_usage_store().read(app).revision(), rev_after_first);
-            assert_eq!(s.data_revision(), base_data);
-        });
+        assert_eq!(app_notifies.get(), 0);
     }
 
     #[gpui::test]
     async fn right_panel_isolates_revisions_and_supports_hide_reopen_delete_promote(
         cx: &mut TestAppContext,
     ) {
-        use nmd_base::id::TranscriptItemId;
-        use nmd_protocol::chat::{ChatPhase, TranscriptItem, UserMessageItem};
-
-        use super::AuxTabId;
-
         cx.background_executor.allow_parking();
-        cx.update(gpui_tokio::init);
-
-        let temp_dir = TempDir::new().expect("create temp dir");
-        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge
-            .hydrate_initial_state()
-            .expect("hydrate initial state");
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
-        let workspace_path = temp_dir.path().to_string_lossy().to_string();
-        let ws = store
-            .update(cx, |s, cx| s.add_workspace(workspace_path, None, cx))
-            .expect("add workspace");
+        cx.update(init_tokio);
+        let (dir, bridge, store) = open_test_store(cx);
 
         let main_chat = store
             .update(cx, |s, cx| {
+                let ws = s.add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)?;
                 let chat = s.create_chat(Some(ws.id), None, None, cx)?;
                 s.ensure_chat_persisted(&chat.chat_id);
-                Ok::<_, anyhow::Error>(chat)
+                Ok::<_, Error>(chat)
             })
             .expect("create main chat");
 
@@ -2675,7 +2323,7 @@ mod tests {
                 vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
                     id: TranscriptItemId::from("u1"),
                     turn: 1,
-                    text: "Explain the right sidebar architecture".to_string(),
+                    text: "Explain the right sidebar architecture".into(),
                     attachments: Vec::new(),
                     references: None,
                     created_at_ms: 1_000,
@@ -2684,203 +2332,129 @@ mod tests {
             .await
             .expect("seed transcript");
 
-        let (
-            base_data,
-            base_settings,
-            base_catalog,
-            base_feed,
-            base_right_rev,
-            base_right_width_rev,
-        ) = store.read_with(cx, |s, _| {
-            (
-                s.data_revision(),
-                s.settings_revision(),
-                s.chats_catalog_revision(),
-                s.feed_revision(),
+        let (base_core, base_right, base_width) = store.update(cx, |s, cx| {
+            let base = (
+                core_revs(s),
                 s.right_panel_revision(),
                 s.right_panel_width_revision(),
-            )
-        });
+            );
 
-        // Opening the right panel advances only right_panel_revision.
-        store.update(cx, |s, cx| {
             s.toggle_right_panel(&main_chat.chat_id, cx);
-        });
-
-        let rev_after_open = store.read_with(cx, |s, _| {
             assert!(s.is_right_panel_open(&main_chat.chat_id));
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.settings_revision(), base_settings);
-            assert_eq!(s.chats_catalog_revision(), base_catalog);
-            assert_eq!(s.feed_revision(), base_feed);
-            assert_eq!(s.right_panel_revision(), base_right_rev + 1);
+            assert_eq!(core_revs(s), base.0);
+            assert_eq!(s.right_panel_revision(), base.1 + 1);
 
-            s.right_panel_revision()
+            base
         });
 
-        // Creating two side chats opens multi-tab strip without touching main chat catalog.
         let s1 = store
             .update(cx, |s, cx| s.create_side_chat(&main_chat.chat_id, None, cx))
             .await
-            .expect("create side chat 1");
+            .expect("create s1");
 
         let s2 = store
             .update(cx, |s, cx| {
-                s.create_side_chat(&main_chat.chat_id, Some("Second side".to_string()), cx)
+                s.create_side_chat(&main_chat.chat_id, Some("Second side".into()), cx)
             })
             .await
-            .expect("create side chat 2");
+            .expect("create s2");
 
-        store.read_with(cx, |s, _| {
+        store.update(cx, |s, cx| {
+            let id = &main_chat.chat_id;
             assert_eq!(s.chats().len(), 1);
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.chats_catalog_revision(), base_catalog);
-            assert!(s.right_panel_revision() > rev_after_open);
-            let panel = s.right_panel_state(&main_chat.chat_id);
-            assert_eq!(panel.open_tabs.len(), 2);
-            assert_eq!(panel.side_chats.len(), 2);
+            assert_eq!(
+                (s.data_revision(), s.chats_catalog_revision()),
+                (base_core.0, base_core.2)
+            );
+            assert!(s.right_panel_revision() > base_right + 1);
+
+            let panel = s.right_panel_state(id);
+            assert_eq!((panel.open_tabs.len(), panel.side_chats.len()), (2, 2));
             assert_eq!(
                 panel.active_tab,
                 Some(AuxTabId::SideChat(s2.chat_id.clone()))
             );
-        });
 
-        // Ratio drags advance only right_panel_width_revision and deduplicate identical values.
-        store.update(cx, |s, cx| {
+            // Ratio drags advance only right_panel_width_revision and deduplicate.
             s.set_right_panel_ratio_live(0.68, cx);
-        });
-
-        let width_rev_after_drag = store.read_with(cx, |s, _| {
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.right_panel_width_revision(), base_right_width_rev + 1);
-            assert!((s.right_panel_sizing().ratio().expect("ratio sizing") - 0.68).abs() < 0.001);
-            s.right_panel_width_revision()
-        });
-
-        store.update(cx, |s, cx| {
+            assert_eq!(s.data_revision(), base_core.0);
+            assert_eq!(s.right_panel_width_revision(), base_width + 1);
+            assert!((s.right_panel_sizing().ratio().expect("ratio") - 0.68).abs() < 0.001);
             s.set_right_panel_ratio_live(0.68, cx);
-        });
-        store.read_with(cx, |s, _| {
-            assert_eq!(s.right_panel_width_revision(), width_rev_after_drag);
-        });
+            assert_eq!(s.right_panel_width_revision(), base_width + 1);
 
-        // Maximizing/restoring isolates to right_panel_revision and resets when closing the panel.
-        let rev_before_max = store.read_with(cx, |s, _| s.right_panel_revision());
-        store.update(cx, |s, cx| {
-            s.toggle_right_panel_maximized(&main_chat.chat_id, cx);
-        });
-
-        store.read_with(cx, |s, _| {
-            assert!(s.is_right_panel_maximized(&main_chat.chat_id));
-            assert_eq!(s.data_revision(), base_data);
-            assert_eq!(s.settings_revision(), base_settings);
-            assert_eq!(s.chats_catalog_revision(), base_catalog);
-            assert_eq!(s.feed_revision(), base_feed);
+            // Maximize/restore isolates to right_panel_revision and resets on close.
+            let rev_before_max = s.right_panel_revision();
+            s.toggle_right_panel_maximized(id, cx);
+            assert!(s.is_right_panel_maximized(id));
+            assert_eq!(core_revs(s), base_core);
             assert_eq!(s.right_panel_revision(), rev_before_max + 1);
-        });
 
-        store.update(cx, |s, cx| {
-            s.set_right_panel_open(&main_chat.chat_id, false, cx);
-        });
-        store.read_with(cx, |s, _| {
-            assert!(!s.is_right_panel_open(&main_chat.chat_id));
-            assert!(!s.is_right_panel_maximized(&main_chat.chat_id));
-        });
+            s.set_right_panel_open(id, false, cx);
+            assert!(!s.is_right_panel_open(id) && !s.is_right_panel_maximized(id));
 
-        // Maximizing while closed opens and maximizes in one mutation, then restores cleanly.
-        store.update(cx, |s, cx| {
-            s.set_right_panel_maximized(&main_chat.chat_id, true, cx);
-        });
-        store.read_with(cx, |s, _| {
-            assert!(s.is_right_panel_open(&main_chat.chat_id));
-            assert!(s.is_right_panel_maximized(&main_chat.chat_id));
-        });
+            s.set_right_panel_maximized(id, true, cx);
+            assert!(s.is_right_panel_open(id) && s.is_right_panel_maximized(id));
 
-        store.update(cx, |s, cx| {
-            s.toggle_right_panel_maximized(&main_chat.chat_id, cx);
-        });
-        store.read_with(cx, |s, _| {
-            assert!(s.is_right_panel_open(&main_chat.chat_id));
-            assert!(!s.is_right_panel_maximized(&main_chat.chat_id));
-        });
+            s.toggle_right_panel_maximized(id, cx);
+            assert!(s.is_right_panel_open(id) && !s.is_right_panel_maximized(id));
 
-        // Runtime status updates deduplicate identical values and stay off data_revision.
-        store.update(cx, |s, cx| {
+            // Runtime status updates deduplicate and stay off data_revision.
             s.update_side_chat_runtime_state(
-                &main_chat.chat_id,
+                id,
                 &s1.chat_id,
                 Some(ChatPhase::Prompting),
-                Some("First question".to_string()),
+                Some("First question".into()),
                 Some(2_000),
                 cx,
             );
-        });
 
-        let rev_after_status = store.read_with(cx, |s, _| {
-            assert_eq!(s.data_revision(), base_data);
-            let panel = s.right_panel_state(&main_chat.chat_id);
-            let entry = panel.side_chat(&s1.chat_id).expect("s1 exists");
-            assert_eq!(entry.phase, ChatPhase::Prompting);
-            assert_eq!(entry.title, "First question");
-            s.right_panel_revision()
-        });
+            let rev_after_status = s.right_panel_revision();
+            assert_eq!(s.data_revision(), base_core.0);
 
-        store.update(cx, |s, cx| {
+            let entry = s
+                .right_panel_state(id)
+                .side_chat(&s1.chat_id)
+                .cloned()
+                .expect("s1");
+
+            assert_eq!(
+                (entry.phase, entry.title.as_str()),
+                (ChatPhase::Prompting, "First question")
+            );
+
             s.update_side_chat_runtime_state(
-                &main_chat.chat_id,
+                id,
                 &s1.chat_id,
                 Some(ChatPhase::Prompting),
-                Some("First question".to_string()),
+                Some("First question".into()),
                 Some(2_000),
                 cx,
             );
-        });
 
-        store.read_with(cx, |s, _| {
             assert_eq!(s.right_panel_revision(), rev_after_status);
-        });
 
-        // Closing a tab only hides it; the persisted side chat stays reopenable.
-        store.update(cx, |s, cx| {
-            s.close_right_panel_tab(
-                &main_chat.chat_id,
-                &AuxTabId::SideChat(s1.chat_id.clone()),
-                cx,
-            );
-        });
-
-        store.read_with(cx, |s, _| {
-            let panel = s.right_panel_state(&main_chat.chat_id);
-            assert_eq!(panel.open_tabs.len(), 1);
-            assert_eq!(panel.side_chats.len(), 2);
+            // Close (hide), reopen, and delete s1.
+            s.close_right_panel_tab(id, &AuxTabId::SideChat(s1.chat_id.clone()), cx);
+            let panel = s.right_panel_state(id);
+            assert_eq!((panel.open_tabs.len(), panel.side_chats.len()), (1, 2));
             assert_eq!(panel.hidden_side_chats().len(), 1);
             assert_eq!(panel.hidden_side_chats()[0].chat_id, s1.chat_id);
-        });
 
-        // Reopening restores the hidden tab and activates it.
-        store.update(cx, |s, cx| {
-            s.open_side_chat_tab(&main_chat.chat_id, &s1.chat_id, cx);
-        });
-
-        store.read_with(cx, |s, _| {
-            let panel = s.right_panel_state(&main_chat.chat_id);
-            assert_eq!(panel.open_tabs.len(), 2);
-            assert_eq!(panel.hidden_side_chats().len(), 0);
+            s.open_side_chat_tab(id, &s1.chat_id, cx);
+            let panel = s.right_panel_state(id);
+            assert_eq!(
+                (panel.open_tabs.len(), panel.hidden_side_chats().len()),
+                (2, 0)
+            );
             assert_eq!(
                 panel.active_tab,
                 Some(AuxTabId::SideChat(s1.chat_id.clone()))
             );
-        });
 
-        // Explicit deletion removes the side chat from both open_tabs and side_chats.
-        store.update(cx, |s, cx| {
-            s.delete_side_chat(&main_chat.chat_id, &s1.chat_id, cx);
-        });
-
-        store.read_with(cx, |s, _| {
-            let panel = s.right_panel_state(&main_chat.chat_id);
-            assert_eq!(panel.open_tabs.len(), 1);
-            assert_eq!(panel.side_chats.len(), 1);
+            s.delete_side_chat(id, &s1.chat_id, cx);
+            let panel = s.right_panel_state(id);
+            assert_eq!((panel.open_tabs.len(), panel.side_chats.len()), (1, 1));
             assert!(panel.side_chat(&s1.chat_id).is_none());
             assert_eq!(
                 panel.active_tab,
@@ -2888,13 +2462,12 @@ mod tests {
             );
         });
 
-        // Promoting s2 moves it into main chats and activates it.
         let promoted = store
             .update(cx, |s, cx| {
                 s.promote_side_chat(&main_chat.chat_id, &s2.chat_id, cx)
             })
             .await
-            .expect("promote side chat");
+            .expect("promote");
         assert_eq!(promoted.chat_id, s2.chat_id);
         assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_chat.chat_id));
 
@@ -2902,8 +2475,7 @@ mod tests {
             assert_eq!(s.chats().len(), 2);
             assert_eq!(s.active_chat_id(), Some(&s2.chat_id));
             let panel = s.right_panel_state(&main_chat.chat_id);
-            assert!(panel.open_tabs.is_empty());
-            assert!(panel.side_chats.is_empty());
+            assert!(panel.open_tabs.is_empty() && panel.side_chats.is_empty());
         });
     }
 
@@ -2913,7 +2485,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
-            nmd_ui::init(cx, WindowAppearance::Light);
+            init_ui(cx, WindowAppearance::Light);
             super::probe_platform_default_fonts_async(cx);
         });
         cx.run_until_parked();
@@ -2921,26 +2493,20 @@ mod tests {
         cx.read(|cx| {
             let defaults = cx
                 .try_global::<super::PlatformFontDefaults>()
-                .expect("PlatformFontDefaults global should exist");
+                .expect("PlatformFontDefaults global");
 
-            assert!(defaults.resolved, "lightweight font probe should complete");
+            assert!(defaults.resolved);
             assert!(
                 super::DEFAULT_UI_FONT_CANDIDATES
-                    .contains(&defaults.default_ui_font_family.as_ref()),
-                "resolved UI font should be one of the platform candidates"
+                    .contains(&defaults.default_ui_font_family.as_ref())
             );
             assert!(
                 super::DEFAULT_MONO_FONT_CANDIDATES
-                    .contains(&defaults.default_mono_font_family.as_ref()),
-                "resolved mono font should be one of the platform candidates"
+                    .contains(&defaults.default_mono_font_family.as_ref())
             );
             #[cfg(target_os = "windows")]
-            assert!(
-                defaults.windows_caption_font.is_some(),
-                "Windows caption glyph font should be detected via DirectWrite"
-            );
+            assert!(defaults.windows_caption_font.is_some());
 
-            // Full system font catalog scan must remain lazy and untouched at startup.
             let (catalog, loading) = super::system_font_catalog_snapshot(cx);
             assert!(catalog.is_none() && !loading);
         });
@@ -2950,124 +2516,71 @@ mod tests {
     async fn provider_status_probes_isolate_revisions_and_skip_empty_or_unchanged_updates(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let hydrated = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
-        let notify_count = Rc::new(Cell::new(0usize));
-        let notify_counter = Rc::clone(&notify_count);
-
-        let _sub = cx.update(|cx| {
-            cx.observe(&store, move |_, _| {
-                notify_counter.set(notify_counter.get() + 1);
-            })
-        });
-
+        let (_dir, _bridge, store) = open_test_store(cx);
+        let (notify_count, _sub) = count_notifies(cx, &store);
         let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
 
-        let base_revs = store.read_with(cx, |s, app| {
+        let snapshot_revs = |s: &AppState, app: &App| {
             (
                 s.data_revision(),
                 s.settings_revision(),
                 s.providers_revision(),
                 s.provider_health_store().read(app).status_revision(),
             )
-        });
+        };
+        let base = store.read_with(cx, snapshot_revs);
 
-        // Empty status batch does nothing and emits zero notifications.
-        store.update(cx, |s, cx| {
-            s.apply_provider_statuses(Vec::new(), cx);
-        });
+        store.update(cx, |s, cx| s.apply_provider_statuses(Vec::new(), cx));
         assert_eq!(notify_count.get(), 0);
 
-        let model = DiscoveredProviderModel {
-            slug: "model-a".to_string(),
-            name: "Model A".to_string(),
-            description: None,
-            is_default: Some(true),
-            options: None,
-        };
-
         let first_snap = ProviderStatusSnapshot {
-            provider_id: provider_id.clone(),
+            provider_id,
             installed: true,
             status: ProviderStatus::Ready,
-            version: Some("1.0.0".to_string()),
-            resolved_path: Some("/bin/cli".to_string()),
+            version: Some("1.0.0".into()),
+            resolved_path: Some("/bin/cli".into()),
             error: None,
             checked_at_ms: 1000,
-            discovered_models: Some(vec![model.clone()]),
+            discovered_models: Some(vec![sample_model("model-a", "Model A")]),
         };
 
-        // First probe with new models advances both SETTINGS/providers_revision and status revision.
-        store.update(cx, |s, cx| {
-            s.apply_provider_status(first_snap.clone(), cx);
-        });
+        store.update(cx, |s, cx| s.apply_provider_status(first_snap.clone(), cx));
+        let after_first = store.read_with(cx, snapshot_revs);
+        assert_eq!(
+            after_first,
+            (base.0 + 1, base.1 + 1, base.2 + 1, base.3 + 1)
+        );
 
-        let after_first = store.read_with(cx, |s, app| {
-            (
-                s.data_revision(),
-                s.settings_revision(),
-                s.providers_revision(),
-                s.provider_health_store().read(app).status_revision(),
-            )
-        });
-        assert_eq!(after_first.0, base_revs.0 + 1);
-        assert_eq!(after_first.1, base_revs.1 + 1);
-        assert_eq!(after_first.2, base_revs.2 + 1);
-        assert_eq!(after_first.3, base_revs.3 + 1);
-
-        // Identical snapshot produces zero notifications and zero revision bumps.
         let count_before_dup = notify_count.get();
-        store.update(cx, |s, cx| {
-            s.apply_provider_status(first_snap.clone(), cx);
-        });
+        store.update(cx, |s, cx| s.apply_provider_status(first_snap.clone(), cx));
         assert_eq!(notify_count.get(), count_before_dup);
 
-        // Routine re-probe with unchanged models and newer checked_at_ms bumps only ProviderHealthStore.
-        let routine_reprobe = ProviderStatusSnapshot {
+        let reprobe = ProviderStatusSnapshot {
             checked_at_ms: 2000,
             ..first_snap
         };
-        store.update(cx, |s, cx| {
-            s.apply_provider_statuses(vec![routine_reprobe], cx);
-        });
+        store.update(cx, |s, cx| s.apply_provider_statuses(vec![reprobe], cx));
 
-        let after_reprobe = store.read_with(cx, |s, app| {
-            (
-                s.data_revision(),
-                s.settings_revision(),
-                s.providers_revision(),
-                s.provider_health_store().read(app).status_revision(),
-            )
-        });
-
-        assert_eq!(after_reprobe.0, after_first.0);
-        assert_eq!(after_reprobe.1, after_first.1);
-        assert_eq!(after_reprobe.2, after_first.2);
-        assert_eq!(after_reprobe.3, after_first.3 + 1);
         assert_eq!(
-            notify_count.get(),
-            count_before_dup,
-            "status-only reprobe must not notify AppState"
+            store.read_with(cx, snapshot_revs),
+            (
+                after_first.0,
+                after_first.1,
+                after_first.2,
+                after_first.3 + 1
+            )
         );
+        assert_eq!(notify_count.get(), count_before_dup);
     }
 
     #[gpui::test]
     async fn provider_models_refreshing_is_isolated_from_data_and_settings_revisions(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let hydrated = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
+        let (_dir, _bridge, store) = open_test_store(cx);
         let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
 
-        let snapshot_revs = |s: &AppState, app: &gpui::App| {
+        let snapshot_revs = |s: &AppState, app: &App| {
             let health = s.provider_health_store().read(app);
 
             (
@@ -3080,57 +2593,58 @@ mod tests {
         };
         let base = store.read_with(cx, snapshot_revs);
 
-        // Toggling refreshing state advances only provider_models_refreshing_revision.
         store.update(cx, |s, cx| {
             s.set_provider_models_refreshing(provider_id.clone(), true, cx);
         });
         let after_start = store.read_with(cx, snapshot_revs);
-        assert_eq!(after_start.0, base.0);
-        assert_eq!(after_start.1, base.1);
-        assert_eq!(after_start.2, base.2);
-        assert_eq!(after_start.3, base.3 + 1);
-        assert_eq!(after_start.4, base.4);
+        assert_eq!(after_start, (base.0, base.1, base.2, base.3 + 1, base.4));
 
-        // Completing a refresh with no model changes keeps data/settings/providers unchanged.
         store.update(cx, |s, cx| {
             s.complete_provider_models_refresh(
                 provider_id.clone(),
                 None,
-                Some(ProviderModelNotice::FetchError("network error".to_string())),
+                Some(ProviderModelNotice::FetchError("network error".into())),
                 cx,
             );
         });
 
-        let after_empty_finish = store.read_with(cx, snapshot_revs);
-        assert_eq!(after_empty_finish.0, after_start.0);
-        assert_eq!(after_empty_finish.1, after_start.1);
-        assert_eq!(after_empty_finish.2, after_start.2);
-        assert_eq!(after_empty_finish.3, after_start.3 + 1);
-        assert_eq!(after_empty_finish.4, after_start.4 + 1);
+        let after_empty = store.read_with(cx, snapshot_revs);
 
-        // Completing a refresh with new models advances data, settings, and providers revisions.
-        let model = DiscoveredProviderModel {
-            slug: "model-next".to_string(),
-            name: "Model Next".to_string(),
-            description: None,
-            is_default: Some(true),
-            options: None,
-        };
+        assert_eq!(
+            after_empty,
+            (
+                after_start.0,
+                after_start.1,
+                after_start.2,
+                after_start.3 + 1,
+                after_start.4 + 1
+            )
+        );
 
         store.update(cx, |s, cx| {
             s.set_provider_models_refreshing(provider_id.clone(), true, cx);
         });
         let before_models = store.read_with(cx, snapshot_revs);
+
         store.update(cx, |s, cx| {
-            s.complete_provider_models_refresh(provider_id.clone(), Some(vec![model]), None, cx);
+            s.complete_provider_models_refresh(
+                provider_id,
+                Some(vec![sample_model("model-next", "Model Next")]),
+                None,
+                cx,
+            );
         });
 
-        let after_models = store.read_with(cx, snapshot_revs);
-        assert_eq!(after_models.0, before_models.0 + 1);
-        assert_eq!(after_models.1, before_models.1 + 1);
-        assert_eq!(after_models.2, before_models.2 + 1);
-        assert_eq!(after_models.3, before_models.3 + 1);
-        assert_eq!(after_models.4, before_models.4 + 1);
+        assert_eq!(
+            store.read_with(cx, snapshot_revs),
+            (
+                before_models.0 + 1,
+                before_models.1 + 1,
+                before_models.2 + 1,
+                before_models.3 + 1,
+                before_models.4 + 1,
+            )
+        );
     }
 
     #[gpui::test]
@@ -3138,47 +2652,34 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.background_executor.allow_parking();
-
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let hydrated = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
+        let (dir, bridge, store) = open_test_store(cx);
         let ws = store.update(cx, |s, cx| {
             s.add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
                 .unwrap()
         });
-        let notify_count = Rc::new(Cell::new(0usize));
-        let notify_counter = Rc::clone(&notify_count);
+        let (notify_count, _sub) = count_notifies(cx, &store);
+        let base_rev = store.read_with(cx, |s, _| s.settings_revision());
 
-        let _sub = cx.update(|cx| {
-            cx.observe(&store, move |_, _| {
-                notify_counter.set(notify_counter.get() + 1);
-            })
-        });
-
-        let base_settings_rev = store.read_with(cx, |s, _| s.settings_revision());
-
-        // Refreshing when SQLite trusts match memory emits no notification.
-        store.update(cx, |s, cx| {
-            s.refresh_repo_script_trusts(cx);
-        });
+        store.update(cx, |s, cx| s.refresh_repo_script_trusts(cx));
         let _ = bridge.list_repo_script_trusts().await.unwrap();
         cx.run_until_parked();
-        assert_eq!(notify_count.get(), 0);
+
         assert_eq!(
-            store.read_with(cx, |s, _| s.settings_revision()),
-            base_settings_rev
+            (
+                notify_count.get(),
+                store.read_with(cx, |s, _| s.settings_revision())
+            ),
+            (0, base_rev)
         );
 
-        // Revoking an untrusted workspace returns false and emits no notification.
         let revoked = store.update(cx, |s, cx| s.revoke_workspace_trust(&ws.id, cx).unwrap());
         assert!(!revoked);
-        assert_eq!(notify_count.get(), 0);
         assert_eq!(
-            store.read_with(cx, |s, _| s.settings_revision()),
-            base_settings_rev
+            (
+                notify_count.get(),
+                store.read_with(cx, |s, _| s.settings_revision())
+            ),
+            (0, base_rev)
         );
     }
 
@@ -3186,62 +2687,30 @@ mod tests {
     async fn select_workspace_skips_redundant_notify_and_temporary_promotion_still_notifies(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let hydrated = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
+        let (dir, _bridge, store) = open_test_store(cx);
         let ws_path = dir.path().to_string_lossy().into_owned();
         let temp_ws = store.update(cx, |s, cx| {
             s.add_workspace_with_mode(ws_path.clone(), None, true, cx)
                 .unwrap()
         });
+        let (notify_count, _sub) = count_notifies(cx, &store);
+        let revs =
+            |s: &AppState, _: &App| (s.data_revision(), s.settings_revision(), s.feed_revision());
+        let base = store.read_with(cx, revs);
 
-        let notify_count = Rc::new(Cell::new(0usize));
-        let notify_counter = Rc::clone(&notify_count);
+        store.update(cx, |s, cx| s.select_workspace(&temp_ws.id, cx));
+        assert_eq!((notify_count.get(), store.read_with(cx, revs)), (0, base));
 
-        let _sub = cx.update(|cx| {
-            cx.observe(&store, move |_, _| {
-                notify_counter.set(notify_counter.get() + 1);
-            })
-        });
-
-        let base_revs = store.read_with(cx, |s, _| {
-            (s.data_revision(), s.settings_revision(), s.feed_revision())
-        });
-
-        // Re-selecting the already active workspace and first tab emits no notification.
-        store.update(cx, |s, cx| {
-            s.select_workspace(&temp_ws.id, cx);
-        });
-        assert_eq!(notify_count.get(), 0);
-        assert_eq!(
-            store.read_with(cx, |s, _| (
-                s.data_revision(),
-                s.settings_revision(),
-                s.feed_revision()
-            )),
-            base_revs
-        );
-
-        // Promoting the already selected temporary workspace via add_workspace still notifies.
         let promoted = store.update(cx, |s, cx| {
             s.add_workspace(ws_path.clone(), None, cx).unwrap()
         });
         assert!(!promoted.temporary);
-        assert_eq!(notify_count.get(), 1);
-        let after_promote = store.read_with(cx, |s, _| {
-            (s.data_revision(), s.settings_revision(), s.feed_revision())
-        });
-        assert_eq!(after_promote.0, base_revs.0 + 1);
-        assert_eq!(after_promote.1, base_revs.1 + 1);
-        assert_eq!(after_promote.2, base_revs.2 + 1);
+        assert_eq!(
+            (notify_count.get(), store.read_with(cx, revs)),
+            (1, (base.0 + 1, base.1 + 1, base.2 + 1))
+        );
 
-        // Re-adding an already permanent active workspace emits no notification.
-        store.update(cx, |s, cx| {
-            s.add_workspace(ws_path, None, cx).unwrap();
-        });
+        store.update(cx, |s, cx| s.add_workspace(ws_path, None, cx).unwrap());
         assert_eq!(notify_count.get(), 1);
     }
 
@@ -3249,68 +2718,26 @@ mod tests {
     async fn bot_snapshots_are_isolated_from_shell_revisions_and_deduplicate_noop_updates(
         cx: &mut TestAppContext,
     ) {
-        use std::sync::Arc;
-
-        use nmd_base::id::{BotAutomationId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId};
-        use nmd_protocol::bot::{
-            BotAutomationRecord, BotAutomationSchedule, BotAutomationTargetMode,
-            BotAutomationsSnapshot, BotCatalogSnapshot, BotItemRecord, BotItemStatus,
-            BotItemsSnapshot, BotRecord, BotSessionMeta, BotSessionMode, BotSummary,
-        };
-        use nmd_protocol::chat::ChatBackendMeta;
-        use nmd_protocol::provider::ProviderType;
-        use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-        use nmd_storage::records::{ChatRecord, WorkspaceConfig};
-        use serde_json::json;
-
-        use super::AuxTabId;
-
         cx.background_executor.allow_parking();
-        cx.update(gpui_tokio::init);
-        let dir = TempDir::new().unwrap();
-        let bridge = AppRuntime::open_in_memory(dir.path()).unwrap();
-        let hydrated = bridge.hydrate_initial_state().unwrap();
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
+        cx.update(init_tokio);
+        let (dir, _bridge, store) = open_test_store(cx);
+
         let bot_id = BotId::from("bot-iso-1");
         let bot_ws_id = WorkspaceId::from("ws-bot-iso-1");
 
-        let bot_home_ws = WorkspaceConfig {
-            id: bot_ws_id.clone(),
-            name: "Research Bot".to_string(),
-            root_path: dir
-                .path()
+        let bot_home = sample_ws(
+            bot_ws_id.clone(),
+            "Research Bot",
+            dir.path()
                 .join("bots/research")
                 .to_string_lossy()
                 .into_owned(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            workspace_type: WorkspaceType::BotHome,
-            bot_id: Some(bot_id.clone()),
-            temporary: false,
-            pinned: false,
-            created_at_ms: 100,
-            updated_at_ms: 100,
-        };
+            WorkspaceType::BotHome,
+            Some(bot_id.clone()),
+        );
+        store.update(cx, |s, cx| s.upsert_bot_home_workspace(bot_home, cx));
 
-        store.update(cx, |s, cx| {
-            s.upsert_bot_home_workspace(bot_home_ws, cx);
-        });
-        let notify_count = Rc::new(Cell::new(0usize));
-        let notify_counter = Rc::clone(&notify_count);
-
-        let _sub = cx.update(|cx| {
-            cx.observe(&store, move |_, _| {
-                notify_counter.set(notify_counter.get() + 1);
-            })
-        });
-
-        let items_notifies = Rc::new(Cell::new(0usize));
-        let items_counter = Rc::clone(&items_notifies);
-        let auto_notifies = Rc::new(Cell::new(0usize));
-        let auto_counter = Rc::clone(&auto_notifies);
+        let (notify_count, _sub) = count_notifies(cx, &store);
 
         let (items_store, auto_store) = store.read_with(cx, |s, _| {
             (
@@ -3318,29 +2745,15 @@ mod tests {
                 s.bot_automations_store().clone(),
             )
         });
+        let (items_notifies, _isub) = count_notifies(cx, &items_store);
+        let (auto_notifies, _asub) = count_notifies(cx, &auto_store);
 
-        let _items_sub = cx.update(|cx| {
-            cx.observe(&items_store, move |_, _| {
-                items_counter.set(items_counter.get() + 1);
-            })
-        });
-
-        let _auto_sub = cx.update(|cx| {
-            cx.observe(&auto_store, move |_, _| {
-                auto_counter.set(auto_counter.get() + 1);
-            })
-        });
-
-        let base = store.read_with(cx, |s, app| {
+        let (base_core, base_bots, base_items, base_auto) = store.read_with(cx, |s, app| {
             (
-                s.data_revision(),
-                s.settings_revision(),
-                s.chats_catalog_revision(),
-                s.feed_revision(),
+                core_revs(s),
                 s.bots_revision(),
                 s.bot_items_store().read(app).revision(),
                 s.bot_automations_store().read(app).revision(),
-                s.right_panel_revision(),
             )
         });
 
@@ -3348,14 +2761,14 @@ mod tests {
             bots: vec![BotSummary {
                 bot: BotRecord {
                     id: bot_id.clone(),
-                    name: "Research Bot".to_string(),
-                    slug: "research-bot".to_string(),
+                    name: "Research Bot".into(),
+                    slug: "research-bot".into(),
                     workspace_id: bot_ws_id.clone(),
                     provider_id: ProviderId::from("claude"),
                     model_override: None,
                     thought_level_override: None,
                     permission_mode: None,
-                    avatar_emoji: Some("🤖".to_string()),
+                    avatar_emoji: Some("🤖".into()),
                     avatar_color: None,
                     home_chat_id: None,
                     first_run: false,
@@ -3365,14 +2778,11 @@ mod tests {
                     created_at_ms: 100,
                     updated_at_ms: 100,
                 },
-                specialty_preview: Some("Deep research".to_string()),
+                specialty_preview: Some("Deep research".into()),
                 needs_you_count: 1,
                 active_run_count: 0,
             }],
         });
-        store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
-        // Identical catalog must be a no-op with zero revision bump and zero notify.
-        store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
 
         let items = Arc::new(BotItemsSnapshot {
             items: vec![BotItemRecord {
@@ -3380,7 +2790,7 @@ mod tests {
                 bot_id: bot_id.clone(),
                 number: 1,
                 origin_chat_id: None,
-                title: "Confirm deployment target".to_string(),
+                title: "Confirm deployment target".into(),
                 description: String::new(),
                 done_means: String::new(),
                 status: BotItemStatus::NeedsYou,
@@ -3394,19 +2804,12 @@ mod tests {
             }],
         });
 
-        items_store.update(cx, |s, cx| {
-            s.apply_snapshot(Arc::clone(&items), cx);
-        });
-        items_store.update(cx, |s, cx| {
-            s.apply_snapshot(Arc::clone(&items), cx);
-        });
-
         let automations = Arc::new(BotAutomationsSnapshot {
             automations: vec![BotAutomationRecord {
                 id: BotAutomationId::from("auto-1"),
                 bot_id: bot_id.clone(),
-                name: "Morning brief".to_string(),
-                prompt: "Summarize updates".to_string(),
+                name: "Morning brief".into(),
+                prompt: "Summarize updates".into(),
                 schedule: BotAutomationSchedule::Daily { hour: 9, minute: 0 },
                 timezone: None,
                 target_mode: BotAutomationTargetMode::NewChat,
@@ -3422,67 +2825,44 @@ mod tests {
             recent_runs: Vec::new(),
         });
 
-        auto_store.update(cx, |s, cx| {
-            s.apply_snapshot(Arc::clone(&automations), cx);
-        });
-        auto_store.update(cx, |s, cx| {
-            s.apply_snapshot(Arc::clone(&automations), cx);
-        });
-        assert_eq!(notify_count.get(), 1, "only catalog notifies AppState");
-        assert_eq!(items_notifies.get(), 1);
-        assert_eq!(auto_notifies.get(), 1);
+        for _ in 0..2 {
+            store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
+            items_store.update(cx, |s, cx| {
+                s.apply_snapshot(Arc::clone(&items), cx);
+            });
+            auto_store.update(cx, |s, cx| {
+                s.apply_snapshot(Arc::clone(&automations), cx);
+            });
+        }
 
-        let after_snaps = store.read_with(cx, |s, app| {
-            (
-                s.data_revision(),
-                s.settings_revision(),
-                s.chats_catalog_revision(),
-                s.feed_revision(),
-                s.bots_revision(),
-                s.bot_items_store().read(app).revision(),
-                s.bot_automations_store().read(app).revision(),
-            )
-        });
-
-        assert_eq!(after_snaps.0, base.0, "data_revision must not advance");
-        assert_eq!(after_snaps.1, base.1, "settings_revision must not advance");
         assert_eq!(
-            after_snaps.2, base.2,
-            "chats_catalog_revision must not advance"
+            (
+                notify_count.get(),
+                items_notifies.get(),
+                auto_notifies.get()
+            ),
+            (1, 1, 1)
         );
-        assert_eq!(after_snaps.3, base.3, "feed_revision must not advance");
-        assert_eq!(after_snaps.4, base.4 + 1);
-        assert_eq!(after_snaps.5, base.5 + 1);
-        assert_eq!(after_snaps.6, base.6 + 1);
 
-        // Register a Bot chat, verify SidebarSlice excludes it while active_workspace resolves
-        // the BotHome workspace and toggling the right panel auto-opens the BotPanel tab.
+        store.read_with(cx, |s, app| {
+            assert_eq!(core_revs(s), base_core);
+            assert_eq!(s.bots_revision(), base_bots + 1);
+            assert_eq!(s.bot_items_store().read(app).revision(), base_items + 1);
+            assert_eq!(
+                s.bot_automations_store().read(app).revision(),
+                base_auto + 1
+            );
+        });
+
         let bot_chat_id = ChatId::from("bot-chat-1");
 
-        let bot_chat = ChatRecord {
-            chat_id: bot_chat_id.clone(),
-            workspace_id: bot_ws_id.clone(),
-            provider_id: Some(ProviderId::from("claude")),
-            provider_type: ProviderType::Claude,
-            external_chat_id: "local-bot-chat-1".into(),
-            cwd: dir.path().to_string_lossy().into_owned(),
-            title: "Research Bot".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            pinned: false,
-            chat_type: ChatType::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 1,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta {
+        let bot_chat = sample_chat(
+            bot_chat_id.clone(),
+            bot_ws_id.clone(),
+            dir.path().to_string_lossy().into_owned(),
+            "Research Bot",
+            Some(ProviderId::from("claude")),
+            ChatBackendMeta {
                 bot_session: Some(BotSessionMeta {
                     bot_id: bot_id.clone(),
                     mode: BotSessionMode::Normal,
@@ -3492,87 +2872,48 @@ mod tests {
                 }),
                 ..ChatBackendMeta::default()
             },
-            created_at_ms: 100,
-            updated_at_ms: 100,
-            last_activity_at_ms: None,
-            archived_at_ms: None,
-        };
+        );
 
         store.update(cx, |s, cx| {
             s.upsert_bot_chat_summary(bot_chat, true, false, cx);
-        });
 
-        let (sidebar_has_bot_chat, active_ws_id, bot_chats_len) = store.read_with(cx, |s, _| {
-            (
-                s.sidebar_slice()
+            assert!(
+                !s.sidebar_slice()
                     .chats
                     .iter()
-                    .any(|c| c.chat_id == bot_chat_id),
-                s.active_workspace().map(|ws| ws.id.clone()),
-                s.bot_chats(&bot_id).len(),
-            )
-        });
+                    .any(|c| c.chat_id == bot_chat_id)
+            );
+            assert_eq!(s.active_workspace().map(|ws| &ws.id), Some(&bot_ws_id));
+            assert_eq!(s.bot_chats(&bot_id).len(), 1);
 
-        assert!(!sidebar_has_bot_chat);
-        assert_eq!(active_ws_id.as_ref(), Some(&bot_ws_id));
-        assert_eq!(bot_chats_len, 1);
-
-        let before_toggle = store.read_with(cx, |s, _| {
-            (
+            let before = (
                 s.data_revision(),
                 s.bots_revision(),
                 s.right_panel_revision(),
-            )
-        });
+            );
 
-        store.update(cx, |s, cx| {
             s.toggle_right_panel(&bot_chat_id, cx);
-        });
-
-        let (after_toggle, active_tab, is_open) = store.read_with(cx, |s, _| {
             let panel = s.right_panel_state(&bot_chat_id);
-
-            (
+            assert!(panel.open);
+            assert_eq!(panel.active_tab, Some(AuxTabId::BotPanel(bot_id)));
+            assert_eq!(
                 (
                     s.data_revision(),
                     s.bots_revision(),
-                    s.right_panel_revision(),
+                    s.right_panel_revision()
                 ),
-                panel.active_tab,
-                panel.open,
-            )
+                (before.0, before.1, before.2 + 1)
+            );
         });
-
-        assert!(is_open);
-        assert_eq!(active_tab, Some(AuxTabId::BotPanel(bot_id)));
-        assert_eq!(after_toggle.0, before_toggle.0);
-        assert_eq!(after_toggle.1, before_toggle.1);
-        assert_eq!(after_toggle.2, before_toggle.2 + 1);
     }
 
     #[gpui::test]
     async fn host_events_reconcile_external_workspace_and_chat_mutations_idempotently(
         cx: &mut TestAppContext,
     ) {
-        use std::sync::Arc;
-
-        use gpui_tokio::Tokio;
-        use nmd_base::id::{ChatId, ExternalChatId, WorkspaceId};
-        use nmd_protocol::chat::ChatBackendMeta;
-        use nmd_protocol::provider::ProviderType;
-        use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-        use nmd_storage::records::{ChatRecord, WorkspaceConfig};
-
         cx.background_executor.allow_parking();
-        cx.update(gpui_tokio::init);
-
-        let dir = TempDir::new().expect("create temp dir");
-        let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge.hydrate_initial_state().expect("hydrate state");
-
-        let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
-        });
+        cx.update(init_tokio);
+        let (dir, bridge, store) = open_test_store(cx);
 
         let store_weak = store.downgrade();
 
@@ -3582,164 +2923,53 @@ mod tests {
             });
         });
 
-        for _ in 0..80 {
-            cx.run_until_parked();
-
-            if store.read_with(cx, |s, _| s.runtime_ready()) {
-                break;
-            }
-
-            cx.background_executor
-                .timer(Duration::from_millis(10))
-                .await;
-        }
-
+        wait_for(cx, 80, |cx| store.read_with(cx, |s, _| s.runtime_ready())).await;
         assert!(store.read_with(cx, |s, _| s.runtime_ready()));
 
-        let chat_runtime = bridge.chat_runtime().expect("chat runtime ready");
-        let external_ws_id = WorkspaceId::from("ws-remote-sync");
+        let rt = bridge.chat_runtime().expect("chat runtime ready");
+        let ws_id = WorkspaceId::from("ws-remote-sync");
 
-        let external_ws = WorkspaceConfig {
-            id: external_ws_id.clone(),
-            name: "Remote Project".to_string(),
-            root_path: dir.path().to_string_lossy().into_owned(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            workspace_type: WorkspaceType::Standard,
-            bot_id: None,
-            temporary: false,
-            pinned: false,
-            created_at_ms: 100,
-            updated_at_ms: 100,
-        };
+        let ws = sample_ws(
+            ws_id.clone(),
+            "Remote Project",
+            dir.path().to_string_lossy().into_owned(),
+            WorkspaceType::Standard,
+            None,
+        );
 
-        let rt_ws = Arc::clone(&chat_runtime);
-
-        cx.update(|cx| {
-            Tokio::spawn(cx, async move {
-                rt_ws.upsert_workspace(&external_ws, None).await
-            })
+        let rt_ws = Arc::clone(&rt);
+        run_tokio(cx, async move { rt_ws.upsert_workspace(&ws, None).await }).await;
+        wait_for(cx, 40, |cx| {
+            store.read_with(cx, |s, _| s.workspaces().iter().any(|w| w.id == ws_id))
         })
-        .await
-        .expect("tokio join")
-        .expect("upsert workspace");
+        .await;
+        assert!(store.read_with(cx, |s, _| s.workspaces().iter().any(|w| w.id == ws_id)));
 
-        for _ in 0..40 {
-            cx.run_until_parked();
-            let synced = store.read_with(cx, |s, _| {
-                s.workspaces().iter().any(|ws| ws.id == external_ws_id)
-            });
+        let chat_id = ChatId::from("chat-remote-sync");
 
-            if synced {
-                break;
-            }
+        let chat = sample_chat(
+            chat_id.clone(),
+            ws_id,
+            dir.path().to_string_lossy().into_owned(),
+            "Remote Created",
+            None,
+            ChatBackendMeta::default(),
+        );
 
-            cx.background_executor
-                .timer(Duration::from_millis(10))
-                .await;
-        }
-
-        store.read_with(cx, |s, _| {
-            assert!(
-                s.workspaces().iter().any(|ws| ws.id == external_ws_id),
-                "WorkspacesChanged HostEvent must reconcile new remote workspace into AppState"
-            );
-        });
-
-        let remote_chat_id = ChatId::from("chat-remote-sync");
-
-        let remote_chat = ChatRecord {
-            chat_id: remote_chat_id.clone(),
-            workspace_id: external_ws_id.clone(),
-            provider_id: None,
-            provider_type: ProviderType::Claude,
-            external_chat_id: ExternalChatId::from("local-chat-remote-sync"),
-            cwd: dir.path().to_string_lossy().into_owned(),
-            title: "Remote Created".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            pinned: false,
-            chat_type: ChatType::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 200,
-            updated_at_ms: 200,
-            last_activity_at_ms: Some(200),
-            archived_at_ms: None,
-        };
-
-        let rt_chat = Arc::clone(&chat_runtime);
-
-        cx.update(|cx| {
-            Tokio::spawn(
-                cx,
-                async move { rt_chat.persist_local_chat(&remote_chat).await },
-            )
+        let rt_chat = Arc::clone(&rt);
+        run_tokio(cx, async move { rt_chat.persist_local_chat(&chat).await }).await;
+        wait_for(cx, 40, |cx| {
+            store.read_with(cx, |s, _| s.chats().iter().any(|c| c.chat_id == chat_id))
         })
-        .await
-        .expect("tokio join")
-        .expect("create remote chat");
+        .await;
+        assert!(store.read_with(cx, |s, _| s.chats().iter().any(|c| c.chat_id == chat_id)));
 
-        for _ in 0..40 {
-            cx.run_until_parked();
-            let synced = store.read_with(cx, |s, _| {
-                s.chats().iter().any(|c| c.chat_id == remote_chat_id)
-            });
-
-            if synced {
-                break;
-            }
-
-            cx.background_executor
-                .timer(Duration::from_millis(10))
-                .await;
-        }
-
-        store.read_with(cx, |s, _| {
-            assert!(
-                s.chats().iter().any(|c| c.chat_id == remote_chat_id),
-                "ChatSummaryChanged HostEvent must insert remote chat into AppState"
-            );
-        });
-
-        let rt_del = Arc::clone(&chat_runtime);
-        let del_id = remote_chat_id.clone();
-        cx.update(|cx| Tokio::spawn(cx, async move { rt_del.delete_chat(&del_id).await }))
-            .await
-            .expect("tokio join")
-            .expect("delete remote chat");
-
-        for _ in 0..40 {
-            cx.run_until_parked();
-            let gone = store.read_with(cx, |s, _| {
-                !s.chats().iter().any(|c| c.chat_id == remote_chat_id)
-            });
-
-            if gone {
-                break;
-            }
-
-            cx.background_executor
-                .timer(Duration::from_millis(10))
-                .await;
-        }
-
-        store.read_with(cx, |s, _| {
-            assert!(
-                !s.chats().iter().any(|c| c.chat_id == remote_chat_id),
-                "ChatDeleted HostEvent must remove deleted remote chat from AppState"
-            );
-        });
+        let del_id = chat_id.clone();
+        run_tokio(cx, async move { rt.delete_chat(&del_id).await }).await;
+        wait_for(cx, 40, |cx| {
+            store.read_with(cx, |s, _| !s.chats().iter().any(|c| c.chat_id == chat_id))
+        })
+        .await;
+        assert!(store.read_with(cx, |s, _| !s.chats().iter().any(|c| c.chat_id == chat_id)));
     }
 }

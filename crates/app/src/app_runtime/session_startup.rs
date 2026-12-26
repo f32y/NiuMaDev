@@ -27,6 +27,37 @@ pub(super) struct PreStartChatOptions {
     pub(super) saved_thought_level: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartupModelSource {
+    /// Historical `last_model_id` persisted on a resumed chat (best-effort; old models may be retired).
+    SavedChat,
+    /// Configured `provider.models.default_model` from Provider Settings.
+    ProviderDefault,
+}
+
+pub(super) fn is_thought_key(id: &str) -> bool {
+    is_thought_level_option_id(id) || id.eq_ignore_ascii_case("thoughtlevel")
+}
+
+pub(super) fn find_config_option<'a>(
+    options: &'a [ChatConfigOption],
+    key: &str,
+) -> Option<&'a ChatConfigOption> {
+    options.iter().find(|opt| {
+        opt.id.eq_ignore_ascii_case(key)
+            || opt
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case(key))
+    })
+}
+
+pub(super) fn find_config_option_value(options: &[ChatConfigOption], key: &str) -> Option<String> {
+    find_config_option(options, key)
+        .map(|opt| opt.current_value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 pub(super) async fn load_prestart_chat_options(
     db: &Database,
     chat_id: &ChatId,
@@ -61,27 +92,17 @@ pub(super) fn resolve_startup_mode_target(
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<String> {
-    let provider_kind = provider.ty();
-
     let desired = pre_start
         .saved_mode
         .as_deref()
-        .and_then(|raw| normalize_provider_mode_id(provider_kind, raw))
+        .and_then(|raw| normalize_provider_mode_id(provider.ty(), raw))
         .or_else(|| resolve_provider_default_mode(provider))?;
 
     if desired == "full-access" {
         return Some(desired);
     }
 
-    let live_mode_opt = live_options.iter().find(|opt| {
-        opt.id.eq_ignore_ascii_case("mode")
-            || opt
-                .category
-                .as_deref()
-                .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
-    });
-
-    if let Some(mode_opt) = live_mode_opt
+    if let Some(mode_opt) = find_config_option(live_options, "mode")
         && !mode_opt.options.is_empty()
         && !mode_opt
             .options
@@ -92,14 +113,6 @@ pub(super) fn resolve_startup_mode_target(
     }
 
     Some(desired)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StartupModelSource {
-    /// Historical `last_model_id` persisted on a resumed chat (best-effort; old models may be retired).
-    SavedChat,
-    /// Explicit `provider.models.default_model` configured in Provider Settings.
-    ProviderDefault,
 }
 
 #[cfg(test)]
@@ -117,13 +130,7 @@ pub(super) fn resolve_startup_model_target_with_source(
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<(String, StartupModelSource)> {
-    let live_model_opt = live_options.iter().find(|opt| {
-        opt.id.eq_ignore_ascii_case("model")
-            || opt
-                .category
-                .as_deref()
-                .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
-    });
+    let live_model_opt = find_config_option(live_options, "model");
 
     let custom_models = provider
         .models
@@ -154,6 +161,7 @@ pub(super) fn resolve_startup_model_target_with_source(
         {
             return Some((matched.to_string(), StartupModelSource::SavedChat));
         }
+
         if is_allowed(saved) {
             return Some((saved.to_string(), StartupModelSource::SavedChat));
         }
@@ -177,40 +185,19 @@ pub(super) fn resolve_startup_model_target_with_source(
 pub(super) fn store_provider_option_template(
     cache: &ProviderOptionTemplateCache,
     provider_id: &ProviderId,
-    options: &[ChatConfigOption],
+    options: impl AsRef<[ChatConfigOption]> + Into<Arc<[ChatConfigOption]>>,
 ) {
-    if options.is_empty() {
+    let slice = options.as_ref();
+
+    if slice.is_empty() {
         return;
     }
 
-    let existing = cache.lock().get(provider_id).cloned();
-
-    if existing.as_deref() == Some(options) {
+    if cache.lock().get(provider_id).map(|v| &**v) == Some(slice) {
         return;
     }
 
-    let next: Arc<[ChatConfigOption]> = Arc::from(options.to_vec());
-    let previous = cache.lock().insert(provider_id.clone(), next);
-    drop(previous);
-}
-
-pub(super) fn store_provider_option_template_owned(
-    cache: &ProviderOptionTemplateCache,
-    provider_id: &ProviderId,
-    options: Vec<ChatConfigOption>,
-) {
-    if options.is_empty() {
-        return;
-    }
-
-    let existing = cache.lock().get(provider_id).cloned();
-
-    if existing.as_deref() == Some(options.as_slice()) {
-        return;
-    }
-
-    let next: Arc<[ChatConfigOption]> = Arc::from(options);
-    let previous = cache.lock().insert(provider_id.clone(), next);
+    let previous = cache.lock().insert(provider_id.clone(), options.into());
     drop(previous);
 }
 
@@ -226,7 +213,6 @@ pub(super) async fn start_or_reconnect_chat(
     force_reconnect: bool,
 ) -> Result<Arc<ActiveChat>, PromptActionError> {
     let _ = db.flush().await;
-
     let pre_start = load_prestart_chat_options(db, chat_id).await;
 
     let queued_snapshot: Vec<(String, String)> = pending_options_map
@@ -290,16 +276,9 @@ pub(super) async fn start_or_reconnect_chat(
 
         PromptActionError::from_chat_error(err)
     })?;
+
     let initial_options = started.config_options();
-
-    let initial_model_opt = initial_options.iter().find(|opt| {
-        opt.id.eq_ignore_ascii_case("model")
-            || opt
-                .category
-                .as_deref()
-                .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
-    });
-
+    let initial_model_opt = find_config_option(&initial_options, "model");
     let initial_model_choices: Vec<&str> = initial_model_opt
         .map(|opt| opt.options.iter().map(|c| c.value.as_str()).collect())
         .unwrap_or_default();
@@ -327,25 +306,14 @@ pub(super) async fn start_or_reconnect_chat(
         .await;
     let final_options = started.config_options();
 
-    let final_model_current = final_options
-        .iter()
-        .find(|opt| {
-            opt.id.eq_ignore_ascii_case("model")
-                || opt
-                    .category
-                    .as_deref()
-                    .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
-        })
-        .map(|opt| opt.current_value.as_str());
-
     debug!(
         chat_id = chat_id.as_str(),
         provider_id = provider.id.as_str(),
-        final_model_current = ?final_model_current,
+        final_model_current = ?find_config_option(&final_options, "model").map(|opt| opt.current_value.as_str()),
         "chat session ready after pending option flush"
     );
 
-    store_provider_option_template_owned(template_cache, &provider.id, final_options);
+    store_provider_option_template(template_cache, &provider.id, final_options);
     flush_result?;
 
     Ok(started)
@@ -381,12 +349,11 @@ pub(super) async fn flush_pending_options_after_start(
                 pending.set_mode(target_mode);
             }
 
-            let has_queued_model = pending
+            if !pending
                 .config_options
                 .iter()
-                .any(|(id, _)| id.eq_ignore_ascii_case("model"));
-
-            if !has_queued_model {
+                .any(|(id, _)| id.eq_ignore_ascii_case("model"))
+            {
                 let resolved_target =
                     resolve_startup_model_target_with_source(provider, pre_start, &live_options);
 
@@ -421,15 +388,8 @@ pub(super) async fn flush_pending_options_after_start(
 
         if let Some(mode_id) = pending.mode.take() {
             let live_options = active.config_options();
-
-            let already_matches = live_options.iter().any(|opt| {
-                (opt.id.eq_ignore_ascii_case("mode")
-                    || opt
-                        .category
-                        .as_deref()
-                        .is_some_and(|cat| cat.eq_ignore_ascii_case("mode")))
-                    && opt.current_value == mode_id
-            });
+            let already_matches = find_config_option(&live_options, "mode")
+                .is_some_and(|o| o.current_value == mode_id);
 
             if !already_matches && let Err(err) = active.set_mode(mode_id.clone()).await {
                 warn!(
@@ -456,13 +416,10 @@ pub(super) async fn flush_pending_options_after_start(
         for (config_id, value) in ordered_configs {
             let live_options = active.config_options();
 
-            let matched = live_options.iter().find(|opt| {
-                opt.id.eq_ignore_ascii_case(&config_id)
-                    || opt
-                        .category
-                        .as_deref()
-                        .is_some_and(|cat| cat.eq_ignore_ascii_case(&config_id))
-                    || (is_thought_level_option_id(&config_id) && opt.is_thought_level())
+            let matched = find_config_option(&live_options, &config_id).or_else(|| {
+                is_thought_level_option_id(&config_id)
+                    .then(|| live_options.iter().find(|opt| opt.is_thought_level()))
+                    .flatten()
             });
             let is_thought_opt = is_thought_level_option_id(&config_id)
                 || matched.is_some_and(ChatConfigOption::is_thought_level);
@@ -472,9 +429,8 @@ pub(super) async fn flush_pending_options_after_start(
             }
 
             // Claude Code's `initialize` response does not report the CLI's real `effortLevel`
-            // (it synthesizes a `"high"` placeholder until `system/init` arrives), so an explicit
-            // startup thought-level selection must still be dispatched even when it equals the
-            // placeholder value.
+            // (it synthesizes a `"high"` placeholder until `system/init` arrives), so a direct
+            // startup thought-level selection must still be dispatched even on placeholder match.
             let force_thought_sync = is_thought_opt
                 && is_startup_reconcile_pass
                 && provider.ty() == ProviderType::Claude;
@@ -498,7 +454,6 @@ pub(super) async fn flush_pending_options_after_start(
 
             let record_manual = !is_auto_model;
             let sync_thought = is_model_opt && !is_auto_model && !had_explicit_thought;
-
             let live_current = matched.map(|opt| opt.current_value.as_str());
 
             debug!(
@@ -589,17 +544,8 @@ pub(super) async fn apply_configured_default_thought_level(
 ) {
     let settings = provider.models.as_ref();
     let live_options = active.config_options();
-
-    let active_model = live_options
-        .iter()
-        .find(|opt| {
-            opt.id.eq_ignore_ascii_case("model")
-                || opt
-                    .category
-                    .as_deref()
-                    .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
-        })
-        .map(|opt| opt.current_value.as_str());
+    let active_model =
+        find_config_option(&live_options, "model").map(|opt| opt.current_value.as_str());
     let spec = settings.and_then(|s| active_model.and_then(|slug| s.thought_level_spec(slug)));
 
     if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
@@ -675,18 +621,4 @@ pub(super) async fn apply_configured_default_thought_level(
             "failed to apply configured default thought level"
         );
     }
-}
-
-pub(super) fn find_config_option_value(options: &[ChatConfigOption], key: &str) -> Option<String> {
-    options
-        .iter()
-        .find(|opt| {
-            opt.id.eq_ignore_ascii_case(key)
-                || opt
-                    .category
-                    .as_deref()
-                    .is_some_and(|cat| cat.eq_ignore_ascii_case(key))
-        })
-        .map(|opt| opt.current_value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }

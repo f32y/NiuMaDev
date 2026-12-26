@@ -5,11 +5,11 @@
 //! with the desktop shell without duplicating redraws for desktop-originated writes.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 
 use gpui::Context;
 use nmd_base::id::{ChatId, ProviderId};
 use nmd_chat::host_events::HostEvent;
-use nmd_chat_ui::release_chat_html_previews;
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
@@ -18,7 +18,71 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::models::{ChatSummary, partition_pinned_first};
 use super::right_panel::{AuxTabId, SideChatEntry};
-use super::{AppState, StateChange};
+use super::{AppState, ChatTeardown, StateChange};
+
+fn merge_main_chat(existing: &mut ChatSummary, incoming: ChatSummary) -> bool {
+    let same = existing.persisted
+        && (
+            &existing.workspace_id,
+            &existing.provider_id,
+            existing.provider_type,
+        ) == (
+            &incoming.workspace_id,
+            &incoming.provider_id,
+            incoming.provider_type,
+        )
+        && (
+            &existing.cwd,
+            &existing.auto_title,
+            &existing.title,
+            existing.has_custom_title,
+        ) == (
+            &incoming.cwd,
+            &incoming.auto_title,
+            &incoming.title,
+            incoming.has_custom_title,
+        )
+        && (existing.hibernated, existing.pinned, &existing.bot_id)
+            == (incoming.hibernated, incoming.pinned, &incoming.bot_id)
+        && (
+            &existing.last_mode_id,
+            &existing.last_model_id,
+            &existing.last_thought_level,
+        ) == (
+            &incoming.last_mode_id,
+            &incoming.last_model_id,
+            &incoming.last_thought_level,
+        );
+
+    if same {
+        return false;
+    }
+
+    existing.workspace_id = incoming.workspace_id;
+    existing.provider_id = incoming.provider_id;
+    existing.provider_type = incoming.provider_type;
+    existing.cwd = incoming.cwd;
+    existing.auto_title = incoming.auto_title;
+    existing.title = incoming.title;
+    existing.has_custom_title = incoming.has_custom_title;
+    existing.hibernated = incoming.hibernated;
+    existing.pinned = incoming.pinned;
+    existing.last_mode_id = incoming.last_mode_id;
+    existing.last_model_id = incoming.last_model_id;
+    existing.last_thought_level = incoming.last_thought_level;
+    existing.updated_at_ms = existing.updated_at_ms.max(incoming.updated_at_ms);
+
+    existing.last_activity_at_ms =
+        match (existing.last_activity_at_ms, incoming.last_activity_at_ms) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+
+    existing.bot_id = incoming.bot_id;
+    existing.persisted = true;
+
+    true
+}
 
 impl AppState {
     pub(super) fn start_host_event_watcher(&mut self, cx: &mut Context<Self>) {
@@ -26,33 +90,23 @@ impl AppState {
             return;
         };
 
-        self.host_events_watch_task = Some(cx.spawn(async move |this, cx| {
+        self.pending.host_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        let alive = this
-                            .update(cx, |store, cx| {
-                                store.handle_host_event(event, cx);
-                            })
-                            .is_ok();
+                let alive = match rx.recv().await {
+                    Ok(event) => this
+                        .update(cx, |s, cx| s.handle_host_event(event, cx))
+                        .is_ok(),
+                    Err(RecvError::Lagged(_)) => this
+                        .update(cx, |s, cx| {
+                            s.reload_workspaces_from_runtime(cx);
+                            s.reload_providers_from_runtime(cx);
+                        })
+                        .is_ok(),
+                    Err(RecvError::Closed) => false,
+                };
 
-                        if !alive {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        let alive = this
-                            .update(cx, |store, cx| {
-                                store.reload_workspaces_from_runtime(cx);
-                                store.reload_providers_from_runtime(cx);
-                            })
-                            .is_ok();
-
-                        if !alive {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Closed) => break,
+                if !alive {
+                    break;
                 }
             }
         }));
@@ -64,70 +118,49 @@ impl AppState {
             HostEvent::ProvidersChanged => self.reload_providers_from_runtime(cx),
             HostEvent::ProviderStatus(snapshot) => self.apply_provider_status(*snapshot, cx),
             HostEvent::ChatSummaryChanged { chat_id } => {
-                self.reload_chat_record_from_runtime(chat_id, cx);
+                let fut = self.runtime.load_chat_record(chat_id.clone(), cx);
+                Self::spawn_reconcile(fut, cx, move |s, rec, cx| {
+                    s.reconcile_chat_record(&chat_id, rec, cx);
+                });
             }
-            HostEvent::ChatDeleted { chat_id } => {
-                self.reconcile_chat_deleted(&chat_id, cx);
-            }
+            HostEvent::ChatDeleted { chat_id } => self.reconcile_chat_deleted(&chat_id, cx),
             HostEvent::ProviderQuotas(_)
             | HostEvent::TurnSettled { .. }
             | HostEvent::Attention(_) => {}
         }
     }
 
+    fn spawn_reconcile<T, E>(
+        fut: impl Future<Output = Result<T, E>> + 'static,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if let Ok(value) = fut.await {
+                let _ = this.update(cx, |store, cx| apply(store, value, cx));
+            }
+        })
+        .detach();
+    }
+
     fn reload_workspaces_from_runtime(&mut self, cx: &mut Context<Self>) {
         let fut = self.runtime.load_workspaces_snapshot(cx);
 
-        cx.spawn(async move |this, cx| {
-            let Ok(snapshot) = fut.await else {
-                return;
-            };
-
-            let _ = this.update(cx, |store, cx| {
-                store.reconcile_workspaces_snapshot(
-                    snapshot.workspaces,
-                    snapshot.bot_home_workspaces,
-                    snapshot.removed_workspaces,
-                    cx,
-                );
-            });
-        })
-        .detach();
+        Self::spawn_reconcile(fut, cx, |s, snap, cx| {
+            s.reconcile_workspaces_snapshot(
+                snap.workspaces,
+                snap.bot_home_workspaces,
+                snap.removed_workspaces,
+                cx,
+            );
+        });
     }
 
     fn reload_providers_from_runtime(&mut self, cx: &mut Context<Self>) {
         let fut = self.runtime.load_providers_snapshot(cx);
-
-        cx.spawn(async move |this, cx| {
-            let Ok(snapshot) = fut.await else {
-                return;
-            };
-
-            let _ = this.update(cx, |store, cx| {
-                store.reconcile_providers_snapshot(
-                    snapshot.providers,
-                    snapshot.global_env,
-                    snapshot.model_caches,
-                    cx,
-                );
-            });
-        })
-        .detach();
-    }
-
-    fn reload_chat_record_from_runtime(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
-        let fut = self.runtime.load_chat_record(chat_id.clone(), cx);
-
-        cx.spawn(async move |this, cx| {
-            let Ok(record) = fut.await else {
-                return;
-            };
-
-            let _ = this.update(cx, |store, cx| {
-                store.reconcile_chat_record(&chat_id, record, cx);
-            });
-        })
-        .detach();
+        Self::spawn_reconcile(fut, cx, |s, snap, cx| {
+            s.reconcile_providers_snapshot(snap.providers, snap.global_env, snap.model_caches, cx);
+        });
     }
 
     fn reconcile_workspaces_snapshot(
@@ -151,11 +184,10 @@ impl AppState {
         self.bot_home_workspaces = bot_home_workspaces;
         self.removed_workspaces = removed_workspaces;
 
-        if let Some(active_id) = self.active_workspace_id.clone()
-            && !self.workspaces.iter().any(|ws| ws.id == active_id)
-            && !self.bot_home_workspaces.iter().any(|ws| ws.id == active_id)
+        if let Some(active_id) = self.sel.workspace_id.as_ref()
+            && self.workspace_by_id(active_id).is_none()
         {
-            self.active_workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
+            self.sel.workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
         }
 
         let mut change = StateChange::EMPTY;
@@ -163,13 +195,12 @@ impl AppState {
         if workspaces_changed || removed_changed {
             change = change.union(StateChange::SETTINGS).union(StateChange::FEED);
         }
+
         if bot_homes_changed {
             change = change.union(StateChange::BOTS);
         }
 
-        if !change.is_empty() {
-            self.notify_changed(change, cx);
-        }
+        self.notify_if(!change.is_empty(), change, cx);
     }
 
     fn reconcile_providers_snapshot(
@@ -179,24 +210,20 @@ impl AppState {
         model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
         cx: &mut Context<Self>,
     ) {
-        let providers_changed = self.providers != providers;
-        let env_changed = self.global_env != global_env;
-        let caches_changed = self.provider_model_caches != model_caches;
+        let providers_changed = self.cfg.providers != providers;
+        let env_changed = self.cfg.global_env != global_env;
+        let caches_changed = self.cfg.model_caches != model_caches;
 
         if !providers_changed && !env_changed && !caches_changed {
             return;
         }
 
-        self.providers = providers;
-        self.global_env = global_env;
-        self.provider_model_caches = model_caches;
+        self.cfg.providers = providers;
+        self.cfg.global_env = global_env;
+        self.cfg.model_caches = model_caches;
 
         if providers_changed || caches_changed {
-            self.providers_revision = self.providers_revision.wrapping_add(1);
-            self.ensure_valid_default_provider();
-            self.quota_store.update(cx, |store, cx| {
-                store.on_providers_changed(None, true, cx);
-            });
+            self.bump_providers_and_sync_quota(None, cx);
         }
 
         self.notify_changed(StateChange::SETTINGS, cx);
@@ -208,93 +235,53 @@ impl AppState {
         record: Option<ChatRecord>,
         cx: &mut Context<Self>,
     ) {
-        let Some(record) = record else {
+        let Some(record) = record.filter(|rec| rec.lifecycle == ChatLifecycle::Open) else {
             self.reconcile_chat_deleted(chat_id, cx);
             return;
         };
-
-        if record.lifecycle != ChatLifecycle::Open {
-            self.reconcile_chat_deleted(chat_id, cx);
-            return;
-        }
 
         match record.chat_type {
             ChatType::Main => {
                 let incoming = ChatSummary::from(record);
 
-                if let Some(existing) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id)
-                {
-                    let unchanged = existing.workspace_id == incoming.workspace_id
-                        && existing.provider_id == incoming.provider_id
-                        && existing.provider_type == incoming.provider_type
-                        && existing.cwd == incoming.cwd
-                        && existing.auto_title == incoming.auto_title
-                        && existing.title == incoming.title
-                        && existing.has_custom_title == incoming.has_custom_title
-                        && existing.hibernated == incoming.hibernated
-                        && existing.pinned == incoming.pinned
-                        && existing.last_mode_id == incoming.last_mode_id
-                        && existing.last_model_id == incoming.last_model_id
-                        && existing.last_thought_level == incoming.last_thought_level
-                        && existing.bot_id == incoming.bot_id
-                        && existing.persisted;
-
-                    if unchanged {
-                        return;
-                    }
-
-                    existing.workspace_id = incoming.workspace_id;
-                    existing.provider_id = incoming.provider_id;
-                    existing.provider_type = incoming.provider_type;
-                    existing.cwd = incoming.cwd;
-                    existing.auto_title = incoming.auto_title;
-                    existing.title = incoming.title;
-                    existing.has_custom_title = incoming.has_custom_title;
-                    existing.hibernated = incoming.hibernated;
-                    existing.pinned = incoming.pinned;
-                    existing.last_mode_id = incoming.last_mode_id;
-                    existing.last_model_id = incoming.last_model_id;
-                    existing.last_thought_level = incoming.last_thought_level;
-                    existing.updated_at_ms = existing.updated_at_ms.max(incoming.updated_at_ms);
-
-                    existing.last_activity_at_ms =
-                        match (existing.last_activity_at_ms, incoming.last_activity_at_ms) {
-                            (Some(a), Some(b)) => Some(a.max(b)),
-                            (Some(a), None) | (None, Some(a)) => Some(a),
-                            (None, None) => None,
-                        };
-
-                    existing.bot_id = incoming.bot_id;
-                    existing.persisted = true;
-
-                    self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
+                let changed = if let Some(existing) = self.chat_mut(chat_id) {
+                    merge_main_chat(existing, incoming)
                 } else {
                     self.chats.push(incoming);
-                    self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
-                }
+                    true
+                };
+
+                self.notify_if(
+                    changed,
+                    StateChange::CHATS_CATALOG.union(StateChange::FEED),
+                    cx,
+                );
             }
             ChatType::Side => {
                 let Some(parent_id) = record.parent_chat_id.clone() else {
                     return;
                 };
-                let Some(panel) = self.right_panels.get_mut(&parent_id) else {
+                let Some(panel) = self.rp.panels.get_mut(&parent_id) else {
                     return;
                 };
 
                 let entry = SideChatEntry::from_record(record, &parent_id);
 
-                if let Some(existing) = panel
-                    .side_chats
-                    .iter_mut()
-                    .find(|item| &item.chat_id == chat_id)
+                if let Some(existing) = panel.side_chats.iter_mut().find(|i| &i.chat_id == chat_id)
                 {
-                    let unchanged = existing.title == entry.title
-                        && existing.custom_title == entry.custom_title
-                        && existing.provider_id == entry.provider_id
-                        && existing.provider_type == entry.provider_type
-                        && existing.updated_at_ms == entry.updated_at_ms;
-
-                    if unchanged {
+                    if (
+                        &existing.title,
+                        &existing.custom_title,
+                        &existing.provider_id,
+                        existing.provider_type,
+                        existing.updated_at_ms,
+                    ) == (
+                        &entry.title,
+                        &entry.custom_title,
+                        &entry.provider_id,
+                        entry.provider_type,
+                        entry.updated_at_ms,
+                    ) {
                         return;
                     }
 
@@ -315,44 +302,31 @@ impl AppState {
     fn reconcile_chat_deleted(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let mut main_removed = false;
 
-        if let Some(idx) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {
-            self.chats.remove(idx);
-            self.nav_history.remove_chat(chat_id);
-            self.background_views.remove(chat_id);
-            self.drafts.remove(chat_id);
-            self.right_panels.remove(chat_id);
-            self.external_sync_statuses.remove(chat_id);
-            release_chat_html_previews(chat_id, cx);
+        if let Some(idx) = self.chats.iter().position(|c| &c.chat_id == chat_id) {
+            let workspace_id = self.chats.remove(idx).workspace_id;
+            self.teardown_chat_shell_state(chat_id, ChatTeardown::Delete, cx);
+            self.sync_workspace_tab_order_for(&workspace_id);
 
-            if self.active_chat_id.as_ref() == Some(chat_id) {
-                let replacement = self
-                    .active_workspace_id
+            if self.sel.chat_id.as_ref() == Some(chat_id) {
+                self.sel.chat_id = self
+                    .sel
+                    .workspace_id
                     .as_ref()
-                    .and_then(|ws_id| {
-                        self.chats
-                            .iter()
-                            .find(|chat| &chat.workspace_id == ws_id)
-                            .map(|chat| chat.chat_id.clone())
-                    })
-                    .or_else(|| self.chats.first().map(|chat| chat.chat_id.clone()));
-                self.active_chat_id = replacement;
+                    .and_then(|ws_id| self.chats.iter().find(|c| &c.workspace_id == ws_id))
+                    .or_else(|| self.chats.first())
+                    .map(|c| c.chat_id.clone());
             }
 
             main_removed = true;
         }
 
-        let mut side_removed = false;
         let side_tab = AuxTabId::SideChat(chat_id.clone());
 
-        for panel in self.right_panels.values_mut() {
+        let side_removed = self.rp.panels.values_mut().fold(false, |changed, panel| {
             let before = panel.side_chats.len();
-            panel.side_chats.retain(|entry| &entry.chat_id != chat_id);
-            let tab_removed = panel.remove_open_tab(&side_tab);
-
-            if panel.side_chats.len() != before || tab_removed {
-                side_removed = true;
-            }
-        }
+            panel.side_chats.retain(|e| &e.chat_id != chat_id);
+            changed | panel.remove_open_tab(&side_tab) | (panel.side_chats.len() != before)
+        });
 
         if main_removed {
             self.notify_changed(

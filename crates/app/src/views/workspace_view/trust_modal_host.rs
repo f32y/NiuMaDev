@@ -10,7 +10,6 @@ use nmd_chat_ui::{
     ChatView, TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{BlobRef, FileReference};
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode};
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
@@ -18,6 +17,7 @@ use nmd_ui::{AnimatedPresence, OverlayMotion};
 
 use super::super::ShellOverlayState;
 use super::super::settings_helpers::OverlayToastExt;
+use super::prompt_pipeline::PromptPayload;
 
 /// Pending workspace script trust confirmation paired with the deferred prompt submission.
 #[derive(Clone)]
@@ -26,10 +26,7 @@ pub(super) struct PendingTrustApproval {
     pub chat_id: ChatId,
     pub workspace_id: WorkspaceId,
     pub provider: ProviderConfig,
-    pub text: String,
-    pub attachments: Vec<BlobRef>,
-    pub references: Vec<FileReference>,
-    pub steer: bool,
+    pub payload: PromptPayload,
     pub optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
     pub bundle_hash: String,
     pub previously_approved: bool,
@@ -98,11 +95,7 @@ impl Render for WorkspaceTrustModalHost {
             return Empty.into_any_element();
         };
 
-        let entity_select = cx.entity().clone();
-        let entity_copy = cx.entity().clone();
-        let entity_approve = cx.entity().clone();
-        let entity_without = cx.entity().clone();
-        let entity_cancel = cx.entity().clone();
+        let entity = cx.entity();
 
         render_workspace_trust_modal(
             WorkspaceTrustModalData {
@@ -115,33 +108,41 @@ impl Render for WorkspaceTrustModalHost {
             self.selected_file_index,
             open,
             TrustModalHandlers {
-                on_select_file: Rc::new(move |idx, _window, cx| {
-                    entity_select.update(cx, |this, cx| {
-                        this.selected_file_index = idx;
-                        cx.notify();
-                    });
-                }),
-                on_copy_file: Rc::new(move |content, _window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(content));
-                    entity_copy.update(cx, |this, cx| {
-                        let msg = tr!(cx, "prompt.trust_copied_toast");
-                        this.overlays.toast_ok(msg, None, cx);
-                    });
-                }),
-                on_approve: Rc::new(move |mode, _window, cx| {
-                    entity_approve.update(cx, |this, cx| {
-                        this.resolve(Some(mode), true, cx);
-                    });
-                }),
-                on_continue_without: Rc::new(move |_window, cx| {
-                    entity_without.update(cx, |this, cx| {
-                        this.resolve(None, true, cx);
-                    });
-                }),
-                on_cancel: Rc::new(move |_window, cx| {
-                    entity_cancel.update(cx, |this, cx| {
-                        this.resolve(None, false, cx);
-                    });
+                on_select_file: {
+                    let entity = entity.clone();
+
+                    Rc::new(move |idx, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.selected_file_index = idx;
+                            cx.notify();
+                        });
+                    })
+                },
+                on_copy_file: {
+                    let entity = entity.clone();
+
+                    Rc::new(move |content, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(content));
+                        entity.update(cx, |this, cx| {
+                            let msg = tr!(cx, "prompt.trust_copied_toast");
+                            this.overlays.toast_ok(msg, None, cx);
+                        });
+                    })
+                },
+                on_approve: {
+                    let entity = entity.clone();
+                    Rc::new(move |mode, _, cx| {
+                        entity.update(cx, |this, cx| this.resolve(Some(mode), true, cx));
+                    })
+                },
+                on_continue_without: {
+                    let entity = entity.clone();
+                    Rc::new(move |_, cx| {
+                        entity.update(cx, |this, cx| this.resolve(None, true, cx));
+                    })
+                },
+                on_cancel: Rc::new(move |_, cx| {
+                    entity.update(cx, |this, cx| this.resolve(None, false, cx));
                 }),
             },
             cx,

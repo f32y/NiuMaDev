@@ -1,7 +1,6 @@
 //! Isolated GPUI store for subscription provider quota snapshots and polling watchers.
 
 use std::collections::{BTreeMap, HashSet};
-use std::time::Duration;
 
 use gpui::{Context, Task, WeakEntity};
 use nmd_base::id::ProviderId;
@@ -10,7 +9,7 @@ use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDispl
 use nmd_storage::provider::ProviderConfig;
 
 use super::super::AppState;
-use super::{VisibilityNotifier, spawn_periodic_refresh, spawn_watch_loop};
+use super::{WatchSnapshotStore, spawn_periodic_poll};
 use crate::app_runtime::AppRuntime;
 
 /// Standalone GPUI entity tracking provider subscription quota snapshots and display mode.
@@ -19,15 +18,12 @@ use crate::app_runtime::AppRuntime;
 /// isolated to `SidebarQuotaButton` and `UsageSettingsPanel`.
 pub struct QuotaStore {
     runtime: AppRuntime,
-    quotas: BTreeMap<ProviderId, ProviderQuotaSnapshot>,
+    pub(super) core: WatchSnapshotStore<BTreeMap<ProviderId, ProviderQuotaSnapshot>>,
     display_mode: QuotaDisplayMode,
-    revision: u64,
     providers_revision: u64,
     in_flight_all: bool,
     in_flight_providers: HashSet<ProviderId>,
-    notifier: VisibilityNotifier,
     window_active: bool,
-    watch_task: Option<Task<()>>,
     periodic_task: Option<Task<()>>,
 }
 
@@ -35,29 +31,18 @@ impl QuotaStore {
     pub fn new(runtime: AppRuntime, display_mode: QuotaDisplayMode) -> Self {
         Self {
             runtime,
-            quotas: BTreeMap::new(),
+            core: WatchSnapshotStore::new(BTreeMap::new()),
             display_mode,
-            revision: 0,
             providers_revision: 0,
             in_flight_all: false,
             in_flight_providers: HashSet::new(),
-            notifier: VisibilityNotifier::new(),
             window_active: true,
-            watch_task: None,
             periodic_task: None,
         }
     }
 
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
     pub fn providers_revision(&self) -> u64 {
         self.providers_revision
-    }
-
-    pub fn quotas(&self) -> &BTreeMap<ProviderId, ProviderQuotaSnapshot> {
-        &self.quotas
     }
 
     pub fn display_mode(&self) -> QuotaDisplayMode {
@@ -65,41 +50,28 @@ impl QuotaStore {
     }
 
     pub fn is_refreshing_all(&self, providers: &[ProviderConfig]) -> bool {
+        let quotas = &self.core.slot.value;
+
         providers.iter().any(|provider| {
             provider.enabled
                 && is_subscription_quota_provider(provider)
-                && self
-                    .quotas
+                && quotas
                     .get(&provider.id)
                     .is_some_and(|snap| snap.status == ProviderQuotaStatus::Fetching)
         })
-    }
-
-    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.notifier.set_visible(visible, cx);
     }
 
     pub fn set_window_active(&mut self, active: bool) {
         self.window_active = active;
     }
 
-    fn emit_change(&mut self, cx: &mut Context<Self>) {
-        self.notifier.notify(cx);
-    }
-
-    pub fn apply_quotas_silent(&mut self, quotas: Vec<ProviderQuotaSnapshot>) -> bool {
-        let next: BTreeMap<ProviderId, ProviderQuotaSnapshot> = quotas
+    fn quotas_map(
+        quotas: Vec<ProviderQuotaSnapshot>,
+    ) -> BTreeMap<ProviderId, ProviderQuotaSnapshot> {
+        quotas
             .into_iter()
             .map(|snap| (snap.provider_id.clone(), snap))
-            .collect();
-
-        if self.quotas == next {
-            return false;
-        }
-
-        self.quotas = next;
-
-        true
+            .collect()
     }
 
     pub fn apply_quotas(
@@ -107,13 +79,7 @@ impl QuotaStore {
         quotas: Vec<ProviderQuotaSnapshot>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.apply_quotas_silent(quotas) {
-            return false;
-        }
-
-        self.revision = self.revision.wrapping_add(1);
-        self.emit_change(cx);
-        true
+        self.core.apply(Self::quotas_map(quotas), cx)
     }
 
     pub fn set_display_mode(&mut self, mode: QuotaDisplayMode, cx: &mut Context<Self>) -> bool {
@@ -122,8 +88,7 @@ impl QuotaStore {
         }
 
         self.display_mode = mode;
-        self.revision = self.revision.wrapping_add(1);
-        self.emit_change(cx);
+        self.core.bump_and_notify(cx);
 
         true
     }
@@ -135,23 +100,19 @@ impl QuotaStore {
         bump_providers_revision: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut removed = false;
-
-        if let Some(provider_id) = clear_provider {
-            removed |= self.quotas.remove(provider_id).is_some();
+        let removed = clear_provider.is_some_and(|provider_id| {
             self.in_flight_providers.remove(provider_id);
-        }
-
-        if removed {
-            self.revision = self.revision.wrapping_add(1);
-        }
+            self.core.slot.value.remove(provider_id).is_some()
+        });
 
         if bump_providers_revision {
             self.providers_revision = self.providers_revision.wrapping_add(1);
         }
 
-        if removed || bump_providers_revision {
-            self.emit_change(cx);
+        if removed {
+            self.core.bump_and_notify(cx);
+        } else if bump_providers_revision {
+            self.core.notifier.notify(cx);
         }
     }
 
@@ -167,21 +128,17 @@ impl QuotaStore {
                 .iter()
                 .find(|entry| &entry.id == pid)
                 .is_some_and(|p| !p.enabled || !is_subscription_quota_provider(p))
+                || !self.in_flight_providers.insert(pid.clone())
             {
-                return;
-            }
-            if !self.in_flight_providers.insert(pid.clone()) {
                 return;
             }
         } else {
-            if !providers.is_empty()
+            if (!providers.is_empty()
                 && !providers
                     .iter()
-                    .any(|p| p.enabled && is_subscription_quota_provider(p))
+                    .any(|p| p.enabled && is_subscription_quota_provider(p)))
+                || self.in_flight_all
             {
-                return;
-            }
-            if self.in_flight_all {
                 return;
             }
 
@@ -212,43 +169,33 @@ impl QuotaStore {
     pub fn start_watchers(&mut self, app_state: WeakEntity<AppState>, cx: &mut Context<Self>) {
         let initial = self.runtime.get_provider_quotas();
 
-        if !initial.is_empty() && self.apply_quotas_silent(initial) {
-            self.revision = self.revision.wrapping_add(1);
-            self.emit_change(cx);
+        if !initial.is_empty() {
+            self.apply_quotas(initial, cx);
         }
 
         let rx = self.runtime.subscribe_provider_quotas();
-        self.watch_task = Some(spawn_watch_loop(rx, cx, |store, next, cx| {
+        self.core.subscribe(rx, cx, |store, next, cx| {
             store.apply_quotas(next, cx);
-        }));
+        });
 
-        if self.runtime.data_dir().is_none() {
-            return;
-        }
-
-        self.periodic_task = Some(spawn_periodic_refresh(
-            Duration::from_secs(2),
-            Duration::from_secs(15 * 60),
-            cx,
-            move |this, is_initial, cx| {
-                if !is_initial {
-                    let should_poll = this
-                        .read_with(cx, |store, _| {
-                            store.notifier.is_visible() && store.window_active
-                        })
-                        .unwrap_or(false);
-
-                    if !should_poll {
-                        return true;
-                    }
-                }
-
-                app_state
-                    .update(cx, |store, cx| {
-                        store.refresh_provider_quotas(None, false, cx);
+        self.periodic_task = spawn_periodic_poll(&self.runtime, cx, move |this, is_initial, cx| {
+            if !is_initial {
+                let should_poll = this
+                    .read_with(cx, |store, _| {
+                        store.core.notifier.is_visible() && store.window_active
                     })
-                    .is_ok()
-            },
-        ));
+                    .unwrap_or(false);
+
+                if !should_poll {
+                    return true;
+                }
+            }
+
+            app_state
+                .update(cx, |store, cx| {
+                    store.refresh_provider_quotas(None, false, cx);
+                })
+                .is_ok()
+        });
     }
 }

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::sync::Arc;
 
+use nmd_base::id::WorkspaceId;
 use nmd_chat::provider_ops::{
     apply_driver_dir_env, apply_resolved_env, resolve_effective_provider_env,
 };
@@ -17,7 +18,7 @@ use nmd_protocol::trust::{
     WorkspaceTrustPrepareResult,
 };
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::WorkspaceConfig;
+use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 
 use super::{AppRuntime, now_ms};
 
@@ -32,17 +33,13 @@ impl AppRuntime {
             && resolve_agent_trust_preset(provider.ty()).is_some()
     }
 
-    /// Evaluates repository script trust for `workspace`. Callers must run this off the UI thread
-    /// (for example inside `cx.background_spawn`) because script scanning performs filesystem I/O.
-    pub async fn prepare_workspace_trust(
+    async fn load_trust_context(
         &self,
-        workspace: &WorkspaceConfig,
+        workspace_id: &WorkspaceId,
         provider: &ProviderConfig,
-        global_auto_pre_trust: bool,
-    ) -> WorkspaceTrustPrepareResult {
+    ) -> (Option<RepoScriptTrustRecord>, WorkspaceTrustEnvOptions) {
         let _ = self.inner.db.flush().await;
-
-        let ws_id = workspace.id.clone();
+        let ws_id = workspace_id.clone();
 
         let stored_trust = self
             .inner
@@ -53,6 +50,18 @@ impl AppRuntime {
             .flatten();
 
         let env_opts = self.trust_env_options_for_provider(provider).await;
+        (stored_trust, env_opts)
+    }
+
+    /// Evaluates repository script trust for `workspace`. Callers must run this off the UI thread
+    /// (for example inside `cx.background_spawn`) because script scanning performs filesystem I/O.
+    pub async fn prepare_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider: &ProviderConfig,
+        global_auto_pre_trust: bool,
+    ) -> WorkspaceTrustPrepareResult {
+        let (stored_trust, env_opts) = self.load_trust_context(&workspace.id, provider).await;
 
         prepare_workspace_pre_trust(
             workspace,
@@ -74,20 +83,7 @@ impl AppRuntime {
         files: Vec<RepoScriptFileDigest>,
         mode: RepoScriptApprovalMode,
     ) -> WorkspaceTrustApproveResult {
-        let _ = self.inner.db.flush().await;
-
-        let ws_id = workspace.id.clone();
-
-        let existing = self
-            .inner
-            .db
-            .read(move |db| db.get_repo_script_trust(&ws_id, WORKSPACE_PRETRUST_TARGET_KEY))
-            .await
-            .ok()
-            .flatten();
-
-        let env_opts = self.trust_env_options_for_provider(provider).await;
-        let timestamp_ms = now_ms();
+        let (existing, env_opts) = self.load_trust_context(&workspace.id, provider).await;
         let mut to_persist = None;
 
         let result = approve_workspace_scripts_and_pre_trust(
@@ -98,10 +94,8 @@ impl AppRuntime {
             bundle_hash,
             files,
             mode,
-            timestamp_ms,
-            |record| {
-                to_persist = Some(record.clone());
-            },
+            now_ms(),
+            |record| to_persist = Some(record.clone()),
             &env_opts,
         );
 
@@ -116,7 +110,7 @@ impl AppRuntime {
         result
     }
 
-    pub(super) async fn trust_env_options_for_provider(
+    async fn trust_env_options_for_provider(
         &self,
         provider: &ProviderConfig,
     ) -> WorkspaceTrustEnvOptions {
@@ -150,8 +144,8 @@ impl AppRuntime {
             })
             .await
             .unwrap_or_default();
-        apply_resolved_env(&mut env_map, &effective);
 
+        apply_resolved_env(&mut env_map, &effective);
         apply_driver_dir_env(&mut env_map, &provider.options);
 
         WorkspaceTrustEnvOptions {

@@ -7,45 +7,42 @@ use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderStatusSnapshot;
 
 use super::super::ProviderModelNotice;
-use super::VisibilityNotifier;
+use super::{SnapshotSlot, VisibilityNotifier};
+
+fn normalize_notice(notice: Option<ProviderModelNotice>) -> Option<ProviderModelNotice> {
+    let trim = |msg: String| {
+        let trimmed = msg.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+
+    notice.and_then(|entry| match entry {
+        ProviderModelNotice::FallbackWarning(msg) => {
+            trim(msg).map(ProviderModelNotice::FallbackWarning)
+        }
+        ProviderModelNotice::FetchError(msg) => trim(msg).map(ProviderModelNotice::FetchError),
+    })
+}
 
 /// Standalone GPUI entity holding volatile provider health and model-discovery status.
 ///
 /// Observing `ProviderHealthStore` isolates CLI probes, model discovery spinners, and
 /// warning banners from `AppState` and unrelated shell views.
+#[derive(Default)]
 pub struct ProviderHealthStore {
-    statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
+    statuses: SnapshotSlot<BTreeMap<ProviderId, ProviderStatusSnapshot>>,
     last_checked_ms: Option<u64>,
-    status_revision: u64,
-    model_notices: BTreeMap<ProviderId, ProviderModelNotice>,
-    notices_revision: u64,
-    refreshing_models: HashSet<ProviderId>,
-    refreshing_revision: u64,
+    model_notices: SnapshotSlot<BTreeMap<ProviderId, ProviderModelNotice>>,
+    refreshing_models: SnapshotSlot<HashSet<ProviderId>>,
     notifier: VisibilityNotifier,
-}
-
-impl Default for ProviderHealthStore {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl ProviderHealthStore {
     pub fn new() -> Self {
-        Self {
-            statuses: BTreeMap::new(),
-            last_checked_ms: None,
-            status_revision: 0,
-            model_notices: BTreeMap::new(),
-            notices_revision: 0,
-            refreshing_models: HashSet::new(),
-            refreshing_revision: 0,
-            notifier: VisibilityNotifier::new(),
-        }
+        Self::default()
     }
 
     pub fn status(&self, provider_id: &ProviderId) -> Option<&ProviderStatusSnapshot> {
-        self.statuses.get(provider_id)
+        self.statuses.value.get(provider_id)
     }
 
     pub fn last_checked_ms(&self) -> Option<u64> {
@@ -53,31 +50,34 @@ impl ProviderHealthStore {
     }
 
     pub fn status_revision(&self) -> u64 {
-        self.status_revision
+        self.statuses.revision
     }
 
     pub fn model_notice(&self, provider_id: &ProviderId) -> Option<&ProviderModelNotice> {
-        self.model_notices.get(provider_id)
+        self.model_notices.value.get(provider_id)
     }
 
     pub fn notices_revision(&self) -> u64 {
-        self.notices_revision
+        self.model_notices.revision
     }
 
     pub fn is_models_refreshing(&self, provider_id: &ProviderId) -> bool {
-        self.refreshing_models.contains(provider_id)
+        self.refreshing_models.value.contains(provider_id)
     }
 
     pub fn refreshing_revision(&self) -> u64 {
-        self.refreshing_revision
+        self.refreshing_models.revision
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.notifier.set_visible(visible, cx);
     }
 
-    fn emit_change(&mut self, cx: &mut Context<Self>) {
-        self.notifier.notify(cx);
+    fn notify_if(&mut self, changed: bool, cx: &mut Context<Self>) -> bool {
+        if changed {
+            self.notifier.notify(cx);
+        }
+        changed
     }
 
     fn apply_status_inner(&mut self, snapshot: ProviderStatusSnapshot) -> bool {
@@ -86,10 +86,12 @@ impl ProviderHealthStore {
         }));
         let checked_changed = self.last_checked_ms != next_checked;
         self.last_checked_ms = next_checked;
-        let status_changed = self.statuses.get(&snapshot.provider_id) != Some(&snapshot);
+        let status_changed = self.statuses.value.get(&snapshot.provider_id) != Some(&snapshot);
 
         if status_changed {
-            self.statuses.insert(snapshot.provider_id.clone(), snapshot);
+            self.statuses
+                .value
+                .insert(snapshot.provider_id.clone(), snapshot);
         }
 
         status_changed || checked_changed
@@ -100,13 +102,13 @@ impl ProviderHealthStore {
         snapshot: ProviderStatusSnapshot,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.apply_status_inner(snapshot) {
-            return false;
+        let changed = self.apply_status_inner(snapshot);
+
+        if changed {
+            self.statuses.bump();
         }
 
-        self.status_revision = self.status_revision.wrapping_add(1);
-        self.emit_change(cx);
-        true
+        self.notify_if(changed, cx)
     }
 
     pub fn apply_statuses(
@@ -120,14 +122,11 @@ impl ProviderHealthStore {
             changed |= self.apply_status_inner(snapshot);
         }
 
-        if !changed {
-            return false;
+        if changed {
+            self.statuses.bump();
         }
 
-        self.status_revision = self.status_revision.wrapping_add(1);
-        self.emit_change(cx);
-
-        true
+        self.notify_if(changed, cx)
     }
 
     pub fn set_models_refreshing(
@@ -136,50 +135,32 @@ impl ProviderHealthStore {
         refreshing: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let changed = if refreshing {
-            self.refreshing_models.insert(provider_id)
-        } else {
-            self.refreshing_models.remove(&provider_id)
-        };
+        let changed = self.refreshing_models.mutate(|set| {
+            if refreshing {
+                set.insert(provider_id)
+            } else {
+                set.remove(&provider_id)
+            }
+        });
 
-        if !changed {
-            return false;
-        }
-
-        self.refreshing_revision = self.refreshing_revision.wrapping_add(1);
-        self.emit_change(cx);
-
-        true
+        self.notify_if(changed, cx)
     }
 
-    fn apply_notice_inner(
+    fn apply_notice_slot(
         &mut self,
         provider_id: &ProviderId,
         notice: Option<ProviderModelNotice>,
     ) -> bool {
-        let normalized = notice.and_then(|entry| match entry {
-            ProviderModelNotice::FallbackWarning(msg) => {
-                let trimmed = msg.trim();
-                (!trimmed.is_empty())
-                    .then(|| ProviderModelNotice::FallbackWarning(trimmed.to_string()))
-            }
-            ProviderModelNotice::FetchError(msg) => {
-                let trimmed = msg.trim();
-                (!trimmed.is_empty()).then(|| ProviderModelNotice::FetchError(trimmed.to_string()))
-            }
-        });
+        let normalized = normalize_notice(notice);
 
-        match normalized {
+        self.model_notices.mutate(|map| match normalized {
+            Some(next) if map.get(provider_id) == Some(&next) => false,
             Some(next) => {
-                if self.model_notices.get(provider_id) == Some(&next) {
-                    false
-                } else {
-                    self.model_notices.insert(provider_id.clone(), next);
-                    true
-                }
+                map.insert(provider_id.clone(), next);
+                true
             }
-            None => self.model_notices.remove(provider_id).is_some(),
-        }
+            None => map.remove(provider_id).is_some(),
+        })
     }
 
     pub fn set_model_notice(
@@ -188,13 +169,8 @@ impl ProviderHealthStore {
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.apply_notice_inner(&provider_id, notice) {
-            return false;
-        }
-
-        self.notices_revision = self.notices_revision.wrapping_add(1);
-        self.emit_change(cx);
-        true
+        let changed = self.apply_notice_slot(&provider_id, notice);
+        self.notify_if(changed, cx)
     }
 
     pub fn complete_models_refresh(
@@ -203,48 +179,24 @@ impl ProviderHealthStore {
         notice: Option<ProviderModelNotice>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let refreshing_changed = self.refreshing_models.remove(provider_id);
-        let notice_changed = self.apply_notice_inner(provider_id, notice);
-
-        if refreshing_changed {
-            self.refreshing_revision = self.refreshing_revision.wrapping_add(1);
-        }
-        if notice_changed {
-            self.notices_revision = self.notices_revision.wrapping_add(1);
-        }
-
-        if refreshing_changed || notice_changed {
-            self.emit_change(cx);
-            true
-        } else {
-            false
-        }
+        let refreshing_changed = self.refreshing_models.mutate(|set| set.remove(provider_id));
+        let notice_changed = self.apply_notice_slot(provider_id, notice);
+        self.notify_if(refreshing_changed || notice_changed, cx)
     }
 
     pub fn remove_provider(&mut self, provider_id: &ProviderId, cx: &mut Context<Self>) {
-        let status_removed = self.statuses.remove(provider_id).is_some();
-        let notice_removed = self.model_notices.remove(provider_id).is_some();
-        let refreshing_removed = self.refreshing_models.remove(provider_id);
-
-        if status_removed {
-            self.status_revision = self.status_revision.wrapping_add(1);
-        }
-        if notice_removed {
-            self.notices_revision = self.notices_revision.wrapping_add(1);
-        }
-        if refreshing_removed {
-            self.refreshing_revision = self.refreshing_revision.wrapping_add(1);
-        }
-
-        if status_removed || notice_removed || refreshing_removed {
-            self.emit_change(cx);
-        }
+        let status_removed = self.statuses.mutate(|m| m.remove(provider_id).is_some());
+        let notice_removed = self
+            .model_notices
+            .mutate(|m| m.remove(provider_id).is_some());
+        let refreshing_removed = self.refreshing_models.mutate(|s| s.remove(provider_id));
+        self.notify_if(status_removed || notice_removed || refreshing_removed, cx);
     }
 
     pub fn clear_notice(&mut self, provider_id: &ProviderId, cx: &mut Context<Self>) {
-        if self.model_notices.remove(provider_id).is_some() {
-            self.notices_revision = self.notices_revision.wrapping_add(1);
-            self.emit_change(cx);
-        }
+        let removed = self
+            .model_notices
+            .mutate(|m| m.remove(provider_id).is_some());
+        self.notify_if(removed, cx);
     }
 }

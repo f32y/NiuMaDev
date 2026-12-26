@@ -21,18 +21,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, Image, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, px,
 };
 use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId};
 use nmd_chat_core::ComposerDraftState;
 use nmd_chat_ui::{
-    AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ImageLightboxRequest,
-    ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, parse_client_command,
-    render_auth_required_card, render_completion_popup, render_plan_bar,
+    AuthRequiredCardHandlers, ClientSlashCommand, ImageLightboxRequest, ModelOptionsPicker,
+    ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle,
+    QueuedPromptsPanel, QueuedPromptsPanelEvent, parse_client_command, render_auth_required_card,
+    render_completion_popup, render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -50,13 +50,16 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
     RenderCounter, SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView,
-    TextInputEvent, Theme, tooltip_text,
+    TextInputEvent, Theme, h_between, h_flex, h_stack, tooltip_text, v_flex,
 };
 
-use self::attachments::image_format_from_media_type;
+use self::completion::CompletionState;
 use self::context_usage_popover::is_context_usage_visible;
-use self::layout::{composer_placeholder, partition_config_options};
+use self::layout::{
+    build_auth_required_card_model, composer_placeholder, partition_config_options,
+};
 use super::chat_draft::{ChatDraftController, insert_quote_into_input};
+use super::chat_stream::spawn_prompt_cards_panel;
 use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{AppState, ComposerPrefsSlice};
@@ -232,6 +235,15 @@ struct AttachmentPreview {
     label: SharedString,
 }
 
+impl AttachmentPreview {
+    fn placeholder() -> Self {
+        Self {
+            preview: None,
+            label: SharedString::from("image"),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct SavedComposerDraft {
     input: TextAreaSnapshot,
@@ -272,15 +284,7 @@ pub(crate) struct ComposerView {
     stashed_draft: Option<SavedComposerDraft>,
     history_by_chat: HashMap<ChatId, Vec<String>>,
     queued_panel: Entity<QueuedPromptsPanel>,
-    commands_rev: u64,
-    slash_index_cache: Option<completion::CachedSlashCommandIndex>,
-    skill_index_cache: Option<completion::CachedSkillCommandIndex>,
-    slash_popup_cache_key: Option<completion::SlashIndexCacheKey>,
-    skill_popup_cache_rev: Option<u64>,
-    completion: Option<CompletionPopupState>,
-    completion_scroll: ScrollHandle,
-    mention_search_gen: u64,
-    suppress_next_completion_refresh: bool,
+    completion: CompletionState,
     dropdown: AnimatedPresence<ActiveDropdown>,
     model_picker: Entity<ModelOptionsPicker>,
     context_usage: Entity<ContextUsagePopover>,
@@ -301,7 +305,7 @@ impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {
     pub fn new(store: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (bridge, prefs, providers, last_settings_revision) = {
+        let (bridge, prefs, providers, last_settings_revision, window_runtime) = {
             let s = store.read(cx);
 
             (
@@ -309,28 +313,41 @@ impl ComposerView {
                 s.composer_prefs_slice(),
                 s.providers().to_vec(),
                 s.settings_revision(),
+                s.window_runtime().clone(),
             )
         };
 
         let placeholder = composer_placeholder(prefs.send_shortcut, cx);
-        let shortcut = map_submit_shortcut(prefs.send_shortcut);
 
         let input = cx.new(|cx| {
             TextAreaView::new(cx)
                 .frameless(true)
                 .min_lines(2)
                 .max_lines(8)
-                .submit_shortcut(shortcut)
+                .submit_shortcut(map_submit_shortcut(prefs.send_shortcut))
                 .intercept_paste(clipboard_has_attachable_media)
                 .placeholder(placeholder)
         });
 
         let model_picker = cx.new(|cx| ModelOptionsPicker::new(window, cx));
+        let queued_panel = cx.new(QueuedPromptsPanel::new);
 
-        let model_picker_sub = cx.subscribe_in(
-            &model_picker,
-            window,
-            |this, _picker, event, window, cx| match event {
+        let prompt_cards = spawn_prompt_cards_panel(
+            PromptCardsPanelStyle::Composer,
+            Some(bridge.image_byte_loader(cx)),
+            cx,
+        );
+
+        let context_usage = cx.new(ContextUsagePopover::new);
+
+        let _subscriptions = vec![
+            cx.subscribe_in(&input, window, |this, _, ev, w, cx| {
+                this.handle_text_input_event(ev, w, cx);
+            }),
+            cx.subscribe_in(&input, window, |this, _, ev, w, cx| {
+                this.handle_text_area_event(ev, w, cx);
+            }),
+            cx.subscribe_in(&model_picker, window, |this, _, ev, w, cx| match ev {
                 ModelOptionsPickerEvent::SetConfigOption { config_id, value } => {
                     cx.emit(ComposerEvent::SetConfigOption {
                         config_id: config_id.clone(),
@@ -339,267 +356,42 @@ impl ComposerView {
                 }
                 ModelOptionsPickerEvent::Opened => {
                     if this.dropdown.is_open() {
-                        this.dropdown.close(
-                            OverlayMotion::POPOVER_EXIT_DURATION,
-                            |this| &mut this.dropdown,
-                            cx,
-                        );
+                        this.close_dropdown_presence(cx);
                     }
                 }
                 ModelOptionsPickerEvent::Closed { restore_focus } => {
                     if *restore_focus {
-                        window.focus(&this.input.focus_handle(cx), cx);
+                        this.focus_input(w, cx);
                     }
                 }
-            },
-        );
-
-        let queued_panel = cx.new(QueuedPromptsPanel::new);
-
-        let queued_panel_sub = cx.subscribe_in(
-            &queued_panel,
-            window,
-            |this, _panel, event, window, cx| match event {
-                QueuedPromptsPanelEvent::Pause => cx.emit(ComposerEvent::PauseQueue),
-                QueuedPromptsPanelEvent::Resume => cx.emit(ComposerEvent::ResumeQueue),
-                QueuedPromptsPanelEvent::Clear => cx.emit(ComposerEvent::ClearQueue),
-                QueuedPromptsPanelEvent::Edit(item_id) => {
-                    this.begin_edit_queued_prompt(item_id.clone(), window, cx);
-                }
-                QueuedPromptsPanelEvent::Steer(item_id) => {
-                    cx.emit(ComposerEvent::SteerQueuedPrompt(item_id.clone()));
-                }
-                QueuedPromptsPanelEvent::Remove(item_id) => {
-                    cx.emit(ComposerEvent::RemoveQueuedPrompt(item_id.clone()));
-                }
-                QueuedPromptsPanelEvent::Move { item_id, delta } => {
-                    cx.emit(ComposerEvent::MoveQueuedPrompt {
-                        item_id: item_id.clone(),
-                        delta: *delta,
-                    });
-                }
-                QueuedPromptsPanelEvent::HeightChanged => {
+            }),
+            cx.subscribe_in(&queued_panel, window, |this, _, ev, w, cx| {
+                this.handle_queued_panel_event(ev, w, cx);
+            }),
+            cx.subscribe(&prompt_cards, |this, _, ev, cx| {
+                if let Some(out) = map_prompt_cards_event(ev) {
+                    cx.emit(out);
+                } else {
                     this.report_height_if_changed(cx);
                 }
-            },
-        );
-
-        let prompt_cards = cx.new(|cx| {
-            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-            panel.set_image_loader(bridge.image_byte_loader(cx));
-            panel
-        });
-
-        let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| match event {
-            PromptCardsPanelEvent::RespondPermission {
-                request_id,
-                decision,
-            } => cx.emit(ComposerEvent::RespondPermission {
-                request_id: request_id.clone(),
-                decision: decision.clone(),
             }),
-            PromptCardsPanelEvent::RespondQuestion {
-                request_id,
-                decision,
-            } => cx.emit(ComposerEvent::RespondQuestion {
-                request_id: request_id.clone(),
-                decision: decision.clone(),
+            cx.observe(&store, |this, store, cx| {
+                this.handle_store_update(store, cx)
             }),
-            PromptCardsPanelEvent::RespondUrl {
-                request_id,
-                decision,
-            } => cx.emit(ComposerEvent::RespondUrl {
-                request_id: request_id.clone(),
-                decision: *decision,
+            cx.observe(&window_runtime, |this, rt, cx| {
+                this.sync_window_visible(rt.read(cx).window_visible(), cx);
             }),
-            PromptCardsPanelEvent::InvalidUrl { title, detail } => {
-                cx.emit(ComposerEvent::AttachmentError {
-                    title: title.clone(),
-                    detail: Some(detail.clone()),
-                });
-            }
-            PromptCardsPanelEvent::OpenSubagent(subagent_id) => {
-                cx.emit(ComposerEvent::OpenSubagent(subagent_id.clone()));
-            }
-            PromptCardsPanelEvent::CopyCode(code) => {
-                cx.emit(ComposerEvent::CopySnippet(code.clone()));
-            }
-            PromptCardsPanelEvent::HeightChanged => {
-                this.report_height_if_changed(cx);
-            }
-        });
-
-        let input_sub =
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, _input, event, window, cx| match event {
-                    TextInputEvent::Submit(text) => {
-                        this.handle_submit_text_with_steer(text.as_ref(), Some(window), None, cx);
-                    }
-                    TextInputEvent::Changed(text) => {
-                        if this.draft.history.on_user_edit() {
-                            this.sync_history_navigation_capture(cx);
-                        }
-
-                        this.refresh_completion_trigger(cx);
-                        this.report_height_if_changed(cx);
-                        this.schedule_draft_persist(cx);
-                        let has_text = !text.trim().is_empty();
-                        let is_client_command =
-                            parse_client_command(text.as_ref(), this.client_command_capabilities())
-                                .is_some();
-
-                        if has_text != this.last_input_has_text
-                            || is_client_command != this.last_input_is_client_command
-                        {
-                            this.last_input_has_text = has_text;
-                            this.last_input_is_client_command = is_client_command;
-                            cx.notify();
-                        }
-                    }
-                    TextInputEvent::Escape => {
-                        if !this.dismiss_transient_ui(Some(window), cx)
-                            && this.is_running()
-                            && is_escape_bound_to_stop_generation(cx)
-                        {
-                            cx.emit(ComposerEvent::CancelTurn);
-                        }
-                    }
-                },
-            );
-
-        let area_sub = cx.subscribe_in(
-            &input,
-            window,
-            |this, _input, event: &TextAreaEvent, window, cx| match event {
-                TextAreaEvent::InterceptedKey(TextAreaKey::Up) => {
-                    this.move_completion_selection(-1, cx);
-                }
-                TextAreaEvent::InterceptedKey(TextAreaKey::Down) => {
-                    this.move_completion_selection(1, cx);
-                }
-                TextAreaEvent::InterceptedKey(TextAreaKey::Enter) => {
-                    this.confirm_active_completion(true, window, cx);
-                }
-                TextAreaEvent::InterceptedKey(TextAreaKey::Tab) => {
-                    this.confirm_active_completion(false, window, cx);
-                }
-                TextAreaEvent::CursorMoved(_) => {
-                    this.refresh_completion_trigger(cx);
-                }
-                TextAreaEvent::PasteIntercepted(item_slot) => {
-                    if let Some(item) = item_slot.borrow_mut().take() {
-                        this.handle_clipboard_media(item, cx);
-                    }
-                }
-                TextAreaEvent::SecondarySubmit(text) => {
-                    this.handle_alternate_submit(text.as_ref(), window, cx);
-                }
-                TextAreaEvent::UpAtEmpty => {
-                    if !this.edit_last_queued_prompt_if_empty(window, cx) {
-                        this.navigate_history_up(window, cx);
-                    }
-                }
-                TextAreaEvent::UpAtTop => {
-                    this.navigate_history_up(window, cx);
-                }
-                TextAreaEvent::DownAtBottom => {
-                    this.navigate_history_down(window, cx);
-                }
-                TextAreaEvent::HeightChanged(_) => {
-                    this.report_height_if_changed(cx);
-                }
-            },
-        );
-
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let s = store.read(cx);
-            let settings_rev = s.settings_revision();
-
-            if settings_rev == this.last_settings_revision {
-                return;
-            }
-
-            this.last_settings_revision = settings_rev;
-            let next = s.composer_prefs_slice();
-
-            if this.prefs != next {
-                let shortcut_changed = this.prefs.send_shortcut != next.send_shortcut;
-                let providers_changed = this.prefs.providers_revision != next.providers_revision;
-                let merge_skills_changed = this.prefs.merge_provider_skills_in_slash
-                    != next.merge_provider_skills_in_slash;
-
-                if providers_changed {
-                    this.providers = s.providers().to_vec();
-                }
-
-                this.prefs = next;
-
-                if shortcut_changed {
-                    let mapped = map_submit_shortcut(this.prefs.send_shortcut);
-                    let ph = composer_placeholder(this.prefs.send_shortcut, cx);
-                    this.input.update(cx, |input, cx| {
-                        input.set_submit_shortcut(mapped, cx);
-                        input.set_placeholder(ph, cx);
-                    });
-                }
-
-                if providers_changed {
-                    this.sync_cache_expiry_timer(cx);
-                    this.report_height_if_changed(cx);
-                }
-
-                if merge_skills_changed
-                    && this
-                        .completion
-                        .as_ref()
-                        .is_some_and(|popup| popup.trigger.is_slash())
-                {
-                    this.refresh_completion_trigger(cx);
-                }
-
+            cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            cx.observe_global::<UiLocale>(|this, cx| {
+                let ph = composer_placeholder(this.prefs.send_shortcut, cx);
+                this.input.update(cx, |i, cx| i.set_placeholder(ph, cx));
                 cx.notify();
-            }
-        });
+            }),
+        ];
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            let ph = composer_placeholder(this.prefs.send_shortcut, cx);
-            this.input.update(cx, |input, cx| {
-                input.set_placeholder(ph, cx);
-            });
-            cx.notify();
-        });
-
-        let empty_expanded = HashSet::new();
-
-        let initial_height = compute_composer_height_with_prompt_state(
-            input.read(cx).desired_height(),
-            &ComposerSessionState::default(),
-            false,
-            None,
-            None,
-            0.0,
-            0,
-            0,
-            false,
-            &empty_expanded,
-            false,
-            false,
-        );
-
-        let window_runtime = store.read(cx).window_runtime().clone();
-        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
-            this.sync_window_visible(rt.read(cx).window_visible(), cx);
-        });
-
-        let context_usage = cx.new(ContextUsagePopover::new);
-        cx.on_release(|this, cx| {
-            this.flush_pending_draft(cx);
-        })
-        .detach();
+        let initial_height = px((52.0 + f32::from(input.read(cx).desired_height())).ceil());
+        cx.on_release(|this, cx| this.flush_pending_draft(cx))
+            .detach();
 
         Self {
             store,
@@ -619,15 +411,7 @@ impl ComposerView {
             stashed_draft: None,
             history_by_chat: HashMap::new(),
             queued_panel,
-            commands_rev: 0,
-            slash_index_cache: None,
-            skill_index_cache: None,
-            slash_popup_cache_key: None,
-            skill_popup_cache_rev: None,
-            completion: None,
-            completion_scroll: ScrollHandle::new(),
-            mention_search_gen: 0,
-            suppress_next_completion_refresh: false,
+            completion: CompletionState::default(),
             dropdown: AnimatedPresence::closed(),
             model_picker,
             context_usage,
@@ -641,36 +425,189 @@ impl ComposerView {
             last_input_has_text: false,
             last_input_is_client_command: false,
             render_count: RenderCounter::new(),
-            _subscriptions: vec![
-                input_sub,
-                area_sub,
-                model_picker_sub,
-                queued_panel_sub,
-                prompt_cards_sub,
-                store_sub,
-                window_runtime_sub,
-                theme_sub,
-                locale_sub,
-            ],
+            _subscriptions,
         }
     }
 
+    fn handle_queued_panel_event(
+        &mut self,
+        ev: &QueuedPromptsPanelEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            QueuedPromptsPanelEvent::Pause => cx.emit(ComposerEvent::PauseQueue),
+            QueuedPromptsPanelEvent::Resume => cx.emit(ComposerEvent::ResumeQueue),
+            QueuedPromptsPanelEvent::Clear => cx.emit(ComposerEvent::ClearQueue),
+            QueuedPromptsPanelEvent::Edit(id) => self.begin_edit_queued_prompt(id.clone(), w, cx),
+            QueuedPromptsPanelEvent::Steer(id) => {
+                cx.emit(ComposerEvent::SteerQueuedPrompt(id.clone()))
+            }
+            QueuedPromptsPanelEvent::Remove(id) => {
+                cx.emit(ComposerEvent::RemoveQueuedPrompt(id.clone()))
+            }
+            QueuedPromptsPanelEvent::Move { item_id, delta } => {
+                cx.emit(ComposerEvent::MoveQueuedPrompt {
+                    item_id: item_id.clone(),
+                    delta: *delta,
+                });
+            }
+            QueuedPromptsPanelEvent::HeightChanged => self.report_height_if_changed(cx),
+        }
+    }
+
+    fn handle_text_input_event(
+        &mut self,
+        event: &TextInputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextInputEvent::Submit(text) => {
+                self.handle_submit_text_with_steer(text.as_ref(), Some(window), None, cx);
+            }
+            TextInputEvent::Changed(text) => {
+                if self.draft.history.on_user_edit() {
+                    self.sync_history_navigation_capture(cx);
+                }
+
+                self.refresh_completion_trigger(cx);
+                self.report_height_if_changed(cx);
+                self.schedule_draft_persist(cx);
+
+                let has_text = !text.trim().is_empty();
+                let is_cmd =
+                    parse_client_command(text.as_ref(), self.client_command_capabilities())
+                        .is_some();
+
+                if has_text != self.last_input_has_text
+                    || is_cmd != self.last_input_is_client_command
+                {
+                    self.last_input_has_text = has_text;
+                    self.last_input_is_client_command = is_cmd;
+                    cx.notify();
+                }
+            }
+            TextInputEvent::Escape => {
+                if !self.dismiss_transient_ui(Some(window), cx)
+                    && self.is_running()
+                    && is_escape_bound_to_stop_generation(cx)
+                {
+                    cx.emit(ComposerEvent::CancelTurn);
+                }
+            }
+        }
+    }
+
+    fn handle_text_area_event(
+        &mut self,
+        event: &TextAreaEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextAreaEvent::InterceptedKey(TextAreaKey::Up) => {
+                self.move_completion_selection(-1, cx)
+            }
+            TextAreaEvent::InterceptedKey(TextAreaKey::Down) => {
+                self.move_completion_selection(1, cx);
+            }
+            TextAreaEvent::InterceptedKey(TextAreaKey::Enter) => {
+                self.confirm_active_completion(true, window, cx);
+            }
+            TextAreaEvent::InterceptedKey(TextAreaKey::Tab) => {
+                self.confirm_active_completion(false, window, cx);
+            }
+            TextAreaEvent::CursorMoved(_) => self.refresh_completion_trigger(cx),
+            TextAreaEvent::PasteIntercepted(slot) => {
+                if let Some(item) = slot.borrow_mut().take() {
+                    self.handle_clipboard_media(item, cx);
+                }
+            }
+            TextAreaEvent::SecondarySubmit(text) => {
+                self.handle_alternate_submit(text.as_ref(), window, cx);
+            }
+            TextAreaEvent::UpAtEmpty => {
+                if !self.edit_last_queued_prompt_if_empty(window, cx) {
+                    self.step_history(true, window, cx);
+                }
+            }
+            TextAreaEvent::UpAtTop => self.step_history(true, window, cx),
+            TextAreaEvent::DownAtBottom => self.step_history(false, window, cx),
+            TextAreaEvent::HeightChanged(_) => self.report_height_if_changed(cx),
+        }
+    }
+
+    fn handle_store_update(&mut self, store: Entity<AppState>, cx: &mut Context<Self>) {
+        let s = store.read(cx);
+        let settings_rev = s.settings_revision();
+
+        if settings_rev == self.last_settings_revision {
+            return;
+        }
+
+        self.last_settings_revision = settings_rev;
+
+        let next = s.composer_prefs_slice();
+
+        if self.prefs == next {
+            return;
+        }
+
+        let shortcut_changed = self.prefs.send_shortcut != next.send_shortcut;
+        let providers_changed = self.prefs.providers_revision != next.providers_revision;
+        let merge_changed =
+            self.prefs.merge_provider_skills_in_slash != next.merge_provider_skills_in_slash;
+
+        if providers_changed {
+            self.providers = s.providers().to_vec();
+        }
+
+        self.prefs = next;
+
+        if shortcut_changed {
+            let mapped = map_submit_shortcut(self.prefs.send_shortcut);
+            let ph = composer_placeholder(self.prefs.send_shortcut, cx);
+            self.input.update(cx, |i, cx| {
+                i.set_submit_shortcut(mapped, cx);
+                i.set_placeholder(ph, cx);
+            });
+        }
+
+        if providers_changed {
+            self.sync_cache_expiry_timer(cx);
+            self.report_height_if_changed(cx);
+        }
+
+        if merge_changed
+            && self
+                .completion
+                .popup
+                .as_ref()
+                .is_some_and(|p| p.trigger.is_slash())
+        {
+            self.refresh_completion_trigger(cx);
+        }
+
+        cx.notify();
+    }
+
     pub fn desired_height(&self, cx: &App) -> Pixels {
-        let (question_collapsed, question_body_height_px) = {
-            let panel = self.prompt_cards.read(cx);
-            (panel.question_collapsed(), panel.question_body_height_px())
+        let (question_collapsed, question_body_h) = {
+            let p = self.prompt_cards.read(cx);
+            (p.question_collapsed(), p.question_body_height_px())
         };
 
         let (show_all_queued, expanded_queued_ids) = {
-            let panel = self.queued_panel.read(cx);
-            (panel.show_all(), panel.expanded_ids())
+            let p = self.queued_panel.read(cx);
+            (p.show_all(), p.expanded_ids())
         };
 
         compute_composer_height_with_prompt_state(
             self.input.read(cx).desired_height(),
             &self.session,
             question_collapsed,
-            question_body_height_px,
+            question_body_h,
             self.active_provider(),
             self.plan_steps_height_px,
             self.draft.state.attachments.len(),
@@ -704,6 +641,24 @@ impl ComposerView {
         self.input.focus_handle(cx)
     }
 
+    pub(super) fn focus_input(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    fn emit_queued_prompt_editing(
+        &self,
+        chat_id: Option<ChatId>,
+        item_id: String,
+        editing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(ComposerEvent::SetQueuedPromptEditing {
+            chat_id,
+            item_id,
+            editing,
+        });
+    }
+
     pub fn load_rewound_draft(
         &mut self,
         draft: &RewoundPromptDraft,
@@ -712,11 +667,7 @@ impl ComposerView {
     ) {
         if let Some(item_id) = self.editing_queued_id.take() {
             self.stashed_draft = None;
-            cx.emit(ComposerEvent::SetQueuedPromptEditing {
-                chat_id: self.session.chat_id.clone(),
-                item_id,
-                editing: false,
-            });
+            self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, false, cx);
         }
 
         self.load_draft_content(
@@ -747,14 +698,8 @@ impl ComposerView {
 
         for blob_ref in attachments {
             self.draft.state.attachments.push(blob_ref.clone());
-
-            self.attachment_previews.insert(
-                blob_ref.blob_id.clone(),
-                AttachmentPreview {
-                    preview: None,
-                    label: SharedString::from("image"),
-                },
-            );
+            self.attachment_previews
+                .insert(blob_ref.blob_id.clone(), AttachmentPreview::placeholder());
         }
 
         self.load_missing_attachment_previews(cx);
@@ -762,111 +707,6 @@ impl ComposerView {
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
         cx.notify();
-    }
-
-    fn load_missing_attachment_previews(&mut self, cx: &mut Context<Self>) {
-        let pending_blobs: Vec<BlobRef> = self
-            .draft
-            .state
-            .attachments
-            .iter()
-            .filter(|blob| {
-                self.attachment_previews
-                    .get(&blob.blob_id)
-                    .is_none_or(|meta| meta.preview.is_none())
-            })
-            .cloned()
-            .collect();
-
-        if pending_blobs.is_empty() {
-            return;
-        }
-
-        let generation = self.draft_generation;
-        let blobs = Arc::clone(self.bridge.blob_store());
-
-        cx.spawn(async move |this, cx| {
-            let (loaded, missing) = cx
-                .background_spawn(async move {
-                    let mut loaded = Vec::new();
-                    let mut missing = HashSet::new();
-
-                    for blob_ref in pending_blobs {
-                        if let Some(stored) = blobs.get(&blob_ref.blob_id) {
-                            let format = image_format_from_media_type(&blob_ref.media_type)
-                                .unwrap_or(ImageFormat::Png);
-                            loaded.push((
-                                blob_ref.blob_id,
-                                Arc::new(Image::from_bytes(format, stored.bytes)),
-                            ));
-                        } else {
-                            missing.insert(blob_ref.blob_id);
-                        }
-                    }
-
-                    (loaded, missing)
-                })
-                .await;
-
-            if loaded.is_empty() && missing.is_empty() {
-                return;
-            }
-
-            let _ = this.update(cx, |this, cx| {
-                if this.draft_generation != generation {
-                    return;
-                }
-
-                let mut updated = false;
-
-                for (blob_id, image) in loaded {
-                    if this
-                        .draft
-                        .state
-                        .attachments
-                        .iter()
-                        .any(|blob| blob.blob_id == blob_id)
-                    {
-                        let entry = this.attachment_previews.entry(blob_id).or_insert_with(|| {
-                            AttachmentPreview {
-                                preview: None,
-                                label: SharedString::from("image"),
-                            }
-                        });
-
-                        if entry.preview.is_none() {
-                            entry.preview = Some(Arc::clone(&image));
-                            updated = true;
-                        }
-                    }
-                }
-
-                let mut pruned = false;
-
-                if !missing.is_empty() {
-                    let before = this.draft.state.attachments.len();
-                    this.draft
-                        .state
-                        .attachments
-                        .retain(|blob| !missing.contains(&blob.blob_id));
-
-                    for id in &missing {
-                        this.attachment_previews.remove(id);
-                    }
-
-                    pruned = this.draft.state.attachments.len() != before;
-                }
-
-                if pruned {
-                    this.report_height_if_changed(cx);
-                    this.persist_active_draft_now(cx);
-                }
-                if updated || pruned {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn capture_draft(&self, cx: &App) -> SavedComposerDraft {
@@ -885,30 +725,25 @@ impl ComposerView {
     }
 
     fn schedule_draft_persist(&mut self, cx: &mut Context<Self>) {
-        if self.editing_queued_id.is_some() {
-            return;
+        if self.editing_queued_id.is_none()
+            && let Some(chat_id) = self.session.chat_id.clone()
+        {
+            self.draft.schedule_persist(
+                &chat_id,
+                &self.input,
+                &self.store,
+                |this| &mut this.draft,
+                cx,
+            );
         }
-        let Some(chat_id) = self.session.chat_id.clone() else {
-            return;
-        };
-
-        self.draft.schedule_persist(
-            &chat_id,
-            &self.input,
-            &self.store,
-            |this| &mut this.draft,
-            cx,
-        );
     }
 
     pub(super) fn persist_active_draft_now(&mut self, cx: &mut Context<Self>) {
-        if self.editing_queued_id.is_some() {
-            return;
+        if self.editing_queued_id.is_none() {
+            let chat_id = self.session.chat_id.clone();
+            self.draft
+                .persist_now(chat_id.as_ref(), &self.input, &self.store, cx);
         }
-
-        let chat_id = self.session.chat_id.clone();
-        self.draft
-            .persist_now(chat_id.as_ref(), &self.input, &self.store, cx);
     }
 
     /// Immediately persists any pending debounced edits for the active chat to `AppState` and SQLite.
@@ -924,10 +759,10 @@ impl ComposerView {
     }
 
     fn restore_persisted_draft(&mut self, draft: &StoredComposerDraft, cx: &mut Context<Self>) {
-        let prev_suppress = self.draft.set_suppress_persist(true);
+        let prev = self.draft.set_suppress_persist(true);
         self.draft.clear_dirty();
         self.load_draft_content(&draft.text, &draft.attachments, &draft.references, None, cx);
-        self.draft.set_suppress_persist(prev_suppress);
+        self.draft.set_suppress_persist(prev);
     }
 
     fn apply_draft(
@@ -937,10 +772,9 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         self.bump_draft_generation();
-        self.suppress_next_completion_refresh = false;
-        self.input.update(cx, |input, cx| {
-            input.restore_snapshot(draft.input, window, cx);
-        });
+        self.completion.suppress_next_refresh = false;
+        self.input
+            .update(cx, |i, cx| i.restore_snapshot(draft.input, window, cx));
         self.draft.state = draft.state;
         self.attachment_previews = draft.previews;
         self.load_missing_attachment_previews(cx);
@@ -966,65 +800,48 @@ impl ComposerView {
             .session
             .queued_prompts
             .iter()
-            .find(|entry| entry.id == item_id)
+            .find(|e| e.id == item_id)
             .cloned()
         else {
             return;
         };
         if self.editing_queued_id.as_deref() == Some(item_id.as_str()) {
-            window.focus(&self.input.focus_handle(cx), cx);
+            self.focus_input(window, cx);
             return;
         }
 
         if self.editing_queued_id.is_none() {
-            // Restore any previewed history entry back to the real unsent draft before stashing
-            // so quitting or cancelling queued-prompt editing never loses the user's draft.
             self.restore_history_stashed_draft(Some(window), cx);
-
-            // Persist the real unsent draft before stashing so quitting while editing a queued
-            // prompt never loses the user's draft or overwrites it with the queued item.
             self.flush_pending_draft(cx);
             self.stashed_draft = Some(self.capture_draft(cx));
         }
 
-        let previous_id = self.editing_queued_id.replace(item_id.clone());
+        let prev_id = self.editing_queued_id.replace(item_id.clone());
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
+        self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, true, cx);
 
-        cx.emit(ComposerEvent::SetQueuedPromptEditing {
-            chat_id: self.session.chat_id.clone(),
-            item_id,
-            editing: true,
-        });
-
-        if let Some(prev_id) = previous_id {
-            cx.emit(ComposerEvent::SetQueuedPromptEditing {
-                chat_id: self.session.chat_id.clone(),
-                item_id: prev_id,
-                editing: false,
-            });
+        if let Some(prev_id) = prev_id {
+            self.emit_queued_prompt_editing(self.session.chat_id.clone(), prev_id, false, cx);
         }
 
         let refs = item.references.unwrap_or_default();
         self.load_draft_content(&item.text, &item.attachments, &refs, Some(window), cx);
-
-        window.focus(&self.input.focus_handle(cx), cx);
+        self.focus_input(window, cx);
     }
 
-    fn cancel_edit_queued_prompt(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
-        let Some(item_id) = self.editing_queued_id.take() else {
-            return;
-        };
-
+    fn finish_edit_queued_prompt(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        self.editing_queued_id = None;
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
         self.restore_stashed_draft(window, cx);
+    }
 
-        cx.emit(ComposerEvent::SetQueuedPromptEditing {
-            chat_id: self.session.chat_id.clone(),
-            item_id,
-            editing: false,
-        });
+    fn cancel_edit_queued_prompt(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        if let Some(item_id) = self.editing_queued_id.take() {
+            self.finish_edit_queued_prompt(window, cx);
+            self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, false, cx);
+        }
     }
 
     fn save_edit_queued_prompt(
@@ -1043,13 +860,11 @@ impl ComposerView {
             return false;
         }
 
-        let attachments = self.draft.state.attachments.clone();
-        let references = self.draft.state.references.clone();
-        self.editing_queued_id = None;
-        self.sync_history_navigation_capture(cx);
-        self.sync_queued_panel(cx);
-
-        self.restore_stashed_draft(window, cx);
+        let (attachments, references) = (
+            self.draft.state.attachments.clone(),
+            self.draft.state.references.clone(),
+        );
+        self.finish_edit_queued_prompt(window, cx);
 
         cx.emit(ComposerEvent::UpdateQueuedPrompt {
             item_id,
@@ -1063,15 +878,13 @@ impl ComposerView {
 
     #[cfg(test)]
     pub(crate) fn set_draft_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
-        self.suppress_next_completion_refresh = false;
+        self.completion.suppress_next_refresh = false;
 
         if self.draft.history.on_user_edit() {
             self.sync_history_navigation_capture(cx);
         }
 
-        self.input.update(cx, |input, cx| {
-            input.set_text(text, window, cx);
-        });
+        self.input.update(cx, |i, cx| i.set_text(text, window, cx));
         self.sync_input_flags(cx);
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
@@ -1096,7 +909,7 @@ impl ComposerView {
 
     #[cfg(test)]
     pub(crate) fn completion_item_count(&self) -> usize {
-        self.completion.as_ref().map_or(0, |c| c.items.len())
+        self.completion.popup.as_ref().map_or(0, |c| c.items.len())
     }
 
     #[cfg(test)]
@@ -1122,15 +935,14 @@ impl ComposerView {
             return;
         }
 
-        let normalized = normalize_image_media_type(media_type);
-
-        match self.bridge.store_image_blob(&bytes, &normalized) {
+        match self
+            .bridge
+            .store_image_blob(&bytes, &normalize_image_media_type(media_type))
+        {
             Ok(blob) => {
                 self.push_stored_image_attachment(blob, bytes, "test-image.png".to_string(), cx);
             }
-            Err(err) => {
-                self.emit_attachment_error(err.to_string(), cx);
-            }
+            Err(err) => self.emit_attachment_error(err.to_string(), cx),
         }
     }
 
@@ -1165,8 +977,7 @@ impl ComposerView {
     pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.bump_draft_generation();
         self.draft.discard_pending_save();
-
-        self.suppress_next_completion_refresh = false;
+        self.completion.suppress_next_refresh = false;
         self.draft.history.on_user_edit();
         self.draft.clear_input_silently(&self.input, window, cx);
         self.sync_history_navigation_capture(cx);
@@ -1197,10 +1008,8 @@ impl ComposerView {
         if !insert_quote_into_input(&self.input, raw_text, window, cx) {
             return false;
         }
-
         self.report_height_if_changed(cx);
         cx.notify();
-
         true
     }
 
@@ -1222,20 +1031,23 @@ impl ComposerView {
 
         let next = if current.trim().is_empty() {
             trimmed.to_string()
-        } else if current.ends_with("\n\n") {
-            format!("{current}{trimmed}")
-        } else if current.ends_with('\n') {
-            format!("{current}\n{trimmed}")
         } else {
-            format!("{current}\n\n{trimmed}")
+            let sep = if current.ends_with("\n\n") {
+                ""
+            } else if current.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+
+            format!("{current}{sep}{trimmed}")
         };
 
-        self.input.update(cx, |input, cx| {
-            input.set_text_and_emit(next, window.as_deref(), cx);
-        });
+        self.input
+            .update(cx, |i, cx| i.set_text_and_emit(next, window.as_deref(), cx));
 
         if let Some(window) = window {
-            window.focus(&self.input.focus_handle(cx), cx);
+            self.focus_input(window, cx);
         }
 
         self.report_height_if_changed(cx);
@@ -1251,22 +1063,16 @@ impl ComposerView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.draft.state.add_reference(file_ref) {
-            if let Some(window) = window {
-                window.focus(&self.input.focus_handle(cx), cx);
-            }
-            return false;
-        }
+        let added = self.draft.state.add_reference(file_ref);
 
         if let Some(window) = window {
-            window.focus(&self.input.focus_handle(cx), cx);
+            self.focus_input(window, cx);
+        }
+        if added {
+            self.finish_media_mutation(false, cx);
         }
 
-        self.report_height_if_changed(cx);
-        self.persist_active_draft_now(cx);
-        cx.notify();
-
-        true
+        added
     }
 
     #[cfg(test)]
@@ -1304,9 +1110,9 @@ impl ComposerView {
 
     pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>) {
         self.drafts_by_chat
-            .retain(|chat_id, _| open_chat_ids.contains(chat_id));
+            .retain(|id, _| open_chat_ids.contains(id));
         self.history_by_chat
-            .retain(|chat_id, _| open_chat_ids.contains(chat_id));
+            .retain(|id, _| open_chat_ids.contains(id));
     }
 
     pub fn session_config_options(&self) -> &[ChatConfigOption] {
@@ -1323,165 +1129,162 @@ impl ComposerView {
     }
 
     pub fn set_models_refreshing(&mut self, refreshing: bool, cx: &mut Context<Self>) {
-        if self.session.models_refreshing == refreshing {
-            return;
+        if self.session.models_refreshing != refreshing {
+            self.session.models_refreshing = refreshing;
+            self.sync_model_picker(cx);
+            cx.notify();
         }
-        self.session.models_refreshing = refreshing;
-        self.sync_model_picker(cx);
-        cx.notify();
+    }
+
+    fn sync_context_usage(&self, reset_popover: bool, cx: &mut Context<Self>) {
+        let (usage, comp, stats) = (
+            self.session.usage,
+            self.session.context_composition.clone(),
+            self.session.session_stats,
+        );
+        self.context_usage
+            .update(cx, |p, cx| p.sync(usage, comp, stats, reset_popover, cx));
+    }
+
+    fn reset_plan_disclosure(&mut self) {
+        self.plan_disclosure.clear();
+        self.plan_steps_height_px = 0.0;
+    }
+
+    fn handle_chat_switch(
+        &mut self,
+        previous_chat_id: Option<&ChatId>,
+        next_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.draft.cancel_pending_save();
+        self.queued_panel
+            .update(cx, |p, cx| p.reset_for_chat_switch(cx));
+
+        if let Some(item_id) = self.editing_queued_id.take() {
+            let restored = self.stashed_draft.take().unwrap_or_default();
+            self.apply_draft(restored, None, cx);
+            self.emit_queued_prompt_editing(previous_chat_id.cloned(), item_id, false, cx);
+        } else {
+            self.restore_history_stashed_draft(None, cx);
+        }
+
+        if let Some(prev_id) = previous_chat_id {
+            if self.store.read(cx).has_open_chat(prev_id) {
+                let outgoing = self.capture_draft(cx);
+                let stored = self.draft.capture_stored(&self.input, cx);
+
+                if outgoing.is_empty() {
+                    self.drafts_by_chat.remove(prev_id);
+                } else {
+                    self.drafts_by_chat.insert(prev_id.clone(), outgoing);
+                }
+
+                if self.draft.is_dirty() {
+                    self.store
+                        .update(cx, |s, _| s.save_chat_draft(prev_id, stored));
+                }
+            } else {
+                self.drafts_by_chat.remove(prev_id);
+            }
+        }
+
+        self.draft.clear_dirty();
+
+        if let Some(incoming) = next_chat_id.and_then(|id| self.drafts_by_chat.remove(id)) {
+            self.apply_draft(incoming, None, cx);
+        } else if let Some(persisted) =
+            next_chat_id.and_then(|id| self.store.read(cx).draft_for_chat(id).cloned())
+        {
+            self.restore_persisted_draft(&persisted, cx);
+        } else {
+            self.apply_draft(SavedComposerDraft::default(), None, cx);
+        }
+
+        self.switch_chat_history(previous_chat_id, next_chat_id, cx);
+        self.dismiss_completion(cx);
+        self.close_dropdown(None, cx);
     }
 
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
-        if self.session != next {
-            let prev_usage_visible = is_context_usage_visible(self.session.usage);
-            let next_usage_visible = is_context_usage_visible(next.usage);
-
-            if !self.session.differs_outside_context_usage(&next)
-                && prev_usage_visible == next_usage_visible
-            {
-                self.session.usage = next.usage;
-                self.session.context_composition = next.context_composition;
-                self.session.session_stats = next.session_stats;
-                let usage = self.session.usage;
-                let composition = self.session.context_composition.clone();
-                let session_stats = self.session.session_stats;
-                self.context_usage.update(cx, |popover, cx| {
-                    popover.sync(usage, composition, session_stats, false, cx);
-                });
-
-                return;
-            }
-
-            let chat_changed = self.session.chat_id != next.chat_id;
-            let previous_chat_id = self.session.chat_id.clone();
-            let next_chat_id = next.chat_id.clone();
-            let workspace_changed = self.session.workspace != next.workspace;
-            let commands_changed = self.session.commands != next.commands;
-
-            if commands_changed {
-                self.commands_rev = self.commands_rev.wrapping_add(1);
-            }
-
-            let config_changed = self.session.config_options != next.config_options
-                || self.session.models_refreshing != next.models_refreshing;
-            self.session = next;
-
-            if chat_changed {
-                self.draft.cancel_pending_save();
-                self.queued_panel.update(cx, |panel, cx| {
-                    panel.reset_for_chat_switch(cx);
-                });
-
-                // Restore any stashed draft before persisting the outgoing tab so editing a queued
-                // prompt or browsing input history never overwrites the tab's unsent draft.
-                if let Some(item_id) = self.editing_queued_id.take() {
-                    let restored = self.stashed_draft.take().unwrap_or_default();
-                    self.apply_draft(restored, None, cx);
-
-                    cx.emit(ComposerEvent::SetQueuedPromptEditing {
-                        chat_id: previous_chat_id.clone(),
-                        item_id,
-                        editing: false,
-                    });
-                } else {
-                    self.restore_history_stashed_draft(None, cx);
-                }
-
-                if let Some(prev_id) = previous_chat_id.as_ref() {
-                    if self.store.read(cx).has_open_chat(prev_id) {
-                        let outgoing = self.capture_draft(cx);
-                        let stored = self.draft.capture_stored(&self.input, cx);
-
-                        if outgoing.is_empty() {
-                            self.drafts_by_chat.remove(prev_id);
-                        } else {
-                            self.drafts_by_chat.insert(prev_id.clone(), outgoing);
-                        }
-
-                        if self.draft.is_dirty() {
-                            self.store.update(cx, |store, _| {
-                                store.save_chat_draft(prev_id, stored);
-                            });
-                        }
-                    } else {
-                        self.drafts_by_chat.remove(prev_id);
-                    }
-                }
-
-                self.draft.clear_dirty();
-
-                if let Some(incoming) = next_chat_id
-                    .as_ref()
-                    .and_then(|chat_id| self.drafts_by_chat.remove(chat_id))
-                {
-                    self.apply_draft(incoming, None, cx);
-                } else if let Some(persisted) = next_chat_id
-                    .as_ref()
-                    .and_then(|chat_id| self.store.read(cx).draft_for_chat(chat_id).cloned())
-                {
-                    self.restore_persisted_draft(&persisted, cx);
-                } else {
-                    self.apply_draft(SavedComposerDraft::default(), None, cx);
-                }
-
-                self.switch_chat_history(previous_chat_id.as_ref(), next_chat_id.as_ref(), cx);
-                self.dismiss_completion(cx);
-                self.close_dropdown(None, cx);
-            } else if let Some(editing_id) = self.editing_queued_id.as_deref()
-                && !self
-                    .session
-                    .queued_prompts
-                    .iter()
-                    .any(|item| item.id == editing_id)
-            {
-                self.editing_queued_id = None;
-                self.restore_stashed_draft(None, cx);
-                self.sync_history_navigation_capture(cx);
-            }
-
-            self.sync_queued_panel(cx);
-
-            if config_changed {
-                self.sync_model_picker(cx);
-            }
-
-            if self.is_mode_locked()
-                && self
-                    .dropdown
-                    .current()
-                    .is_some_and(|(active, _)| *active == ActiveDropdown::Mode)
-            {
-                self.close_dropdown(None, cx);
-            }
-
-            self.sync_prompt_cards(cx);
-            let usage = self.session.usage;
-            let composition = self.session.context_composition.clone();
-            let session_stats = self.session.session_stats;
-            self.context_usage.update(cx, |popover, cx| {
-                popover.sync(usage, composition, session_stats, chat_changed, cx);
-            });
-
-            if self.session.plan.is_empty() || !self.session.plan_docked {
-                self.plan_disclosure.clear();
-                self.plan_steps_height_px = 0.0;
-            }
-
-            if workspace_changed {
-                self.dismiss_completion(cx);
-            } else if commands_changed
-                && self
-                    .completion
-                    .as_ref()
-                    .is_some_and(|popup| !popup.trigger.is_mention())
-            {
-                self.refresh_completion_trigger(cx);
-            }
-
-            self.sync_cache_expiry_timer(cx);
-            self.report_height_if_changed(cx);
-            cx.notify();
+        if self.session == next {
+            return;
         }
+
+        if !self.session.differs_outside_context_usage(&next)
+            && is_context_usage_visible(self.session.usage) == is_context_usage_visible(next.usage)
+        {
+            self.session.usage = next.usage;
+            self.session.context_composition = next.context_composition;
+            self.session.session_stats = next.session_stats;
+            self.sync_context_usage(false, cx);
+            return;
+        }
+
+        let chat_changed = self.session.chat_id != next.chat_id;
+        let (prev_chat, next_chat) = (self.session.chat_id.clone(), next.chat_id.clone());
+        let workspace_changed = self.session.workspace != next.workspace;
+        let commands_changed = self.session.commands != next.commands;
+
+        if commands_changed {
+            self.completion.commands_rev = self.completion.commands_rev.wrapping_add(1);
+        }
+
+        let config_changed = self.session.config_options != next.config_options
+            || self.session.models_refreshing != next.models_refreshing;
+        self.session = next;
+
+        if chat_changed {
+            self.handle_chat_switch(prev_chat.as_ref(), next_chat.as_ref(), cx);
+        } else if let Some(editing_id) = self.editing_queued_id.as_deref()
+            && !self
+                .session
+                .queued_prompts
+                .iter()
+                .any(|item| item.id == editing_id)
+        {
+            self.editing_queued_id = None;
+            self.restore_stashed_draft(None, cx);
+            self.sync_history_navigation_capture(cx);
+        }
+
+        self.sync_queued_panel(cx);
+
+        if config_changed {
+            self.sync_model_picker(cx);
+        }
+
+        if self.is_mode_locked()
+            && self
+                .dropdown
+                .current()
+                .is_some_and(|(active, _)| *active == ActiveDropdown::Mode)
+        {
+            self.close_dropdown(None, cx);
+        }
+
+        self.sync_prompt_cards(cx);
+        self.sync_context_usage(chat_changed, cx);
+
+        if self.session.plan.is_empty() || !self.session.plan_docked {
+            self.reset_plan_disclosure();
+        }
+
+        if workspace_changed {
+            self.dismiss_completion(cx);
+        } else if commands_changed
+            && self
+                .completion
+                .popup
+                .as_ref()
+                .is_some_and(|p| !p.trigger.is_mention())
+        {
+            self.refresh_completion_trigger(cx);
+        }
+
+        self.sync_cache_expiry_timer(cx);
+        self.report_height_if_changed(cx);
+        cx.notify();
     }
 
     pub fn set_plan_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
@@ -1489,8 +1292,7 @@ impl ComposerView {
             self.session.plan_docked = docked;
 
             if !docked {
-                self.plan_disclosure.clear();
-                self.plan_steps_height_px = 0.0;
+                self.reset_plan_disclosure();
             }
 
             self.sync_cache_expiry_timer(cx);
@@ -1500,12 +1302,13 @@ impl ComposerView {
     }
 
     fn sync_prompt_cards(&self, cx: &mut Context<Self>) {
-        let permissions = self.session.pending_permissions.clone();
-        let questions = self.session.pending_questions.clone();
-        let urls = self.session.pending_url_elicitations.clone();
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.sync(permissions, questions, urls, cx);
-        });
+        let (perms, questions, urls) = (
+            self.session.pending_permissions.clone(),
+            self.session.pending_questions.clone(),
+            self.session.pending_url_elicitations.clone(),
+        );
+        self.prompt_cards
+            .update(cx, |p, cx| p.sync(perms, questions, urls, cx));
     }
 
     /// Handles window-level shortcuts (`1-9`, `Enter`, `Esc`) for the expanded `QuestionCard`
@@ -1517,52 +1320,29 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) -> bool {
         let host_input_focused = self.input.focus_handle(cx).is_focused(window);
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.handle_question_key_down(event, host_input_focused, window, cx)
+        self.prompt_cards.update(cx, |p, cx| {
+            p.handle_question_key_down(event, host_input_focused, window, cx)
         })
     }
 
-    pub(crate) fn clear_permission_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.clear_permission_submitting(request_id, cx);
-        });
-    }
-
-    pub(crate) fn clear_question_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.clear_question_submitting(request_id, cx);
-        });
-    }
-
-    pub(crate) fn activate_question(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.activate_question(request_id, cx);
-        });
-    }
-
-    pub(crate) fn clear_url_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.clear_url_submitting(request_id, cx);
-        });
+    pub(crate) fn prompt_cards(&self) -> &Entity<PromptCardsPanel> {
+        &self.prompt_cards
     }
 
     fn toggle_plan_expanded(&mut self, cx: &mut Context<Self>) {
         let key = SharedString::from(PLAN_DISCLOSURE_KEY);
 
         self.plan_disclosure.toggle(
-            key,
+            key.clone(),
             |this| &mut this.plan_disclosure,
-            |this, _key, cx| {
+            |this, _, cx| {
                 this.plan_steps_height_px = 0.0;
                 this.report_height_if_changed(cx);
             },
             cx,
         );
 
-        if !self
-            .plan_disclosure
-            .is_mounted(&SharedString::from(PLAN_DISCLOSURE_KEY))
-        {
+        if !self.plan_disclosure.is_mounted(&key) {
             self.plan_steps_height_px = 0.0;
         }
 
@@ -1581,13 +1361,32 @@ impl ComposerView {
     pub fn submit_current(&mut self, window: &Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_string();
 
-        if self.editing_queued_id.is_some() {
-            self.save_edit_queued_prompt(&text, Some(window), cx);
-            return;
-        }
         if self.handle_submit_text_with_steer(&text, Some(window), None, cx) {
             self.clear_draft(window, cx);
         }
+    }
+
+    fn try_handle_edit_or_client_command(
+        &mut self,
+        raw: &str,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editing_queued_id.is_some() {
+            self.save_edit_queued_prompt(raw, window, cx);
+            return true;
+        }
+
+        if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
+            self.dismiss_completion(cx);
+            if let Some(window) = window {
+                self.clear_draft(window, cx);
+            }
+            cx.emit(ComposerEvent::ExecuteClientCommand(command));
+            return true;
+        }
+
+        false
     }
 
     fn handle_submit_text_with_steer(
@@ -1597,17 +1396,7 @@ impl ComposerView {
         steer_override: Option<bool>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editing_queued_id.is_some() {
-            self.save_edit_queued_prompt(raw, window, cx);
-            return false;
-        }
-
-        if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
-            self.dismiss_completion(cx);
-            if let Some(window) = window {
-                self.clear_draft(window, cx);
-            }
-            cx.emit(ComposerEvent::ExecuteClientCommand(command));
+        if self.try_handle_edit_or_client_command(raw, window, cx) {
             return false;
         }
 
@@ -1620,10 +1409,12 @@ impl ComposerView {
         let steer = steer_override.unwrap_or_else(|| {
             self.is_running() && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer
         });
-
-        let attachments = self.draft.state.attachments.clone();
-        let references = self.draft.state.references.clone();
+        let (attachments, references) = (
+            self.draft.state.attachments.clone(),
+            self.draft.state.references.clone(),
+        );
         self.dismiss_completion(cx);
+
         let check_now = now_ms();
 
         if !self.is_running()
@@ -1662,15 +1453,7 @@ impl ComposerView {
     }
 
     fn handle_alternate_submit(&mut self, raw: &str, window: &Window, cx: &mut Context<Self>) {
-        if self.editing_queued_id.is_some() {
-            self.save_edit_queued_prompt(raw, Some(window), cx);
-            return;
-        }
-
-        if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
-            self.dismiss_completion(cx);
-            self.clear_draft(window, cx);
-            cx.emit(ComposerEvent::ExecuteClientCommand(command));
+        if self.try_handle_edit_or_client_command(raw, Some(window), cx) {
             return;
         }
 
@@ -1678,8 +1461,8 @@ impl ComposerView {
 
         if self.is_running() {
             if has_content {
-                let opposite_steer = self.prefs.busy_submit_behavior != BusySubmitBehavior::Steer;
-                self.handle_submit_text_with_steer(raw, Some(window), Some(opposite_steer), cx);
+                let opposite = self.prefs.busy_submit_behavior != BusySubmitBehavior::Steer;
+                self.handle_submit_text_with_steer(raw, Some(window), Some(opposite), cx);
             } else if self.session.phase != ChatPhase::Cancelling
                 && let Some(first) = self
                     .session
@@ -1689,10 +1472,7 @@ impl ComposerView {
             {
                 cx.emit(ComposerEvent::SteerQueuedPrompt(first.id.clone()));
             }
-
-            return;
-        }
-        if has_content {
+        } else if has_content {
             self.handle_submit_text_with_steer(raw, Some(window), None, cx);
         }
     }
@@ -1726,32 +1506,36 @@ impl ComposerView {
     }
 
     fn sync_queued_panel(&self, cx: &mut Context<Self>) {
-        let items = self.session.queued_prompts.clone();
-        let paused_reason = self.session.queue_paused_reason;
-        let editing_id = self.editing_queued_id.clone();
-        let running = self.is_running();
-        let cancelling = self.session.phase == ChatPhase::Cancelling;
-        self.queued_panel.update(cx, |panel, cx| {
-            panel.sync(items, paused_reason, editing_id, running, cancelling, cx);
+        let (items, paused_reason, editing_id, running, cancelling) = (
+            self.session.queued_prompts.clone(),
+            self.session.queue_paused_reason,
+            self.editing_queued_id.clone(),
+            self.is_running(),
+            self.session.phase == ChatPhase::Cancelling,
+        );
+
+        self.queued_panel.update(cx, |p, cx| {
+            p.sync(items, paused_reason, editing_id, running, cancelling, cx);
         });
     }
 
     fn sync_model_picker(&mut self, cx: &mut Context<Self>) {
-        let partitioned = partition_config_options(&self.session.config_options);
+        let p = partition_config_options(&self.session.config_options);
 
-        self.mode_option_index = partitioned.mode.and_then(|mode_opt| {
+        self.mode_option_index = p.mode.and_then(|m| {
             self.session
                 .config_options
                 .iter()
-                .position(|opt| opt.id == mode_opt.id)
+                .position(|opt| opt.id == m.id)
         });
 
-        let model = partitioned.model.cloned();
-        let extras: Vec<ChatConfigOption> = partitioned.extras.into_iter().cloned().collect();
-        let refreshing = self.session.models_refreshing;
-        self.model_picker.update(cx, |picker, cx| {
-            picker.sync(model, extras, refreshing, cx);
-        });
+        let (model, extras, refreshing) = (
+            p.model.cloned(),
+            p.extras.into_iter().cloned().collect(),
+            self.session.models_refreshing,
+        );
+        self.model_picker
+            .update(cx, |picker, cx| picker.sync(model, extras, refreshing, cx));
     }
 
     fn is_running(&self) -> bool {
@@ -1768,6 +1552,14 @@ impl ComposerView {
         self.session.phase.is_working()
     }
 
+    fn close_dropdown_presence(&mut self, cx: &mut Context<Self>) {
+        self.dropdown.close(
+            OverlayMotion::POPOVER_EXIT_DURATION,
+            |this| &mut this.dropdown,
+            cx,
+        );
+    }
+
     fn set_dropdown_open(
         &mut self,
         target: ActiveDropdown,
@@ -1780,9 +1572,7 @@ impl ComposerView {
         }
 
         if open {
-            self.model_picker.update(cx, |picker, cx| {
-                picker.close(None, cx);
-            });
+            self.model_picker.update(cx, |p, cx| p.close(None, cx));
             self.dropdown.open(target, cx);
         } else if self
             .dropdown
@@ -1798,7 +1588,7 @@ impl ComposerView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.completion.is_some() {
+        if self.completion.popup.is_some() {
             self.dismiss_completion(cx);
             return true;
         }
@@ -1818,20 +1608,15 @@ impl ComposerView {
         if !self.model_picker.read(cx).is_visible() {
             return false;
         }
-        if self.completion.is_some() {
+        if self.completion.popup.is_some() {
             self.dismiss_completion(cx);
         }
-
         if self.dropdown.is_open() {
-            self.dropdown.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.dropdown,
-                cx,
-            );
+            self.close_dropdown_presence(cx);
         }
 
         self.model_picker
-            .update(cx, |picker, cx| picker.toggle_open(window, cx))
+            .update(cx, |p, cx| p.toggle_open(window, cx))
     }
 
     pub fn is_running_turn(&self) -> bool {
@@ -1839,131 +1624,31 @@ impl ComposerView {
     }
 
     fn close_dropdown(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.dropdown.close(
-            OverlayMotion::POPOVER_EXIT_DURATION,
-            |this| &mut this.dropdown,
-            cx,
-        );
-
-        self.model_picker.update(cx, |picker, cx| {
-            picker.close(window, cx);
-        });
+        self.close_dropdown_presence(cx);
+        self.model_picker.update(cx, |p, cx| p.close(window, cx));
     }
-}
 
-impl Render for ComposerView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_count.record();
-        let host_input_empty = self.input.read(cx).is_empty();
-        let host_input_focus = self.input.focus_handle(cx);
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.apply_pending_focus(host_input_empty, Some(&host_input_focus), window, cx);
-        });
-
+    fn render_action_button(
+        &mut self,
+        running: bool,
+        has_content: bool,
+        is_editing_queued: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
-        let is_focused = self.input.focus_handle(cx).is_focused(window);
-        let has_text = !self.input.read(cx).text().trim().is_empty();
-        self.last_input_has_text = has_text;
-        let has_content = has_text || !self.draft.state.is_empty();
-        let running = self.is_running();
-
-        let surface = theme.elevated_surface();
-
-        let is_editing_queued = self.editing_queued_id.is_some();
-        let cache_expired_banner = self.is_cache_expired_banner_visible();
-
-        let border_color = if is_editing_queued {
-            theme.accent
-        } else if cache_expired_banner {
-            theme.warn.opacity(if is_focused { 0.70 } else { 0.45 })
-        } else if is_focused {
-            theme.border_strong
-        } else {
-            theme.border_subtle
-        };
-
-        let attach_hover = theme.bg_control;
-
-        let attach_tip = if self.images_supported() {
-            tr!(cx, "composer.attach")
-        } else {
-            tr!(cx, "composer.attach_files_only")
-        };
-
-        let attach_btn = div()
-            .id("composer-attach-btn")
-            .debug_selector(|| "composer-attach-btn".to_string())
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.0))
-            .rounded_full()
-            .cursor_pointer()
-            .hover(move |s| s.bg(attach_hover))
-            .tooltip(tooltip_text(attach_tip))
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                window.prevent_default();
-            })
-            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                this.open_attachment_picker(cx);
-            }))
-            .child(
-                Icon::new(IconName::Plus)
-                    .size(px(14.5))
-                    .color(theme.fg_secondary),
-            );
-
-        let mut left_toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .min_w_0()
-            .child(attach_btn);
-
-        if let Some(provider_pill) = self.render_provider_selector(cx) {
-            left_toolbar = left_toolbar.child(provider_pill);
-        }
-
-        if let Some(opt) = self
-            .mode_option_index
-            .and_then(|idx| self.session.config_options.get(idx))
-            && let Some(pill) = self.render_mode_select(opt, cx)
-        {
-            left_toolbar = left_toolbar.child(pill);
-        }
-
-        let mut right_toolbar = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-
-        if self.model_picker.read(cx).is_visible() {
-            right_toolbar = right_toolbar.child(self.model_picker.clone());
-        }
-        if self.context_usage.read(cx).is_visible() {
-            right_toolbar = right_toolbar.child(self.context_usage.clone());
-        }
-
         let cancelling = self.session.phase == ChatPhase::Cancelling;
 
-        let action_btn = if (running || cancelling) && !has_content && !is_editing_queued {
+        if (running || cancelling) && !has_content && !is_editing_queued {
             let is_dark = theme.is_dark();
             let stop_border = theme.danger.opacity(if is_dark { 0.28 } else { 0.22 });
             let stop_hover = theme.danger.opacity(if is_dark { 0.24 } else { 0.18 });
             let stop_hover_border = theme.danger.opacity(if is_dark { 0.38 } else { 0.32 });
             let stop_active = theme.danger.opacity(if is_dark { 0.32 } else { 0.25 });
 
-            let mut stop_btn = div()
-                .id("composer-stop-btn")
-                .debug_selector(|| "composer-stop-btn".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded_full()
+            let mut stop_btn = circle_action_btn("composer-stop-btn", 32.0)
                 .border_1()
                 .border_color(stop_border)
                 .bg(theme.danger_soft)
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.prevent_default();
-                })
                 .child(
                     Icon::new(IconName::Square)
                         .size(px(12.0))
@@ -1980,79 +1665,236 @@ impl Render for ComposerView {
                     .hover(move |s| s.bg(stop_hover).border_color(stop_hover_border))
                     .active(move |s| s.bg(stop_active))
                     .tooltip(tooltip_text(tr!(cx, "composer.stop")))
-                    .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                         cx.emit(ComposerEvent::CancelTurn);
                     }));
             }
 
-            stop_btn
+            return stop_btn.into_any_element();
+        }
+
+        let (accent_hover, accent_active) = (theme.accent_hover, theme.accent);
+
+        let is_client_command = parse_client_command(
+            self.input.read(cx).text(),
+            self.client_command_capabilities(),
+        )
+        .is_some();
+        self.last_input_is_client_command = is_client_command;
+
+        let (tip, action_icon) = if is_editing_queued {
+            (tr!(cx, "composer.editing_queued_save"), IconName::Check)
+        } else if is_client_command {
+            (tr!(cx, "composer.run_command"), IconName::ArrowUp)
+        } else if running && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer {
+            (tr!(cx, "composer.steer_send"), IconName::ArrowUp)
+        } else if running || cancelling {
+            (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
         } else {
-            let accent_hover = theme.accent_hover;
-            let accent_active = theme.accent;
-
-            let is_client_command = parse_client_command(
-                self.input.read(cx).text(),
-                self.client_command_capabilities(),
-            )
-            .is_some();
-            self.last_input_is_client_command = is_client_command;
-
-            let (tip, action_icon) = if is_editing_queued {
-                (tr!(cx, "composer.editing_queued_save"), IconName::Check)
-            } else if is_client_command {
-                (tr!(cx, "composer.run_command"), IconName::ArrowUp)
-            } else if running {
-                if self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer {
-                    (tr!(cx, "composer.steer_send"), IconName::ArrowUp)
-                } else {
-                    (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
-                }
-            } else if cancelling {
-                (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
-            } else {
-                (tr!(cx, "composer.send"), IconName::ArrowUp)
-            };
-
-            let mut send_btn = div()
-                .id("composer-send-btn")
-                .debug_selector(|| "composer-send-btn".to_string())
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded_full()
-                .bg(theme.accent)
-                .tooltip(tooltip_text(tip))
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.prevent_default();
-                })
-                .child(Icon::new(action_icon).size(px(15.0)).color(theme.accent_fg));
-
-            if has_content {
-                send_btn = send_btn
-                    .shadow(theme.shadow_primary_cta.clone())
-                    .child(SurfaceRim::button_bevel(
-                        px(16.0),
-                        theme.button_bevel_top,
-                        theme.button_bevel_bottom,
-                    ))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(accent_hover))
-                    .active(move |s| s.bg(accent_active).opacity(0.85))
-                    .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
-                        this.submit_current(window, cx);
-                    }));
-            } else {
-                send_btn = send_btn.opacity(0.35);
-            }
-
-            send_btn
+            (tr!(cx, "composer.send"), IconName::ArrowUp)
         };
 
+        let mut send_btn = circle_action_btn("composer-send-btn", 32.0)
+            .relative()
+            .bg(theme.accent)
+            .tooltip(tooltip_text(tip))
+            .child(Icon::new(action_icon).size(px(15.0)).color(theme.accent_fg));
+
+        if has_content {
+            send_btn = send_btn
+                .shadow(theme.shadow_primary_cta.clone())
+                .child(SurfaceRim::button_bevel(
+                    px(16.0),
+                    theme.button_bevel_top,
+                    theme.button_bevel_bottom,
+                ))
+                .cursor_pointer()
+                .hover(move |s| s.bg(accent_hover))
+                .active(move |s| s.bg(accent_active).opacity(0.85))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.submit_current(window, cx);
+                }));
+        } else {
+            send_btn = send_btn.opacity(0.35);
+        }
+
+        send_btn.into_any_element()
+    }
+
+    fn render_plan_section(&self, running: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.session.plan_docked {
+            return None;
+        }
+
+        let key = SharedString::from(PLAN_DISCLOSURE_KEY);
+        let (entity, weak) = (cx.entity(), cx.weak_entity());
+
+        render_plan_bar(
+            &self.session.plan,
+            running,
+            self.plan_disclosure.is_open(&key),
+            self.plan_disclosure.is_mounted(&key),
+            self.plan_disclosure.initial_open(&key),
+            Rc::new(move |_, cx| entity.update(cx, |this, cx| this.toggle_plan_expanded(cx))),
+            Rc::new(move |height, _, cx| {
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| this.update_plan_steps_height(height, cx));
+                });
+            }),
+            cx,
+        )
+    }
+
+    fn render_auth_required_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.session.phase != ChatPhase::AuthRequired {
+            return None;
+        }
+
+        let model = build_auth_required_card_model(
+            self.active_provider(),
+            self.session.provider_type,
+            self.session.last_error.as_deref(),
+            self.session.auth_reconnecting,
+            self.session.has_auth_retry_prompt,
+            cx,
+        );
+
+        let entity = cx.entity();
+
+        let on_open_settings = self.session.provider_id.clone().map(|id| {
+            let entity = entity.clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                entity.update(cx, |_, cx| {
+                    cx.emit(ComposerEvent::OpenProviderSettings(id.clone()))
+                });
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+
+        let entity_copy = entity.clone();
+
+        Some(render_auth_required_card(
+            &model,
+            AuthRequiredCardHandlers {
+                on_reconnect: Rc::new(move |_, cx| {
+                    entity.update(cx, |_, cx| cx.emit(ComposerEvent::ReconnectAuth));
+                }),
+                on_open_settings,
+                on_copy_command: Rc::new(move |cmd, _, cx| {
+                    entity_copy.update(cx, |_, cx| cx.emit(ComposerEvent::CopyAuthCommand(cmd)));
+                }),
+            },
+            cx,
+        ))
+    }
+
+    fn render_completion_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let popup = self.completion.popup.as_ref()?;
+        let entity = cx.entity();
+        let (entity_hover, entity_dismiss) = (entity.clone(), entity.clone());
+
+        Some(render_completion_popup(
+            popup,
+            &self.completion.scroll,
+            Rc::new(move |idx, window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.confirm_completion_at(idx, true, window, cx)
+                });
+            }),
+            Rc::new(move |idx, _, cx| {
+                entity_hover.update(cx, |this, cx| {
+                    if let Some(p) = this.completion.popup.as_mut()
+                        && p.selected_index != idx
+                    {
+                        p.selected_index = idx;
+                        cx.notify();
+                    }
+                });
+            }),
+            Rc::new(move |_, cx| {
+                entity_dismiss.update(cx, |this, cx| this.dismiss_completion(cx));
+            }),
+            cx,
+        ))
+    }
+}
+
+impl Render for ComposerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_count.record();
+        let host_input_empty = self.input.read(cx).is_empty();
+        let host_input_focus = self.input.focus_handle(cx);
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.apply_pending_focus(host_input_empty, Some(&host_input_focus), window, cx);
+        });
+
+        let theme = cx.theme();
+        let is_focused = host_input_focus.is_focused(window);
+        let has_text = !self.input.read(cx).text().trim().is_empty();
+        self.last_input_has_text = has_text;
+        let has_content = has_text || !self.draft.state.is_empty();
+        let running = self.is_running();
+        let is_editing_queued = self.editing_queued_id.is_some();
+
+        let border_color = if is_editing_queued {
+            theme.accent
+        } else if self.is_cache_expired_banner_visible() {
+            theme.warn.opacity(if is_focused { 0.70 } else { 0.45 })
+        } else if is_focused {
+            theme.border_strong
+        } else {
+            theme.border_subtle
+        };
+
+        let attach_hover = theme.bg_control;
+
+        let attach_tip = if self.images_supported() {
+            tr!(cx, "composer.attach")
+        } else {
+            tr!(cx, "composer.attach_files_only")
+        };
+
+        let attach_btn = circle_action_btn("composer-attach-btn", 28.0)
+            .cursor_pointer()
+            .hover(move |s| s.bg(attach_hover))
+            .tooltip(tooltip_text(attach_tip))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open_attachment_picker(cx);
+            }))
+            .child(
+                Icon::new(IconName::Plus)
+                    .size(px(14.5))
+                    .color(theme.fg_secondary),
+            );
+
+        let mut left_toolbar = h_stack(4.0).min_w_0().child(attach_btn);
+
+        if let Some(pill) = self.render_provider_selector(cx) {
+            left_toolbar = left_toolbar.child(pill);
+        }
+
+        if let Some(opt) = self
+            .mode_option_index
+            .and_then(|idx| self.session.config_options.get(idx))
+            && let Some(pill) = self.render_mode_select(opt, cx)
+        {
+            left_toolbar = left_toolbar.child(pill);
+        }
+
+        let mut right_toolbar = h_stack(6.0).flex_shrink_0();
+
+        if self.model_picker.read(cx).is_visible() {
+            right_toolbar = right_toolbar.child(self.model_picker.clone());
+        }
+        if self.context_usage.read(cx).is_visible() {
+            right_toolbar = right_toolbar.child(self.context_usage.clone());
+        }
+
+        let action_btn = self.render_action_button(running, has_content, is_editing_queued, cx);
         right_toolbar = right_toolbar.child(action_btn);
-        let drop_border = theme.accent;
-        let drop_bg = theme.accent_soft;
+
+        let theme = cx.theme();
+        let (drop_border, drop_bg) = (theme.accent, theme.accent_soft);
 
         let card_specular = if is_focused {
             theme.surface_specular_top_focus
@@ -2060,27 +1902,26 @@ impl Render for ComposerView {
             theme.surface_specular_top
         };
 
-        let mut card = div()
+        let mut card = v_flex()
             .relative()
-            .flex()
-            .flex_col()
             .w_full()
             .rounded(px(20.0))
             .border_1()
             .border_color(border_color)
-            .bg(surface)
+            .bg(theme.elevated_surface())
             .shadow(theme.shadow_elevated_input.clone())
             .child(SurfaceRim::specular_top(px(20.0), card_specular))
-            .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_color(drop_border).bg(drop_bg)
             })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach_paths(paths.0.to_vec(), cx);
             }));
 
-        if let Some(banner) = self.render_editing_queued_banner(has_content, cx) {
-            card = card.child(banner);
-        } else if let Some(banner) = self.render_cache_expired_banner(cx) {
+        if let Some(banner) = self
+            .render_editing_queued_banner(has_content, cx)
+            .or_else(|| self.render_cache_expired_banner(cx))
+        {
             card = card.child(banner);
         }
 
@@ -2089,10 +1930,7 @@ impl Render for ComposerView {
         }
 
         card = card.child(self.input.clone()).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            h_between()
                 .gap(px(8.0))
                 .min_h(px(36.0))
                 .px(px(10.0))
@@ -2101,7 +1939,7 @@ impl Render for ComposerView {
                 .child(right_toolbar),
         );
 
-        let mut column = div().flex().flex_col().w_full().mx_auto();
+        let mut column = v_flex().w_full().mx_auto();
 
         if let Some(max_w) = self.prefs.chat_width.max_width_px() {
             column = column.max_w(px(max_w as f32));
@@ -2109,135 +1947,76 @@ impl Render for ComposerView {
         if !self.prompt_cards.read(cx).is_empty() {
             column = column.child(self.prompt_cards.clone());
         }
-
-        let plan_key = SharedString::from(PLAN_DISCLOSURE_KEY);
-
-        if self.session.plan_docked
-            && let Some(plan_bar) = render_plan_bar(
-                &self.session.plan,
-                running,
-                self.plan_disclosure.is_open(&plan_key),
-                self.plan_disclosure.is_mounted(&plan_key),
-                self.plan_disclosure.initial_open(&plan_key),
-                {
-                    let entity = cx.entity().clone();
-                    Rc::new(move |_window, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.toggle_plan_expanded(cx);
-                        });
-                    })
-                },
-                {
-                    let weak_self = cx.weak_entity();
-
-                    Rc::new(move |height, _window, cx| {
-                        let weak = weak_self.clone();
-                        cx.defer(move |cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.update_plan_steps_height(height, cx);
-                            });
-                        });
-                    })
-                },
-                cx,
-            )
-        {
+        if let Some(plan_bar) = self.render_plan_section(running, cx) {
             column = column.child(plan_bar);
         }
-
-        if self.session.phase == ChatPhase::AuthRequired {
-            let active_provider = self.active_provider();
-
-            let card_model = layout::build_auth_required_card_model(
-                active_provider,
-                self.session.provider_type,
-                self.session.last_error.as_deref(),
-                self.session.auth_reconnecting,
-                self.session.has_auth_retry_prompt,
-                cx,
-            );
-
-            let entity_reconnect = cx.entity().clone();
-            let entity_copy = cx.entity().clone();
-
-            let on_open_settings = self.session.provider_id.clone().map(|provider_id| {
-                let entity_settings = cx.entity().clone();
-                Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    entity_settings.update(cx, |_this, cx| {
-                        cx.emit(ComposerEvent::OpenProviderSettings(provider_id.clone()));
-                    });
-                }) as Rc<dyn Fn(&mut Window, &mut App)>
-            });
-
-            let handlers = AuthRequiredCardHandlers {
-                on_reconnect: Rc::new(move |_window, cx| {
-                    entity_reconnect.update(cx, |_this, cx| {
-                        cx.emit(ComposerEvent::ReconnectAuth);
-                    });
-                }),
-                on_open_settings,
-                on_copy_command: Rc::new(move |command, _window, cx| {
-                    entity_copy.update(cx, |_this, cx| {
-                        cx.emit(ComposerEvent::CopyAuthCommand(command));
-                    });
-                }),
-            };
-            column = column.child(render_auth_required_card(&card_model, handlers, cx));
+        if let Some(auth_card) = self.render_auth_required_section(cx) {
+            column = column.child(auth_card);
         }
-
         if !self.queued_panel.read(cx).is_empty() {
             column = column.child(self.queued_panel.clone());
         }
-
-        if let Some(completion) = &self.completion {
-            let entity_select = cx.entity().clone();
-            let entity_hover = cx.entity().clone();
-            let entity_dismiss = cx.entity().clone();
-
-            column = column.child(render_completion_popup(
-                completion,
-                &self.completion_scroll,
-                Rc::new(move |idx, window, cx| {
-                    entity_select.update(cx, |this, cx| {
-                        this.confirm_completion_at(idx, true, window, cx);
-                    });
-                }),
-                Rc::new(move |idx, _window, cx| {
-                    entity_hover.update(cx, |this, cx| {
-                        if let Some(popup) = this.completion.as_mut()
-                            && popup.selected_index != idx
-                        {
-                            popup.selected_index = idx;
-                            cx.notify();
-                        }
-                    });
-                }),
-                Rc::new(move |_window, cx| {
-                    entity_dismiss.update(cx, |this, cx| {
-                        this.dismiss_completion(cx);
-                    });
-                }),
-                cx,
-            ));
+        if let Some(popup) = self.render_completion_section(cx) {
+            column = column.child(popup);
         }
 
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .justify_end()
             .size_full()
             .px(px(24.0))
             .pt(px(6.0))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
-                    if window.default_prevented() {
-                        return;
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    if !window.default_prevented() {
+                        window.prevent_default();
+                        this.focus_input(window, cx);
                     }
-                    window.prevent_default();
-                    window.focus(&this.input.focus_handle(cx), cx);
                 }),
             )
             .child(column.child(card))
     }
+}
+
+fn map_prompt_cards_event(ev: &PromptCardsPanelEvent) -> Option<ComposerEvent> {
+    Some(match ev {
+        PromptCardsPanelEvent::RespondPermission {
+            request_id,
+            decision,
+        } => ComposerEvent::RespondPermission {
+            request_id: request_id.clone(),
+            decision: decision.clone(),
+        },
+        PromptCardsPanelEvent::RespondQuestion {
+            request_id,
+            decision,
+        } => ComposerEvent::RespondQuestion {
+            request_id: request_id.clone(),
+            decision: decision.clone(),
+        },
+        PromptCardsPanelEvent::RespondUrl {
+            request_id,
+            decision,
+        } => ComposerEvent::RespondUrl {
+            request_id: request_id.clone(),
+            decision: *decision,
+        },
+        PromptCardsPanelEvent::InvalidUrl { title, detail } => ComposerEvent::AttachmentError {
+            title: title.clone(),
+            detail: Some(detail.clone()),
+        },
+        PromptCardsPanelEvent::OpenSubagent(id) => ComposerEvent::OpenSubagent(id.clone()),
+        PromptCardsPanelEvent::CopyCode(code) => ComposerEvent::CopySnippet(code.clone()),
+        PromptCardsPanelEvent::HeightChanged => return None,
+    })
+}
+
+fn circle_action_btn(id: &'static str, size_px: f32) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .justify_center()
+        .size(px(size_px))
+        .rounded_full()
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
 }

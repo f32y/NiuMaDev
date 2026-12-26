@@ -1,10 +1,8 @@
 //! Per-chat auxiliary right sidebar state and side-chat lifecycle management.
 //!
-//! Right-panel state is keyed by `parent_chat_id` (not a global singleton) so future
-//! multi-pane layouts can host independent auxiliary panels per visible pane. All
-//! right-panel mutations advance only `right_panel_revision` or `right_panel_width_revision`
-//! so unrelated shell views (`SidebarView`, `FeedView`, `StatusBar`, main `ComposerView`)
-//! incur zero redraws.
+//! Right-panel state is keyed by `parent_chat_id` so multi-pane layouts can host independent
+//! auxiliary panels per visible pane. All right-panel mutations advance only
+//! `right_panel_revision` or `right_panel_width_revision` so unrelated shell views incur zero redraws.
 
 pub use nmd_app_core::right_panel::{
     AuxTab, AuxTabId, AuxTabType, ChatRightPanelState, SideChatEntry,
@@ -15,59 +13,81 @@ use std::cmp::Reverse;
 use anyhow::{Result, anyhow};
 use gpui::{Context, Task};
 use nmd_base::id::{BotId, ChatId};
+use nmd_chat_ui::release_chat_html_previews;
 use nmd_protocol::chat::ChatPhase;
 
-use super::AppState;
 use super::models::{
     ChatSummary, DesktopUiStatePatch, RightPanelSizing, clamp_right_panel_ratio,
     right_panel_ratio_to_bps,
 };
+use super::{AppState, bump};
 
-impl AppState {
-    /// Monotonic revision incremented on right-panel open/tab/side-chat mutations.
-    /// Isolated from `data_revision` so right-panel interactions never redraw unrelated views.
-    pub fn right_panel_revision(&self) -> u64 {
-        self.right_panel_revision
+fn open_or_activate_tab(panel: &mut ChatRightPanelState, tab: AuxTab) -> bool {
+    let id = tab.id.clone();
+    let mut changed = false;
+
+    if !panel.is_tab_open(&id) {
+        panel.open_tabs.push(tab);
+        changed = true;
     }
 
-    /// Monotonic revision incremented on live right-panel width drags.
+    if panel.active_tab.as_ref() != Some(&id) {
+        panel.active_tab = Some(id);
+        changed = true;
+    }
+
+    if !panel.open {
+        panel.open = true;
+        changed = true;
+    }
+
+    changed
+}
+
+impl AppState {
+    pub fn right_panel_revision(&self) -> u64 {
+        self.revs.right_panel
+    }
+
     pub fn right_panel_width_revision(&self) -> u64 {
-        self.right_panel_width_revision
+        self.revs.right_panel_width
     }
 
     pub fn right_panel_sizing(&self) -> RightPanelSizing {
-        self.right_panel_sizing
+        self.rp.sizing
     }
 
     pub fn is_right_panel_open(&self, parent_chat_id: &ChatId) -> bool {
-        self.right_panels
-            .get(parent_chat_id)
-            .is_some_and(|panel| panel.open)
+        self.rp.panels.get(parent_chat_id).is_some_and(|p| p.open)
     }
 
     pub fn is_right_panel_maximized(&self, parent_chat_id: &ChatId) -> bool {
-        self.right_panels
+        self.rp
+            .panels
             .get(parent_chat_id)
-            .is_some_and(|panel| panel.open && panel.maximized)
+            .is_some_and(|p| p.open && p.maximized)
     }
 
     pub fn right_panel_state(&self, parent_chat_id: &ChatId) -> ChatRightPanelState {
-        self.right_panels
+        self.rp
+            .panels
             .get(parent_chat_id)
             .cloned()
             .unwrap_or_default()
     }
 
-    pub fn set_right_panel_ratio_live(&mut self, ratio: f32, cx: &mut Context<Self>) {
+    fn apply_right_panel_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
         let next = RightPanelSizing::Ratio(clamp_right_panel_ratio(ratio));
 
-        if self.right_panel_sizing.approx_eq(next) {
-            return;
+        if !self.rp.sizing.approx_eq(next) {
+            self.rp.sizing = next;
+            bump(&mut self.revs.right_panel_width);
+            self.notify_if_visible(cx);
         }
+    }
 
-        self.right_panel_sizing = next;
-        self.right_panel_width_revision = self.right_panel_width_revision.wrapping_add(1);
-        self.notify_layout_only_if_visible(cx);
+    pub fn set_right_panel_ratio_live(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        self.apply_right_panel_ratio(ratio, cx);
     }
 
     pub fn commit_right_panel_ratio(
@@ -77,21 +97,36 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let clamped = clamp_right_panel_ratio(ratio);
-        let next = RightPanelSizing::Ratio(clamped);
-        let changed = !self.right_panel_sizing.approx_eq(next);
-        self.right_panel_sizing = next;
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             right_panel_width: width_hint_px
-                .filter(|width| width.is_finite() && *width > 0.0)
-                .map(|width| width.round() as u32),
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .map(|w| w.round() as u32),
             right_panel_width_bps: Some(right_panel_ratio_to_bps(clamped)),
             ..DesktopUiStatePatch::default()
         });
 
+        self.apply_right_panel_ratio(clamped, cx);
+    }
+
+    fn update_right_panel_flags(
+        &mut self,
+        parent_chat_id: &ChatId,
+        open: bool,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.rp.panels.entry(parent_chat_id.clone()).or_default();
+        let changed = panel.open != open || panel.maximized != maximized;
+        panel.open = open;
+        panel.maximized = maximized;
+
+        if open {
+            self.ensure_side_chats_loaded(parent_chat_id, cx);
+        }
+
         if changed {
-            self.right_panel_width_revision = self.right_panel_width_revision.wrapping_add(1);
-            self.notify_layout_only_if_visible(cx);
+            self.notify_right_panel_only(cx);
         }
     }
 
@@ -101,33 +136,28 @@ impl AppState {
         open: bool,
         cx: &mut Context<Self>,
     ) {
-        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
-        let next_maximized = if open { panel.maximized } else { false };
-        let changed = panel.open != open || panel.maximized != next_maximized;
-        panel.open = open;
-        panel.maximized = next_maximized;
-
-        if open {
-            self.ensure_side_chats_loaded(parent_chat_id, cx);
-        }
-        if changed {
-            self.notify_right_panel_only(cx);
-        }
+        let max = open
+            && self
+                .rp
+                .panels
+                .get(parent_chat_id)
+                .is_some_and(|p| p.maximized);
+        self.update_right_panel_flags(parent_chat_id, open, max, cx);
     }
 
     pub fn toggle_right_panel(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
         let next_open = !self.is_right_panel_open(parent_chat_id);
 
-        if next_open {
-            let needs_default_bot_tab = self
-                .right_panels
+        if next_open
+            && self
+                .rp
+                .panels
                 .get(parent_chat_id)
-                .is_none_or(|panel| panel.open_tabs.is_empty());
-
-            if needs_default_bot_tab && let Some(bot_id) = self.chat_bot_id(parent_chat_id) {
-                self.open_bot_panel_tab(parent_chat_id, bot_id, cx);
-                return;
-            }
+                .is_none_or(|p| p.open_tabs.is_empty())
+            && let Some(bot_id) = self.chat_bot_id(parent_chat_id)
+        {
+            self.open_bot_panel_tab(parent_chat_id, bot_id, cx);
+            return;
         }
 
         self.set_right_panel_open(parent_chat_id, next_open, cx);
@@ -141,42 +171,25 @@ impl AppState {
         bot_id: BotId,
         cx: &mut Context<Self>,
     ) -> bool {
-        let tab_id = AuxTabId::BotPanel(bot_id.clone());
-        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
-        let mut changed = false;
-
-        if !panel.is_tab_open(&tab_id) {
-            panel.open_tabs.push(AuxTab::bot_panel(bot_id));
-            changed = true;
-        }
-        if panel.active_tab.as_ref() != Some(&tab_id) {
-            panel.active_tab = Some(tab_id);
-            changed = true;
-        }
-        if !panel.open {
-            panel.open = true;
-            changed = true;
-        }
-
+        let panel = self.rp.panels.entry(parent_chat_id.clone()).or_default();
+        let changed = open_or_activate_tab(panel, AuxTab::bot_panel(bot_id));
         self.ensure_side_chats_loaded(parent_chat_id, cx);
 
         if changed {
-            self.right_panel_revision = self.right_panel_revision.wrapping_add(1);
+            bump(&mut self.revs.right_panel);
         }
 
         changed
     }
 
-    /// Opens or activates a `BotPanel` tab inside `parent_chat_id`'s right panel without
-    /// advancing unrelated shell revision counters.
     pub fn open_bot_panel_tab(
         &mut self,
         parent_chat_id: &ChatId,
         bot_id: BotId,
         cx: &mut Context<Self>,
     ) {
-        if self.open_bot_panel_tab_inner(parent_chat_id, bot_id, cx) && self.window_visible {
-            cx.notify();
+        if self.open_bot_panel_tab_inner(parent_chat_id, bot_id, cx) {
+            self.notify_if_visible(cx);
         }
     }
 
@@ -186,19 +199,8 @@ impl AppState {
         maximized: bool,
         cx: &mut Context<Self>,
     ) {
-        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
-        let next_open = if maximized { true } else { panel.open };
-        let next_maximized = next_open && maximized;
-        let changed = panel.open != next_open || panel.maximized != next_maximized;
-        panel.open = next_open;
-        panel.maximized = next_maximized;
-
-        if next_open {
-            self.ensure_side_chats_loaded(parent_chat_id, cx);
-        }
-        if changed {
-            self.notify_right_panel_only(cx);
-        }
+        let open = maximized || self.is_right_panel_open(parent_chat_id);
+        self.update_right_panel_flags(parent_chat_id, open, open && maximized, cx);
     }
 
     pub fn toggle_right_panel_maximized(
@@ -206,13 +208,16 @@ impl AppState {
         parent_chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) {
-        let next_maximized = !self.is_right_panel_maximized(parent_chat_id);
-        self.set_right_panel_maximized(parent_chat_id, next_maximized, cx);
+        self.set_right_panel_maximized(
+            parent_chat_id,
+            !self.is_right_panel_maximized(parent_chat_id),
+            cx,
+        );
     }
 
     /// Loads persisted `ChatType::Side` records for `parent_chat_id` once on demand.
     pub fn ensure_side_chats_loaded(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
-        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
+        let panel = self.rp.panels.entry(parent_chat_id.clone()).or_default();
 
         if panel.hydrated || panel.loading {
             return;
@@ -227,31 +232,25 @@ impl AppState {
 
             let _ = this.update(cx, |this, cx| {
                 let Ok(records) = loaded else {
-                    if let Some(panel) = this.right_panels.get_mut(&parent_id) {
+                    if let Some(panel) = this.rp.panels.get_mut(&parent_id) {
                         panel.loading = false;
                     }
                     return;
                 };
 
-                let panel = this.right_panels.entry(parent_id.clone()).or_default();
+                let panel = this.rp.panels.entry(parent_id.clone()).or_default();
                 panel.loading = false;
                 let before = panel.clone();
 
                 for record in records {
-                    if panel
-                        .side_chats
-                        .iter()
-                        .all(|existing| existing.chat_id != record.chat_id)
-                    {
+                    if panel.side_chats.iter().all(|e| e.chat_id != record.chat_id) {
                         panel
                             .side_chats
                             .push(SideChatEntry::from_record(record, &parent_id));
                     }
                 }
 
-                panel
-                    .side_chats
-                    .sort_by_key(|entry| Reverse(entry.updated_at_ms));
+                panel.side_chats.sort_by_key(|e| Reverse(e.updated_at_ms));
                 panel.hydrated = true;
 
                 if *panel != before {
@@ -281,15 +280,10 @@ impl AppState {
             this.update(cx, |this, cx| {
                 let entry = SideChatEntry::from_record(record, &parent_id);
                 let side_id = entry.chat_id.clone();
-                let tab = AuxTab::side_chat(side_id.clone());
-                let panel = this.right_panels.entry(parent_id.clone()).or_default();
-                panel
-                    .side_chats
-                    .retain(|existing| existing.chat_id != side_id);
+                let panel = this.rp.panels.entry(parent_id.clone()).or_default();
+                panel.side_chats.retain(|e| e.chat_id != side_id);
                 panel.side_chats.insert(0, entry.clone());
-                panel.open_tabs.push(tab);
-                panel.active_tab = Some(AuxTabId::SideChat(side_id));
-                panel.open = true;
+                open_or_activate_tab(panel, AuxTab::side_chat(side_id));
                 this.notify_right_panel_only(cx);
 
                 Ok(entry)
@@ -304,32 +298,13 @@ impl AppState {
         side_chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {
+        let Some(panel) = self.rp.panels.get_mut(parent_chat_id) else {
             return;
         };
-        if panel.side_chat(side_chat_id).is_none() {
-            return;
-        }
 
-        let tab_id = AuxTabId::SideChat(side_chat_id.clone());
-        let mut changed = false;
-
-        if !panel.is_tab_open(&tab_id) {
-            panel
-                .open_tabs
-                .push(AuxTab::side_chat(side_chat_id.clone()));
-            changed = true;
-        }
-
-        if panel.active_tab.as_ref() != Some(&tab_id) {
-            panel.active_tab = Some(tab_id);
-            changed = true;
-        }
-        if !panel.open {
-            panel.open = true;
-            changed = true;
-        }
-        if changed {
+        if panel.side_chat(side_chat_id).is_some()
+            && open_or_activate_tab(panel, AuxTab::side_chat(side_chat_id.clone()))
+        {
             self.notify_right_panel_only(cx);
         }
     }
@@ -340,15 +315,14 @@ impl AppState {
         tab_id: AuxTabId,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {
+        let Some(panel) = self.rp.panels.get_mut(parent_chat_id) else {
             return;
         };
-        if !panel.is_tab_open(&tab_id) || panel.active_tab.as_ref() == Some(&tab_id) {
-            return;
-        }
 
-        panel.active_tab = Some(tab_id);
-        self.notify_right_panel_only(cx);
+        if panel.is_tab_open(&tab_id) && panel.active_tab.as_ref() != Some(&tab_id) {
+            panel.active_tab = Some(tab_id);
+            self.notify_right_panel_only(cx);
+        }
     }
 
     /// Closes (hides) a tab from the open tab strip without deleting the underlying side chat.
@@ -358,10 +332,12 @@ impl AppState {
         tab_id: &AuxTabId,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {
-            return;
-        };
-        if panel.remove_open_tab(tab_id) {
+        if self
+            .rp
+            .panels
+            .get_mut(parent_chat_id)
+            .is_some_and(|p| p.remove_open_tab(tab_id))
+        {
             self.notify_right_panel_only(cx);
         }
     }
@@ -374,21 +350,18 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.drafts.remove(side_chat_id);
-        nmd_chat_ui::release_chat_html_previews(side_chat_id, cx);
+        release_chat_html_previews(side_chat_id, cx);
         self.runtime.delete_chat_record(side_chat_id, cx);
 
-        let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {
+        let Some(panel) = self.rp.panels.get_mut(parent_chat_id) else {
             return;
         };
 
-        let tab_id = AuxTabId::SideChat(side_chat_id.clone());
-        let removed_open = panel.remove_open_tab(&tab_id);
-        let before_side_len = panel.side_chats.len();
-        panel
-            .side_chats
-            .retain(|entry| &entry.chat_id != side_chat_id);
+        let removed_open = panel.remove_open_tab(&AuxTabId::SideChat(side_chat_id.clone()));
+        let before = panel.side_chats.len();
+        panel.side_chats.retain(|e| &e.chat_id != side_chat_id);
 
-        if removed_open || panel.side_chats.len() != before_side_len {
+        if removed_open || panel.side_chats.len() != before {
             self.notify_right_panel_only(cx);
         }
     }
@@ -411,15 +384,16 @@ impl AppState {
                 .ok_or_else(|| anyhow!("Side chat {} not found", side_id.as_str()))?;
 
             this.update(cx, |this, cx| {
-                if let Some(panel) = this.right_panels.get_mut(&parent_id) {
+                if let Some(panel) = this.rp.panels.get_mut(&parent_id) {
                     panel.remove_open_tab(&AuxTabId::SideChat(side_id.clone()));
-                    panel.side_chats.retain(|entry| entry.chat_id != side_id);
+                    panel.side_chats.retain(|e| e.chat_id != side_id);
+
                     if panel.open_tabs.is_empty() {
                         panel.maximized = false;
                     }
                 }
 
-                this.right_panel_revision = this.right_panel_revision.wrapping_add(1);
+                bump(&mut this.revs.right_panel);
 
                 Ok(this.apply_forked_chat(promoted, cx))
             })?
@@ -437,13 +411,11 @@ impl AppState {
         updated_at_ms: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {
-            return;
-        };
-        let Some(entry) = panel
-            .side_chats
-            .iter_mut()
-            .find(|entry| &entry.chat_id == side_chat_id)
+        let Some(entry) = self
+            .rp
+            .panels
+            .get_mut(parent_chat_id)
+            .and_then(|p| p.side_chats.iter_mut().find(|e| &e.chat_id == side_chat_id))
         else {
             return;
         };
@@ -457,12 +429,11 @@ impl AppState {
             changed = true;
         }
 
-        if let Some(next_title) = title {
-            let trimmed = next_title.trim();
-            if !trimmed.is_empty() && entry.title != trimmed {
-                entry.title = trimmed.to_string();
-                changed = true;
-            }
+        if let Some(next_title) = title.as_deref().map(str::trim).filter(|t| !t.is_empty())
+            && entry.title != next_title
+        {
+            entry.title = next_title.to_string();
+            changed = true;
         }
 
         if let Some(next_updated) = updated_at_ms
@@ -476,11 +447,18 @@ impl AppState {
         }
     }
 
-    pub(super) fn cleanup_right_panel_for_chat(&mut self, parent_chat_id: &ChatId) {
-        if let Some(panel) = self.right_panels.remove(parent_chat_id) {
+    pub(super) fn cleanup_right_panel_for_chat(
+        &mut self,
+        parent_chat_id: &ChatId,
+        cancel_side_draft_writes: bool,
+    ) {
+        if let Some(panel) = self.rp.panels.remove(parent_chat_id) {
             for side in panel.side_chats {
                 self.drafts.remove(&side.chat_id);
-                self.runtime.cancel_pending_draft_write(&side.chat_id);
+
+                if cancel_side_draft_writes {
+                    self.runtime.cancel_pending_draft_write(&side.chat_id);
+                }
             }
         }
     }

@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
+use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
 use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{ChatBackendMeta, PendingNativeFork, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatDeleteOptions, ChatRecord, TranscriptSliceFilter};
+use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch, TranscriptSliceFilter};
 use nmd_storage::{DbWrite, StorageError};
 use uuid::Uuid;
 
@@ -44,16 +45,13 @@ impl ChatRuntime {
 
         let source_chat_id = ChatId::from(pending.source_chat_id.clone());
 
-        if let Some(source_active) = self.get_active_chat(&source_chat_id) {
-            if source_active.is_live() && source_active.phase().is_working() {
-                return false;
-            }
-            if source_active.external_chat_id().as_str() != pending.source_external_chat_id {
-                return false;
-            }
-            if source_active.last_item_id().as_deref() != pending.source_last_item_id.as_deref() {
-                return false;
-            }
+        if let Some(source_active) = self.get_active_chat(&source_chat_id)
+            && ((source_active.is_live() && source_active.phase().is_working())
+                || source_active.external_chat_id().as_str() != pending.source_external_chat_id
+                || source_active.last_item_id().as_deref()
+                    != pending.source_last_item_id.as_deref())
+        {
+            return false;
         }
 
         let expected_ext_id = pending.source_external_chat_id.clone();
@@ -65,54 +63,56 @@ impl ChatRuntime {
                 let Some(source_record) = db.get_chat(&source_chat_id)? else {
                     return Ok(false);
                 };
+
                 if source_record.external_chat_id.as_str() != expected_ext_id {
                     return Ok(false);
                 }
 
                 let tail = db.get_transcript_tail(&source_chat_id, 1)?;
-
-                if tail.total_items != expected_total {
-                    return Ok(false);
-                }
-
-                Ok(tail.items.last().map(|item| item.id().as_str()) == expected_last_id.as_deref())
+                Ok(tail.total_items == expected_total
+                    && tail.items.last().map(|item| item.id().as_str())
+                        == expected_last_id.as_deref())
             })
             .await
             .unwrap_or(false)
     }
 
-    pub async fn fork_chat(&self, request: ForkChatRequest) -> Result<Arc<ActiveChat>, ChatError> {
-        let mut allow_native_fork = true;
+    async fn fork_in_db(
+        &self,
+        source_chat_id: &ChatId,
+        mut options: LocalForkOptions,
+    ) -> Result<ChatRecord, ChatError> {
+        options.allow_native_fork = true;
 
-        if let Some(source_active) = self.get_active_chat(&request.source_chat_id)
-            && source_active.is_live()
+        if let Some(active) = self.get_active_chat(source_chat_id)
+            && active.is_live()
         {
-            allow_native_fork = !source_active.phase().is_working();
-            source_active.checkpoint_to_storage().await;
+            options.allow_native_fork = !active.phase().is_working();
+            active.checkpoint_to_storage().await;
         }
 
-        let source_id = request.source_chat_id.clone();
-        let target_provider = (request.provider.id.clone(), request.provider.ty());
-        let max_seq_inclusive = request.max_seq_inclusive;
+        let source_id = source_chat_id.clone();
 
+        self.db
+            .try_write(move |db| fork_local_chat_in_db_with_options(db, &source_id, options))
+            .await
+    }
+
+    pub async fn fork_chat(&self, request: ForkChatRequest) -> Result<Arc<ActiveChat>, ChatError> {
         let record = self
-            .db
-            .write(move |db| {
-                Ok(fork_local_chat_in_db_with_options(
-                    db,
-                    &source_id,
-                    LocalForkOptions {
-                        title: None,
-                        up_to_turn: None,
-                        max_seq_inclusive,
-                        allow_native_fork,
-                        target_chat_type: Some(ChatType::Main),
-                        target_provider: Some(target_provider),
-                        copy_transcript: true,
-                    },
-                ))
-            })
-            .await??;
+            .fork_in_db(
+                &request.source_chat_id,
+                LocalForkOptions {
+                    title: None,
+                    up_to_turn: None,
+                    max_seq_inclusive: request.max_seq_inclusive,
+                    allow_native_fork: true,
+                    target_chat_type: Some(ChatType::Main),
+                    target_provider: Some((request.provider.id.clone(), request.provider.ty())),
+                    copy_transcript: true,
+                },
+            )
+            .await?;
 
         let created_id = record.chat_id.clone();
 
@@ -135,6 +135,89 @@ impl ChatRuntime {
                 Err(error)
             }
         }
+    }
+
+    /// Duplicates a persisted chat record and its transcript history up to an optional turn
+    /// without requiring a live CLI, generating a context handoff digest for the forked branch.
+    pub async fn fork_local_chat(
+        &self,
+        source_chat_id: &ChatId,
+        title: Option<String>,
+        up_to_turn: Option<u32>,
+    ) -> Result<ChatRecord, ChatError> {
+        self.fork_local_and_emit(source_chat_id, title, up_to_turn, None, true)
+            .await
+    }
+
+    /// Creates a `ChatType::Side` conversation branched from `source_chat_id` without interrupting
+    /// a running source chat. Does not copy parent transcript rows into the side chat; context is
+    /// inherited via native fork (when idle and supported) or a read-only `ChatType::Side` digest.
+    pub async fn create_side_chat(
+        &self,
+        source_chat_id: &ChatId,
+        title: Option<String>,
+    ) -> Result<ChatRecord, ChatError> {
+        self.fork_local_and_emit(source_chat_id, title, None, Some(ChatType::Side), false)
+            .await
+    }
+
+    /// Promotes a `ChatType::Side` chat into a regular `ChatType::Main` conversation.
+    pub async fn promote_side_chat(
+        &self,
+        side_chat_id: &ChatId,
+    ) -> Result<Option<ChatRecord>, ChatError> {
+        let chat_id_write = side_chat_id.clone();
+        let now = now_ms();
+
+        let updated = self
+            .db
+            .write(move |db| {
+                let patch = ChatRecordPatch {
+                    chat_type: Some(ChatType::Main),
+                    lifecycle: Some(ChatLifecycle::Open),
+                    hibernated: Some(false),
+                    archived_at_ms: FieldPatch::Clear,
+                    updated_at_ms: Some(now),
+                    ..ChatRecordPatch::default()
+                };
+
+                db.update_chat(&chat_id_write, &patch)
+            })
+            .await?;
+
+        if updated.is_some() {
+            self.emit_chat_summary_changed(side_chat_id);
+        }
+
+        Ok(updated)
+    }
+
+    async fn fork_local_and_emit(
+        &self,
+        source_chat_id: &ChatId,
+        title: Option<String>,
+        up_to_turn: Option<u32>,
+        target_chat_type: Option<ChatType>,
+        copy_transcript: bool,
+    ) -> Result<ChatRecord, ChatError> {
+        let record = self
+            .fork_in_db(
+                source_chat_id,
+                LocalForkOptions {
+                    title,
+                    up_to_turn,
+                    max_seq_inclusive: None,
+                    allow_native_fork: true,
+                    target_chat_type,
+                    target_provider: None,
+                    copy_transcript,
+                },
+            )
+            .await?;
+
+        self.emit_chat_summary_changed(&record.chat_id);
+
+        Ok(record)
     }
 }
 
@@ -164,21 +247,17 @@ pub(super) fn resolve_pending_native_fork(
     }
 
     let inherited = source.backend_meta.pending_native_fork.as_ref()?;
-
-    if inherited.source_provider_id == source_provider_id
+    let matches = inherited.source_provider_id == source_provider_id
         && inherited.source_provider_type == source.provider_type
         && inherited.source_total_items == total_items
-        && inherited.source_last_item_id == last_id_str
-    {
-        Some(inherited.clone())
-    } else {
-        None
-    }
+        && inherited.source_last_item_id == last_id_str;
+
+    matches.then(|| inherited.clone())
 }
 
 /// Sets or clears a persisted chat's user-authored `custom_title`.
 /// Passing `None` or a blank string clears the override and restores the harness auto title.
-pub fn rename_chat_in_db(
+pub(super) fn rename_chat_in_db(
     db: &mut DbWrite<'_>,
     chat_id: &ChatId,
     custom_title: Option<&str>,
@@ -189,20 +268,17 @@ pub fn rename_chat_in_db(
     db.rename_chat(chat_id, normalized.as_deref(), now_ms())
 }
 
-pub(super) struct LocalForkOptions {
-    pub title: Option<String>,
-    pub up_to_turn: Option<u32>,
-    pub max_seq_inclusive: Option<usize>,
-    pub allow_native_fork: bool,
-    pub target_chat_type: Option<ChatType>,
-    pub target_provider: Option<(ProviderId, ProviderType)>,
-    pub copy_transcript: bool,
+struct LocalForkOptions {
+    title: Option<String>,
+    up_to_turn: Option<u32>,
+    max_seq_inclusive: Option<usize>,
+    allow_native_fork: bool,
+    target_chat_type: Option<ChatType>,
+    target_provider: Option<(ProviderId, ProviderType)>,
+    copy_transcript: bool,
 }
 
-/// Duplicates a persisted chat record and its transcript prefix up to an optional turn or sequence
-/// boundary inside SQLite, attaching both native-fork metadata (when non-truncated) and a bounded
-/// context handoff digest fallback for the branched chat.
-pub(super) fn fork_local_chat_in_db_with_options(
+fn fork_local_chat_in_db_with_options(
     db: &mut DbWrite<'_>,
     source_chat_id: &ChatId,
     options: LocalForkOptions,
@@ -255,7 +331,6 @@ pub(super) fn fork_local_chat_in_db_with_options(
         .up_to_turn
         .or_else(|| slice_items.last().map(TranscriptItem::turn));
     let forked_from_item_id = slice_items.last().map(|item| item.id().clone());
-
     let source_effective = source.effective_title().to_string();
 
     let pending_handoff_text = build_fork_handoff_digest(
@@ -286,23 +361,19 @@ pub(super) fn fork_local_chat_in_db_with_options(
         source_effective.as_str()
     };
 
-    let explicit_title = options
+    let resolved_title = match options
         .title
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
-    let resolved_title = match explicit_title {
-        Some(title) => title,
+    {
+        Some(title) => title.to_string(),
         None if target_chat_kind == ChatType::Side => String::new(),
         None => match options.up_to_turn {
             Some(turn) if is_truncated => format!("{base_title} (Fork #{turn})"),
             _ => format!("{base_title} (Fork)"),
         },
     };
-
-    let has_forked_items = forked_from_item_id.is_some();
 
     let (provider_id, provider_type) = match options.target_provider {
         Some((pid, ptype)) => (Some(pid), ptype),
@@ -324,7 +395,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
         chat_type: target_chat_kind,
         parent_chat_id: Some(source_chat_id.clone()),
         forked_from_turn,
-        forked_from_item_id,
+        forked_from_item_id: forked_from_item_id.clone(),
         pending_handoff_text,
         tab_order: now as i64,
         last_mode_id: source.last_mode_id,
@@ -339,7 +410,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
         backend_meta,
         created_at_ms: now,
         updated_at_ms: now,
-        last_activity_at_ms: has_forked_items.then_some(now),
+        last_activity_at_ms: forked_from_item_id.is_some().then_some(now),
         archived_at_ms: None,
     };
 

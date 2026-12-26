@@ -1,0 +1,278 @@
+//! Shared chat-session hosting helpers reused by `WorkspaceView` and `SideChatPane`.
+
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, SharedString, WeakEntity};
+use nmd_base::id::{ChatId, ProviderId, TranscriptItemId};
+use nmd_chat_core::async_question_request_id;
+use nmd_chat_ui::{ChatView, PromptCardsPanel, PromptCardsPanelEvent};
+use nmd_i18n::tr;
+use nmd_protocol::chat::{PermissionDecision, QuestionDecision, UrlDecision, ViewSlots};
+use nmd_storage::provider::ProviderConfig;
+
+use super::super::ShellOverlayState;
+use super::super::chat_stream::ChatViewHostConfig;
+use super::super::composer_view::ComposerEvent;
+use super::super::settings_helpers::OverlayToastExt;
+use super::super::subagent_sheet::SubagentSheetEvent;
+use crate::app_runtime::AppRuntime;
+use crate::app_state::{AppState, WindowRuntimeState};
+
+#[derive(Clone, Copy)]
+pub(crate) enum PromptResponseKind {
+    Permission,
+    Question,
+    Url,
+}
+
+impl PromptResponseKind {
+    pub(crate) fn error_title(self) -> &'static str {
+        match self {
+            Self::Permission => "Failed to submit approval",
+            Self::Question => "Failed to submit response",
+            Self::Url => "Failed to respond to link request",
+        }
+    }
+
+    pub(crate) fn clear_panel_submitting(
+        self,
+        panel: &Entity<PromptCardsPanel>,
+        request_id: &str,
+        cx: &mut App,
+    ) {
+        panel.update(cx, |p, cx| match self {
+            Self::Permission => p.clear_permission_submitting(request_id, cx),
+            Self::Question => p.clear_question_submitting(request_id, cx),
+            Self::Url => p.clear_url_submitting(request_id, cx),
+        });
+    }
+}
+
+pub(crate) enum PromptResponsePayload {
+    Permission(PermissionDecision),
+    Question(QuestionDecision),
+    Url(UrlDecision),
+}
+
+macro_rules! extract_prompt_response {
+    ($ev:expr, $ty:ident) => {
+        match $ev {
+            $ty::RespondPermission {
+                request_id,
+                decision,
+            } => Some((request_id.as_str(), Self::Permission(decision.clone()))),
+            $ty::RespondQuestion {
+                request_id,
+                decision,
+            } => Some((request_id.as_str(), Self::Question(decision.clone()))),
+            $ty::RespondUrl {
+                request_id,
+                decision,
+            } => Some((request_id.as_str(), Self::Url(*decision))),
+            _ => None,
+        }
+    };
+}
+
+impl PromptResponsePayload {
+    pub(crate) fn kind(&self) -> PromptResponseKind {
+        match self {
+            Self::Permission(_) => PromptResponseKind::Permission,
+            Self::Question(_) => PromptResponseKind::Question,
+            Self::Url(_) => PromptResponseKind::Url,
+        }
+    }
+
+    pub(crate) fn from_panel_event(ev: &PromptCardsPanelEvent) -> Option<(&str, Self)> {
+        extract_prompt_response!(ev, PromptCardsPanelEvent)
+    }
+
+    pub(crate) fn from_composer_event(ev: &ComposerEvent) -> Option<(&str, Self)> {
+        extract_prompt_response!(ev, ComposerEvent)
+    }
+
+    pub(crate) fn from_subagent_event(ev: &SubagentSheetEvent) -> Option<(&str, Self)> {
+        extract_prompt_response!(ev, SubagentSheetEvent)
+    }
+
+    pub(crate) fn dispatch_in_runtime(
+        self,
+        bridge: &AppRuntime,
+        chat_id: ChatId,
+        request_id: String,
+        cx: &mut App,
+        on_done: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        match self {
+            Self::Permission(d) => bridge.respond_permission(chat_id, request_id, d, cx, on_done),
+            Self::Question(d) => bridge.respond_question(chat_id, request_id, d, cx, on_done),
+            Self::Url(d) => bridge.respond_url(chat_id, request_id, d, cx, on_done),
+        }
+    }
+}
+
+/// Mirrors `WindowRuntimeState` fields and propagates only deltas to hosted `ChatView` entities.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowRuntimeMirror {
+    pub(crate) window_visible: bool,
+    state: WindowRuntimeState,
+}
+
+impl WindowRuntimeMirror {
+    pub(crate) fn from_entity(rt: &Entity<WindowRuntimeState>, cx: &App) -> Self {
+        let state = *rt.read(cx);
+        Self {
+            window_visible: state.window_visible(),
+            state,
+        }
+    }
+
+    /// Updates mirrored fields from `rt` and pushes changed values to `views`.
+    /// Returns `true` if `window_visible` changed.
+    pub(crate) fn sync_views(
+        &mut self,
+        rt: WindowRuntimeState,
+        views: &[Entity<ChatView>],
+        cx: &mut App,
+    ) -> bool {
+        let prev = self.state;
+        self.state = rt;
+        self.window_visible = rt.window_visible();
+
+        let vis_changed = prev.window_visible() != rt.window_visible();
+        let refresh_changed = prev.display_refresh_interval() != rt.display_refresh_interval();
+        let fps_changed = prev.frame_rate_limit() != rt.frame_rate_limit();
+
+        if vis_changed || refresh_changed || fps_changed {
+            for view in views {
+                view.update(cx, |v, cx| {
+                    if vis_changed {
+                        v.set_window_visible(rt.window_visible(), cx);
+                    }
+                    if refresh_changed {
+                        v.set_display_refresh_interval(rt.display_refresh_interval());
+                    }
+                    if fps_changed {
+                        v.set_frame_rate_limit(rt.frame_rate_limit(), cx);
+                    }
+                });
+            }
+        }
+
+        vis_changed
+    }
+
+    pub(crate) fn chat_view_config(
+        &self,
+        workspace_root: Option<SharedString>,
+        render_window: AnyWindowHandle,
+        auto_load_external_images: bool,
+    ) -> ChatViewHostConfig {
+        ChatViewHostConfig {
+            workspace_root,
+            image_loader: None,
+            html_loader: None,
+            render_window: Some(render_window),
+            display_refresh_interval: self.state.display_refresh_interval(),
+            frame_rate_limit: self.state.frame_rate_limit(),
+            auto_load_external_images,
+            window_visible: self.window_visible,
+            side_chat_action_enabled: false,
+            compact_subagent_mode: false,
+            suppress_empty_hint: false,
+        }
+    }
+}
+
+pub(crate) fn resolve_chat_provider(
+    store: &Entity<AppState>,
+    provider_id: &ProviderId,
+    cx: &App,
+) -> (AppRuntime, Option<ProviderConfig>) {
+    let s = store.read(cx);
+    let provider = s
+        .provider_by_id(provider_id)
+        .or_else(|| s.default_provider())
+        .cloned();
+    (s.runtime().clone(), provider)
+}
+
+pub(crate) fn require_chat_provider(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    provider_id: &ProviderId,
+    cx: &mut App,
+) -> Option<(AppRuntime, ProviderConfig)> {
+    let (bridge, provider) = resolve_chat_provider(store, provider_id, cx);
+    let Some(provider) = provider else {
+        overlays.toast_err("No provider configured", None, cx);
+        return None;
+    };
+    Some((bridge, provider))
+}
+
+pub(crate) fn starting_provider_status_label(
+    needs_start: bool,
+    provider: &ProviderConfig,
+    cx: &App,
+) -> Option<SharedString> {
+    needs_start.then(|| {
+        tr!(
+            cx,
+            "chat.starting_provider",
+            provider = provider.name.as_str()
+        )
+    })
+}
+
+pub(crate) fn rollback_optimistic_message(
+    entry: Option<&(WeakEntity<ChatView>, TranscriptItemId)>,
+    cx: &mut App,
+) {
+    if let Some((pane_weak, optimistic_id)) = entry {
+        let _ = pane_weak.update(cx, |pane, cx| {
+            pane.rollback_optimistic_user_message(optimistic_id, cx);
+        });
+    }
+}
+
+pub(crate) fn focus_handle_deferred(
+    window_handle: AnyWindowHandle,
+    focus_handle: FocusHandle,
+    notify_text_input: bool,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        let _ = window_handle.update(cx, |_, window, cx| {
+            if notify_text_input {
+                window.notify_text_input_changed(&focus_handle);
+            }
+            window.focus(&focus_handle, cx);
+        });
+    });
+}
+
+pub(crate) fn reopen_async_question_in_runtime(
+    store: &Entity<AppState>,
+    chat_id: ChatId,
+    message_id: &str,
+    cx: &mut App,
+    on_done: impl FnOnce(Result<String, String>, &mut AsyncApp) + 'static,
+) {
+    let target_msg = message_id.to_string();
+    let request_id = async_question_request_id(&target_msg);
+    let runtime = store.read(cx).runtime().clone();
+
+    runtime.reopen_async_question(chat_id, target_msg, cx, move |res, async_cx| {
+        on_done(res.map(|()| request_id), async_cx);
+    });
+}
+
+pub(crate) fn sync_prompt_cards_from_slots(
+    panel: &Entity<PromptCardsPanel>,
+    slots: &ViewSlots,
+    cx: &mut App,
+) {
+    let permissions = slots.pending_permissions.clone();
+    let questions = slots.pending_questions.clone().unwrap_or_default();
+    let urls = slots.pending_url_elicitations.clone().unwrap_or_default();
+    panel.update(cx, |panel, cx| panel.sync(permissions, questions, urls, cx));
+}

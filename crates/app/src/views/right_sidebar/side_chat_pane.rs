@@ -1,13 +1,12 @@
 //! Self-contained side-chat view hosting a live `ChatView`, interactive prompt cards,
 //! compact action header (stop / promote / delete), and multi-turn composer.
 
-use std::time::Duration;
-
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Edges, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Edges, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
@@ -16,21 +15,26 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, ViewSlots};
-use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_protocol::state::ChatWidthPreference;
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
-    TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, tooltip_text,
+    TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, h_between, h_flex, h_stack,
+    tooltip_text, v_flex, v_stack,
 };
 
 use super::super::ShellOverlayState;
 use super::super::chat_draft::{ChatDraftController, insert_quote_into_input};
 use super::super::chat_stream::{
-    ChatStreamAttachment, ChatViewHostConfig, StreamAttachmentEvent, spawn_bound_chat_view,
-    spawn_prompt_cards_panel,
+    ChatStreamAttachment, StreamAttachmentEvent, spawn_bound_chat_view, spawn_prompt_cards_panel,
 };
 use super::super::composer_view::map_submit_shortcut;
 use super::super::settings_helpers::OverlayToastExt;
+use super::super::workspace_view::chat_session_host::{
+    PromptResponsePayload, WindowRuntimeMirror, focus_handle_deferred,
+    reopen_async_question_in_runtime, require_chat_provider, starting_provider_status_label,
+    sync_prompt_cards_from_slots,
+};
 use crate::app_state::{AppState, SideChatEntry};
 use crate::shortcuts::{ACTION_CHAT_FIND, FindInChat, tooltip_for_action};
 
@@ -69,9 +73,7 @@ pub(crate) struct SideChatPane {
     chat_width: ChatWidthPreference,
     last_settings_revision: u64,
     window_handle: AnyWindowHandle,
-    window_visible: bool,
-    display_refresh_interval: Option<Duration>,
-    frame_rate_limit: FrameRateLimit,
+    window_runtime: WindowRuntimeMirror,
     stream: ChatStreamAttachment,
     _subscriptions: Vec<Subscription>,
 }
@@ -85,22 +87,13 @@ impl SideChatPane {
         init: SideChatPaneInit,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (
-            bridge,
-            send_shortcut,
-            chat_width,
-            auto_load_external_images,
-            last_settings_revision,
-            initial_draft,
-            window_runtime,
-        ) = {
+        let (bridge, prefs, last_settings_revision, initial_draft, window_runtime_entity) = {
             let s = store.read(cx);
+            let p = s.preferences();
 
             (
                 s.runtime().clone(),
-                s.preferences().send_shortcut,
-                s.preferences().chat_width,
-                s.preferences().auto_load_external_images,
+                (p.send_shortcut, p.chat_width, p.auto_load_external_images),
                 s.settings_revision(),
                 s.draft_for_chat(&init.entry.chat_id)
                     .map(|draft| draft.text.clone())
@@ -109,87 +102,37 @@ impl SideChatPane {
             )
         };
 
-        let (window_visible, display_refresh_interval, frame_rate_limit) = {
-            let rt = window_runtime.read(cx);
-            (
-                rt.window_visible(),
-                rt.display_refresh_interval(),
-                rt.frame_rate_limit(),
-            )
-        };
+        let (send_shortcut, chat_width, auto_load_external_images) = prefs;
 
+        let window_runtime = WindowRuntimeMirror::from_entity(&window_runtime_entity, cx);
         let image_loader = bridge.image_byte_loader(cx);
-        let html_loader = bridge.html_document_loader();
-        let chat_id = init.entry.chat_id.clone();
 
-        let view_config = ChatViewHostConfig {
-            workspace_root: init.workspace_root,
-            image_loader: Some(image_loader.clone()),
-            html_loader: Some(html_loader),
-            render_window: Some(init.window_handle),
-            display_refresh_interval,
-            frame_rate_limit,
+        let mut view_config = window_runtime.chat_view_config(
+            init.workspace_root,
+            init.window_handle,
             auto_load_external_images,
-            window_visible,
-            side_chat_action_enabled: false,
-            compact_subagent_mode: false,
-            suppress_empty_hint: true,
-        };
+        );
+        view_config.image_loader = Some(image_loader.clone());
+        view_config.html_loader = Some(bridge.html_document_loader());
+        view_config.suppress_empty_hint = true;
 
-        let (chat_host, chat_view) =
-            spawn_bound_chat_view(chat_id, init.workspace_name, chat_width, &view_config, cx);
-
-        let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| match event {
-            ChatViewEvent::FocusComposer => {
-                let window_handle = this.window_handle;
-                let input = this.input.clone();
-
-                cx.defer(move |cx| {
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let handle = input.focus_handle(cx);
-                        window.focus(&handle, cx);
-                    });
-                });
-            }
-            ChatViewEvent::ReopenAsyncQuestion {
-                chat_id,
-                message_id,
-            } => {
-                let target_msg = message_id.to_string();
-                let request_id = nmd_chat_core::async_question_request_id(&target_msg);
-                let runtime = this.store.read(cx).runtime().clone();
-                let weak_panel = this.prompt_cards.downgrade();
-
-                runtime.reopen_async_question(chat_id.clone(), target_msg, cx, move |res, cx| {
-                    if res.is_ok() {
-                        let _ = weak_panel.update(cx, |panel, cx| {
-                            panel.activate_question(&request_id, cx);
-                        });
-                    }
-                });
-            }
-            ChatViewEvent::FindQueryChanged { .. } | ChatViewEvent::LoadEarlierFindMatch { .. } => {
-            }
-            _ => {
-                cx.emit(SideChatPaneEvent::ChatViewEvent(Box::new(event.clone())));
-            }
-        });
+        let (chat_host, chat_view) = spawn_bound_chat_view(
+            init.entry.chat_id.clone(),
+            init.workspace_name,
+            chat_width,
+            &view_config,
+            cx,
+        );
 
         let prompt_cards =
             spawn_prompt_cards_panel(PromptCardsPanelStyle::SubagentSheet, Some(image_loader), cx);
-
-        let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| {
-            this.handle_prompt_cards_event(event, cx);
-        });
         let placeholder = tr!(cx, "side_chat.input_placeholder");
-        let submit_shortcut = map_submit_shortcut(send_shortcut);
 
         let input = cx.new(|cx| {
             TextAreaView::new(cx)
                 .frameless(true)
                 // 4px top/bottom padding + 20px line height = 28px single-line height, matching
-                // the 28px send/stop button so both center vertically on one line and keep the
-                // button aligned with the last line after wrapping.
+                // the 28px send/stop button.
                 .content_padding(Edges {
                     top: px(4.0),
                     right: px(10.0),
@@ -198,161 +141,49 @@ impl SideChatPane {
                 })
                 .min_lines(1)
                 .max_lines(5)
-                .submit_shortcut(submit_shortcut)
+                .submit_shortcut(map_submit_shortcut(send_shortcut))
                 .placeholder(placeholder)
         });
 
-        let initial_has_draft = if let Some(ref draft_text) = initial_draft {
-            input.update(cx, |input, cx| {
-                input.set_text_and_emit(draft_text.as_str(), None, cx);
-            });
+        let initial_has_draft = initial_draft.as_deref().is_some_and(|draft_text| {
+            input.update(cx, |i, cx| i.set_text_and_emit(draft_text, None, cx));
             !draft_text.trim().is_empty()
-        } else {
-            false
-        };
-
-        let input_sub = cx.subscribe(&input, |this, _input, event, cx| match event {
-            TextInputEvent::Submit(text) => {
-                let text = text.to_string();
-                let trimmed_non_empty = !text.trim().is_empty();
-                let window_handle = this.window_handle;
-                let input_entity = this.input.clone();
-
-                let prev_suppress = this.draft.set_suppress_persist(true);
-
-                let cleared = window_handle
-                    .update(cx, |_, window, cx| {
-                        input_entity.update(cx, |input, cx| {
-                            input.clear(window, cx);
-                        });
-                    })
-                    .is_ok();
-
-                this.draft.set_suppress_persist(prev_suppress);
-
-                if cleared {
-                    this.clear_persisted_draft(cx);
-                    if this.has_draft_text {
-                        this.has_draft_text = false;
-                        cx.notify();
-                    }
-                } else if trimmed_non_empty {
-                    this.clear_persisted_draft(cx);
-                }
-
-                this.submit_prompt(text, None, cx);
-            }
-            TextInputEvent::Changed(text) => {
-                if this.draft.history.on_user_edit() {
-                    this.sync_history_navigation_capture(cx);
-                }
-
-                let next_has = !text.trim().is_empty();
-
-                if this.has_draft_text != next_has {
-                    this.has_draft_text = next_has;
-                    cx.notify();
-                }
-
-                this.schedule_draft_persist(cx);
-            }
-            TextInputEvent::Escape => {
-                this.handle_escape(cx);
-            }
         });
 
-        let area_sub = cx.subscribe(
-            &input,
-            |this, _input, event: &TextAreaEvent, cx| match event {
-                TextAreaEvent::UpAtEmpty | TextAreaEvent::UpAtTop => {
-                    this.navigate_history_up(cx);
-                }
-                TextAreaEvent::DownAtBottom => {
-                    this.navigate_history_down(cx);
-                }
+        let _subscriptions = vec![
+            cx.subscribe(&chat_view, |this, _, event, cx| {
+                this.handle_chat_view_event(event, cx);
+            }),
+            cx.subscribe(&prompt_cards, |this, _, event, cx| {
+                this.handle_prompt_cards_event(event, cx);
+            }),
+            cx.subscribe(&input, |this, _, event, cx| {
+                this.handle_text_input_event(event, cx);
+            }),
+            cx.subscribe(&input, |this, _, event: &TextAreaEvent, cx| match event {
+                TextAreaEvent::UpAtEmpty | TextAreaEvent::UpAtTop => this.step_history(true, cx),
+                TextAreaEvent::DownAtBottom => this.step_history(false, cx),
                 _ => {}
-            },
-        );
-
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let (settings_rev, next_shortcut, next_chat_width, next_auto_load_external_images) = {
-                let s = store.read(cx);
-
-                (
-                    s.settings_revision(),
-                    s.preferences().send_shortcut,
-                    s.preferences().chat_width,
-                    s.preferences().auto_load_external_images,
-                )
-            };
-
-            if settings_rev == this.last_settings_revision {
-                return;
-            }
-
-            this.last_settings_revision = settings_rev;
-
-            if this.send_shortcut != next_shortcut {
-                this.send_shortcut = next_shortcut;
-                this.input.update(cx, |input, cx| {
-                    input.set_submit_shortcut(map_submit_shortcut(next_shortcut), cx);
-                });
-            }
-
-            if this.chat_width != next_chat_width {
-                this.chat_width = next_chat_width;
-                this.chat_view.update(cx, |view, cx| {
-                    view.set_chat_width(next_chat_width, cx);
-                });
+            }),
+            cx.observe(&store, |this, store, cx| {
+                this.handle_store_update(store, cx)
+            }),
+            cx.observe(&window_runtime_entity, |this, rt, cx| {
+                let view = this.chat_view.clone();
+                this.window_runtime.sync_views(*rt.read(cx), &[view], cx);
+            }),
+            cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            cx.observe_global::<UiLocale>(|this, cx| {
+                let next_placeholder = tr!(cx, "side_chat.input_placeholder");
+                this.input
+                    .update(cx, |i, cx| i.set_placeholder(next_placeholder, cx));
                 cx.notify();
-            }
+            }),
+        ];
 
-            this.chat_view.update(cx, |view, cx| {
-                view.set_auto_load_external_images(next_auto_load_external_images, cx);
-            });
-        });
-
-        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
-            let rt = *rt.read(cx);
-
-            if this.window_visible != rt.window_visible() {
-                this.window_visible = rt.window_visible();
-                this.chat_view.update(cx, |view, cx| {
-                    view.set_window_visible(this.window_visible, cx);
-                });
-            }
-
-            if this.display_refresh_interval != rt.display_refresh_interval() {
-                this.display_refresh_interval = rt.display_refresh_interval();
-                this.chat_view.update(cx, |view, _cx| {
-                    view.set_display_refresh_interval(this.display_refresh_interval);
-                });
-            }
-
-            if this.frame_rate_limit != rt.frame_rate_limit() {
-                this.frame_rate_limit = rt.frame_rate_limit();
-                this.chat_view.update(cx, |view, cx| {
-                    view.set_frame_rate_limit(this.frame_rate_limit, cx);
-                });
-            }
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            let next_placeholder = tr!(cx, "side_chat.input_placeholder");
-            this.input.update(cx, |input, cx| {
-                input.set_placeholder(next_placeholder, cx);
-            });
-            cx.notify();
-        });
-
-        let initial_phase = init.entry.phase;
-        let initial_title = init.entry.title.clone();
-        cx.on_release(|this, cx| {
-            this.flush_pending_draft(cx);
-        })
-        .detach();
+        let (initial_phase, initial_title) = (init.entry.phase, init.entry.title.clone());
+        cx.on_release(|this, cx| this.flush_pending_draft(cx))
+            .detach();
 
         let mut pane = Self {
             store,
@@ -374,25 +205,184 @@ impl SideChatPane {
             chat_width,
             last_settings_revision,
             window_handle: init.window_handle,
-            window_visible,
-            display_refresh_interval,
-            frame_rate_limit,
+            window_runtime,
             stream: ChatStreamAttachment::detached(),
-            _subscriptions: vec![
-                chat_sub,
-                prompt_cards_sub,
-                input_sub,
-                area_sub,
-                store_sub,
-                window_runtime_sub,
-                theme_sub,
-                locale_sub,
-            ],
+            _subscriptions,
         };
         pane.attach_stream(cx);
-        pane.load_prompt_history(cx);
+
+        pane.draft.load_history(
+            pane.entry.chat_id.clone(),
+            &bridge,
+            |this| &mut this.draft,
+            |this, cx| this.sync_history_capture(cx),
+            cx,
+        );
 
         pane
+    }
+
+    fn sync_history_capture(&self, cx: &mut Context<Self>) {
+        self.draft
+            .history
+            .sync_text_area_capture(&self.input, true, cx);
+    }
+
+    fn update_runtime_state(
+        &self,
+        phase: Option<ChatPhase>,
+        title: Option<String>,
+        activity_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.update(cx, |store, cx| {
+            store.update_side_chat_runtime_state(
+                &self.parent_chat_id,
+                &self.entry.chat_id,
+                phase,
+                title,
+                activity_ms,
+                cx,
+            );
+        });
+    }
+
+    fn clear_draft_input(
+        &mut self,
+        window: Option<&Window>,
+        non_empty_text: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let cleared = if let Some(window) = window {
+            self.draft.clear_input_silently(&self.input, window, cx);
+            true
+        } else {
+            let input_entity = self.input.clone();
+            let prev = self.draft.set_suppress_persist(true);
+
+            let ok = self
+                .window_handle
+                .update(cx, |_, window, cx| {
+                    input_entity.update(cx, |i, cx| i.clear(window, cx));
+                })
+                .is_ok();
+
+            self.draft.set_suppress_persist(prev);
+
+            ok
+        };
+
+        if cleared || non_empty_text {
+            let chat_id = self.entry.chat_id.clone();
+            self.draft.clear_persisted(Some(&chat_id), &self.store, cx);
+        }
+
+        if cleared && self.has_draft_text {
+            self.has_draft_text = false;
+            cx.notify();
+        }
+    }
+
+    fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
+        match event {
+            ChatViewEvent::FocusComposer => {
+                focus_handle_deferred(self.window_handle, self.input.focus_handle(cx), false, cx);
+            }
+            ChatViewEvent::ReopenAsyncQuestion {
+                chat_id,
+                message_id,
+            } => {
+                let weak_panel = self.prompt_cards.downgrade();
+
+                reopen_async_question_in_runtime(
+                    &self.store,
+                    chat_id.clone(),
+                    message_id,
+                    cx,
+                    move |res, async_cx| {
+                        if let Ok(request_id) = res {
+                            let _ = weak_panel
+                                .update(async_cx, |p, cx| p.activate_question(&request_id, cx));
+                        }
+                    },
+                );
+            }
+            ChatViewEvent::FindQueryChanged { .. } | ChatViewEvent::LoadEarlierFindMatch { .. } => {
+            }
+            _ => cx.emit(SideChatPaneEvent::ChatViewEvent(Box::new(event.clone()))),
+        }
+    }
+
+    fn handle_text_input_event(&mut self, event: &TextInputEvent, cx: &mut Context<Self>) {
+        match event {
+            TextInputEvent::Submit(text) => {
+                let text = text.to_string();
+                self.clear_draft_input(None, !text.trim().is_empty(), cx);
+                self.submit_prompt(text, None, cx);
+            }
+            TextInputEvent::Changed(text) => {
+                if self.draft.history.on_user_edit() {
+                    self.sync_history_capture(cx);
+                }
+
+                let next_has = !text.trim().is_empty();
+
+                if self.has_draft_text != next_has {
+                    self.has_draft_text = next_has;
+                    cx.notify();
+                }
+
+                let chat_id = self.entry.chat_id.clone();
+
+                self.draft.schedule_persist(
+                    &chat_id,
+                    &self.input,
+                    &self.store,
+                    |this| &mut this.draft,
+                    cx,
+                );
+            }
+            TextInputEvent::Escape => {
+                self.handle_escape(cx);
+            }
+        }
+    }
+
+    fn handle_store_update(&mut self, store: Entity<AppState>, cx: &mut Context<Self>) {
+        let (settings_rev, next_shortcut, next_chat_width, next_auto_load) = {
+            let s = store.read(cx);
+
+            (
+                s.settings_revision(),
+                s.preferences().send_shortcut,
+                s.preferences().chat_width,
+                s.preferences().auto_load_external_images,
+            )
+        };
+
+        if settings_rev == self.last_settings_revision {
+            return;
+        }
+
+        self.last_settings_revision = settings_rev;
+
+        if self.send_shortcut != next_shortcut {
+            self.send_shortcut = next_shortcut;
+            self.input.update(cx, |i, cx| {
+                i.set_submit_shortcut(map_submit_shortcut(next_shortcut), cx);
+            });
+        }
+
+        if self.chat_width != next_chat_width {
+            self.chat_width = next_chat_width;
+            self.chat_view
+                .update(cx, |v, cx| v.set_chat_width(next_chat_width, cx));
+            cx.notify();
+        }
+
+        self.chat_view.update(cx, |v, cx| {
+            v.set_auto_load_external_images(next_auto_load, cx)
+        });
     }
 
     pub(crate) fn input_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -405,8 +395,7 @@ impl SideChatPane {
     }
 
     pub(crate) fn focus_input(&self, window: &mut Window, cx: &mut App) {
-        let handle = self.input.focus_handle(cx);
-        window.focus(&handle, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     /// Inserts a formatted Markdown blockquote into this side chat's draft input and optionally
@@ -421,9 +410,7 @@ impl SideChatPane {
     }
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat_view.update(cx, |view, cx| {
-            view.open_find(window, cx);
-        });
+        self.chat_view.update(cx, |v, cx| v.open_find(window, cx));
     }
 
     #[cfg(test)]
@@ -452,67 +439,24 @@ impl SideChatPane {
         }
     }
 
-    fn sync_history_navigation_capture(&self, cx: &mut Context<Self>) {
-        self.draft
-            .history
-            .sync_text_area_capture(&self.input, true, cx);
-    }
-
-    fn load_prompt_history(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
-        let chat_id = self.entry.chat_id.clone();
-
-        self.draft.load_history(
-            chat_id,
-            &bridge,
-            |this| &mut this.draft,
-            |this, cx| {
-                this.sync_history_navigation_capture(cx);
-            },
-            cx,
-        );
-    }
-
-    fn navigate_history_up(&mut self, cx: &mut Context<Self>) {
-        let chat_id = self.entry.chat_id.clone();
-
-        if self
-            .draft
-            .step_history_up(Some(&chat_id), &self.input, &self.store, None, cx)
-        {
-            self.finish_history_input_update(cx);
+    fn step_history(&mut self, up: bool, cx: &mut Context<Self>) {
+        let moved = if up {
+            let chat_id = self.entry.chat_id.clone();
+            self.draft
+                .step_history_up(Some(&chat_id), &self.input, &self.store, None, cx)
         } else {
-            self.sync_history_navigation_capture(cx);
+            self.draft.step_history_down(&self.input, None, cx)
+        };
+
+        self.sync_history_capture(cx);
+
+        if moved {
+            let next_has = !self.input.read(cx).text().trim().is_empty();
+            if self.has_draft_text != next_has {
+                self.has_draft_text = next_has;
+                cx.notify();
+            }
         }
-    }
-
-    fn navigate_history_down(&mut self, cx: &mut Context<Self>) {
-        if self.draft.step_history_down(&self.input, None, cx) {
-            self.finish_history_input_update(cx);
-        } else {
-            self.sync_history_navigation_capture(cx);
-        }
-    }
-
-    fn finish_history_input_update(&mut self, cx: &mut Context<Self>) {
-        let next_has = !self.input.read(cx).text().trim().is_empty();
-        self.sync_history_navigation_capture(cx);
-        if self.has_draft_text != next_has {
-            self.has_draft_text = next_has;
-            cx.notify();
-        }
-    }
-
-    fn schedule_draft_persist(&mut self, cx: &mut Context<Self>) {
-        let chat_id = self.entry.chat_id.clone();
-
-        self.draft.schedule_persist(
-            &chat_id,
-            &self.input,
-            &self.store,
-            |this| &mut this.draft,
-            cx,
-        );
     }
 
     pub(crate) fn flush_pending_draft(&mut self, cx: &mut App) {
@@ -523,11 +467,6 @@ impl SideChatPane {
 
     pub(crate) fn discard_pending_draft_save(&mut self) {
         self.draft.discard_pending_save();
-    }
-
-    fn clear_persisted_draft(&mut self, cx: &mut App) {
-        let chat_id = self.entry.chat_id.clone();
-        self.draft.clear_persisted(Some(&chat_id), &self.store, cx);
     }
 
     pub(crate) fn sync_entry(&mut self, next: &SideChatEntry, cx: &mut Context<Self>) {
@@ -542,9 +481,7 @@ impl SideChatPane {
 
     pub(crate) fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.chat_view.read(cx).is_find_open() {
-            self.chat_view.update(cx, |view, cx| {
-                view.close_find(cx);
-            });
+            self.chat_view.update(cx, |v, cx| v.close_find(cx));
             return true;
         }
 
@@ -582,68 +519,39 @@ impl SideChatPane {
         }
 
         self.draft.history.record_submitted(&text);
-        self.sync_history_navigation_capture(cx);
+        self.sync_history_capture(cx);
 
-        let (bridge, provider) = {
-            let store = self.store.read(cx);
-            let provider = store
-                .provider_by_id(&self.entry.provider_id)
-                .or_else(|| store.default_provider())
-                .cloned();
-            (store.runtime().clone(), provider)
-        };
-
-        let Some(provider) = provider else {
-            self.overlays.toast_err("No provider configured", None, cx);
+        let Some((bridge, provider)) =
+            require_chat_provider(&self.store, &self.overlays, &self.entry.provider_id, cx)
+        else {
             return;
         };
+
         if !self.stream.is_live() && bridge.chat_runtime().is_some() {
             self.attach_stream(cx);
         }
 
         if let Some(window) = clear_window {
-            self.draft.clear_input_silently(&self.input, window, cx);
-            self.clear_persisted_draft(cx);
-
-            if self.has_draft_text {
-                self.has_draft_text = false;
-                cx.notify();
-            }
+            self.clear_draft_input(Some(window), true, cx);
         }
 
-        let is_live = bridge.is_chat_live(&self.entry.chat_id);
         let is_running = self.phase.is_working();
 
-        let status_label = (!is_live).then(|| {
-            tr!(
-                cx,
-                "chat.starting_provider",
-                provider = provider.name.as_str()
-            )
-        });
+        let status_label = starting_provider_status_label(
+            !bridge.is_chat_live(&self.entry.chat_id),
+            &provider,
+            cx,
+        );
 
-        let optimistic_id = if !is_running {
-            Some(self.chat_view.update(cx, |view, cx| {
-                view.push_optimistic_user_message(text.clone(), status_label, cx)
-            }))
-        } else {
-            None
-        };
+        let optimistic_id = (!is_running).then(|| {
+            self.chat_view.update(cx, |v, cx| {
+                v.push_optimistic_user_message(text.clone(), status_label, cx)
+            })
+        });
 
         if !is_running && self.phase != ChatPhase::Prompting {
             self.phase = ChatPhase::Prompting;
-
-            self.store.update(cx, |store, cx| {
-                store.update_side_chat_runtime_state(
-                    &self.parent_chat_id,
-                    &self.entry.chat_id,
-                    Some(ChatPhase::Prompting),
-                    None,
-                    None,
-                    cx,
-                );
-            });
-
+            self.update_runtime_state(Some(ChatPhase::Prompting), None, None, cx);
             cx.notify();
         }
 
@@ -663,14 +571,11 @@ impl SideChatPane {
             move |result, cx| {
                 if let Err(err) = result {
                     if let Some(opt_id) = optimistic_id {
-                        let _ = chat_view_weak.update(cx, |view, cx| {
-                            view.rollback_optimistic_user_message(&opt_id, cx);
-                        });
+                        let _ = chat_view_weak
+                            .update(cx, |v, cx| v.rollback_optimistic_user_message(&opt_id, cx));
                     }
 
-                    let _ = entity_weak.update(cx, |this, cx| {
-                        this.sync_slots_from_chat_view(cx);
-                    });
+                    let _ = entity_weak.update(cx, |this, cx| this.sync_slots_from_chat_view(cx));
                     cx.update(|cx| {
                         let msg = tr!(cx, "side_chat.send_failed");
                         overlays.toast_err(msg, Some(SharedString::from(err.message)), cx);
@@ -681,40 +586,21 @@ impl SideChatPane {
     }
 
     fn handle_prompt_cards_event(&self, event: &PromptCardsPanelEvent, cx: &mut Context<Self>) {
-        let runtime = self.store.read(cx).runtime().clone();
-        let chat_id = self.entry.chat_id.clone();
+        if let Some((request_id, payload)) = PromptResponsePayload::from_panel_event(event) {
+            let runtime = self.store.read(cx).runtime().clone();
+
+            payload.dispatch_in_runtime(
+                &runtime,
+                self.entry.chat_id.clone(),
+                request_id.to_string(),
+                cx,
+                |_, _| {},
+            );
+
+            return;
+        }
 
         match event {
-            PromptCardsPanelEvent::RespondPermission {
-                request_id,
-                decision,
-            } => {
-                runtime.respond_permission(
-                    chat_id,
-                    request_id.clone(),
-                    decision.clone(),
-                    cx,
-                    |_, _| {},
-                );
-            }
-            PromptCardsPanelEvent::RespondQuestion {
-                request_id,
-                decision,
-            } => {
-                runtime.respond_question(
-                    chat_id,
-                    request_id.clone(),
-                    decision.clone(),
-                    cx,
-                    |_, _| {},
-                );
-            }
-            PromptCardsPanelEvent::RespondUrl {
-                request_id,
-                decision,
-            } => {
-                runtime.respond_url(chat_id, request_id.clone(), *decision, cx, |_, _| {});
-            }
             PromptCardsPanelEvent::InvalidUrl { title, detail } => {
                 self.overlays
                     .toast_err(title.clone(), Some(detail.clone()), cx);
@@ -724,23 +610,24 @@ impl SideChatPane {
                     ChatViewEvent::CopyText(code.clone()),
                 )));
             }
-            PromptCardsPanelEvent::OpenSubagent(_) | PromptCardsPanelEvent::HeightChanged => {}
+            _ => {}
         }
     }
 
     fn attach_stream(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).runtime().clone();
-        let chat_id = self.entry.chat_id.clone();
 
         self.stream = ChatStreamAttachment::attach(
-            chat_id,
+            self.entry.chat_id.clone(),
             &self.chat_view,
             bridge,
-            |this, event, cx| match event {
-                StreamAttachmentEvent::Attached(_) | StreamAttachmentEvent::Updated => {
+            |this, event, cx| {
+                if matches!(
+                    event,
+                    StreamAttachmentEvent::Attached(_) | StreamAttachmentEvent::Updated
+                ) {
                     this.sync_slots_from_chat_view(cx);
                 }
-                StreamAttachmentEvent::AttachError(_) => {}
             },
             cx,
         );
@@ -752,14 +639,7 @@ impl SideChatPane {
             (view.slots().clone(), view.latest_activity_at_ms())
         };
 
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.sync(
-                slots.pending_permissions.clone(),
-                slots.pending_questions.clone().unwrap_or_default(),
-                slots.pending_url_elicitations.clone().unwrap_or_default(),
-                cx,
-            );
-        });
+        sync_prompt_cards_from_slots(&self.prompt_cards, &slots, cx);
 
         let mut header_changed = false;
 
@@ -781,16 +661,7 @@ impl SideChatPane {
         }
 
         if header_changed || next_title.is_some() {
-            self.store.update(cx, |store, cx| {
-                store.update_side_chat_runtime_state(
-                    &self.parent_chat_id,
-                    &self.entry.chat_id,
-                    Some(self.phase),
-                    next_title,
-                    latest_activity_at_ms,
-                    cx,
-                );
-            });
+            self.update_runtime_state(Some(self.phase), next_title, latest_activity_at_ms, cx);
         }
 
         if header_changed {
@@ -798,20 +669,16 @@ impl SideChatPane {
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_header(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let is_working = self.phase.is_working();
-        let promote_disabled = is_working || self.promoting;
 
         let context_label = match self.entry.forked_from_turn {
             Some(turn) => tr!(cx, "side_chat.branched_from_turn", turn = turn),
             None => tr!(cx, "side_chat.branched_context"),
         };
 
-        let left = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let left = h_stack(6.0)
             .min_w_0()
             .overflow_hidden()
             .child(
@@ -835,7 +702,7 @@ impl SideChatPane {
                 )
             });
 
-        let mut actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+        let mut actions = h_stack(4.0).flex_shrink_0();
 
         if self.confirming_delete {
             let side_id = self.entry.chat_id.clone();
@@ -853,7 +720,7 @@ impl SideChatPane {
                             .variant(ButtonVariant::Danger)
                             .size(UiSize::Xs)
                             .on_click(cx.listener(
-                                move |_this, _ev, _window, cx| {
+                                move |_, _, _, cx| {
                                     cx.emit(SideChatPaneEvent::DeleteRequested {
                                         side_chat_id: side_id.clone(),
                                     });
@@ -868,7 +735,7 @@ impl SideChatPane {
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(UiSize::Xs)
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if this.confirming_delete {
                             this.confirming_delete = false;
                             cx.notify();
@@ -882,9 +749,7 @@ impl SideChatPane {
                         .size(UiSize::Xs)
                         .ghost()
                         .tooltip(tooltip_text(tr!(cx, "side_chat.stop")))
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.stop_generation(cx);
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_generation(cx))),
                 );
             }
 
@@ -897,65 +762,44 @@ impl SideChatPane {
             };
 
             actions = actions
-                .child(
-                    div()
-                        .id("side-chat-find-btn")
-                        .debug_selector(|| "side-chat-find-btn".to_string())
-                        .child(
-                            IconButton::new("side-chat-find-icon-btn", IconName::Search)
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .tooltip(tooltip_for_action(
-                                    tr!(cx, "menu.find_in_chat"),
-                                    ACTION_CHAT_FIND,
-                                ))
-                                .on_click(cx.listener(|this, _ev, window, cx| {
-                                    this.open_find(window, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("side-chat-promote-btn")
-                        .debug_selector(|| "side-chat-promote-btn".to_string())
-                        .child(
-                            IconButton::new("side-chat-promote-icon-btn", IconName::ExternalLink)
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .disabled(promote_disabled)
-                                .tooltip(tooltip_text(promote_tip))
-                                .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    if !this.phase.is_working() && !this.promoting {
-                                        cx.emit(SideChatPaneEvent::PromoteRequested {
-                                            side_chat_id: side_id_promote.clone(),
-                                        });
-                                    }
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("side-chat-delete-btn")
-                        .debug_selector(|| "side-chat-delete-btn".to_string())
-                        .child(
-                            IconButton::new("side-chat-delete-icon-btn", IconName::Trash)
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .tooltip(tooltip_text(tr!(cx, "side_chat.delete")))
-                                .on_click(cx.listener(|this, _ev, _window, cx| {
-                                    if !this.confirming_delete {
-                                        this.confirming_delete = true;
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                );
+                .child(header_icon_btn(
+                    "side-chat-find-btn",
+                    "side-chat-find-icon-btn",
+                    IconName::Search,
+                    false,
+                    tooltip_for_action(tr!(cx, "menu.find_in_chat"), ACTION_CHAT_FIND),
+                    cx.listener(|this, _, window, cx| this.open_find(window, cx)),
+                ))
+                .child(header_icon_btn(
+                    "side-chat-promote-btn",
+                    "side-chat-promote-icon-btn",
+                    IconName::ExternalLink,
+                    is_working || self.promoting,
+                    tooltip_text(promote_tip),
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.phase.is_working() && !this.promoting {
+                            cx.emit(SideChatPaneEvent::PromoteRequested {
+                                side_chat_id: side_id_promote.clone(),
+                            });
+                        }
+                    }),
+                ))
+                .child(header_icon_btn(
+                    "side-chat-delete-btn",
+                    "side-chat-delete-icon-btn",
+                    IconName::Trash,
+                    false,
+                    tooltip_text(tr!(cx, "side_chat.delete")),
+                    cx.listener(|this, _, _, cx| {
+                        if !this.confirming_delete {
+                            this.confirming_delete = true;
+                            cx.notify();
+                        }
+                    }),
+                ));
         }
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+        h_between()
             .gap(px(8.0))
             .h(px(32.0))
             .px(px(10.0))
@@ -966,66 +810,42 @@ impl SideChatPane {
             .child(actions)
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_composer(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let is_working = self.phase.is_working();
         let can_send = self.has_draft_text;
 
-        let action_btn = if is_working && !can_send {
-            div()
-                .id("side-chat-composer-stop")
-                .debug_selector(|| "side-chat-composer-stop".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.0))
-                .rounded(px(7.0))
-                .cursor_pointer()
-                .bg(theme.danger)
-                .hover(|s| s.opacity(0.9))
-                .tooltip(tooltip_text(tr!(cx, "side_chat.stop")))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _ev, _window, cx| {
-                    this.stop_generation(cx);
-                }))
-                .child(
-                    Icon::new(IconName::Square)
-                        .size(px(12.0))
-                        .color(theme.bg_canvas),
-                )
+        let action_btn = if self.phase.is_working() && !can_send {
+            composer_action_btn(
+                "side-chat-composer-stop",
+                theme.danger,
+                true,
+                Icon::new(IconName::Square)
+                    .size(px(12.0))
+                    .color(theme.bg_canvas),
+                tr!(cx, "side_chat.stop"),
+                cx.listener(|this, _, _, cx| this.stop_generation(cx)),
+            )
         } else {
-            let bg = if can_send {
-                theme.accent
+            let (bg, fg) = if can_send {
+                (theme.accent, theme.bg_canvas)
             } else {
-                theme.bg_control
+                (theme.bg_control, theme.fg_muted)
             };
 
-            let fg = if can_send {
-                theme.bg_canvas
-            } else {
-                theme.fg_muted
-            };
-
-            div()
-                .id("side-chat-composer-send")
-                .debug_selector(|| "side-chat-composer-send".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.0))
-                .rounded(px(7.0))
-                .when(can_send, |el| el.cursor_pointer().hover(|s| s.opacity(0.9)))
-                .bg(bg)
-                .tooltip(tooltip_text(tr!(cx, "side_chat.send")))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _ev, window, cx| {
+            composer_action_btn(
+                "side-chat-composer-send",
+                bg,
+                can_send,
+                Icon::new(IconName::ArrowUp).size(px(14.0)).color(fg),
+                tr!(cx, "side_chat.send"),
+                cx.listener(|this, _, window, cx| {
                     let draft = this.input.read(cx).text().to_string();
                     this.submit_prompt(draft, Some(window), cx);
-                }))
-                .child(Icon::new(IconName::ArrowUp).size(px(14.0)).color(fg))
+                }),
+            )
         };
 
-        let mut column = div().flex().flex_col().gap(px(6.0)).w_full().mx_auto();
+        let mut column = v_stack(6.0).w_full().mx_auto();
 
         if let Some(max_w) = self.chat_width.max_width_px() {
             column = column.max_w(px(max_w as f32));
@@ -1063,15 +883,47 @@ impl SideChatPane {
                     .child(action_btn),
             );
 
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .px(px(10.0))
             .py(px(8.0))
             .flex_shrink_0()
             .border_t_1()
             .border_color(theme.border_subtle)
             .child(column)
+    }
+
+    fn render_empty_transcript(cx: &App) -> Div {
+        let theme = cx.theme();
+
+        v_stack(8.0)
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .px(px(20.0))
+            .child(
+                h_flex()
+                    .justify_center()
+                    .size(px(36.0))
+                    .rounded(px(10.0))
+                    .bg(theme.bg_control)
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .child(
+                        Icon::new(IconName::Sparkles)
+                            .size(px(16.0))
+                            .color(theme.fg_muted),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(18.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_muted)
+                    .text_center()
+                    .child(tr!(cx, "side_chat.empty_transcript_hint")),
+            )
     }
 }
 
@@ -1081,74 +933,73 @@ impl Render for SideChatPane {
         let stage = self.chat_host.render_stage(self.chat_view.clone(), None);
         let header = self.render_header(cx);
         let composer = self.render_composer(cx);
-        let empty_hint = tr!(cx, "side_chat.empty_transcript_hint");
-        let theme = cx.theme();
-        let bg_canvas = theme.bg_canvas;
-        let bg_control = theme.bg_control;
-        let border_subtle = theme.border_subtle;
-        let fg_muted = theme.fg_muted;
+        let empty_overlay = is_empty_transcript.then(|| Self::render_empty_transcript(cx));
 
-        div()
+        v_flex()
             .id("side-chat-pane")
             .debug_selector(|| format!("side-chat-pane-{}", self.entry.chat_id.as_str()))
-            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
-                this.open_find(window, cx);
-            }))
-            .flex()
-            .flex_col()
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| this.open_find(window, cx)))
             .size_full()
             .overflow_hidden()
-            .bg(bg_canvas)
+            .bg(cx.theme().bg_canvas)
             .child(header)
             .child(
-                div()
+                v_flex()
                     .relative()
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
                     .child(stage)
-                    .when(is_empty_transcript, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(8.0))
-                                .px(px(20.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(36.0))
-                                        .rounded(px(10.0))
-                                        .bg(bg_control)
-                                        .border_1()
-                                        .border_color(border_subtle)
-                                        .child(
-                                            Icon::new(IconName::Sparkles)
-                                                .size(px(16.0))
-                                                .color(fg_muted),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .line_height(px(18.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg_muted)
-                                        .text_center()
-                                        .child(empty_hint),
-                                ),
-                        )
-                    }),
+                    .children(empty_overlay),
             )
             .child(composer)
     }
+}
+
+fn header_icon_btn(
+    wrap_id: &'static str,
+    btn_id: &'static str,
+    icon: IconName,
+    disabled: bool,
+    tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(wrap_id)
+        .debug_selector(move || wrap_id.to_string())
+        .child(
+            IconButton::new(btn_id, icon)
+                .size(UiSize::Xs)
+                .ghost()
+                .disabled(disabled)
+                .tooltip(tooltip)
+                .on_click(on_click),
+        )
+        .into_any_element()
+}
+
+fn composer_action_btn(
+    id: &'static str,
+    bg: Hsla,
+    interactive: bool,
+    icon: Icon,
+    tip: SharedString,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .justify_center()
+        .size(px(28.0))
+        .rounded(px(7.0))
+        .when(interactive, |el| {
+            el.cursor_pointer().hover(|s| s.opacity(0.9))
+        })
+        .bg(bg)
+        .tooltip(tooltip_text(tip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(icon)
+        .into_any_element()
 }

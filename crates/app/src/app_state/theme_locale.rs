@@ -50,33 +50,22 @@ pub(super) fn resolve_theme_from_file(
     motion: MotionConfig,
     typography: TypographyScale,
 ) -> (Theme, DiffThemeColors) {
-    let variant = match appearance {
-        ThemeAppearance::Light => file
-            .variants
-            .light
-            .as_ref()
-            .or(file.variants.dark.as_ref())
-            .expect("theme has at least one variant"),
-        ThemeAppearance::Dark => file
-            .variants
-            .dark
-            .as_ref()
-            .or(file.variants.light.as_ref())
-            .expect("theme has at least one variant"),
+    let (primary, fallback, mode) = match appearance {
+        ThemeAppearance::Light => (&file.variants.light, &file.variants.dark, ThemeMode::Light),
+        ThemeAppearance::Dark => (&file.variants.dark, &file.variants.light, ThemeMode::Dark),
     };
 
+    let variant = primary
+        .as_ref()
+        .or(fallback.as_ref())
+        .expect("theme has at least one variant");
     let colors = &variant.colors;
 
-    let bg_frame = if parse_css_color(&colors.bg_sidebar).is_some() {
-        Some(colors.bg_sidebar.as_str())
+    let bg_frame = Some(if parse_css_color(&colors.bg_sidebar).is_some() {
+        colors.bg_sidebar.as_str()
     } else {
-        Some(colors.bg_app.as_str())
-    };
-
-    let mode = match appearance {
-        ThemeAppearance::Light => ThemeMode::Light,
-        ThemeAppearance::Dark => ThemeMode::Dark,
-    };
+        colors.bg_app.as_str()
+    });
 
     let mapped_diff_palette = match diff_palette {
         DiffPalettePreference::FollowTheme => DiffPalette::FollowTheme,
@@ -121,8 +110,10 @@ pub(super) fn resolve_theme_from_file(
         typography,
     });
 
-    let diff_theme = DiffThemeColors::resolve(diff_spec, mapped_diff_palette, mode);
-    (theme, diff_theme)
+    (
+        theme,
+        DiffThemeColors::resolve(diff_spec, mapped_diff_palette, mode),
+    )
 }
 
 pub(super) fn contrast_from_preference(pref: ThemeContrastPreference) -> ThemeContrast {

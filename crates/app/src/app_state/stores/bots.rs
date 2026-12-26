@@ -2,111 +2,52 @@
 
 use std::sync::Arc;
 
-use gpui::{Context, Task, WeakEntity};
+use gpui::{Context, WeakEntity};
 use nmd_base::id::ChatId;
 use nmd_protocol::bot::{BotAutomationsSnapshot, BotItemsSnapshot};
 
 use super::super::AppState;
-use super::{VisibilityNotifier, spawn_watch_loop, spawn_watch_loop_then};
+use super::WatchSnapshotStore;
 use crate::app_runtime::AppRuntime;
 
 /// Standalone GPUI entity holding the latest `BotItemsSnapshot`.
 ///
 /// Observing `BotItemsStore` ensures Bot item mutations never wake shell views or
 /// unrelated Bot automation tabs.
+#[derive(Default)]
 pub struct BotItemsStore {
-    snapshot: Arc<BotItemsSnapshot>,
-    revision: u64,
-    notifier: VisibilityNotifier,
-    watch_task: Option<Task<()>>,
-}
-
-impl Default for BotItemsStore {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub(super) core: WatchSnapshotStore<Arc<BotItemsSnapshot>>,
 }
 
 impl BotItemsStore {
     pub fn new() -> Self {
-        Self {
-            snapshot: Arc::new(BotItemsSnapshot::default()),
-            revision: 0,
-            notifier: VisibilityNotifier::new(),
-            watch_task: None,
-        }
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub fn snapshot(&self) -> &Arc<BotItemsSnapshot> {
-        &self.snapshot
-    }
-
-    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.notifier.set_visible(visible, cx);
+        Self::default()
     }
 
     pub fn apply_snapshot(&mut self, next: Arc<BotItemsSnapshot>, cx: &mut Context<Self>) -> bool {
-        if *self.snapshot == *next {
-            return false;
-        }
-
-        self.snapshot = next;
-        self.revision = self.revision.wrapping_add(1);
-        self.notifier.notify(cx);
-
-        true
+        self.core.apply(next, cx)
     }
 
     pub fn start_watcher(&mut self, runtime: &AppRuntime, cx: &mut Context<Self>) {
-        let initial = runtime.bot_items_snapshot();
-        self.apply_snapshot(initial, cx);
+        self.apply_snapshot(runtime.bot_items_snapshot(), cx);
 
         if let Some(rx) = runtime.subscribe_bot_items() {
-            self.watch_task = Some(spawn_watch_loop(rx, cx, |store, next, cx| {
+            self.core.subscribe(rx, cx, |store, next, cx| {
                 store.apply_snapshot(next, cx);
-            }));
+            });
         }
     }
 }
 
 /// Standalone GPUI entity holding the latest `BotAutomationsSnapshot`.
+#[derive(Default)]
 pub struct BotAutomationsStore {
-    snapshot: Arc<BotAutomationsSnapshot>,
-    revision: u64,
-    notifier: VisibilityNotifier,
-    watch_task: Option<Task<()>>,
-}
-
-impl Default for BotAutomationsStore {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub(super) core: WatchSnapshotStore<Arc<BotAutomationsSnapshot>>,
 }
 
 impl BotAutomationsStore {
     pub fn new() -> Self {
-        Self {
-            snapshot: Arc::new(BotAutomationsSnapshot::default()),
-            revision: 0,
-            notifier: VisibilityNotifier::new(),
-            watch_task: None,
-        }
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub fn snapshot(&self) -> &Arc<BotAutomationsSnapshot> {
-        &self.snapshot
-    }
-
-    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.notifier.set_visible(visible, cx);
+        Self::default()
     }
 
     pub fn apply_snapshot(
@@ -114,21 +55,19 @@ impl BotAutomationsStore {
         next: Arc<BotAutomationsSnapshot>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<ChatId>> {
-        if *self.snapshot == *next {
+        if !self.core.apply(next, cx) {
             return None;
         }
 
-        let run_chat_ids: Vec<ChatId> = next
-            .recent_runs
-            .iter()
-            .filter_map(|run| run.chat_id.clone())
-            .collect();
-
-        self.snapshot = next;
-        self.revision = self.revision.wrapping_add(1);
-        self.notifier.notify(cx);
-
-        Some(run_chat_ids)
+        Some(
+            self.core
+                .slot
+                .value
+                .recent_runs
+                .iter()
+                .filter_map(|run| run.chat_id.clone())
+                .collect(),
+        )
     }
 
     pub fn start_watcher(
@@ -137,18 +76,16 @@ impl BotAutomationsStore {
         app_state: WeakEntity<AppState>,
         cx: &mut Context<Self>,
     ) {
-        let initial = runtime.bot_automations_snapshot();
-
-        if let Some(run_chat_ids) = self.apply_snapshot(initial, cx)
-            && !run_chat_ids.is_empty()
+        if let Some(ids) = self.apply_snapshot(runtime.bot_automations_snapshot(), cx)
+            && !ids.is_empty()
         {
             let _ = app_state.update(cx, |store, cx| {
-                store.ensure_bot_run_chats_loaded(&run_chat_ids, cx);
+                store.ensure_bot_run_chats_loaded(&ids, cx);
             });
         }
 
         if let Some(rx) = runtime.subscribe_bot_automations() {
-            self.watch_task = Some(spawn_watch_loop_then(
+            self.core.subscribe_then(
                 rx,
                 cx,
                 |store, next, cx| store.apply_snapshot(next, cx),
@@ -161,7 +98,7 @@ impl BotAutomationsStore {
                         });
                     }
                 },
-            ));
+            );
         }
     }
 }
