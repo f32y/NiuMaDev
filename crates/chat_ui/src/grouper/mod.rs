@@ -25,8 +25,8 @@ use gpui::SharedString;
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, AnsweredAsyncQuestionIndex, AnsweredAsyncQuestionKey,
-    AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, extract_thought_headline,
-    format_assistant_reply_preview, parse_answered_async_question_key,
+    AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, TurnDiffAccumulator,
+    extract_thought_headline, format_assistant_reply_preview, parse_answered_async_question_key,
     parse_async_question_reply_message, parse_user_message_async_question_replies,
     truncate_preview_text,
 };
@@ -599,9 +599,7 @@ pub(crate) fn count_completed_plan_steps(steps: &[PlanStep]) -> usize {
 struct TurnFooterAccumulator<'a> {
     use_versions: bool,
     has_copy_text: bool,
-    diffs: Vec<&'a ToolDiff>,
-    diff_versions: Vec<(u64, usize)>,
-    diff_indices: FxHashMap<&'a str, usize>,
+    diffs: TurnDiffAccumulator<&'a ToolDiff, (u64, usize)>,
     last_ts: u64,
     has_streaming: bool,
     emitted: bool,
@@ -612,9 +610,7 @@ impl<'a> TurnFooterAccumulator<'a> {
         Self {
             use_versions,
             has_copy_text: false,
-            diffs: Vec::new(),
-            diff_versions: Vec::new(),
-            diff_indices: FxHashMap::default(),
+            diffs: TurnDiffAccumulator::new(),
             last_ts: 0,
             has_streaming: false,
             emitted: false,
@@ -623,29 +619,19 @@ impl<'a> TurnFooterAccumulator<'a> {
 
     fn record_diffs(&mut self, diffs: &'a [ToolDiff], entry_version: u64) {
         for (diff_idx, diff) in diffs.iter().enumerate() {
-            let path_key = diff.path.as_str();
-
-            if let Some(&pos) = self.diff_indices.get(path_key) {
-                self.diffs[pos] = diff;
-                if self.use_versions {
-                    self.diff_versions[pos] = (entry_version, diff_idx);
-                }
+            let meta = if self.use_versions {
+                (entry_version, diff_idx)
             } else {
-                let pos = self.diffs.len();
-                self.diff_indices.insert(path_key, pos);
-                self.diffs.push(diff);
-                if self.use_versions {
-                    self.diff_versions.push((entry_version, diff_idx));
-                }
-            }
+                (0, 0)
+            };
+
+            self.diffs.record_with_meta(diff, meta);
         }
     }
 
     fn clear_payload(&mut self) {
         self.has_copy_text = false;
         self.diffs.clear();
-        self.diff_versions.clear();
-        self.diff_indices.clear();
     }
 
     fn reset_turn(&mut self) {
@@ -698,11 +684,14 @@ impl<'a> TurnFooterAccumulator<'a> {
 
             if self.use_versions {
                 1u8.hash(hasher);
-                self.diff_versions.hash(hasher);
+                self.diffs.len().hash(hasher);
+                for (_, version) in self.diffs.entries() {
+                    version.hash(hasher);
+                }
             } else {
                 0u8.hash(hasher);
                 self.diffs.len().hash(hasher);
-                for diff in &self.diffs {
+                for (diff, _) in self.diffs.entries() {
                     hash_tool_diff_identity(diff, hasher);
                 }
             }
@@ -715,7 +704,7 @@ impl<'a> TurnFooterAccumulator<'a> {
             let mut total_deleted = 0usize;
             let mut files = Vec::with_capacity(self.diffs.len());
 
-            for diff in &self.diffs {
+            for (diff, _) in self.diffs.entries() {
                 let summary = compute_tool_diff_summary(diff);
                 total_added += summary.added;
                 total_deleted += summary.deleted;
@@ -1994,5 +1983,76 @@ fn diff_row_lists(old: &[Rc<PreparedRow>], new: &[Rc<PreparedRow>]) -> GrouperUp
             old_range,
             new_count,
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_diff_rollup_tests {
+    use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType};
+
+    use super::tests::{assistant_item, tool_item, user_item};
+    use super::{PreparedRow, TranscriptGrouper};
+
+    #[test]
+    fn turn_footer_keeps_latest_diff_per_normalized_path_without_double_counting() {
+        let mut grouper = TranscriptGrouper::new();
+
+        let first_diff = ToolDiff {
+            path: "src\\lib.rs".to_string(),
+            old_text: Some("fn a() {}\n".to_string()),
+            new_text: "fn a() {}\nfn b() {}\nfn c() {}\n".to_string(),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: None,
+        };
+
+        let second_diff = ToolDiff {
+            path: "src/lib.rs".to_string(),
+            old_text: Some("fn a() {}\n".to_string()),
+            new_text: "fn a() {}\nfn b() {}\n".to_string(),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: None,
+        };
+
+        let items = vec![
+            user_item("u-1", 1, "Update lib.rs", 1_000),
+            tool_item(
+                "t-1",
+                1,
+                ToolCallType::Edit,
+                ToolCallStatus::Completed,
+                "Edit src/lib.rs",
+                Some(vec![first_diff]),
+                1_100,
+            ),
+            tool_item(
+                "t-2",
+                1,
+                ToolCallType::Edit,
+                ToolCallStatus::Completed,
+                "Edit src/lib.rs",
+                Some(vec![second_diff]),
+                1_200,
+            ),
+            assistant_item("a-1", 1, "Done.", false, 1_300),
+        ];
+
+        grouper.reconcile(&items, &[], false);
+
+        let footer = grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) => Some(footer),
+                _ => None,
+            })
+            .expect("turn footer row");
+
+        assert_eq!(footer.diff_files.len(), 1);
+        assert_eq!(footer.total_added, 1);
+        assert_eq!(footer.total_deleted, 0);
+        assert_eq!(footer.diff_files[0].added, 1);
+        assert_eq!(footer.diff_files[0].deleted, 0);
     }
 }

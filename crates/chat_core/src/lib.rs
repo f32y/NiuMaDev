@@ -3,6 +3,13 @@
 //! desktop, mobile, and web clients.
 
 pub use self::draft::ComposerDraftState;
+pub use self::grouper::{
+    ToolDisplayPresentation, TurnDiffAccumulator, TurnDiffFileEntry, TurnDiffRollupSummary,
+    WorkGroupStepKind, WorkGroupStepMeta, build_turn_diff_file_entry, clean_path_target,
+    compact_tool_label, effective_tool_type, extract_tool_input_summary, is_generic_tool_title,
+    normalize_diff_path_key, summarize_tool_input_text, summarize_work_group,
+    tool_display_presentation, tool_preview_label, tool_verb_label,
+};
 pub use self::history::{
     InitialTranscriptWindow, PagePrependRequest, PatchApplyResult, PersistencePlan,
     PersistenceTracker, PrependOutcome, PrependRejectReason, SlotKind, TranscriptStreamKey,
@@ -37,6 +44,7 @@ pub use self::transcript::{
 
 pub mod diff;
 pub mod draft;
+pub mod grouper;
 pub mod history;
 pub mod interactions;
 pub mod preview;

@@ -1,22 +1,18 @@
-use std::collections::HashMap;
 use std::mem;
 
-use nmd_base::format::{collapse_whitespace, truncate_chars_bounded as truncate_chars};
-use nmd_base::path::short_display_path;
 use nmd_chat_core::diff::{
-    MaterializedDiffLineType, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
-    materialize_tool_diff,
+    MaterializedDiffLineType, format_tool_diff_unified_patch, materialize_tool_diff,
 };
 use nmd_chat_core::{
-    async_question_replies_to_receipt_entries, extract_focus_label, extract_thought_headline,
-    is_internal_progress_tool, normalize_question_receipt_entries,
-    parse_user_message_async_question_replies,
+    TurnDiffAccumulator, WorkGroupStepMeta, async_question_replies_to_receipt_entries,
+    extract_focus_label, extract_thought_headline, is_internal_progress_tool,
+    normalize_question_receipt_entries, parse_user_message_async_question_replies,
+    summarize_work_group, tool_preview_label,
 };
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
     QuestionAnswerOutcome, QuestionAnswerRequestType, SubagentItem, ThoughtItem, ToolCallItem,
-    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnStatusItem,
-    UserMessageItem,
+    ToolCallStatus, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnStatusItem, UserMessageItem,
 };
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
@@ -80,6 +76,8 @@ pub struct WorkGroupRow {
     pub completed_count: usize,
     pub failed_count: usize,
     pub active_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_summary: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -149,7 +147,7 @@ struct GrouperState {
     subagent_turn: Option<u32>,
     bgtask_buf: Vec<BackgroundTaskItem>,
     bgtask_turn: Option<u32>,
-    turn_diffs: Vec<(String, ToolDiff)>,
+    turn_diffs: TurnDiffAccumulator,
 }
 
 impl GrouperState {
@@ -190,10 +188,13 @@ impl GrouperState {
         let mut completed_count = 0;
         let mut failed_count = 0;
         let mut active_preview = None;
+        let mut step_metas = Vec::with_capacity(steps.len());
 
         for step in &steps {
             match step {
                 WorkStep::Thought(t) => {
+                    step_metas.push(WorkGroupStepMeta::thought(t.streaming));
+
                     if t.streaming {
                         is_streaming = true;
                         active_preview = extract_thought_headline(&t.text)
@@ -202,20 +203,27 @@ impl GrouperState {
                         completed_count += 1;
                     }
                 }
-                WorkStep::ToolCall(tc) => match tc.status {
-                    ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                        is_streaming = true;
-                        active_preview = Some(tool_preview_label(tc));
+                WorkStep::ToolCall(tc) => {
+                    step_metas.push(WorkGroupStepMeta::from_tool_call(tc));
+
+                    match tc.status {
+                        ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                            is_streaming = true;
+                            active_preview = Some(tool_preview_label(tc));
+                        }
+                        ToolCallStatus::Completed => completed_count += 1,
+                        ToolCallStatus::Failed | ToolCallStatus::Cancelled => failed_count += 1,
                     }
-                    ToolCallStatus::Completed => completed_count += 1,
-                    ToolCallStatus::Failed | ToolCallStatus::Cancelled => failed_count += 1,
-                },
+                }
             }
         }
 
-        if is_streaming && let Some(explicit_focus) = focus_label {
-            active_preview = Some(explicit_focus);
+        if is_streaming && let Some(focus) = focus_label {
+            active_preview = Some(focus);
         }
+
+        let summary = summarize_work_group(&step_metas, is_streaming);
+        let semantic_summary = (!summary.is_empty()).then_some(summary);
 
         self.rows.push(GroupedRow::WorkGroup(WorkGroupRow {
             id: format!("wg-{first_id}"),
@@ -225,6 +233,7 @@ impl GrouperState {
             completed_count,
             failed_count,
             active_preview,
+            semantic_summary,
         }));
     }
 
@@ -331,11 +340,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 state.flush_bgtasks();
 
                 if let Some(diffs) = &tool.diffs {
-                    for diff in diffs {
-                        state
-                            .turn_diffs
-                            .push((normalize_diff_key(&diff.path), diff.clone()));
-                    }
+                    state.turn_diffs.extend_diffs(diffs);
                 }
 
                 if state.work_turn != Some(tool.turn) {
@@ -440,206 +445,36 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
     state.rows
 }
 
-fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(String, ToolDiff)>) {
+fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut TurnDiffAccumulator) {
     if diffs.is_empty() {
         return;
     }
 
-    let mut order: Vec<String> = Vec::new();
-    let mut merged: HashMap<String, FileDiffSummary> = HashMap::new();
+    let rollup = diffs.drain_rollup();
 
-    for (key, diff) in diffs.drain(..) {
-        let (added, deleted) = diff_line_counts(&diff);
-        let ty = infer_tool_diff_change_kind(&diff);
-        let truncated = diff.truncated == Some(true);
-
-        if let Some(existing) = merged.get_mut(&key) {
-            existing.added = existing.added.saturating_add(added);
-            existing.deleted = existing.deleted.saturating_add(deleted);
-            existing.change_type = merge_change_kind(existing.change_type, ty);
-            existing.truncated |= truncated;
-            existing.diff = diff;
-        } else {
-            order.push(key.clone());
-
-            merged.insert(
-                key,
-                FileDiffSummary {
-                    path: diff.path.clone(),
-                    change_type: ty,
-                    added,
-                    deleted,
-                    truncated,
-                    diff,
-                },
-            );
-        }
-    }
-
-    let mut files = Vec::with_capacity(order.len());
-    let mut total_added = 0u32;
-    let mut total_deleted = 0u32;
-    let mut partial = false;
-
-    for key in order {
-        if let Some(summary) = merged.remove(&key) {
-            total_added = total_added.saturating_add(summary.added);
-            total_deleted = total_deleted.saturating_add(summary.deleted);
-            partial |= summary.truncated;
-            files.push(summary);
-        }
-    }
+    let files: Vec<FileDiffSummary> = rollup
+        .files
+        .into_iter()
+        .map(|entry| FileDiffSummary {
+            path: entry.path,
+            change_type: entry.change_type,
+            added: entry.added,
+            deleted: entry.deleted,
+            truncated: entry.truncated,
+            diff: entry.diff,
+        })
+        .collect();
 
     if !files.is_empty() {
         rows.push(GroupedRow::TurnDiffRollup(TurnDiffRollup {
             id: format!("diff-rollup-{turn}"),
             turn,
             files,
-            total_added,
-            total_deleted,
-            partial,
+            total_added: rollup.total_added,
+            total_deleted: rollup.total_deleted,
+            partial: rollup.partial,
         }));
     }
-}
-
-fn is_generic_tool_title(title: &str) -> bool {
-    let lower = title.trim().to_ascii_lowercase();
-
-    lower.is_empty()
-        || matches!(
-            lower.as_str(),
-            "tool call"
-                | "run_command"
-                | "run command"
-                | "exec_command"
-                | "shell_command"
-                | "execute"
-                | "bash"
-                | "shell"
-                | "pwsh"
-                | "exec"
-                | "read_file"
-                | "view_file"
-                | "open_file"
-                | "cat"
-                | "read"
-                | "edit_file"
-                | "write_file"
-                | "replace_file_content"
-                | "multi_replace_file_content"
-                | "apply_patch"
-                | "write_to_file"
-                | "edit"
-                | "write"
-                | "grep_search"
-                | "find_by_name"
-                | "search_web"
-                | "grep"
-                | "glob"
-                | "search"
-                | "read_url_content"
-                | "web_fetch"
-                | "fetch"
-                | "update_focus"
-                | "update_steps"
-        )
-}
-
-fn summarize_input_text(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        for key in [
-            "toolSummary",
-            "focus",
-            "CommandLine",
-            "command",
-            "cmd",
-            "query",
-            "Query",
-            "pattern",
-            "Pattern",
-            "url",
-            "Url",
-            "Path",
-            "path",
-            "file_path",
-            "TargetFile",
-        ] {
-            if let Some(val) = map.get(key).and_then(serde_json::Value::as_str) {
-                let compact = collapse_whitespace(val);
-
-                if !compact.is_empty() {
-                    let display = if matches!(key, "Path" | "path" | "file_path" | "TargetFile") {
-                        short_display_path(&compact)
-                    } else {
-                        compact
-                    };
-
-                    return Some(truncate_chars(&display, 96));
-                }
-            }
-        }
-    }
-
-    let first_line = trimmed
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    let compact = collapse_whitespace(first_line);
-
-    (!compact.is_empty()).then(|| truncate_chars(&compact, 96))
-}
-
-fn tool_preview_label(tc: &ToolCallItem) -> String {
-    let title = collapse_whitespace(&tc.title);
-
-    if !is_generic_tool_title(&title) {
-        return truncate_chars(&title, 100);
-    }
-    if let Some(diff) = tc.diffs.as_ref().and_then(|d| d.first()) {
-        return short_display_path(&diff.path);
-    }
-    if let Some(loc) = tc.locations.first() {
-        return short_display_path(&loc.path);
-    }
-    if let Some(summary) = tc.input_text.as_deref().and_then(summarize_input_text) {
-        return summary;
-    }
-
-    match tc.tool_type {
-        ToolCallType::Read => "Reading file…".to_string(),
-        ToolCallType::Edit => "Editing file…".to_string(),
-        ToolCallType::Execute => "Running command…".to_string(),
-        ToolCallType::Search => "Searching…".to_string(),
-        ToolCallType::Fetch => "Fetching…".to_string(),
-        _ => tc.name.replace('_', " "),
-    }
-}
-
-fn normalize_diff_key(path: &str) -> String {
-    path.replace('\\', "/").trim().to_string()
-}
-
-fn merge_change_kind(first: ToolDiffChangeType, next: ToolDiffChangeType) -> ToolDiffChangeType {
-    match (first, next) {
-        (_, ToolDiffChangeType::Deleted) => ToolDiffChangeType::Deleted,
-        (ToolDiffChangeType::Added, ToolDiffChangeType::Edited) => ToolDiffChangeType::Added,
-        (ToolDiffChangeType::Deleted, ToolDiffChangeType::Added) => ToolDiffChangeType::Edited,
-        _ => next,
-    }
-}
-
-fn diff_line_counts(diff: &ToolDiff) -> (u32, u32) {
-    let materialized = materialize_tool_diff(diff, MAX_DISPLAY_DIFF_LINES);
-    (
-        materialized.added.min(u32::MAX as usize) as u32,
-        materialized.deleted.min(u32::MAX as usize) as u32,
-    )
 }
 
 /// Converts a `ToolDiff` into render-ready unified lines, preferring host precomputed hunks.
@@ -669,6 +504,7 @@ pub fn format_unified_patch(diff: &ToolDiff) -> String {
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
+    use nmd_protocol::chat::ToolCallType;
 
     use super::*;
 
@@ -799,5 +635,84 @@ mod tests {
             wg.active_preview.as_deref(),
             Some("Inspecting theme palette")
         );
+        assert_eq!(wg.semantic_summary.as_deref(), Some("Running command..."));
+    }
+
+    #[test]
+    fn editing_same_file_twice_uses_latest_diff_counts_without_double_counting() {
+        let first_diff = ToolDiff {
+            path: "src\\lib.rs".to_string(),
+            old_text: Some("fn a() {}\n".to_string()),
+            new_text: "fn a() {}\nfn b() {}\nfn c() {}\n".to_string(),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: None,
+        };
+
+        let second_diff = ToolDiff {
+            path: "src/lib.rs".to_string(),
+            old_text: Some("fn a() {}\n".to_string()),
+            new_text: "fn a() {}\nfn b() {}\n".to_string(),
+            change_type: Some(ToolDiffChangeType::Edited),
+            truncated: None,
+            precomputed: None,
+        };
+
+        let items = vec![
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-1"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-1"),
+                name: "edit_file".to_string(),
+                title: "Edit src/lib.rs".to_string(),
+                tool_type: ToolCallType::Edit,
+                status: ToolCallStatus::Completed,
+                locations: Vec::new(),
+                diffs: Some(vec![first_diff]),
+                images: None,
+                html_render: None,
+                input_text: None,
+                output_text: None,
+                exit_code: None,
+                created_at_ms: 10,
+            })),
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-2"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-2"),
+                name: "edit_file".to_string(),
+                title: "Edit src/lib.rs".to_string(),
+                tool_type: ToolCallType::Edit,
+                status: ToolCallStatus::Completed,
+                locations: Vec::new(),
+                diffs: Some(vec![second_diff.clone()]),
+                images: None,
+                html_render: None,
+                input_text: None,
+                output_text: None,
+                exit_code: None,
+                created_at_ms: 20,
+            })),
+        ];
+
+        let rows = group_transcript(&items, None);
+        assert_eq!(rows.len(), 2);
+
+        let GroupedRow::WorkGroup(wg) = &rows[0] else {
+            panic!("expected work group");
+        };
+
+        assert_eq!(wg.semantic_summary.as_deref(), Some("Edited 2 files"));
+
+        let GroupedRow::TurnDiffRollup(rollup) = &rows[1] else {
+            panic!("expected turn diff rollup");
+        };
+
+        assert_eq!(rollup.files.len(), 1);
+        assert_eq!(rollup.files[0].added, 1);
+        assert_eq!(rollup.files[0].deleted, 0);
+        assert_eq!(rollup.files[0].diff, second_diff);
+        assert_eq!(rollup.total_added, 1);
+        assert_eq!(rollup.total_deleted, 0);
     }
 }

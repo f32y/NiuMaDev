@@ -3,9 +3,12 @@
 use std::hash::Hash;
 
 use gpui::SharedString;
-use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
-use nmd_base::path::short_display_path as protocol_short_display_path;
-use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
+use nmd_base::format::collapse_whitespace;
+use nmd_chat_core::{
+    WorkGroupStepKind, WorkGroupStepMeta, compact_tool_label, effective_tool_type,
+    extract_focus_label, extract_thought_headline, is_internal_progress_tool, summarize_work_group,
+    tool_verb_label,
+};
 use nmd_protocol::chat::{
     BlobRef, HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
     TranscriptItem, TurnOutcome, extract_html_render_ref_from_tool_output,
@@ -200,10 +203,12 @@ fn derive_focus_label(
 
     if let Some(tool) = latest_active_tool {
         let focus = thought_headline.or(active_plan_step).unwrap_or_else(|| {
-            let verb = tool_verb_label(tool.tool_type);
+            let effective = effective_tool_type(tool.tool_type, &tool.title, Some(&tool.name));
+            let verb = tool_verb_label(effective);
             let label = compact_tool_label(tool);
             format!("{verb} {label}")
         });
+
         return SharedString::from(focus);
     }
     if let Some(step) = active_plan_step {
@@ -214,34 +219,6 @@ fn derive_focus_label(
     }
 
     SharedString::default()
-}
-
-fn tool_verb_label(ty: ToolCallType) -> &'static str {
-    match ty {
-        ToolCallType::Execute => "Ran",
-        ToolCallType::Read => "Analyzed",
-        ToolCallType::Edit => "Edited",
-        ToolCallType::Delete => "Deleted",
-        ToolCallType::Move => "Moved",
-        ToolCallType::Search => "Searched",
-        ToolCallType::Fetch => "Fetched",
-        ToolCallType::Think => "Thought",
-        ToolCallType::SwitchMode => "Switched",
-        ToolCallType::Other => "Called",
-    }
-}
-
-fn compact_tool_label(tool: &ToolCallItem) -> String {
-    let title = collapse_whitespace(&tool.title);
-
-    if !title.is_empty() {
-        return truncate_chars_plain(&title, 120);
-    }
-    if let Some(loc) = tool.locations.first() {
-        return protocol_short_display_path(&loc.path);
-    }
-
-    collapse_whitespace(&tool.name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,8 +279,8 @@ fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<Seman
     groups
         .into_iter()
         .enumerate()
-        .map(|(idx, (cat, steps))| {
-            let summary = summarize_semantic_group(cat, &steps);
+        .map(|(idx, (_, steps))| {
+            let summary = summarize_semantic_group(&steps);
             SemanticWorkGroup {
                 id: SharedString::from(format!("{group_key}-sg-{idx}")),
                 summary: SharedString::from(summary),
@@ -542,58 +519,28 @@ fn collect_work_group_html_renders(slice: &[TranscriptItem]) -> Vec<HtmlRenderRe
     out
 }
 
-fn plural_count(count: usize, prefix: &str, singular: &str, plural: &str) -> String {
-    let noun = if count == 1 { singular } else { plural };
-
-    if prefix.is_empty() {
-        format!("{count} {noun}")
-    } else {
-        format!("{prefix} {count} {noun}")
-    }
-}
-
-fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> String {
-    match category {
-        SemanticCategory::Think => {
-            if steps.len() == 1 {
-                "Thought process".to_string()
-            } else {
-                format!("{} reasoning notes", steps.len())
+fn summarize_semantic_group(steps: &[WorkStep]) -> String {
+    let metas: Vec<WorkGroupStepMeta> = steps
+        .iter()
+        .map(|step| match step {
+            WorkStep::Thought { .. } => WorkGroupStepMeta::thought(false),
+            WorkStep::Edit { summary, .. } => WorkGroupStepMeta::new(
+                WorkGroupStepKind::Edit,
+                1,
+                Some(summary.display_name.to_string()),
+                false,
+            ),
+            WorkStep::Read { .. } => {
+                WorkGroupStepMeta::new(WorkGroupStepKind::Read, 1, None, false)
             }
-        }
-        SemanticCategory::Edit => plural_count(steps.len(), "Edited", "file", "files"),
-        SemanticCategory::Explore => {
-            let (mut reads, mut commands, mut others) = (0usize, 0usize, 0usize);
+            WorkStep::Command { .. } => {
+                WorkGroupStepMeta::new(WorkGroupStepKind::Execute, 1, None, false)
+            }
+            WorkStep::GenericTool { ty, .. } => {
+                WorkGroupStepMeta::new(WorkGroupStepKind::from_tool_type(*ty), 1, None, false)
+            }
+        })
+        .collect();
 
-            for step in steps {
-                match step {
-                    WorkStep::Read { .. } => reads += 1,
-                    WorkStep::Command { .. } => commands += 1,
-                    _ => others += 1,
-                }
-            }
-
-            let mut parts = Vec::new();
-
-            if reads > 0 {
-                parts.push(plural_count(reads, "Analyzed", "file", "files"));
-            }
-            if commands > 0 {
-                parts.push(plural_count(commands, "ran", "command", "commands"));
-            }
-            if others > 0 {
-                parts.push(plural_count(others, "", "tool step", "tool steps"));
-            }
-
-            if parts.is_empty() {
-                "Explored workspace".to_string()
-            } else {
-                let mut joined = parts.join(", ");
-                if let Some(first) = joined.get_mut(0..1) {
-                    first.make_ascii_uppercase();
-                }
-                joined
-            }
-        }
-    }
+    summarize_work_group(&metas, false)
 }

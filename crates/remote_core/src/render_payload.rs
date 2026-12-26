@@ -7,10 +7,13 @@ use std::borrow::Cow;
 use std::mem;
 
 use nmd_chat_core::fold_optional_freeform_fields;
-use nmd_protocol::chat::{ChatPhase, SubagentSummary, ToolDiff, ViewSlots};
+use nmd_protocol::chat::{
+    ChatPhase, RewindCapabilities, RewindScope, SubagentSummary, ToolDiff, ViewSlots,
+    derive_view_slots_activity, has_active_plan,
+};
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 
@@ -28,6 +31,72 @@ pub enum DiffPayloadError {
     Serialize(serde_json::Error),
 }
 
+/// Derived status, attention, plan, rewind, and config option metadata computed from [`ViewSlots`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedChatSlots {
+    #[serde(default)]
+    pub is_working: bool,
+    #[serde(default)]
+    pub needs_attention: bool,
+    #[serde(default)]
+    pub has_active_plan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_rewind_scope: Option<RewindScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_option_id: Option<String>,
+    #[serde(default)]
+    pub can_cancel: bool,
+}
+
+impl DerivedChatSlots {
+    /// Computes derived metadata from `slots` for an active chat view.
+    pub fn from_slots(slots: &ViewSlots) -> Self {
+        Self::from_slots_with_hibernation(slots, false)
+    }
+
+    /// Computes derived metadata from `slots`, accounting for hibernated previews.
+    pub fn from_slots_with_hibernation(slots: &ViewSlots, is_hibernated_preview: bool) -> Self {
+        let activity = derive_view_slots_activity(slots);
+        let is_working = (!is_hibernated_preview && slots.phase.is_working())
+            || activity.active_subagent_count > 0
+            || activity.active_background_task_count > 0;
+
+        let needs_attention = activity.has_pending_permission
+            || activity.has_pending_question
+            || activity.has_pending_url_elicitation
+            || activity.plan_artifact_awaiting_review
+            || slots.phase == ChatPhase::AwaitingPermission;
+
+        let model_option_id = slots
+            .config_options
+            .iter()
+            .find(|opt| opt.is_model())
+            .map(|opt| opt.id.clone());
+
+        let effort_option_id = slots
+            .config_options
+            .iter()
+            .find(|opt| opt.is_thought_level())
+            .map(|opt| opt.id.clone());
+
+        Self {
+            is_working,
+            needs_attention,
+            has_active_plan: has_active_plan(&slots.plan),
+            default_rewind_scope: slots
+                .rewind_capabilities
+                .and_then(RewindCapabilities::default_scope),
+            model_option_id,
+            effort_option_id,
+            can_cancel: !is_hibernated_preview && slots.phase.can_cancel(),
+        }
+    }
+}
+
 /// Top-level JSON render snapshot projected from a [`ChatViewReplica`].
 #[derive(Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -43,6 +112,8 @@ pub struct ChatRenderPayload<'a> {
     pub is_loading: bool,
     pub error_message: Option<&'a str>,
     pub slots: &'a ViewSlots,
+    #[serde(default)]
+    pub derived: DerivedChatSlots,
     pub rows: Vec<GroupedRow>,
 }
 
@@ -144,6 +215,8 @@ pub fn render_chat_payload_json(
         };
 
     let slots = normalize_view_slots(slots);
+    let derived =
+        DerivedChatSlots::from_slots_with_hibernation(slots.as_ref(), is_hibernated_preview);
 
     let payload = ChatRenderPayload {
         chat_id,
@@ -156,6 +229,7 @@ pub fn render_chat_payload_json(
         is_loading,
         error_message,
         slots: slots.as_ref(),
+        derived,
         rows,
     };
 
@@ -234,13 +308,17 @@ pub fn compute_diff_payload_json(diff_json: &str) -> Result<String, DiffPayloadE
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::{ToolCallId, TranscriptItemId};
+    use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
-        NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus, QuestionAnswerItem,
-        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType, ToolCallItem,
-        ToolCallStatus, ToolCallType, ToolDiffChangeType, TranscriptItem, TurnOutcome,
-        TurnStatusItem,
+        ArtifactItem, ArtifactStatus, ArtifactType, BackgroundTask, BackgroundTaskStatus,
+        BackgroundTaskType, ChatConfigOption, ChatSnapshot, ConfigSelectOption, NoticeItem,
+        NoticeLevel, NoticeType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionAnswerItem,
+        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType,
+        QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, SubagentStatus,
+        ToolCallItem, ToolCallStatus, ToolCallType, ToolDiffChangeType, TranscriptItem,
+        TurnOutcome, TurnStatusItem, UrlPrompt, ViewCursor,
     };
+    use serde_json::Value;
 
     use super::*;
 
@@ -358,5 +436,232 @@ mod tests {
             status_json["item"]["plan"][0]["content"],
             "Sync iOS features"
         );
+    }
+
+    #[test]
+    fn derived_chat_slots_tracks_working_attention_plan_rewind_and_config_options() {
+        let mut slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            config_options: vec![
+                ChatConfigOption::select(
+                    "mode",
+                    "Mode",
+                    "default",
+                    vec![ConfigSelectOption::new("default", "Default")],
+                ),
+                ChatConfigOption::select(
+                    "model",
+                    "Model",
+                    "claude-sonnet",
+                    vec![ConfigSelectOption::new("claude-sonnet", "Sonnet")],
+                ),
+                ChatConfigOption::select(
+                    "reasoning_effort",
+                    "Effort",
+                    "high",
+                    vec![ConfigSelectOption::new("high", "High")],
+                ),
+            ],
+            plan: vec![
+                PlanStep {
+                    content: "Step 1".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+                PlanStep {
+                    content: "Step 2".to_string(),
+                    status: PlanStepStatus::InProgress,
+                    priority: None,
+                },
+            ],
+            rewind_capabilities: Some(RewindCapabilities {
+                conversation: true,
+                files: true,
+            }),
+            subagents: Some(vec![SubagentSummary {
+                subagent_id: SubagentId::from("sa-1"),
+                parent_subagent_id: None,
+                turn: 1,
+                label: "Research".to_string(),
+                agent_type: None,
+                model: None,
+                effort: None,
+                status: SubagentStatus::Running,
+                started_at_ms: 100,
+                settled_at_ms: None,
+                tokens: None,
+                tool_count: None,
+                current_operation: None,
+                last_message: None,
+                error: None,
+                is_background: false,
+                can_stop: true,
+                has_transcript: true,
+            }]),
+            ..ViewSlots::default()
+        };
+
+        let derived = DerivedChatSlots::from_slots(&slots);
+
+        assert!(derived.is_working);
+        assert!(!derived.needs_attention);
+        assert!(derived.has_active_plan);
+        assert_eq!(
+            derived.default_rewind_scope,
+            Some(RewindScope::ConversationAndFiles)
+        );
+        assert_eq!(derived.model_option_id.as_deref(), Some("model"));
+        assert_eq!(
+            derived.effort_option_id.as_deref(),
+            Some("reasoning_effort")
+        );
+        assert!(!derived.can_cancel);
+
+        // Settling the subagent and starting a background task keeps is_working true.
+        slots.subagents.as_mut().unwrap()[0].status = SubagentStatus::Completed;
+
+        slots.background_tasks = Some(vec![BackgroundTask {
+            task_id: BackgroundTaskId::from("bg-1"),
+            group_id: "g-1".to_string(),
+            turn: 1,
+            task_type: BackgroundTaskType::Command,
+            label: "cargo test".to_string(),
+            status: BackgroundTaskStatus::Running,
+            started_at_ms: 100,
+            ..BackgroundTask::default()
+        }]);
+
+        assert!(DerivedChatSlots::from_slots(&slots).is_working);
+
+        // Completing all plan steps clears has_active_plan.
+        slots.plan[1].status = PlanStepStatus::Completed;
+        assert!(!DerivedChatSlots::from_slots(&slots).has_active_plan);
+
+        // Async non-blocking questions do not trigger needs_attention, while blocking prompts do.
+        slots.pending_questions = Some(vec![QuestionPrompt {
+            question_request_id: "q-async".to_string(),
+            source: QuestionPromptSource::AsyncMessage,
+            delivery_mode: QuestionPromptDeliveryMode::Async,
+            source_message_id: None,
+            tool_call_id: None,
+            message: Some("Optional follow-up".to_string()),
+            questions: Vec::new(),
+            subagent_id: None,
+            subagent_label: None,
+        }]);
+
+        assert!(!DerivedChatSlots::from_slots(&slots).needs_attention);
+
+        slots.pending_questions.as_mut().unwrap()[0].delivery_mode =
+            QuestionPromptDeliveryMode::Blocking;
+        slots.pending_questions.as_mut().unwrap()[0].source = QuestionPromptSource::ElicitationForm;
+        assert!(DerivedChatSlots::from_slots(&slots).needs_attention);
+        slots.pending_questions = None;
+
+        slots.latest_plan_artifact = Some(ArtifactItem {
+            id: TranscriptItemId::from("art-1"),
+            turn: 1,
+            artifact_id: "plan-1".to_string(),
+            artifact_type: ArtifactType::Plan,
+            title: "Plan".to_string(),
+            summary: None,
+            path: None,
+            request_feedback: true,
+            status: ArtifactStatus::AwaitingReview,
+            created_at_ms: 200,
+        });
+
+        assert!(DerivedChatSlots::from_slots(&slots).needs_attention);
+
+        // Pending URL elicitation or permission triggers needs_attention even without an artifact.
+        slots.latest_plan_artifact = None;
+
+        slots.pending_url_elicitations = Some(vec![UrlPrompt {
+            elicitation_request_id: "req-1".to_string(),
+            elicitation_id: "u-1".to_string(),
+            tool_call_id: None,
+            message: "Sign in".to_string(),
+            url: "https://example.com".to_string(),
+            display_host: "example.com".to_string(),
+            subagent_id: None,
+            subagent_label: None,
+        }]);
+
+        assert!(DerivedChatSlots::from_slots(&slots).needs_attention);
+
+        slots.pending_url_elicitations = None;
+
+        slots.pending_permissions.push(PermissionPrompt {
+            permission_request_id: "perm-1".to_string(),
+            tool_call_id: ToolCallId::from("tc-1"),
+            title: "Run shell".to_string(),
+            tool_type: ToolCallType::Execute,
+            is_question: false,
+            raw_input_preview: None,
+            options: Vec::new(),
+            subagent_id: None,
+            subagent_label: None,
+            mcp_target: None,
+        });
+
+        assert!(DerivedChatSlots::from_slots(&slots).needs_attention);
+
+        // Prompting allows cancel; Cancelling does not.
+        slots.phase = ChatPhase::Prompting;
+        assert!(DerivedChatSlots::from_slots(&slots).can_cancel);
+        slots.phase = ChatPhase::Cancelling;
+        assert!(!DerivedChatSlots::from_slots(&slots).can_cancel);
+
+        // Hibernated preview clears phase-based working and cancel flags when idle in background.
+        let hibernated_slots = ViewSlots {
+            phase: ChatPhase::Prompting,
+            rewind_capabilities: Some(RewindCapabilities {
+                conversation: false,
+                files: true,
+            }),
+            ..ViewSlots::default()
+        };
+        let hibernated_derived =
+            DerivedChatSlots::from_slots_with_hibernation(&hibernated_slots, true);
+
+        assert!(!hibernated_derived.is_working);
+        assert!(!hibernated_derived.can_cancel);
+        assert_eq!(
+            hibernated_derived.default_rewind_scope,
+            Some(RewindScope::FilesOnly)
+        );
+        assert_eq!(
+            DerivedChatSlots::from_slots(&ViewSlots::default()).default_rewind_scope,
+            None
+        );
+
+        // Render payload JSON includes camelCase derived metadata.
+        slots.phase = ChatPhase::Prompting;
+        slots.rewind_capabilities = Some(RewindCapabilities {
+            conversation: true,
+            files: false,
+        });
+
+        let replica = ChatViewReplica::from_snapshot(ChatSnapshot {
+            chat_id: ChatId::from("c-derived"),
+            cursor: ViewCursor {
+                revision: 1,
+                start_index: 0,
+                end_index: 0,
+                total_items: 0,
+            },
+            items: Vec::new(),
+            slots,
+        });
+        let raw = render_chat_payload_json("c-derived", Some(&replica), false, false, None);
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+
+        assert_eq!(parsed["derived"]["isWorking"], true);
+        assert_eq!(parsed["derived"]["needsAttention"], true);
+        assert_eq!(parsed["derived"]["hasActivePlan"], false);
+        assert_eq!(parsed["derived"]["defaultRewindScope"], "conversation_only");
+        assert_eq!(parsed["derived"]["modelOptionId"], "model");
+        assert_eq!(parsed["derived"]["effortOptionId"], "reasoning_effort");
+        assert_eq!(parsed["derived"]["canCancel"], true);
     }
 }
