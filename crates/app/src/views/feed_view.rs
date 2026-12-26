@@ -18,9 +18,7 @@ use nmd_chat_ui::{
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{
-    ChatFeedBucket, ChatPhase, PermissionDecision, classify_chat_feed_bucket,
-};
+use nmd_protocol::chat::{ChatFeedBucket, PermissionDecision};
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, UiTone, h_between_gap,
     h_stack, text_el, v_stack,
@@ -32,7 +30,7 @@ use super::workspace_view::chat_session_host::PromptResponsePayload;
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::now_ms;
 use crate::app_state::{
-    ActiveSurface, AppState, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
+    ActiveSurface, AppState, ChatSummary, display_chat_title, format_relative_time,
     next_relative_time_refresh_delay_ms,
 };
 use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
@@ -105,15 +103,9 @@ impl FeedView {
             if !this.dismissed_chats.is_empty() {
                 this.dismissed_chats.retain(|chat_id| {
                     store_ref
-                        .chats()
-                        .iter()
+                        .feed_visible_chats()
                         .find(|c| &c.chat_id == chat_id)
-                        .is_some_and(|chat| {
-                            !is_chat_busy(chat)
-                                && chat.phase != ChatPhase::AwaitingPermission
-                                && !chat.activity.has_unread
-                                && !chat.activity.plan_artifact_awaiting_review
-                        })
+                        .is_some_and(should_keep_dismissed)
                 });
             }
 
@@ -180,8 +172,7 @@ impl FeedView {
         let current_ms = now_ms();
 
         let Some(delay_ms) = store_ref
-            .chats()
-            .iter()
+            .feed_visible_chats()
             .filter(|chat| !self.dismissed_chats.contains(&chat.chat_id))
             .map(|chat| next_relative_time_refresh_delay_ms(chat.updated_at_ms, current_ms))
             .min()
@@ -575,20 +566,11 @@ impl FeedView {
 }
 
 pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
-    match classify_chat_feed_bucket(
-        chat.phase,
-        chat.hibernated,
-        chat.activity.pending_blocker_title.is_some(),
-        chat.activity.active_subagent_count,
-        chat.activity.active_background_task_count,
-        chat.activity.plan_artifact_awaiting_review,
-        chat.activity.has_unread,
-    ) {
-        ChatFeedBucket::NeedsYou => FeedCardStatus::NeedsYou,
-        ChatFeedBucket::Working => FeedCardStatus::Working,
-        ChatFeedBucket::Unread => FeedCardStatus::Unread,
-        ChatFeedBucket::Earlier => FeedCardStatus::Done,
-    }
+    FeedCardStatus::from(chat.feed_bucket())
+}
+
+fn should_keep_dismissed(chat: &ChatSummary) -> bool {
+    chat.feed_bucket() == ChatFeedBucket::Earlier
 }
 
 impl FeedView {
@@ -614,8 +596,7 @@ impl FeedView {
 
         self.cached_model.chats.extend(
             store_ref
-                .chats()
-                .iter()
+                .feed_visible_chats()
                 .filter(|chat| !self.dismissed_chats.contains(&chat.chat_id))
                 .cloned(),
         );
@@ -790,3 +771,70 @@ trait FluentWhen: Sized {
 }
 
 impl<T> FluentWhen for T {}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+    use nmd_chat_ui::FeedCardStatus;
+    use nmd_protocol::chat::ChatPhase;
+    use nmd_protocol::provider::ProviderType;
+
+    use super::{classify_feed_status, should_keep_dismissed};
+    use crate::app_state::{ChatActivitySummary, ChatSummary};
+
+    fn sample_chat() -> ChatSummary {
+        ChatSummary {
+            chat_id: ChatId::from("chat-1"),
+            workspace_id: WorkspaceId::from("ws-1"),
+            provider_id: ProviderId::from("claude"),
+            provider_type: ProviderType::Claude,
+            cwd: "/tmp/ws".to_string(),
+            auto_title: "Chat".to_string(),
+            title: "Chat".to_string(),
+            has_custom_title: false,
+            phase: ChatPhase::Ready,
+            hibernated: false,
+            pinned: false,
+            has_external_update: false,
+            activity: ChatActivitySummary::default(),
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_activity_at_ms: Some(1),
+            bot_id: None,
+            persisted: true,
+        }
+    }
+
+    #[test]
+    fn dismissed_chats_only_stay_hidden_while_in_earlier_bucket() {
+        let idle = sample_chat();
+        assert!(should_keep_dismissed(&idle));
+        assert_eq!(classify_feed_status(&idle), FeedCardStatus::Done);
+
+        let mut blocker = sample_chat();
+        blocker.activity.pending_blocker_title = Some("Confirm action".into());
+        assert!(!should_keep_dismissed(&blocker));
+        assert_eq!(classify_feed_status(&blocker), FeedCardStatus::NeedsYou);
+
+        let mut subagent = sample_chat();
+        subagent.activity.active_subagent_count = 1;
+        assert!(!should_keep_dismissed(&subagent));
+        assert_eq!(classify_feed_status(&subagent), FeedCardStatus::Working);
+
+        let mut bg_task = sample_chat();
+        bg_task.activity.active_background_task_count = 1;
+        assert!(!should_keep_dismissed(&bg_task));
+        assert_eq!(classify_feed_status(&bg_task), FeedCardStatus::Working);
+
+        let mut unread = sample_chat();
+        unread.activity.has_unread = true;
+        assert!(!should_keep_dismissed(&unread));
+        assert_eq!(classify_feed_status(&unread), FeedCardStatus::Unread);
+    }
+}

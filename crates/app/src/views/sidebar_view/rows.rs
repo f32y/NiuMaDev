@@ -8,9 +8,9 @@ use gpui::{
 };
 use nmd_app_core::{LifecycleRequest, TabCloseScope, ToastMessage};
 use nmd_base::id::WorkspaceId;
-use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
+use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus};
 use nmd_i18n::tr;
-use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::chat::{ChatFeedBucket, ChatPhase};
 use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
@@ -1115,31 +1115,34 @@ enum ChatTrailingStatus {
 }
 
 fn resolve_chat_trailing_status(chat: &ChatSummary) -> ChatTrailingStatus {
-    if chat.hibernated {
-        return ChatTrailingStatus::Hibernated;
-    }
+    let has_explicit_blocker = chat.phase == ChatPhase::AwaitingPermission
+        || chat.activity.pending_blocker_title.is_some();
 
-    let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
-    let bg_working_only = !main_loading && chat.activity.active_background_task_count > 0;
-    let pending_icon = (chat.phase == ChatPhase::AwaitingPermission
-        || chat.activity.pending_blocker_title.is_some())
-    .then_some(IconName::Bell);
+    match chat.feed_bucket() {
+        ChatFeedBucket::NeedsYou if has_explicit_blocker => ChatTrailingStatus::Agent(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::NeedsYou, false),
+        ),
+        ChatFeedBucket::Working => {
+            let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
+            let bg_working_only = !main_loading && chat.activity.active_background_task_count > 0;
 
-    let resolved = resolve_agent_visual_status(
-        pending_icon,
-        bg_working_only,
-        main_loading,
-        chat.activity.has_unread,
-        AgentVisualStatus::Idle { icon: None },
-    );
-
-    if !matches!(resolved, AgentVisualStatus::Idle { .. }) {
-        return ChatTrailingStatus::Agent(resolved);
-    }
-
-    match chat.phase {
-        ChatPhase::AuthRequired => ChatTrailingStatus::AuthRequired,
-        _ => ChatTrailingStatus::RelativeTime,
+            ChatTrailingStatus::Agent(AgentVisualStatus::from_feed_bucket(
+                ChatFeedBucket::Working,
+                bg_working_only,
+            ))
+        }
+        _ if chat.hibernated => ChatTrailingStatus::Hibernated,
+        ChatFeedBucket::Unread => ChatTrailingStatus::Agent(AgentVisualStatus::from_feed_bucket(
+            ChatFeedBucket::Unread,
+            false,
+        )),
+        ChatFeedBucket::NeedsYou if chat.activity.has_unread => ChatTrailingStatus::Agent(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Unread, false),
+        ),
+        ChatFeedBucket::NeedsYou | ChatFeedBucket::Earlier => match chat.phase {
+            ChatPhase::AuthRequired => ChatTrailingStatus::AuthRequired,
+            _ => ChatTrailingStatus::RelativeTime,
+        },
     }
 }
 
@@ -1339,6 +1342,25 @@ mod tests {
         assert_eq!(
             resolve_chat_trailing_status(&hibernated),
             ChatTrailingStatus::Hibernated
+        );
+
+        let mut hibernated_blocker = sample_chat();
+        hibernated_blocker.hibernated = true;
+        hibernated_blocker.activity.pending_blocker_title = Some("Approve command".to_string());
+
+        assert_eq!(
+            resolve_chat_trailing_status(&hibernated_blocker),
+            ChatTrailingStatus::Agent(AgentVisualStatus::PendingInteraction {
+                icon: IconName::Bell
+            })
+        );
+
+        let mut hibernated_bg = sample_chat();
+        hibernated_bg.hibernated = true;
+        hibernated_bg.activity.active_background_task_count = 1;
+        assert_eq!(
+            resolve_chat_trailing_status(&hibernated_bg),
+            ChatTrailingStatus::Agent(AgentVisualStatus::BackgroundWorking)
         );
     }
 }

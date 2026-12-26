@@ -15,7 +15,7 @@ use nmd_terminal::{find_terminal_profile, resolve_effective_default_profile};
 
 use super::AppState;
 use super::models::{
-    ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary,
+    ActiveSurface, ChatSummary, FeedBadgeCounts, TerminalRuntimeState, TerminalSummary,
     count_closable_workspace_tabs, terminal_display_title,
 };
 
@@ -76,6 +76,7 @@ pub struct SidebarSlice {
     pub workspaces: Vec<WorkspaceConfig>,
     pub collapsed_workspaces: Vec<WorkspaceId>,
     pub chats: Vec<ChatSummary>,
+    pub feed_badges: FeedBadgeCounts,
     pub terminals: Vec<TerminalSummary>,
     pub workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
     pub providers: Vec<SidebarProviderSummary>,
@@ -187,6 +188,23 @@ impl AppState {
         }
     }
 
+    /// Returns whether `chat` belongs in the standard workspace Sidebar and Task Feed surfaces.
+    pub fn is_feed_visible_chat(&self, chat: &ChatSummary) -> bool {
+        chat.bot_id.is_none() && !self.is_bot_home_workspace(&chat.workspace_id)
+    }
+
+    /// Iterates open main chats visible in both the Sidebar Workspaces tree and the Task Feed.
+    pub fn feed_visible_chats(&self) -> impl Iterator<Item = &ChatSummary> {
+        self.chats
+            .iter()
+            .filter(|chat| self.is_feed_visible_chat(chat))
+    }
+
+    /// Computes unified Task Feed badge counts from [`Self::feed_visible_chats`].
+    pub fn feed_badge_counts(&self) -> FeedBadgeCounts {
+        FeedBadgeCounts::from_chats(self.feed_visible_chats())
+    }
+
     pub fn sidebar_slice(&self) -> SidebarSlice {
         let providers = self
             .cfg
@@ -217,17 +235,14 @@ impl AppState {
         )
         .map(|p| p.id.clone());
 
-        let chats = self
-            .chats
-            .iter()
-            .filter(|c| c.bot_id.is_none() && !self.is_bot_home_workspace(&c.workspace_id))
-            .cloned()
-            .collect();
+        let chats: Vec<ChatSummary> = self.feed_visible_chats().cloned().collect();
+        let feed_badges = self.feed_badge_counts();
 
         SidebarSlice {
             workspaces: self.workspaces.clone(),
             collapsed_workspaces: self.layout.collapsed_ws.clone(),
             chats,
+            feed_badges,
             terminals,
             workspace_tab_order: self.layout.tab_order.clone(),
             providers,

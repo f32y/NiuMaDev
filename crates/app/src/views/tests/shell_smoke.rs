@@ -192,6 +192,9 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
 async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_complete(
     cx: &mut TestAppContext,
 ) {
+    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+    use nmd_protocol::chat::TurnOutcome;
+
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     let mut h = AppTestHarness::builder().raw().mount(cx);
@@ -200,7 +203,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
 
-    let (bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
+    let (ws_id, bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
@@ -234,25 +237,68 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
             .expect("create bg chat");
 
         let active = store
-            .create_chat(Some(ws.id), None, Some("Foreground Chat".to_string()), cx)
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Foreground Chat".to_string()),
+                cx,
+            )
             .expect("create active chat");
 
-        (bg, active)
+        (ws.id, bg, active)
     });
 
     h.visual_cx.run_until_parked();
 
+    let make_attention = |chat_id: &ChatId, chat_title: &str, ty: HostAttentionType| {
+        HostEvent::Attention(Box::new(HostAttentionEvent {
+            chat_id: chat_id.clone(),
+            workspace_id: ws_id.clone(),
+            chat_title: chat_title.to_string(),
+            ty,
+            title: chat_title.to_string(),
+            body: String::new(),
+            at_ms: 1,
+        }))
+    };
+
+    let make_settled = |chat_id: &ChatId, outcome: TurnOutcome| HostEvent::TurnSettled {
+        chat_id: chat_id.clone(),
+        workspace_id: ws_id.clone(),
+        outcome,
+        assistant_text: String::new(),
+        correlation_id: None,
+    };
+
     // Foreground active chat in active window must stay silent.
     store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+        store.handle_host_event(
+            make_attention(
+                &active_chat.chat_id,
+                "Foreground Chat",
+                HostAttentionType::TurnFinished,
+            ),
+            cx,
+        );
+
+        store.handle_host_event(
+            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
+            cx,
+        );
     });
+
     assert!(captured.lock().is_empty());
 
     // Background chat waiting for approval must emit ApprovalNeeded.
     store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
+        store.handle_host_event(
+            make_attention(
+                &bg_chat.chat_id,
+                "Background Job",
+                HostAttentionType::ApprovalNeeded,
+            ),
+            cx,
+        );
     });
 
     {
@@ -262,13 +308,35 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         assert!(notes[0].body.contains("Background Job"));
     }
 
-    // Active chat finishing while the window is unfocused must emit TurnComplete and mark unread.
+    // Active chat finishing while the window is unfocused must emit TurnComplete once per turn
+    // (deduplicating paired Attention + TurnSettled) and mark unread.
     store.update(h.visual_cx, |store, cx| {
         store.set_window_active(false, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Ready, cx);
+
+        store.handle_host_event(
+            make_attention(
+                &active_chat.chat_id,
+                "Foreground Chat",
+                HostAttentionType::TurnFinished,
+            ),
+            cx,
+        );
+
+        store.handle_host_event(
+            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
+            cx,
+        );
+
+        store.handle_host_event(
+            make_attention(
+                &bg_chat.chat_id,
+                "Background Job",
+                HostAttentionType::TurnFinished,
+            ),
+            cx,
+        );
+
+        store.handle_host_event(make_settled(&bg_chat.chat_id, TurnOutcome::Completed), cx);
     });
 
     {
@@ -318,8 +386,10 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     store.update(h.visual_cx, |store, cx| {
         store.set_surface(ActiveSurface::Feed, cx);
         store.set_window_active(false, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+        store.handle_host_event(
+            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
+            cx,
+        );
         store.set_window_active(true, cx);
     });
 
@@ -333,8 +403,10 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     store.update(h.visual_cx, |store, cx| {
         store.set_window_visible(false, cx);
         store.set_window_active(false, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+        store.handle_host_event(
+            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
+            cx,
+        );
         store.set_window_active(true, cx);
     });
 
@@ -347,6 +419,8 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 
 #[gpui::test]
 async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut TestAppContext) {
+    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+
     use crate::app_state::ChatActivitySummary;
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
@@ -356,7 +430,7 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
 
-    let bg_chat = store.update(h.visual_cx, |store, cx| {
+    let (ws_id, bg_chat) = store.update(h.visual_cx, |store, cx| {
         assert!(
             store.preferences().notify_show_output_preview,
             "notify_show_output_preview must default to true"
@@ -394,11 +468,28 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
             .expect("create bg chat");
 
         let _active = store
-            .create_chat(Some(ws.id), None, Some("Foreground".to_string()), cx)
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Foreground".to_string()),
+                cx,
+            )
             .expect("create active chat");
 
-        bg
+        (ws.id, bg)
     });
+
+    let emit_attention = |ty: HostAttentionType, body: &str| {
+        HostEvent::Attention(Box::new(HostAttentionEvent {
+            chat_id: bg_chat.chat_id.clone(),
+            workspace_id: ws_id.clone(),
+            chat_title: "Refactor Task".to_string(),
+            ty,
+            title: "Refactor Task".to_string(),
+            body: body.to_string(),
+            at_ms: 1,
+        }))
+    };
 
     // With notify_show_output_preview enabled (default), notifications show Harness output details.
     store.update(h.visual_cx, |store, cx| {
@@ -412,9 +503,14 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
             cx,
         );
 
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Ready, cx);
+        store.handle_host_event(
+            emit_attention(HostAttentionType::ApprovalNeeded, "Run cargo test"),
+            cx,
+        );
+        store.handle_host_event(
+            emit_attention(HostAttentionType::TurnFinished, "OK, all checks passed."),
+            cx,
+        );
     });
 
     {
@@ -440,9 +536,14 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
             cx,
         );
 
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Ready, cx);
+        store.handle_host_event(
+            emit_attention(HostAttentionType::ApprovalNeeded, "Run cargo test"),
+            cx,
+        );
+        store.handle_host_event(
+            emit_attention(HostAttentionType::TurnFinished, "OK, all checks passed."),
+            cx,
+        );
     });
 
     {
@@ -1696,6 +1797,8 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
 async fn background_subagent_approval_notification_includes_subagent_label_prefix(
     cx: &mut TestAppContext,
 ) {
+    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
     let mut h = AppTestHarness::new(cx);
@@ -1703,7 +1806,7 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     let sink = Arc::clone(&captured);
     let store = h.store();
 
-    let bg_chat_id = store.update(h.visual_cx, |store, cx| {
+    let (ws_id, bg_chat_id) = store.update(h.visual_cx, |store, cx| {
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
@@ -1726,10 +1829,15 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
             .expect("chat a");
 
         let _chat_b = store
-            .create_chat(Some(ws.id), None, Some("Foreground Chat".to_string()), cx)
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Foreground Chat".to_string()),
+                cx,
+            )
             .expect("chat b");
 
-        chat_a.chat_id
+        (ws.id, chat_a.chat_id)
     });
 
     h.visual_cx.run_until_parked();
@@ -1739,6 +1847,19 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
             &bg_chat_id,
             ChatPhase::AwaitingPermission,
             Some("Codebase Explorer"),
+            cx,
+        );
+
+        store.handle_host_event(
+            HostEvent::Attention(Box::new(HostAttentionEvent {
+                chat_id: bg_chat_id.clone(),
+                workspace_id: ws_id,
+                chat_title: "Background Chat".to_string(),
+                ty: HostAttentionType::ApprovalNeeded,
+                title: "Background Chat · Approval needed".to_string(),
+                body: "Run grep".to_string(),
+                at_ms: 1,
+            })),
             cx,
         );
     });
@@ -2018,10 +2139,12 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
 
 #[gpui::test]
 async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut TestAppContext) {
+    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+
     let mut h = AppTestHarness::builder().raw().mount(cx);
     let store = h.store();
 
-    let (bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
+    let (ws_id, bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
         store.set_window_visible(true, cx);
         store.set_window_active(true, cx);
 
@@ -2043,10 +2166,15 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
             .expect("create bg chat");
 
         let active = store
-            .create_chat(Some(ws.id), None, Some("Foreground Chat".to_string()), cx)
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Foreground Chat".to_string()),
+                cx,
+            )
             .expect("create active chat");
 
-        (bg, active)
+        (ws.id, bg, active)
     });
 
     h.visual_cx.run_until_parked();
@@ -2063,17 +2191,27 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
             .expect("chat exists")
     };
 
+    let emit_failed = |chat_id: &ChatId, title: &str| {
+        HostEvent::Attention(Box::new(HostAttentionEvent {
+            chat_id: chat_id.clone(),
+            workspace_id: ws_id.clone(),
+            chat_title: title.to_string(),
+            ty: HostAttentionType::TurnFailed,
+            title: format!("{title} · Failed"),
+            body: "Harness error".to_string(),
+            at_ms: 1,
+        }))
+    };
+
     // Foreground error while viewing the active tab stays read.
     store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
+        store.handle_host_event(emit_failed(&active_chat.chat_id, "Foreground Chat"), cx);
     });
     assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
 
     // Background chat error marks unread (blue dot) and clears when selected.
     store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
+        store.handle_host_event(emit_failed(&bg_chat.chat_id, "Background Chat"), cx);
     });
     assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
     store.update(h.visual_cx, |store, cx| {
@@ -2083,16 +2221,14 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
 
     // Error during startup on a background tab also marks unread.
     store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Starting, cx);
-        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
+        store.handle_host_event(emit_failed(&active_chat.chat_id, "Foreground Chat"), cx);
     });
     assert!(unread_of(&active_chat.chat_id, h.visual_cx));
 
     // Unfocused foreground tab error marks unread and clears on window focus.
     store.update(h.visual_cx, |store, cx| {
         store.set_window_active(false, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
-        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
+        store.handle_host_event(emit_failed(&bg_chat.chat_id, "Background Chat"), cx);
     });
 
     assert!(unread_of(&bg_chat.chat_id, h.visual_cx));

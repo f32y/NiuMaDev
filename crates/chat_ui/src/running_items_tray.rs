@@ -721,20 +721,7 @@ impl RunningItemsTrayView {
             .cloned()
             .collect();
 
-        self.attention_subagents = slots
-            .pending_permissions
-            .iter()
-            .filter_map(|p| p.subagent_id.clone())
-            .chain(
-                slots
-                    .pending_questions
-                    .as_deref()
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|q| q.blocks_turn())
-                    .filter_map(|q| q.subagent_id.clone()),
-            )
-            .collect();
+        self.attention_subagents = slots.attention_subagent_ids();
 
         cx.notify();
     }
@@ -862,18 +849,8 @@ pub fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Op
         }
     }
 
-    for p in &slots.pending_permissions {
-        p.subagent_id.hash(&mut hasher);
-    }
-
-    for q in slots
-        .pending_questions
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|q| q.blocks_turn())
-    {
-        q.subagent_id.hash(&mut hasher);
+    for (subagent_id, _) in slots.attention_targets() {
+        subagent_id.hash(&mut hasher);
     }
 
     Some(hasher.finish())
@@ -920,5 +897,34 @@ mod tests {
         }]);
 
         assert_ne!(running_tray_fingerprint(&slots, true), baseline);
+    }
+
+    #[test]
+    fn running_tray_fingerprint_tracks_pending_url_elicitations() {
+        use nmd_protocol::chat::UrlPrompt;
+
+        let mut subagent = test_subagent_summary("sa-url", None, "Auth", SubagentStatus::Running);
+        subagent.started_at_ms = 1;
+        let subagent_id = subagent.subagent_id.clone();
+
+        let mut slots = ViewSlots {
+            subagents: Some(vec![subagent]),
+            ..ViewSlots::default()
+        };
+        let baseline = running_tray_fingerprint(&slots, true);
+
+        slots.pending_url_elicitations = Some(vec![UrlPrompt {
+            elicitation_request_id: "req-url-1".to_string(),
+            elicitation_id: "url-1".to_string(),
+            tool_call_id: None,
+            message: "Sign in".to_string(),
+            url: "https://example.com/auth".to_string(),
+            display_host: "example.com".to_string(),
+            subagent_id: Some(subagent_id.clone()),
+            subagent_label: Some("Auth".to_string()),
+        }]);
+
+        assert_ne!(running_tray_fingerprint(&slots, true), baseline);
+        assert!(slots.attention_subagent_ids().contains(&subagent_id));
     }
 }

@@ -1,6 +1,8 @@
 //! Live chat view projection slots, snapshots, and incremental patch payloads.
 
-use nmd_base::id::{ChatId, TranscriptItemId};
+use std::collections::HashSet;
+
+use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_base::impl_str_enum;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
@@ -73,6 +75,36 @@ impl ViewSlots {
             .as_deref()?
             .iter()
             .find(|prompt| prompt.blocks_turn())
+    }
+
+    /// Yields `(subagent_id, subagent_label)` for all pending permissions, blocking questions,
+    /// and URL elicitations in canonical attention order.
+    pub fn attention_targets(&self) -> impl Iterator<Item = (Option<&SubagentId>, Option<&str>)> {
+        iter_attention_targets(
+            &self.pending_permissions,
+            self.pending_questions.as_deref().unwrap_or(&[]),
+            self.pending_url_elicitations.as_deref().unwrap_or(&[]),
+        )
+    }
+
+    /// Collects all subagent IDs with a pending permission, blocking question, or URL elicitation.
+    pub fn attention_subagent_ids(&self) -> HashSet<SubagentId> {
+        collect_attention_subagent_ids(
+            &self.pending_permissions,
+            self.pending_questions.as_deref().unwrap_or(&[]),
+            self.pending_url_elicitations.as_deref().unwrap_or(&[]),
+        )
+    }
+
+    /// Returns whether `subagent_id` has a pending permission, blocking question, or URL
+    /// elicitation awaiting user input.
+    pub fn subagent_needs_attention(&self, subagent_id: &SubagentId) -> bool {
+        subagent_needs_attention(
+            subagent_id,
+            &self.pending_permissions,
+            self.pending_questions.as_deref().unwrap_or(&[]),
+            self.pending_url_elicitations.as_deref().unwrap_or(&[]),
+        )
     }
 
     /// Applies `patch` in place and returns `true` when the corresponding field changed.
@@ -161,6 +193,51 @@ impl ViewSlots {
             }
         }
     }
+}
+
+/// Yields `(subagent_id, subagent_label)` for every pending permission, blocking question, and
+/// URL elicitation in canonical attention order.
+pub fn iter_attention_targets<'a>(
+    permissions: &'a [PermissionPrompt],
+    questions: &'a [QuestionPrompt],
+    url_elicitations: &'a [UrlPrompt],
+) -> impl Iterator<Item = (Option<&'a SubagentId>, Option<&'a str>)> {
+    permissions
+        .iter()
+        .map(|p| (p.subagent_id.as_ref(), p.subagent_label.as_deref()))
+        .chain(
+            questions
+                .iter()
+                .filter(|q| q.blocks_turn())
+                .map(|q| (q.subagent_id.as_ref(), q.subagent_label.as_deref())),
+        )
+        .chain(
+            url_elicitations
+                .iter()
+                .map(|u| (u.subagent_id.as_ref(), u.subagent_label.as_deref())),
+        )
+}
+
+/// Collects all subagent IDs that have a pending permission, blocking question, or URL elicitation.
+pub fn collect_attention_subagent_ids(
+    permissions: &[PermissionPrompt],
+    questions: &[QuestionPrompt],
+    url_elicitations: &[UrlPrompt],
+) -> HashSet<SubagentId> {
+    iter_attention_targets(permissions, questions, url_elicitations)
+        .filter_map(|(id, _)| id.cloned())
+        .collect()
+}
+
+/// Returns whether `subagent_id` has a pending permission, blocking question, or URL elicitation.
+pub fn subagent_needs_attention(
+    subagent_id: &SubagentId,
+    permissions: &[PermissionPrompt],
+    questions: &[QuestionPrompt],
+    url_elicitations: &[UrlPrompt],
+) -> bool {
+    iter_attention_targets(permissions, questions, url_elicitations)
+        .any(|(id, _)| id == Some(subagent_id))
 }
 
 /// Returns the non-empty effective display title for a chat, preferring `custom_title`.
@@ -415,5 +492,188 @@ pub fn classify_chat_feed_bucket(
         ChatFeedBucket::Unread
     } else {
         ChatFeedBucket::Earlier
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{SubagentId, ToolCallId};
+
+    use super::{
+        ChatFeedBucket, ChatPhase, PermissionPrompt, QuestionPrompt, UrlPrompt, ViewSlots,
+        classify_chat_feed_bucket, collect_attention_subagent_ids, subagent_needs_attention,
+    };
+    use crate::chat::{QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType};
+
+    fn sample_permission(id: &str, subagent_id: Option<&str>) -> PermissionPrompt {
+        PermissionPrompt {
+            permission_request_id: id.to_string(),
+            tool_call_id: ToolCallId::from(format!("tc-{id}")),
+            tool_type: ToolCallType::Execute,
+            title: "Run command".to_string(),
+            raw_input_preview: None,
+            is_question: false,
+            options: Vec::new(),
+            mcp_target: None,
+            subagent_id: subagent_id.map(SubagentId::from),
+            subagent_label: None,
+        }
+    }
+
+    fn sample_question(
+        id: &str,
+        delivery_mode: QuestionPromptDeliveryMode,
+        subagent_id: Option<&str>,
+    ) -> QuestionPrompt {
+        QuestionPrompt {
+            question_request_id: id.to_string(),
+            source: if delivery_mode.is_async() {
+                QuestionPromptSource::AsyncMessage
+            } else {
+                QuestionPromptSource::ElicitationForm
+            },
+            delivery_mode,
+            source_message_id: None,
+            tool_call_id: None,
+            message: Some("Need input".to_string()),
+            questions: Vec::new(),
+            subagent_id: subagent_id.map(SubagentId::from),
+            subagent_label: None,
+        }
+    }
+
+    fn sample_url(id: &str, subagent_id: Option<&str>) -> UrlPrompt {
+        UrlPrompt {
+            elicitation_request_id: format!("req-{id}"),
+            elicitation_id: id.to_string(),
+            tool_call_id: None,
+            message: "Authenticate".to_string(),
+            url: "https://example.com/auth".to_string(),
+            display_host: "example.com".to_string(),
+            subagent_id: subagent_id.map(SubagentId::from),
+            subagent_label: None,
+        }
+    }
+
+    #[test]
+    fn attention_helpers_unify_permissions_blocking_questions_and_urls() {
+        let perm_sub = SubagentId::from("sa-perm");
+        let block_q_sub = SubagentId::from("sa-block-q");
+        let async_q_sub = SubagentId::from("sa-async-q");
+        let url_sub = SubagentId::from("sa-url");
+        let idle_sub = SubagentId::from("sa-idle");
+
+        let permissions = vec![
+            sample_permission("p-main", None),
+            sample_permission("p-sub", Some("sa-perm")),
+        ];
+
+        let questions = vec![
+            sample_question(
+                "q-block",
+                QuestionPromptDeliveryMode::Blocking,
+                Some("sa-block-q"),
+            ),
+            sample_question(
+                "q-async",
+                QuestionPromptDeliveryMode::Async,
+                Some("sa-async-q"),
+            ),
+        ];
+
+        let urls = vec![sample_url("u-sub", Some("sa-url"))];
+
+        let collected = collect_attention_subagent_ids(&permissions, &questions, &urls);
+        assert_eq!(collected.len(), 3);
+        assert!(collected.contains(&perm_sub));
+        assert!(collected.contains(&block_q_sub));
+        assert!(collected.contains(&url_sub));
+        assert!(!collected.contains(&async_q_sub));
+
+        assert!(subagent_needs_attention(
+            &perm_sub,
+            &permissions,
+            &questions,
+            &urls
+        ));
+        assert!(subagent_needs_attention(
+            &block_q_sub,
+            &permissions,
+            &questions,
+            &urls
+        ));
+        assert!(subagent_needs_attention(
+            &url_sub,
+            &permissions,
+            &questions,
+            &urls
+        ));
+        assert!(!subagent_needs_attention(
+            &async_q_sub,
+            &permissions,
+            &questions,
+            &urls
+        ));
+        assert!(!subagent_needs_attention(
+            &idle_sub,
+            &permissions,
+            &questions,
+            &urls
+        ));
+
+        let slots = ViewSlots {
+            pending_permissions: permissions,
+            pending_questions: Some(questions),
+            pending_url_elicitations: Some(urls),
+            ..ViewSlots::default()
+        };
+
+        assert_eq!(slots.attention_subagent_ids(), collected);
+        assert!(slots.subagent_needs_attention(&url_sub));
+        assert!(!slots.subagent_needs_attention(&async_q_sub));
+    }
+
+    #[test]
+    fn classify_chat_feed_bucket_enforces_precedence() {
+        assert_eq!(
+            classify_chat_feed_bucket(
+                ChatPhase::AwaitingPermission,
+                true,
+                false,
+                0,
+                0,
+                false,
+                true
+            ),
+            ChatFeedBucket::NeedsYou
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Prompting, false, true, 1, 1, false, true),
+            ChatFeedBucket::NeedsYou
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Prompting, false, false, 0, 0, true, true),
+            ChatFeedBucket::Working
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Ready, false, false, 1, 0, true, true),
+            ChatFeedBucket::Working
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Ready, false, false, 0, 1, true, true),
+            ChatFeedBucket::Working
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Ready, false, false, 0, 0, true, true),
+            ChatFeedBucket::NeedsYou
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Ready, false, false, 0, 0, false, true),
+            ChatFeedBucket::Unread
+        );
+        assert_eq!(
+            classify_chat_feed_bucket(ChatPhase::Ready, false, false, 0, 0, false, false),
+            ChatFeedBucket::Earlier
+        );
     }
 }

@@ -6,18 +6,20 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    relative,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, relative,
 };
 use nmd_base::format::truncate_chars;
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
+use nmd_protocol::chat::ChatFeedBucket;
 use nmd_ui::{
     ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ProviderIcon, ProviderLogo,
     ShimmerText, StyledExt, Theme, UiSize, UiTone, center_box, h_between, h_between_gap, h_stack,
-    render_status_dot_ring, shrink0_text, text_el, trunc_text, v_stack,
+    shrink0_text, text_el, trunc_text, v_stack,
 };
 
+use crate::agent_status::{AgentStatusIcon, AgentVisualStatus};
 use crate::utils::{card_shell, icon_badge_box, inset_card, on_stop_click, stop_prop_button};
 
 pub type FeedCardAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -32,6 +34,35 @@ pub enum FeedCardStatus {
     Working,
     Unread,
     Done,
+}
+
+impl From<ChatFeedBucket> for FeedCardStatus {
+    fn from(bucket: ChatFeedBucket) -> Self {
+        match bucket {
+            ChatFeedBucket::NeedsYou => Self::NeedsYou,
+            ChatFeedBucket::Working => Self::Working,
+            ChatFeedBucket::Unread => Self::Unread,
+            ChatFeedBucket::Earlier => Self::Done,
+        }
+    }
+}
+
+impl From<FeedCardStatus> for ChatFeedBucket {
+    fn from(status: FeedCardStatus) -> Self {
+        match status {
+            FeedCardStatus::NeedsYou => Self::NeedsYou,
+            FeedCardStatus::Working => Self::Working,
+            FeedCardStatus::Unread => Self::Unread,
+            FeedCardStatus::Done => Self::Earlier,
+        }
+    }
+}
+
+impl FeedCardStatus {
+    /// Returns the shared [`AgentVisualStatus`] rendered inside the status pill.
+    pub fn visual_status(self) -> AgentVisualStatus {
+        AgentVisualStatus::from_feed_bucket(ChatFeedBucket::from(self), false)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -557,41 +588,37 @@ impl RenderOnce for FeedTaskCard {
 fn render_feed_status_pill(card_id: &ElementId, status: FeedCardStatus, cx: &App) -> AnyElement {
     let theme = cx.theme();
 
-    let (bg, fg, label, leading): (_, _, SharedString, AnyElement) = match status {
+    let (bg, fg, label, icon_size): (_, _, SharedString, Pixels) = match status {
         FeedCardStatus::NeedsYou => (
             theme.warn_soft,
             theme.warn,
             tr!(cx, "feed.status_needs_you"),
-            Icon::new(IconName::Shield)
-                .size(px(11.0))
-                .color(theme.warn)
-                .into_any_element(),
+            px(11.0),
         ),
         FeedCardStatus::Working => (
             theme.accent_soft,
             theme.accent,
             tr!(cx, "feed.status_working"),
-            DotPulseSpinner::new((card_id.clone(), "pill-dots"))
-                .size(px(10.0))
-                .color(theme.accent)
-                .into_any_element(),
+            px(10.0),
         ),
         FeedCardStatus::Unread => (
             theme.accent_soft,
             theme.accent,
             tr!(cx, "feed.status_unread"),
-            render_status_dot_ring(theme.accent, px(10.0)),
+            px(10.0),
         ),
         FeedCardStatus::Done => (
             theme.bg_control,
             theme.fg_muted,
             tr!(cx, "feed.status_done"),
-            Icon::new(IconName::CircleCheck)
-                .size(px(11.0))
-                .color(theme.fg_muted)
-                .into_any_element(),
+            px(11.0),
         ),
     };
+
+    let leading = AgentStatusIcon::new((card_id.clone(), "pill-status"), status.visual_status())
+        .size(icon_size)
+        .color(fg)
+        .into_any_element();
 
     h_stack(5.0)
         .pad_xy(8.0, 3.0)
@@ -604,4 +631,46 @@ fn render_feed_status_pill(card_id: &ElementId, status: FeedCardStatus, cx: &App
         .child(leading)
         .child(label)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::ChatFeedBucket;
+    use nmd_ui::IconName;
+
+    use super::FeedCardStatus;
+    use crate::agent_status::AgentVisualStatus;
+
+    #[test]
+    fn feed_card_status_aligns_with_feed_buckets_and_agent_visual_status() {
+        for (bucket, expected_status, expected_visual) in [
+            (
+                ChatFeedBucket::NeedsYou,
+                FeedCardStatus::NeedsYou,
+                AgentVisualStatus::PendingInteraction {
+                    icon: IconName::Bell,
+                },
+            ),
+            (
+                ChatFeedBucket::Working,
+                FeedCardStatus::Working,
+                AgentVisualStatus::Loading,
+            ),
+            (
+                ChatFeedBucket::Unread,
+                FeedCardStatus::Unread,
+                AgentVisualStatus::Unread,
+            ),
+            (
+                ChatFeedBucket::Earlier,
+                FeedCardStatus::Done,
+                AgentVisualStatus::Completed,
+            ),
+        ] {
+            let status = FeedCardStatus::from(bucket);
+            assert_eq!(status, expected_status);
+            assert_eq!(ChatFeedBucket::from(status), bucket);
+            assert_eq!(status.visual_status(), expected_visual);
+        }
+    }
 }

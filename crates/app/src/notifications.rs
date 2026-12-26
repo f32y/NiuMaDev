@@ -1,5 +1,9 @@
 //! App-domain desktop notification evaluation and OS notification bridge.
 
+pub use nmd_app_core::{
+    DesktopAttentionDecision, DesktopAttentionTrigger,
+    DesktopNotificationKind as DesktopNotificationType,
+};
 #[cfg(not(test))]
 pub use nmd_platform::notifications::subscribe_notification_activations;
 
@@ -11,10 +15,11 @@ use gpui::App;
 use gpui::AppContext;
 #[cfg(any(not(windows), test))]
 use gpui::{SharedString, SystemNotification};
+use nmd_app_core::{DesktopAttentionInput, evaluate_desktop_attention};
 use nmd_base::format::truncate_chars_bounded as truncate_chars;
 use nmd_base::id::ChatId;
+use nmd_chat::host_events::HostAttentionType;
 use nmd_platform::notifications;
-use nmd_protocol::chat::ChatPhase;
 
 #[cfg(any(not(windows), test))]
 use crate::app_identity::APP_NAME;
@@ -31,12 +36,6 @@ const MAX_BODY_CHARS: usize = 300;
 #[cfg(any(not(windows), test))]
 const FALLBACK_NOTIFICATION_TAG: &str = "niumadev-notification";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DesktopNotificationType {
-    TurnComplete,
-    ApprovalNeeded,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopNotification {
     pub ty: DesktopNotificationType,
@@ -50,36 +49,30 @@ pub struct DesktopNotification {
 #[cfg(test)]
 pub type DesktopNotificationSink = Rc<dyn Fn(DesktopNotification) + 'static>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PhaseNotificationInput {
-    pub prev_phase: ChatPhase,
-    pub next_phase: ChatPhase,
-    pub is_foreground_chat: bool,
-    pub notify_on_turn_complete: bool,
-    pub notify_on_approval: bool,
+/// Converts a `HostAttentionType` broadcast into a [`DesktopAttentionTrigger`].
+pub fn attention_trigger_from_host(ty: HostAttentionType) -> DesktopAttentionTrigger {
+    match ty {
+        HostAttentionType::TurnFinished => DesktopAttentionTrigger::TurnFinished,
+        HostAttentionType::TurnFailed => DesktopAttentionTrigger::TurnFailed,
+        HostAttentionType::ApprovalNeeded => DesktopAttentionTrigger::ApprovalNeeded,
+        HostAttentionType::QuestionAsked => DesktopAttentionTrigger::QuestionAsked,
+        HostAttentionType::ArtifactReviewNeeded => DesktopAttentionTrigger::ArtifactReviewNeeded,
+    }
 }
 
-/// Determines whether a chat phase transition should emit a desktop notification.
-pub fn evaluate_phase_notification(
-    input: PhaseNotificationInput,
-) -> Option<DesktopNotificationType> {
-    if input.is_foreground_chat || input.prev_phase == input.next_phase {
-        return None;
-    }
-    if input.next_phase == ChatPhase::AwaitingPermission && input.notify_on_approval {
-        return Some(DesktopNotificationType::ApprovalNeeded);
-    }
-
-    let finished_active_turn = matches!(
-        input.prev_phase,
-        ChatPhase::Prompting | ChatPhase::AwaitingPermission
-    ) && input.next_phase == ChatPhase::Ready;
-
-    if finished_active_turn && input.notify_on_turn_complete {
-        return Some(DesktopNotificationType::TurnComplete);
-    }
-
-    None
+/// Evaluates desktop unread marking and OS notification emission for a host-level attention event.
+pub fn evaluate_host_attention_notification(
+    trigger: DesktopAttentionTrigger,
+    is_foreground_chat: bool,
+    notify_on_turn_complete: bool,
+    notify_on_approval: bool,
+) -> DesktopAttentionDecision {
+    evaluate_desktop_attention(DesktopAttentionInput {
+        trigger,
+        is_foreground_chat,
+        notify_on_turn_complete,
+        notify_on_approval,
+    })
 }
 
 /// Formats and bounds notification title/body text before OS delivery.
@@ -199,76 +192,89 @@ pub fn dismiss_os_notification(chat_id: &ChatId, cx: &App) {
 #[cfg(test)]
 mod tests {
     use gpui::{SystemNotificationResponse, TestAppContext};
+    use nmd_protocol::chat::TurnOutcome;
 
     use super::*;
 
     #[test]
-    fn phase_notification_respects_foreground_state_and_preferences() {
+    fn host_attention_notification_respects_foreground_state_and_preferences() {
         assert_eq!(
-            evaluate_phase_notification(PhaseNotificationInput {
-                prev_phase: ChatPhase::Prompting,
-                next_phase: ChatPhase::Ready,
-                is_foreground_chat: true,
-                notify_on_turn_complete: true,
-                notify_on_approval: true,
-            }),
-            None
+            evaluate_host_attention_notification(
+                attention_trigger_from_host(HostAttentionType::TurnFinished),
+                true,
+                true,
+                true,
+            ),
+            DesktopAttentionDecision::default()
         );
 
         assert_eq!(
-            evaluate_phase_notification(PhaseNotificationInput {
-                prev_phase: ChatPhase::Prompting,
-                next_phase: ChatPhase::Ready,
-                is_foreground_chat: false,
-                notify_on_turn_complete: true,
-                notify_on_approval: false,
-            }),
-            Some(DesktopNotificationType::TurnComplete)
+            evaluate_host_attention_notification(
+                attention_trigger_from_host(HostAttentionType::TurnFinished),
+                false,
+                true,
+                false,
+            ),
+            DesktopAttentionDecision {
+                mark_unread: true,
+                desktop_notification: Some(DesktopNotificationType::TurnComplete),
+            }
         );
 
         assert_eq!(
-            evaluate_phase_notification(PhaseNotificationInput {
-                prev_phase: ChatPhase::Starting,
-                next_phase: ChatPhase::Ready,
-                is_foreground_chat: false,
-                notify_on_turn_complete: true,
-                notify_on_approval: true,
-            }),
-            None
+            evaluate_host_attention_notification(
+                attention_trigger_from_host(HostAttentionType::TurnFailed),
+                false,
+                true,
+                false,
+            ),
+            DesktopAttentionDecision {
+                mark_unread: true,
+                desktop_notification: Some(DesktopNotificationType::TurnComplete),
+            }
         );
 
         assert_eq!(
-            evaluate_phase_notification(PhaseNotificationInput {
-                prev_phase: ChatPhase::Cancelling,
-                next_phase: ChatPhase::Ready,
-                is_foreground_chat: false,
-                notify_on_turn_complete: true,
-                notify_on_approval: true,
-            }),
-            None
+            evaluate_host_attention_notification(
+                DesktopAttentionTrigger::TurnSettled(TurnOutcome::Cancelled),
+                false,
+                true,
+                true,
+            ),
+            DesktopAttentionDecision::default()
         );
 
-        assert_eq!(
-            evaluate_phase_notification(PhaseNotificationInput {
-                prev_phase: ChatPhase::Prompting,
-                next_phase: ChatPhase::AwaitingPermission,
-                is_foreground_chat: false,
-                notify_on_turn_complete: false,
-                notify_on_approval: true,
-            }),
-            Some(DesktopNotificationType::ApprovalNeeded)
-        );
+        for ty in [
+            HostAttentionType::ApprovalNeeded,
+            HostAttentionType::QuestionAsked,
+            HostAttentionType::ArtifactReviewNeeded,
+        ] {
+            assert_eq!(
+                evaluate_host_attention_notification(
+                    attention_trigger_from_host(ty),
+                    false,
+                    false,
+                    true,
+                ),
+                DesktopAttentionDecision {
+                    mark_unread: false,
+                    desktop_notification: Some(DesktopNotificationType::ApprovalNeeded),
+                }
+            );
 
-        assert_eq!(
-            evaluate_phase_notification(PhaseNotificationInput {
-                prev_phase: ChatPhase::Prompting,
-                next_phase: ChatPhase::AwaitingPermission,
-                is_foreground_chat: false,
-                notify_on_turn_complete: true,
-                notify_on_approval: false,
-            }),
-            None
-        );
+            assert_eq!(
+                evaluate_host_attention_notification(
+                    attention_trigger_from_host(ty),
+                    false,
+                    true,
+                    false,
+                ),
+                DesktopAttentionDecision {
+                    mark_unread: false,
+                    desktop_notification: None,
+                }
+            );
+        }
 
         let blank = DesktopNotification {
             ty: DesktopNotificationType::TurnComplete,

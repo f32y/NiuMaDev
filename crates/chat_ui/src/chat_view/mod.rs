@@ -327,32 +327,7 @@ impl TranscriptStore {
     }
 
     pub(super) fn rebuild_attention_subagents(&mut self) {
-        self.attention_subagents.clear();
-        let slots = self.window.slots();
-
-        self.attention_subagents.extend(
-            slots
-                .pending_permissions
-                .iter()
-                .filter_map(|p| p.subagent_id.clone())
-                .chain(
-                    slots
-                        .pending_questions
-                        .as_deref()
-                        .unwrap_or(&[])
-                        .iter()
-                        .filter(|q| q.blocks_turn())
-                        .filter_map(|q| q.subagent_id.clone()),
-                )
-                .chain(
-                    slots
-                        .pending_url_elicitations
-                        .as_deref()
-                        .unwrap_or(&[])
-                        .iter()
-                        .filter_map(|u| u.subagent_id.clone()),
-                ),
-        );
+        self.attention_subagents = self.window.slots().attention_subagent_ids();
     }
 
     pub(super) fn clear_acknowledged_pending(&mut self, arrived_user_text: &str) {

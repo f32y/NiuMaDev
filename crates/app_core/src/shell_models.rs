@@ -11,7 +11,10 @@ use nmd_base::id::{
 use nmd_base::{FieldPatch, define_patch};
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
-use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, StoredComposerDraft};
+use nmd_protocol::chat::{
+    ChatBackendMeta, ChatFeedBucket, ChatPhase, StoredComposerDraft, TurnOutcome,
+    classify_chat_feed_bucket,
+};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::{
@@ -221,6 +224,19 @@ impl ChatSummary {
     /// Returns whether this conversation has recorded content/activity.
     pub fn has_content(&self) -> bool {
         self.last_activity_at_ms.is_some()
+    }
+
+    /// Classifies this chat into its canonical Task Feed bucket.
+    pub fn feed_bucket(&self) -> ChatFeedBucket {
+        classify_chat_feed_bucket(
+            self.phase,
+            self.hibernated,
+            self.activity.pending_blocker_title.is_some(),
+            self.activity.active_subagent_count,
+            self.activity.active_background_task_count,
+            self.activity.plan_artifact_awaiting_review,
+            self.activity.has_unread,
+        )
     }
 
     /// Reconstructs the initial SQLite `ChatRecord` for an unpersisted local main chat.
@@ -674,6 +690,97 @@ pub fn count_closable_workspace_tabs(
 
 pub fn is_chat_busy(chat: &ChatSummary) -> bool {
     !chat.hibernated && chat.phase.is_working()
+}
+
+/// Aggregated Task Feed badge counts derived from canonical [`ChatFeedBucket`] membership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeedBadgeCounts {
+    pub needs_you: usize,
+    pub unread: usize,
+}
+
+impl FeedBadgeCounts {
+    /// Counts `NeedsYou` and `Unread` buckets across `chats` without double-counting chats in
+    /// `NeedsYou` or `Working` that also have `has_unread = true`.
+    pub fn from_chats<'a>(chats: impl IntoIterator<Item = &'a ChatSummary>) -> Self {
+        let mut counts = Self::default();
+
+        for chat in chats {
+            match chat.feed_bucket() {
+                ChatFeedBucket::NeedsYou => counts.needs_you += 1,
+                ChatFeedBucket::Unread => counts.unread += 1,
+                ChatFeedBucket::Working | ChatFeedBucket::Earlier => {}
+            }
+        }
+
+        counts
+    }
+}
+
+/// Desktop OS notification category emitted for background chat activity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopNotificationKind {
+    TurnComplete,
+    ApprovalNeeded,
+}
+
+/// Host-level chat signal evaluated for desktop unread markers and OS notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopAttentionTrigger {
+    TurnFinished,
+    TurnFailed,
+    ApprovalNeeded,
+    QuestionAsked,
+    ArtifactReviewNeeded,
+    TurnSettled(TurnOutcome),
+}
+
+/// Inputs to [`evaluate_desktop_attention`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopAttentionInput {
+    pub trigger: DesktopAttentionTrigger,
+    pub is_foreground_chat: bool,
+    pub notify_on_turn_complete: bool,
+    pub notify_on_approval: bool,
+}
+
+/// Unread and desktop notification decision produced by [`evaluate_desktop_attention`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopAttentionDecision {
+    pub mark_unread: bool,
+    pub desktop_notification: Option<DesktopNotificationKind>,
+}
+
+/// Pure policy mapping a host-level chat event onto desktop unread state and OS notification
+/// emission.
+pub fn evaluate_desktop_attention(input: DesktopAttentionInput) -> DesktopAttentionDecision {
+    if input.is_foreground_chat {
+        return DesktopAttentionDecision::default();
+    }
+
+    match input.trigger {
+        DesktopAttentionTrigger::ApprovalNeeded
+        | DesktopAttentionTrigger::QuestionAsked
+        | DesktopAttentionTrigger::ArtifactReviewNeeded => DesktopAttentionDecision {
+            mark_unread: false,
+            desktop_notification: input
+                .notify_on_approval
+                .then_some(DesktopNotificationKind::ApprovalNeeded),
+        },
+        DesktopAttentionTrigger::TurnFinished
+        | DesktopAttentionTrigger::TurnFailed
+        | DesktopAttentionTrigger::TurnSettled(TurnOutcome::Completed | TurnOutcome::Error) => {
+            DesktopAttentionDecision {
+                mark_unread: true,
+                desktop_notification: input
+                    .notify_on_turn_complete
+                    .then_some(DesktopNotificationKind::TurnComplete),
+            }
+        }
+        DesktopAttentionTrigger::TurnSettled(TurnOutcome::Cancelled) => {
+            DesktopAttentionDecision::default()
+        }
+    }
 }
 
 pub fn chat_tab_order_key(chat_id: &ChatId) -> String {
@@ -1496,6 +1603,184 @@ mod tests {
         assert_eq!(
             resolve_fallback_active_target(None, &[], &[], &BTreeMap::new(), &[], &[]),
             None
+        );
+    }
+
+    #[test]
+    fn desktop_attention_policy_maps_triggers_foreground_and_preferences() {
+        use nmd_protocol::chat::TurnOutcome;
+
+        use super::{
+            DesktopAttentionDecision, DesktopAttentionInput, DesktopAttentionTrigger,
+            DesktopNotificationKind, evaluate_desktop_attention,
+        };
+
+        let eval = |trigger, fg, on_turn, on_approval| {
+            evaluate_desktop_attention(DesktopAttentionInput {
+                trigger,
+                is_foreground_chat: fg,
+                notify_on_turn_complete: on_turn,
+                notify_on_approval: on_approval,
+            })
+        };
+
+        // Foreground active chat stays silent and read across all triggers.
+        for trigger in [
+            DesktopAttentionTrigger::TurnFinished,
+            DesktopAttentionTrigger::TurnFailed,
+            DesktopAttentionTrigger::ApprovalNeeded,
+            DesktopAttentionTrigger::QuestionAsked,
+            DesktopAttentionTrigger::ArtifactReviewNeeded,
+            DesktopAttentionTrigger::TurnSettled(TurnOutcome::Completed),
+            DesktopAttentionTrigger::TurnSettled(TurnOutcome::Error),
+            DesktopAttentionTrigger::TurnSettled(TurnOutcome::Cancelled),
+        ] {
+            assert_eq!(
+                eval(trigger, true, true, true),
+                DesktopAttentionDecision::default()
+            );
+        }
+
+        // Interaction and review prompts notify when enabled without setting unread.
+        for trigger in [
+            DesktopAttentionTrigger::ApprovalNeeded,
+            DesktopAttentionTrigger::QuestionAsked,
+            DesktopAttentionTrigger::ArtifactReviewNeeded,
+        ] {
+            assert_eq!(
+                eval(trigger, false, false, true),
+                DesktopAttentionDecision {
+                    mark_unread: false,
+                    desktop_notification: Some(DesktopNotificationKind::ApprovalNeeded),
+                }
+            );
+            assert_eq!(
+                eval(trigger, false, true, false),
+                DesktopAttentionDecision {
+                    mark_unread: false,
+                    desktop_notification: None,
+                }
+            );
+        }
+
+        // Completed and failed turns mark unread and notify when turn notifications are enabled.
+        for trigger in [
+            DesktopAttentionTrigger::TurnFinished,
+            DesktopAttentionTrigger::TurnFailed,
+            DesktopAttentionTrigger::TurnSettled(TurnOutcome::Completed),
+            DesktopAttentionTrigger::TurnSettled(TurnOutcome::Error),
+        ] {
+            assert_eq!(
+                eval(trigger, false, true, false),
+                DesktopAttentionDecision {
+                    mark_unread: true,
+                    desktop_notification: Some(DesktopNotificationKind::TurnComplete),
+                }
+            );
+            assert_eq!(
+                eval(trigger, false, false, true),
+                DesktopAttentionDecision {
+                    mark_unread: true,
+                    desktop_notification: None,
+                }
+            );
+        }
+
+        // Cancelled turns never mark unread or emit notifications.
+        assert_eq!(
+            eval(
+                DesktopAttentionTrigger::TurnSettled(TurnOutcome::Cancelled),
+                false,
+                true,
+                true
+            ),
+            DesktopAttentionDecision::default()
+        );
+    }
+
+    #[test]
+    fn feed_bucket_and_badge_counts_avoid_double_counting_needs_you_and_working() {
+        use nmd_base::id::ProviderId;
+        use nmd_protocol::chat::{ChatFeedBucket, ChatPhase};
+        use nmd_protocol::provider::ProviderType;
+
+        use super::{ChatActivitySummary, ChatSummary, FeedBadgeCounts};
+
+        let make = |id: &str| ChatSummary {
+            chat_id: ChatId::from(id),
+            workspace_id: WorkspaceId::from("ws-1"),
+            provider_id: ProviderId::from("claude"),
+            provider_type: ProviderType::Claude,
+            cwd: "/tmp".to_string(),
+            auto_title: id.to_string(),
+            title: id.to_string(),
+            has_custom_title: false,
+            phase: ChatPhase::Ready,
+            hibernated: false,
+            pinned: false,
+            has_external_update: false,
+            activity: ChatActivitySummary::default(),
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_activity_at_ms: Some(1),
+            bot_id: None,
+            persisted: true,
+        };
+
+        let mut blocker_and_unread = make("c-blocker");
+        blocker_and_unread.activity.pending_blocker_title = Some("Approve tool".into());
+        blocker_and_unread.activity.has_unread = true;
+
+        let mut plan_review = make("c-plan");
+        plan_review.activity.plan_artifact_awaiting_review = true;
+        plan_review.activity.has_unread = true;
+
+        let mut working_with_unread = make("c-working");
+        working_with_unread.phase = ChatPhase::Prompting;
+        working_with_unread.activity.has_unread = true;
+
+        let mut subagent_working = make("c-subagent");
+        subagent_working.activity.active_subagent_count = 1;
+        subagent_working.activity.has_unread = true;
+
+        let mut bg_task_working = make("c-bg");
+        bg_task_working.activity.active_background_task_count = 1;
+
+        let mut unread_only = make("c-unread");
+        unread_only.activity.has_unread = true;
+
+        let earlier = make("c-earlier");
+
+        assert_eq!(blocker_and_unread.feed_bucket(), ChatFeedBucket::NeedsYou);
+        assert_eq!(plan_review.feed_bucket(), ChatFeedBucket::NeedsYou);
+        assert_eq!(working_with_unread.feed_bucket(), ChatFeedBucket::Working);
+        assert_eq!(subagent_working.feed_bucket(), ChatFeedBucket::Working);
+        assert_eq!(bg_task_working.feed_bucket(), ChatFeedBucket::Working);
+        assert_eq!(unread_only.feed_bucket(), ChatFeedBucket::Unread);
+        assert_eq!(earlier.feed_bucket(), ChatFeedBucket::Earlier);
+
+        let chats = [
+            blocker_and_unread,
+            plan_review,
+            working_with_unread,
+            subagent_working,
+            bg_task_working,
+            unread_only,
+            earlier,
+        ];
+
+        assert_eq!(
+            FeedBadgeCounts::from_chats(&chats),
+            FeedBadgeCounts {
+                needs_you: 2,
+                unread: 1,
+            }
         );
     }
 }

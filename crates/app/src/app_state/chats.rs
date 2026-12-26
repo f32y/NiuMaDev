@@ -11,7 +11,6 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
 use nmd_chat_ui::release_chat_html_previews;
-use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceType,
@@ -20,17 +19,12 @@ use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
 use super::models::{
     ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, FallbackActiveTarget,
-    WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key, display_chat_title,
-    resolve_fallback_active_target,
+    WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key, resolve_fallback_active_target,
 };
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
-use crate::notifications::{
-    DesktopNotification, DesktopNotificationType, PhaseNotificationInput,
-    evaluate_phase_notification,
-};
 #[cfg(not(test))]
-use crate::notifications::{dismiss_os_notification, submit_os_notification};
+use crate::notifications::dismiss_os_notification;
 
 #[derive(Clone, Copy)]
 pub(super) enum PersistLayout {
@@ -67,44 +61,6 @@ pub(super) enum ChatTeardown<'a> {
     Delete,
     DeleteKeepDrawers,
     ReplaceWith(&'a ChatId),
-}
-
-fn format_phase_notification(
-    ty: DesktopNotificationType,
-    raw_title: &str,
-    detail: Option<&str>,
-    approval_subagent_label: Option<&str>,
-    cx: &Context<AppState>,
-) -> (String, String) {
-    let chat_title = display_chat_title(raw_title, cx);
-    let detail = detail.map(str::trim).filter(|t| !t.is_empty());
-
-    let (heading, fallback_body) = match ty {
-        DesktopNotificationType::TurnComplete => (
-            tr!(cx, "settings.notify_turn_complete_title"),
-            tr!(cx, "settings.notify_turn_complete_body", chat = chat_title),
-        ),
-        DesktopNotificationType::ApprovalNeeded => (
-            tr!(cx, "settings.notify_approval_title"),
-            tr!(cx, "settings.notify_approval_body", chat = chat_title),
-        ),
-    };
-
-    let (title, base_body) = match detail {
-        Some(text) => (format!("{chat_title} · {heading}"), text.to_string()),
-        None => (heading.to_string(), fallback_body.to_string()),
-    };
-
-    let body = if ty == DesktopNotificationType::ApprovalNeeded {
-        approval_subagent_label
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map_or(base_body.clone(), |l| format!("[{l}] {base_body}"))
-    } else {
-        base_body
-    };
-
-    (title, body)
 }
 
 impl AppState {
@@ -172,6 +128,8 @@ impl AppState {
 
                 match unread_clear {
                     UnreadClear::Always => {
+                        self.pending.unread_chats.remove(&chat_id);
+
                         if let Some(chat) = self.chat_mut(&chat_id) {
                             chat.activity.has_unread = false;
                         }
@@ -241,6 +199,9 @@ impl AppState {
         release_chat_html_previews(chat_id, cx);
         self.drafts.remove(chat_id);
         self.pending.warm_chats.remove(chat_id);
+        self.pending.recent_turn_attention.remove(chat_id);
+        self.pending.approval_subagent_labels.remove(chat_id);
+        self.pending.unread_chats.remove(chat_id);
 
         if self
             .pending
@@ -1484,7 +1445,7 @@ impl AppState {
         approval_subagent_label: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let changed = self.apply_chat_phase_mut(chat_id, phase, approval_subagent_label, cx);
+        let changed = self.apply_chat_phase_mut(chat_id, phase, approval_subagent_label);
         self.notify_if(changed, StateChange::FEED, cx);
     }
 
@@ -1493,13 +1454,23 @@ impl AppState {
         chat_id: &ChatId,
         phase: ChatPhase,
         approval_subagent_label: Option<&str>,
-        cx: &mut Context<Self>,
     ) -> bool {
-        let is_foreground = self.host.visible
-            && self.host.active
-            && self.sel.surface == ActiveSurface::Workspace
-            && self.sel.terminal_id.is_none()
-            && self.sel.chat_id.as_ref() == Some(chat_id);
+        if phase == ChatPhase::AwaitingPermission {
+            if let Some(label) = approval_subagent_label
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+            {
+                self.pending
+                    .approval_subagent_labels
+                    .insert(chat_id.clone(), label.to_string());
+            }
+        } else {
+            self.pending.approval_subagent_labels.remove(chat_id);
+        }
+
+        if phase.is_working() {
+            self.pending.recent_turn_attention.remove(chat_id);
+        }
 
         let Some(chat) = self.chat_mut(chat_id) else {
             return false;
@@ -1509,53 +1480,7 @@ impl AppState {
             return false;
         }
 
-        let prev_phase = chat.phase;
-        let raw_title = chat.title.clone();
-        let latest_preview = chat.activity.latest_preview.clone();
-        let pending_blocker = chat.activity.pending_blocker_title.clone();
         chat.phase = phase;
-
-        if !is_foreground
-            && (phase == ChatPhase::Error
-                || (matches!(
-                    prev_phase,
-                    ChatPhase::Prompting | ChatPhase::AwaitingPermission
-                ) && phase == ChatPhase::Ready))
-        {
-            chat.activity.has_unread = true;
-        }
-
-        let prefs = &self.cfg.prefs;
-
-        if let Some(ty) = evaluate_phase_notification(PhaseNotificationInput {
-            prev_phase,
-            next_phase: phase,
-            is_foreground_chat: is_foreground,
-            notify_on_turn_complete: prefs.notify_on_turn_complete,
-            notify_on_approval: prefs.notify_on_approval,
-        }) {
-            let raw_detail = match ty {
-                DesktopNotificationType::TurnComplete => latest_preview.as_deref(),
-                DesktopNotificationType::ApprovalNeeded => pending_blocker.as_deref(),
-            };
-
-            let detail = prefs
-                .notify_show_output_preview
-                .then_some(raw_detail)
-                .flatten();
-            let (title, body) =
-                format_phase_notification(ty, &raw_title, detail, approval_subagent_label, cx);
-
-            self.dispatch_desktop_notification(
-                DesktopNotification {
-                    ty,
-                    chat_id: Some(chat_id.clone()),
-                    title,
-                    body,
-                },
-                cx,
-            );
-        }
 
         true
     }
@@ -1594,6 +1519,8 @@ impl AppState {
 
     /// Clears the unread indicator on `chat_id`.
     pub fn mark_chat_read(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        self.pending.unread_chats.remove(chat_id);
+
         #[cfg(not(test))]
         dismiss_os_notification(chat_id, cx);
 
@@ -1608,24 +1535,6 @@ impl AppState {
     /// Consumes a queued background harness warm-up marker for a resumed chat.
     pub fn take_pending_warm_chat(&mut self, chat_id: &ChatId) -> bool {
         self.pending.warm_chats.remove(chat_id)
-    }
-
-    fn dispatch_desktop_notification(
-        &self,
-        notification: DesktopNotification,
-        cx: &mut Context<Self>,
-    ) {
-        #[cfg(test)]
-        if let Some(sink) = self.notification_sink.as_ref() {
-            sink(notification);
-            return;
-        }
-
-        #[cfg(not(test))]
-        submit_os_notification(notification, cx);
-
-        #[cfg(test)]
-        let _ = (notification, cx);
     }
 
     fn apply_chat_title_mut(&mut self, chat_id: &ChatId, title: &str) -> bool {
@@ -1726,7 +1635,7 @@ impl AppState {
         }
 
         if let Some((phase, approval_label)) = phase_update {
-            changed |= self.apply_chat_phase_mut(chat_id, phase, approval_label, cx);
+            changed |= self.apply_chat_phase_mut(chat_id, phase, approval_label);
 
             if phase.is_working() {
                 changed |= self.apply_clear_external_sync_modified_mut(chat_id);

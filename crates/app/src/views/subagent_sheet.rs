@@ -22,6 +22,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, SubagentStatus,
     SubagentStreamEvent, SubagentSummary, TranscriptItem, UrlDecision, UrlPrompt,
+    iter_attention_targets, subagent_needs_attention,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, center_box, h_stack};
@@ -782,26 +783,13 @@ impl SubagentSheet {
     }
 
     fn cross_agent_needs_you(&self, cx: &App) -> Option<NeedsYouAlert> {
-        let targets = self
-            .pending_permissions
-            .iter()
-            .map(|p| (p.subagent_id.as_ref(), p.subagent_label.as_deref()))
-            .chain(
-                self.pending_questions
-                    .iter()
-                    .filter(|q| q.blocks_turn())
-                    .map(|q| (q.subagent_id.as_ref(), q.subagent_label.as_deref())),
-            )
-            .chain(
-                self.pending_url_elicitations
-                    .iter()
-                    .map(|u| (u.subagent_id.as_ref(), u.subagent_label.as_deref())),
-            );
-
-        targets
-            .into_iter()
-            .find(|(id, _)| *id != Some(&self.active_subagent_id))
-            .map(|(id, label)| self.build_needs_you_alert(id, label, cx))
+        iter_attention_targets(
+            &self.pending_permissions,
+            &self.pending_questions,
+            &self.pending_url_elicitations,
+        )
+        .find(|(id, _)| *id != Some(&self.active_subagent_id))
+        .map(|(id, label)| self.build_needs_you_alert(id, label, cx))
     }
 
     fn build_needs_you_alert(
@@ -902,18 +890,12 @@ impl SubagentSheet {
     }
 
     fn has_attention_for(&self, subagent_id: &SubagentId) -> bool {
-        self.pending_permissions
-            .iter()
-            .any(|p| p.subagent_id.as_ref() == Some(subagent_id))
-            || self
-                .pending_questions
-                .iter()
-                .filter(|q| q.blocks_turn())
-                .any(|q| q.subagent_id.as_ref() == Some(subagent_id))
-            || self
-                .pending_url_elicitations
-                .iter()
-                .any(|u| u.subagent_id.as_ref() == Some(subagent_id))
+        subagent_needs_attention(
+            subagent_id,
+            &self.pending_permissions,
+            &self.pending_questions,
+            &self.pending_url_elicitations,
+        )
     }
 
     fn render_switcher_dropdown(&self, cx: &mut Context<Self>) -> AnyElement {

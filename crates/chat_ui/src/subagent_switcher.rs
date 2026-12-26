@@ -12,7 +12,7 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
     PermissionDecision, PermissionOptionType, PermissionPrompt, QuestionPrompt, SubagentStatus,
-    SubagentSummary, UrlPrompt, is_client_mcp_approval_option_id,
+    SubagentSummary, UrlPrompt, collect_attention_subagent_ids, is_client_mcp_approval_option_id,
 };
 use nmd_ui::{
     ActiveTheme, Disableable, Divider, Icon, IconName, ScrollArea, StyledExt, Theme, UiSize,
@@ -86,21 +86,13 @@ pub fn render_subagent_tree_switcher(
     let theme = cx.theme();
     let hover_bg = theme.bg_control_hover;
 
-    let grouped_sections = group_subagent_tree(props.all_subagents, |id| {
-        props
-            .pending_permissions
-            .iter()
-            .any(|p| p.subagent_id.as_ref() == Some(id))
-            || props
-                .pending_questions
-                .iter()
-                .filter(|q| q.blocks_turn())
-                .any(|q| q.subagent_id.as_ref() == Some(id))
-            || props
-                .pending_url_elicitations
-                .iter()
-                .any(|u| u.subagent_id.as_ref() == Some(id))
-    });
+    let attention_ids = collect_attention_subagent_ids(
+        props.pending_permissions,
+        props.pending_questions,
+        props.pending_url_elicitations,
+    );
+    let grouped_sections =
+        group_subagent_tree(props.all_subagents, |id| attention_ids.contains(id));
 
     let on_select_main = handlers.on_select_main;
 
@@ -562,5 +554,44 @@ mod tests {
             assert_eq!(grouped[idx].1.len(), 1);
             assert_eq!(grouped[idx].1[0].0.subagent_id.as_str(), expected_id);
         }
+    }
+
+    #[test]
+    fn group_subagent_tree_uses_shared_attention_sources_including_url_elicitations() {
+        use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource};
+        use nmd_protocol::fixtures::question_prompt;
+
+        let items = vec![
+            test_subagent_summary("sa-url", None, "Auth Worker", SubagentStatus::Running),
+            test_subagent_summary("sa-async", None, "Async Worker", SubagentStatus::Running),
+        ];
+
+        let async_q = QuestionPrompt {
+            delivery_mode: QuestionPromptDeliveryMode::Async,
+            source_message_id: Some("msg-1".into()),
+            subagent_id: Some(SubagentId::from("sa-async")),
+            ..question_prompt("q-async", QuestionPromptSource::AsyncMessage, Vec::new())
+        };
+
+        let url_prompt = UrlPrompt {
+            elicitation_request_id: "req-url-1".to_string(),
+            elicitation_id: "url-1".to_string(),
+            tool_call_id: None,
+            message: "Sign in".to_string(),
+            url: "https://example.com/login".to_string(),
+            display_host: "example.com".to_string(),
+            subagent_id: Some(SubagentId::from("sa-url")),
+            subagent_label: Some("Auth Worker".to_string()),
+        };
+
+        let attention_ids = collect_attention_subagent_ids(&[], &[async_q], &[url_prompt]);
+        let grouped = group_subagent_tree(&items, |id| attention_ids.contains(id));
+
+        assert_eq!(grouped[0].0, SubagentTreeGroup::NeedsAttention);
+        assert_eq!(grouped[0].1.len(), 1);
+        assert_eq!(grouped[0].1[0].0.subagent_id.as_str(), "sa-url");
+        assert_eq!(grouped[1].0, SubagentTreeGroup::Working);
+        assert_eq!(grouped[1].1.len(), 1);
+        assert_eq!(grouped[1].1[0].0.subagent_id.as_str(), "sa-async");
     }
 }

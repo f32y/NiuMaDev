@@ -3,6 +3,7 @@
 use gpui::{
     App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, px,
 };
+use nmd_protocol::chat::ChatFeedBucket;
 use nmd_ui::{
     ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, PromptCaretIndicator,
     UnreadPingDot, center_box, render_status_dot_ring,
@@ -29,6 +30,21 @@ pub enum AgentVisualStatus {
     Cancelled,
     /// Idle fallback with optional glyph.
     Idle { icon: Option<IconName> },
+}
+
+impl AgentVisualStatus {
+    /// Maps a canonical [`ChatFeedBucket`] onto its visual status glyph.
+    pub fn from_feed_bucket(bucket: ChatFeedBucket, background_working_only: bool) -> Self {
+        match bucket {
+            ChatFeedBucket::NeedsYou => Self::PendingInteraction {
+                icon: IconName::Bell,
+            },
+            ChatFeedBucket::Working if background_working_only => Self::BackgroundWorking,
+            ChatFeedBucket::Working => Self::Loading,
+            ChatFeedBucket::Unread => Self::Unread,
+            ChatFeedBucket::Earlier => Self::Completed,
+        }
+    }
 }
 
 /// Resolves `AgentVisualStatus` using the strict WebUI precedence order:
@@ -232,6 +248,32 @@ mod tests {
         );
         assert_eq!(
             resolve_agent_visual_status(None, false, false, false, idle),
+            AgentVisualStatus::Completed
+        );
+    }
+
+    #[test]
+    fn from_feed_bucket_maps_all_buckets_consistently() {
+        assert_eq!(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::NeedsYou, false),
+            AgentVisualStatus::PendingInteraction {
+                icon: IconName::Bell,
+            }
+        );
+        assert_eq!(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Working, false),
+            AgentVisualStatus::Loading
+        );
+        assert_eq!(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Working, true),
+            AgentVisualStatus::BackgroundWorking
+        );
+        assert_eq!(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Unread, false),
+            AgentVisualStatus::Unread
+        );
+        assert_eq!(
+            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Earlier, false),
             AgentVisualStatus::Completed
         );
     }

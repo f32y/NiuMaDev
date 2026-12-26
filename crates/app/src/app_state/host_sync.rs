@@ -6,19 +6,77 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use gpui::Context;
 use nmd_base::id::{ChatId, ProviderId};
-use nmd_chat::host_events::HostEvent;
+use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+use nmd_chat_core::format_assistant_reply_preview;
+use nmd_i18n::tr;
+use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::models::{ActiveSurface, ChatSummary, partition_pinned_first};
+use super::models::{ActiveSurface, ChatSummary, display_chat_title, partition_pinned_first};
 use super::right_panel::{AuxTabId, SideChatEntry};
 use super::{AppState, ChatTeardown, StateChange, UnreadClear};
+#[cfg(not(test))]
+use crate::notifications::submit_os_notification;
+use crate::notifications::{
+    DesktopAttentionTrigger, DesktopNotification, DesktopNotificationType,
+    attention_trigger_from_host, evaluate_host_attention_notification,
+};
+
+const TURN_ATTENTION_DEDUP_WINDOW: Duration = Duration::from_secs(2);
+
+fn format_desktop_notification(
+    ty: DesktopNotificationType,
+    raw_title: &str,
+    detail: Option<&str>,
+    approval_subagent_label: Option<&str>,
+    cx: &Context<AppState>,
+) -> (String, String) {
+    let chat_title = display_chat_title(raw_title, cx);
+    let detail = detail.map(str::trim).filter(|t| !t.is_empty());
+
+    let (heading, fallback_body) = match ty {
+        DesktopNotificationType::TurnComplete => (
+            tr!(cx, "settings.notify_turn_complete_title"),
+            tr!(cx, "settings.notify_turn_complete_body", chat = chat_title),
+        ),
+        DesktopNotificationType::ApprovalNeeded => (
+            tr!(cx, "settings.notify_approval_title"),
+            tr!(cx, "settings.notify_approval_body", chat = chat_title),
+        ),
+    };
+
+    let (title, base_body) = match detail {
+        Some(text) => (format!("{chat_title} · {heading}"), text.to_string()),
+        None => (heading.to_string(), fallback_body.to_string()),
+    };
+
+    let body = if ty == DesktopNotificationType::ApprovalNeeded {
+        approval_subagent_label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map_or(base_body.clone(), |label| {
+                let prefix = format!("[{label}] ");
+
+                if base_body.starts_with(&prefix) {
+                    base_body.clone()
+                } else {
+                    format!("{prefix}{base_body}")
+                }
+            })
+    } else {
+        base_body
+    };
+
+    (title, body)
+}
 
 fn merge_main_chat(existing: &mut ChatSummary, incoming: ChatSummary) -> bool {
     let same = existing.persisted
@@ -112,7 +170,7 @@ impl AppState {
         }));
     }
 
-    fn handle_host_event(&mut self, event: HostEvent, cx: &mut Context<Self>) {
+    pub(crate) fn handle_host_event(&mut self, event: HostEvent, cx: &mut Context<Self>) {
         match event {
             HostEvent::WorkspacesChanged => self.reload_workspaces_from_runtime(cx),
             HostEvent::ProvidersChanged => self.reload_providers_from_runtime(cx),
@@ -124,10 +182,194 @@ impl AppState {
                 });
             }
             HostEvent::ChatDeleted { chat_id } => self.reconcile_chat_deleted(&chat_id, cx),
-            HostEvent::ProviderQuotas(_)
-            | HostEvent::TurnSettled { .. }
-            | HostEvent::Attention(_) => {}
+            HostEvent::TurnSettled {
+                chat_id,
+                outcome,
+                assistant_text,
+                ..
+            } => self.handle_host_turn_settled(chat_id, outcome, assistant_text, cx),
+            HostEvent::Attention(event) => self.handle_host_attention_event(*event, cx),
+            HostEvent::ProviderQuotas(_) => {}
         }
+    }
+
+    fn handle_host_attention_event(&mut self, event: HostAttentionEvent, cx: &mut Context<Self>) {
+        match event.ty {
+            HostAttentionType::TurnFinished => {
+                self.pending.recent_turn_attention.insert(
+                    event.chat_id.clone(),
+                    (TurnOutcome::Completed, Instant::now()),
+                );
+            }
+            HostAttentionType::TurnFailed => {
+                self.pending
+                    .recent_turn_attention
+                    .insert(event.chat_id.clone(), (TurnOutcome::Error, Instant::now()));
+            }
+            HostAttentionType::ApprovalNeeded
+            | HostAttentionType::QuestionAsked
+            | HostAttentionType::ArtifactReviewNeeded => {}
+        }
+
+        let is_foreground = self.is_foreground_chat(&event.chat_id);
+        let prefs = &self.cfg.prefs;
+
+        let decision = evaluate_host_attention_notification(
+            attention_trigger_from_host(event.ty),
+            is_foreground,
+            prefs.notify_on_turn_complete,
+            prefs.notify_on_approval,
+        );
+
+        if decision.mark_unread {
+            self.mark_chat_unread_from_host(&event.chat_id, cx);
+        }
+
+        let Some(ty) = decision.desktop_notification else {
+            return;
+        };
+
+        let (raw_title, chat_preview, chat_blocker) = self
+            .chat_ref(&event.chat_id)
+            .map(|chat| {
+                let title = if chat.title.trim().is_empty() {
+                    event.chat_title.clone()
+                } else {
+                    chat.title.clone()
+                };
+
+                (
+                    title,
+                    chat.activity.latest_preview.clone(),
+                    chat.activity.pending_blocker_title.clone(),
+                )
+            })
+            .unwrap_or_else(|| (event.chat_title.clone(), None, None));
+
+        let fallback_detail = match ty {
+            DesktopNotificationType::TurnComplete => chat_preview.as_deref(),
+            DesktopNotificationType::ApprovalNeeded => chat_blocker.as_deref(),
+        };
+
+        let raw_detail = (!event.body.trim().is_empty())
+            .then_some(event.body.as_str())
+            .or(fallback_detail);
+
+        let detail = self
+            .cfg
+            .prefs
+            .notify_show_output_preview
+            .then_some(raw_detail)
+            .flatten();
+
+        let approval_subagent_label = self
+            .pending
+            .approval_subagent_labels
+            .get(&event.chat_id)
+            .map(String::as_str);
+
+        let (title, body) =
+            format_desktop_notification(ty, &raw_title, detail, approval_subagent_label, cx);
+
+        self.dispatch_desktop_notification(
+            DesktopNotification {
+                ty,
+                chat_id: Some(event.chat_id),
+                title,
+                body,
+            },
+            cx,
+        );
+    }
+
+    fn handle_host_turn_settled(
+        &mut self,
+        chat_id: ChatId,
+        outcome: TurnOutcome,
+        assistant_text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((recent_outcome, recorded_at)) =
+            self.pending.recent_turn_attention.remove(&chat_id)
+            && recent_outcome == outcome
+            && recorded_at.elapsed() <= TURN_ATTENTION_DEDUP_WINDOW
+        {
+            return;
+        }
+
+        let is_foreground = self.is_foreground_chat(&chat_id);
+        let prefs = &self.cfg.prefs;
+
+        let decision = evaluate_host_attention_notification(
+            DesktopAttentionTrigger::TurnSettled(outcome),
+            is_foreground,
+            prefs.notify_on_turn_complete,
+            prefs.notify_on_approval,
+        );
+
+        if decision.mark_unread {
+            self.mark_chat_unread_from_host(&chat_id, cx);
+        }
+
+        let Some(ty) = decision.desktop_notification else {
+            return;
+        };
+
+        let (raw_title, chat_preview) = self
+            .chat_ref(&chat_id)
+            .map(|chat| (chat.title.clone(), chat.activity.latest_preview.clone()))
+            .unwrap_or_default();
+
+        let extracted_preview = format_assistant_reply_preview(&assistant_text, 240);
+        let raw_detail = extracted_preview.as_deref().or(chat_preview.as_deref());
+
+        let detail = self
+            .cfg
+            .prefs
+            .notify_show_output_preview
+            .then_some(raw_detail)
+            .flatten();
+
+        let (title, body) = format_desktop_notification(ty, &raw_title, detail, None, cx);
+
+        self.dispatch_desktop_notification(
+            DesktopNotification {
+                ty,
+                chat_id: Some(chat_id),
+                title,
+                body,
+            },
+            cx,
+        );
+    }
+
+    fn mark_chat_unread_from_host(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut(chat_id) {
+            if !chat.activity.has_unread {
+                chat.activity.has_unread = true;
+                self.notify_changed(StateChange::FEED, cx);
+            }
+        } else if self.find_side_chat(chat_id).is_none() {
+            self.pending.unread_chats.insert(chat_id.clone());
+        }
+    }
+
+    fn dispatch_desktop_notification(
+        &self,
+        notification: DesktopNotification,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(test)]
+        if let Some(sink) = self.notification_sink.as_ref() {
+            sink(notification);
+            return;
+        }
+
+        #[cfg(not(test))]
+        submit_os_notification(notification, cx);
+
+        #[cfg(test)]
+        let _ = (notification, cx);
     }
 
     fn spawn_reconcile<T, E>(
@@ -242,11 +484,23 @@ impl AppState {
 
         match record.chat_type {
             ChatType::Main => {
-                let incoming = ChatSummary::from(record);
+                let mut incoming = ChatSummary::from(record);
+                let pending_unread = self.pending.unread_chats.remove(chat_id);
 
                 let changed = if let Some(existing) = self.chat_mut(chat_id) {
-                    merge_main_chat(existing, incoming)
+                    let mut updated = merge_main_chat(existing, incoming);
+
+                    if pending_unread && !existing.activity.has_unread {
+                        existing.activity.has_unread = true;
+                        updated = true;
+                    }
+
+                    updated
                 } else {
+                    if pending_unread {
+                        incoming.activity.has_unread = true;
+                    }
+
                     self.chats.push(incoming);
                     true
                 };
@@ -301,6 +555,9 @@ impl AppState {
 
     fn reconcile_chat_deleted(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let mut main_removed = false;
+        self.pending.unread_chats.remove(chat_id);
+        self.pending.recent_turn_attention.remove(chat_id);
+        self.pending.approval_subagent_labels.remove(chat_id);
 
         if let Some(idx) = self.chats.iter().position(|c| &c.chat_id == chat_id) {
             let workspace_id = self.chats.remove(idx).workspace_id;

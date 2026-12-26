@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use gpui::{
@@ -60,7 +60,7 @@ use nmd_chat::workspace::sort_mcp_servers;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_platform::fonts::probe_installed_font_families;
 use nmd_protocol::bot::BotCatalogSnapshot;
-use nmd_protocol::chat::StoredComposerDraft;
+use nmd_protocol::chat::{StoredComposerDraft, TurnOutcome};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 #[cfg(test)]
 use nmd_protocol::state::FrameRateLimit;
@@ -476,6 +476,9 @@ struct PendingState {
     term_meta_task: Option<Task<()>>,
     bot_task: Option<Task<()>>,
     host_task: Option<Task<()>>,
+    recent_turn_attention: HashMap<ChatId, (TurnOutcome, Instant)>,
+    approval_subagent_labels: HashMap<ChatId, String>,
+    unread_chats: HashSet<ChatId>,
 }
 
 /// Top-level GPUI metadata store backing the desktop shell.
@@ -949,18 +952,24 @@ impl AppState {
         }
     }
 
-    pub(super) fn clear_foreground_chat_unread(&mut self, cx: &App) -> bool {
-        if !self.host.visible
-            || !self.host.active
-            || self.sel.surface != ActiveSurface::Workspace
-            || self.sel.terminal_id.is_some()
-        {
-            return false;
-        }
+    pub(super) fn is_foreground_chat(&self, chat_id: &ChatId) -> bool {
+        self.host.visible
+            && self.host.active
+            && self.sel.surface == ActiveSurface::Workspace
+            && self.sel.terminal_id.is_none()
+            && self.sel.chat_id.as_ref() == Some(chat_id)
+    }
 
+    pub(super) fn clear_foreground_chat_unread(&mut self, cx: &App) -> bool {
         let Some(active_id) = self.sel.chat_id.clone() else {
             return false;
         };
+
+        if !self.is_foreground_chat(&active_id) {
+            return false;
+        }
+
+        self.pending.unread_chats.remove(&active_id);
 
         #[cfg(not(test))]
         dismiss_os_notification(&active_id, cx);
@@ -2905,5 +2914,222 @@ mod tests {
         })
         .await;
         assert!(store.read_with(cx, |s, _| !s.chats().iter().any(|c| c.chat_id == chat_id)));
+    }
+
+    #[gpui::test]
+    async fn host_events_deduplicate_turn_notifications_and_ignore_cancelled(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::RefCell;
+
+        use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+        use nmd_protocol::chat::TurnOutcome;
+        use nmd_storage::preferences::AppPreferencesPatch;
+
+        use crate::notifications::{DesktopNotification, DesktopNotificationType};
+
+        let (dir, _bridge, store) = open_test_store(cx);
+        let captured = Rc::new(RefCell::new(Vec::<DesktopNotification>::new()));
+        let sink = Rc::clone(&captured);
+
+        let (ws_id, bg_chat, fg_chat) = store.update(cx, |s, cx| {
+            s.set_notification_sink_for_test(Some(Rc::new(move |note| {
+                sink.borrow_mut().push(note);
+            })));
+
+            s.patch_preferences(
+                AppPreferencesPatch {
+                    notify_on_turn_complete: Some(true),
+                    notify_on_approval: Some(true),
+                    ..AppPreferencesPatch::default()
+                },
+                cx,
+            );
+
+            let ws = s
+                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+            let bg = s
+                .create_chat(Some(ws.id.clone()), None, Some("Bg Chat".into()), cx)
+                .unwrap();
+            let fg = s
+                .create_chat(Some(ws.id.clone()), None, Some("Fg Chat".into()), cx)
+                .unwrap();
+
+            (ws.id, bg, fg)
+        });
+
+        // Paired Attention(TurnFinished) + TurnSettled(Completed) must emit exactly once.
+        store.update(cx, |s, cx| {
+            s.handle_host_event(
+                HostEvent::Attention(Box::new(HostAttentionEvent {
+                    chat_id: bg_chat.chat_id.clone(),
+                    workspace_id: ws_id.clone(),
+                    chat_title: "Bg Chat".into(),
+                    ty: HostAttentionType::TurnFinished,
+                    title: "Bg Chat".into(),
+                    body: "Done!".into(),
+                    at_ms: 100,
+                })),
+                cx,
+            );
+
+            s.handle_host_event(
+                HostEvent::TurnSettled {
+                    chat_id: bg_chat.chat_id.clone(),
+                    workspace_id: ws_id.clone(),
+                    outcome: TurnOutcome::Completed,
+                    assistant_text: "Done!".into(),
+                    correlation_id: None,
+                },
+                cx,
+            );
+
+            // Cancelled turn on foreground or background must never mark unread or notify.
+            s.mark_chat_read(&bg_chat.chat_id, cx);
+
+            s.handle_host_event(
+                HostEvent::TurnSettled {
+                    chat_id: bg_chat.chat_id.clone(),
+                    workspace_id: ws_id.clone(),
+                    outcome: TurnOutcome::Cancelled,
+                    assistant_text: String::new(),
+                    correlation_id: None,
+                },
+                cx,
+            );
+
+            // Foreground turn completion stays silent and read.
+            s.handle_host_event(
+                HostEvent::Attention(Box::new(HostAttentionEvent {
+                    chat_id: fg_chat.chat_id.clone(),
+                    workspace_id: ws_id.clone(),
+                    chat_title: "Fg Chat".into(),
+                    ty: HostAttentionType::TurnFinished,
+                    title: "Fg Chat".into(),
+                    body: "Silent".into(),
+                    at_ms: 101,
+                })),
+                cx,
+            );
+        });
+
+        let notes = captured.borrow();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].ty, DesktopNotificationType::TurnComplete);
+        assert_eq!(notes[0].chat_id.as_ref(), Some(&bg_chat.chat_id));
+        assert_eq!(notes[0].body, "Done!");
+        drop(notes);
+
+        store.read_with(cx, |s, _| {
+            assert!(!s.chat_ref(&bg_chat.chat_id).unwrap().activity.has_unread);
+            assert!(!s.chat_ref(&fg_chat.chat_id).unwrap().activity.has_unread);
+        });
+
+        // Standalone TurnSettled(Completed) without preceding Attention marks unread and notifies.
+        store.update(cx, |s, cx| {
+            s.handle_host_event(
+                HostEvent::TurnSettled {
+                    chat_id: bg_chat.chat_id.clone(),
+                    workspace_id: ws_id,
+                    outcome: TurnOutcome::Completed,
+                    assistant_text: "Remote turn reply".into(),
+                    correlation_id: None,
+                },
+                cx,
+            );
+        });
+
+        assert_eq!(captured.borrow().len(), 2);
+        assert_eq!(captured.borrow()[1].body, "Remote turn reply");
+        store.read_with(cx, |s, _| {
+            assert!(s.chat_ref(&bg_chat.chat_id).unwrap().activity.has_unread);
+        });
+    }
+
+    #[gpui::test]
+    async fn feed_visible_chats_and_badges_match_sidebar_and_exclude_bots(cx: &mut TestAppContext) {
+        use nmd_app_core::FeedBadgeCounts;
+
+        use super::ChatActivitySummary;
+
+        let (dir, _bridge, store) = open_test_store(cx);
+
+        store.update(cx, |s, cx| {
+            let ws = s
+                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+            let c_needs = s
+                .create_chat(Some(ws.id.clone()), None, Some("Needs".into()), cx)
+                .unwrap();
+            let c_work = s
+                .create_chat(Some(ws.id.clone()), None, Some("Working".into()), cx)
+                .unwrap();
+            let c_unread = s
+                .create_chat(Some(ws.id), None, Some("Unread".into()), cx)
+                .unwrap();
+
+            s.update_chat_phase(&c_needs.chat_id, ChatPhase::AwaitingPermission, cx);
+            s.chat_mut(&c_needs.chat_id).unwrap().activity.has_unread = true;
+
+            s.update_chat_phase(&c_work.chat_id, ChatPhase::Prompting, cx);
+            s.chat_mut(&c_work.chat_id).unwrap().activity.has_unread = true;
+
+            s.sync_chat_activity(
+                &c_unread.chat_id,
+                ChatActivitySummary {
+                    has_unread: true,
+                    ..ChatActivitySummary::default()
+                },
+                cx,
+            );
+
+            let bot_id = BotId::from("bot-feed-filter");
+            let bot_ws_id = WorkspaceId::from("ws-bot-feed-filter");
+
+            s.upsert_bot_home_workspace(
+                sample_ws(
+                    bot_ws_id.clone(),
+                    "Bot",
+                    dir.path().join("bot").to_string_lossy().into_owned(),
+                    WorkspaceType::BotHome,
+                    Some(bot_id.clone()),
+                ),
+                cx,
+            );
+
+            let bot_chat = sample_chat(
+                ChatId::from("bot-chat-hidden"),
+                bot_ws_id,
+                dir.path().to_string_lossy().into_owned(),
+                "Bot Chat",
+                Some(ProviderId::from("claude")),
+                ChatBackendMeta {
+                    bot_session: Some(BotSessionMeta {
+                        bot_id,
+                        mode: BotSessionMode::Normal,
+                        is_home_chat: true,
+                        automation_id: None,
+                        automation_run_id: None,
+                    }),
+                    ..ChatBackendMeta::default()
+                },
+            );
+            s.upsert_bot_chat_summary(bot_chat, false, false, cx);
+            s.chat_mut(&ChatId::from("bot-chat-hidden"))
+                .unwrap()
+                .activity
+                .has_unread = true;
+
+            let expected = FeedBadgeCounts {
+                needs_you: 1,
+                unread: 1,
+            };
+
+            assert_eq!(s.feed_badge_counts(), expected);
+            assert_eq!(s.sidebar_slice().feed_badges, expected);
+            assert_eq!(s.feed_visible_chats().count(), 3);
+            assert_eq!(s.sidebar_slice().chats.len(), 3);
+        });
     }
 }

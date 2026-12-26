@@ -27,7 +27,6 @@ use gpui::{
 use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
-use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
     DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, StyledExt,
@@ -44,7 +43,7 @@ use super::{ShellOverlayState, WorkspaceView};
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, ResolvedTabSlot, SidebarSlice, TerminalSummary,
-    WorkspaceTabRef, is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
+    WorkspaceTabRef, next_relative_time_refresh_delay_ms, relative_time_bucket,
     resolve_workspace_tab_slots,
 };
 use crate::utils::schedule_relative_time_refresh;
@@ -669,27 +668,7 @@ impl Render for SidebarView {
         }
 
         let feed_selected = self.last_slice.active_surface == ActiveSurface::Feed;
-
-        let feed_needs_you_count = self
-            .last_slice
-            .chats
-            .iter()
-            .filter(|c| {
-                let is_working = is_chat_busy(c)
-                    || c.activity.active_subagent_count > 0
-                    || c.activity.active_background_task_count > 0;
-                c.phase == ChatPhase::AwaitingPermission
-                    || c.activity.pending_blocker_title.is_some()
-                    || (!is_working && c.activity.plan_artifact_awaiting_review)
-            })
-            .count();
-
-        let feed_unread_count = self
-            .last_slice
-            .chats
-            .iter()
-            .filter(|c| c.activity.has_unread)
-            .count();
+        let feed_badges = self.last_slice.feed_badges;
 
         let store_feed = self.store.clone();
 
@@ -741,12 +720,12 @@ impl Render for SidebarView {
                     .child(tr!(cx, "nav.feed")),
             );
 
-        if feed_needs_you_count > 0 {
+        if feed_badges.needs_you > 0 {
             feed_row =
-                feed_row.child(Badge::new(feed_needs_you_count.to_string()).tone(UiTone::Warn));
-        } else if feed_unread_count > 0 {
+                feed_row.child(Badge::new(feed_badges.needs_you.to_string()).tone(UiTone::Warn));
+        } else if feed_badges.unread > 0 {
             feed_row =
-                feed_row.child(Badge::new(feed_unread_count.to_string()).tone(UiTone::Accent));
+                feed_row.child(Badge::new(feed_badges.unread.to_string()).tone(UiTone::Accent));
         }
 
         let mut titlebar_spacer = div().w_full().h(px(TITLEBAR_HEIGHT)).flex_shrink_0();
@@ -940,6 +919,7 @@ fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice, current_ms:
         && a.collapsed_workspaces == b.collapsed_workspaces
         && a.workspace_tab_order == b.workspace_tab_order
         && a.workspaces == b.workspaces
+        && a.feed_badges == b.feed_badges
         && a.providers == b.providers
         && a.terminal_profiles == b.terminal_profiles
         && a.chats.len() == b.chats.len()
